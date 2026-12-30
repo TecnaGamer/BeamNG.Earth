@@ -91,7 +91,7 @@ HINTS = {
 TUNNEL = "tunnel"           # (in an edge of with_tunnels, where the graph's own have a number or null)
 CLIFF_DRAWN = re.compile(r"cliff(Strip)?\d*")
 NO_COLLIDE = frozenset((    # trees.lua: the placed items a car drives through (and its saplings, by their mesh's height)
-    "tuft fern nz_shrub_north nz_shrub_south fr_j1 fr_j3 fr_j6 shrub desert_shrub door lamplens high_mast_light "
+    "mapped_hedge tuft fern nz_shrub_north nz_shrub_south fr_j1 fr_j3 fr_j6 shrub desert_shrub door lamplens high_mast_light "
     "fr_lantern_light lampglow wallsign_logistics wallsign_rentabox wallsign_lemon wallsign_turboburger rooftank").split())
 
 
@@ -99,7 +99,8 @@ NO_COLLIDE = frozenset((    # trees.lua: the placed items a car drives through (
 def solid_part(what, parts):
     """Does the mod give this part of a road tile a collision, the tile having these parts? (roads.lua: a collision mesh of
     its own, where there is one, takes the drawn shape's place)"""
-    if what in ("road", "puddle", "bank", "wire") or scenemod.part_kind(what) == "sign" or CLIFF_DRAWN.fullmatch(what):
+    if (what in ("road", "puddle", "bank", "wire") or scenemod.part_kind(what) in ("sign", "hedge")
+            or CLIFF_DRAWN.fullmatch(what)):
         return False
     if what == "deck":
         return "deckCol1" not in parts
@@ -118,7 +119,10 @@ def solids(sc):
     parts = collections.defaultdict(set)
     for o in near:
         parts[o.key].add(o.what)
-    return [o for o in near if (o.solid if o.what == "b3dmr" else solid_part(o.what, parts[o.key]))]
+    def is_set(o):          # (a switch's rails: those of the route it stands at, railparts.lua)
+        piece = sc.rail_piece(o.key, o.what)
+        return piece is None or all(sc.rail_routes[o.key][0]["junctions"][j]["set"] == side for j, side in piece)
+    return [o for o in near if (o.solid if o.what == "b3dmr" else solid_part(o.what, parts[o.key]) and is_set(o))]
 
 
 def terrain_height(b, x, y):
@@ -197,8 +201,9 @@ def with_tunnels(graph):
     return {**graph, "nodes": nodes, "edges": edges}
 
 
-def chains(graph):
-    """The graph's edges joined into roads that run from junction to junction: [([node, ...], [edge, ...])]."""
+def chains(graph, leads=None):
+    """The graph's edges joined into roads that run from junction to junction, each with a lead of LEAD_M or more at its ends:
+    [([node, ...], [edge, ...])]. leads: a list that gets for each how long its first and its last lead are."""
     nodes, at = graph["nodes"], collections.defaultdict(list)
     edges = [e for e in graph["edges"] if e[0] in nodes and e[1] in nodes and e[0] != e[1]]
     for k, e in enumerate(edges):
@@ -225,6 +230,7 @@ def chains(graph):
                     names, ks = walk(n, k)
                     out.append((names, [edges[j] for j in ks]))
     for names, es in out:                   # the lead through each end's junction, along the straightest road there
+        length = []
         for front in (True, False):
             left, end, prev = LEAD_M, names[0 if front else -1], names[1 if front else -2]
             while left > 0:
@@ -244,6 +250,9 @@ def chains(graph):
                 names.insert(0, n) if front else names.append(n)
                 es.insert(0, edges[k]) if front else es.append(edges[k])
                 left, prev, end = left - d, end, n
+            length.append(LEAD_M - left)
+        if leads is not None:
+            leads.append(length)
     return out
 
 
@@ -252,11 +261,13 @@ def _smooth(a, n):
     return np.convolve(np.pad(a, n, mode="edge"), k, "valid")
 
 
-def lanes(sc, graph, v):
+def lanes(sc, graph, v, both=False):
     """The lanes vehicle v drives: [{x, y, tx, ty, graph_z, node (bool), speed, edge}], a sample every DS, and the metres
-    of road it was not sent down."""
-    out, skipped, nodes = [], 0.0, graph["nodes"]
-    for names, es in chains(graph):
+    of road it was not sent down. both: every road from its other end too (those lanes are "back"), with leads of LEAD_M and a
+    sample at its junctions: so the same road, cut in other pieces in another graph, is looked at in the same places."""
+    out, skipped, nodes, leads = [], 0.0, graph["nodes"], []
+    roads = [(names, es, lead, False) for (names, es), lead in zip(chains(graph, leads), leads)]
+    for names, es, lead, back in roads + [(n[::-1], e[::-1], m[::-1], True) for n, e, m, _ in roads if both]:
         p = np.array([nodes[n][:3] for n in names], np.float64)         # (a height of None: NaN)
         d = np.hypot(*np.diff(p[:, :2], axis=0).T)
         keep = np.r_[True, d > 0.01]
@@ -264,12 +275,14 @@ def lanes(sc, graph, v):
         if not es:
             continue
         run = np.r_[0.0, np.cumsum(d)]
-        s = np.arange(0.0, run[-1], DS)
+        # (not in a tunnel, which is taken whole: it can be one that was not built)
+        over = [max(m - LEAD_M, 0.0) if both and e[8:9] != [TUNNEL] else 0.0 for m, e in zip(lead, (es[0], es[-1]))]
+        s = np.arange(over[0] + (lead[0] - over[0]) % DS if both else 0.0, run[-1] - over[1], DS)
         if len(s) < 8:
             continue
         which = np.clip(np.searchsorted(run, s, "right") - 1, 0, len(es) - 1)
         fits = np.array([e[6] >= v.drivability and 2 * e[7] >= v.width + 0.2 for e in es])
-        skipped += float(d[~fits].sum())
+        skipped += 0.0 if back else float(d[~fits].sum())
         if not fits.any():
             continue
         cx, cy = (_smooth(np.interp(s, run, p[:, i]), int(1.0 / DS)) for i in (0, 1))
@@ -278,7 +291,8 @@ def lanes(sc, graph, v):
         tx, ty = tx / n, ty / n
         bore = np.array([e[8:9] == [TUNNEL] for e in es])[which]
         node = np.zeros(len(s), bool)
-        node[np.clip(np.round(run / DS).astype(int), 0, len(s) - 1)] = True
+        at = np.round((run - s[0]) / DS).astype(int)
+        node[at[(at >= 0) & (at <= len(s) + 1)].clip(max=len(s) - 1)] = True
         count = np.array([max(1, int(e[3] or 0) + int(e[4] or 0)) for e in es])
         half = np.array([e[7] for e in es], float)
         seen = []
@@ -291,6 +305,7 @@ def lanes(sc, graph, v):
                 continue
             seen.append(off)
             out.append({"x": cx - ty * off, "y": cy + tx * off, "tx": tx, "ty": ty, "node": node, "ok": fits[which],
+                        "fits": fits[which], "back": back,
                         "graph_z": np.where(bore, np.nan, np.interp(s, run, p[:, 2])), "bore": bore,
                         "speed": np.array([e[5] for e in es], float)[which],
                         "edge": es, "which": which})
@@ -316,9 +331,10 @@ def _judged(sc, x, y):
 
 # --- driving --------------------------------------------------------------------------------------------------------------
 class Solid:
-    """The solid world near the lanes (or these objects of it): its surfaces over a point, and points on its walls."""
+    """The solid world near the lanes (or these objects of it, and pick(shape)'s triangles of them): its surfaces over a point,
+    and points on its walls."""
 
-    def __init__(self, sc, x, y, objs=None):
+    def __init__(self, sc, x, y, objs=None, pick=None):
         self.sc, self.names, self.parts = sc, ["terrain"], []
         lo, hi = (x.min() - 4, y.min() - 4), (x.max() + 4, y.max() + 4)
         for o in solids(sc) if objs is None else objs:
@@ -326,12 +342,14 @@ class Solid:
             if box is None or isinstance(s, str) or not len(s.tris) or box[1][0] < lo[0] or box[0][0] > hi[0] \
                     or box[1][1] < lo[1] or box[0][1] > hi[1]:
                 continue
-            pos = o.world(sc)
-            p = pos[s.tris]
+            pos, tris = o.world(sc), s.tris if pick is None else s.tris[pick(s)]
+            if not len(tris):
+                continue
+            p = pos[tris]
             n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
             up = n[:, 2] / np.maximum(np.linalg.norm(n, axis=1), 1e-12)
             self.names.append(o.id)
-            self.parts.append((pos, s.tris, up, box))
+            self.parts.append((pos, tris, up, box))
 
     def over(self, x, y):
         """(point, height, object, does it look up) of every solid surface over or under the points."""
@@ -622,23 +640,25 @@ ZERO = {"driven_km": 0.0, "not_there_km": 0.0, "tunnel_km": 0.0, "tunnel_without
 class Run:
     """One vehicle down every lane."""
 
-    def __init__(self, sc, graph, v, near=None):
+    def __init__(self, sc, graph, v, near=None, both=False):
         self.sc, self.v, self.events = sc, v, []
-        self.lanes, self.not_sent = lanes(sc, graph, v)
+        self.every, self.not_sent = lanes(sc, graph, v, both)       # (those too that are not judged)
+        self.lanes = self.every
         self.length = dict(ZERO)
         if self.lanes:
             x, y, ok = (np.concatenate([ln[k] for ln in self.lanes]) for k in ("x", "y", "ok"))
             known, away = (ok & k for k in _judged(sc, x, y))
             ok = ok & (np.hypot(x - near[0], y - near[1]) <= near[2] if near else True)
             there, away = known & ok, away & ok
-            self.length = {**ZERO, "driven_km": there.sum() * DS / 1000, "not_there_km": (ok & ~there).sum() * DS / 1000}
+            once = np.concatenate([np.full(len(ln["x"]), not ln["back"]) for ln in self.lanes])
+            self.length = {**ZERO, "driven_km": (there & once).sum() * DS / 1000, "not_there_km": (ok & ~there & once).sum() * DS / 1000}
             at = np.r_[0, np.cumsum([len(ln["x"]) for ln in self.lanes])]
             for ln, a, b in zip(self.lanes, at[:-1], at[1:]):
                 ln["ok"], ln["away"], ln["known"] = there[a:b], away[a:b], known[a:b]
             self.lanes = [ln for ln in self.lanes if ln["ok"].sum() * DS >= 2.0]
         if self.lanes:
             self._wheels()
-            bore = [(ln["bore"] & ln["ok"], ln["floor"]) for ln in self.lanes]
+            bore = [(ln["bore"] & ln["ok"], ln["floor"]) for ln in self.lanes if not ln["back"]]
             self.length["tunnel_km"] = float(sum((b & z).sum() for b, z in bore)) * DS / 1000
             self.length["tunnel_without_floor_km"] = float(sum((b & ~z).sum() for b, z in bore)) * DS / 1000
             self._motion()
@@ -686,7 +706,7 @@ class Run:
                 ln["graph_z"] = portal_heights(ln["bore"], ln["floor_z"], ln["graph_z"])
             k += 2 * m
             judged = self._to_the_edge(ln, hits, built)
-            short = float((ln["ok"] & ~judged).sum()) * DS / 1000
+            short = 0.0 if ln["back"] else float((ln["ok"] & ~judged).sum()) * DS / 1000
             self.length["driven_km"], self.length["not_there_km"] = self.length["driven_km"] - short, self.length["not_there_km"] + short
             ln["ok"] = judged
             ln["z"], ln["obj"], found = zip(*(follow(h, ln["graph_z"], ln["ok"], built, ln["floor_z"], ln["told_z"]) for h in hits))
@@ -782,7 +802,7 @@ class Run:
             b = a + len(ln["x"])
             for i, j in _runs(np.isfinite(seen[a:b])):
                 if (j - i) * DS >= DRAWN_M:
-                    self.add("hole", n, i, HOLE_M)
+                    self.add("hole", n, i, HOLE_M, long=(j - i) * DS)
             a = b
 
     def _motion(self):
@@ -931,7 +951,7 @@ def _places(events):
                         key=lambda e: (e["drivability"] < MAJOR, worst(e), e["x"], e["y"])):
             p = near(e)
             if p is None:
-                p = {**e, "vehicles": set(), "samples": set(), "also": []}
+                p = {**e, "vehicles": set(), "samples": set(), "also": {}}
                 out.setdefault(kind, []).append(p)
                 taken[int(e["x"] // APART_M), int(e["y"] // APART_M)].append(p)
             if p["kind"] == kind:
@@ -939,8 +959,8 @@ def _places(events):
                 p["samples"].add((e["vehicle"], id(e["lane"]), e["i"]))
                 if (e.get("on"), e["road"]) == (p.get("on"), p["road"]):
                     p["least"] = min(p.get("least", e["value"]), e["value"])
-            elif kind not in p["also"]:
-                p["also"].append(kind)
+            else:                                       # (the worst value of each other kind)
+                p["also"][kind] = (min if kind == "low" else max)(p["also"].get(kind, e["value"]), e["value"])
     return out
 
 
@@ -963,8 +983,8 @@ def _camera(sc, p):
             f"{min(max(math.degrees(math.atan2(z + 0.5 - eye, max(d, 5.0))), -20), 10):.0f}")
 
 
-def run(cap, t=None, vehicles=("car", "truck"), near=None):
-    """{"vehicles": {name: what it drove}, "findings": [as checks.finding]}. near: (lat, lon, metres) to stay within."""
+def world(cap, t=None):
+    """(the scene, the road graph with its tunnels) of a capture, if there is something to drive on."""
     sc = scenemod.Scene(cap, t)
     if sc.origin is None:
         raise SystemExit(f"no world yet at {sc.t:.1f} s of the capture: no anchor was committed")
@@ -976,22 +996,38 @@ def run(cap, t=None, vehicles=("car", "truck"), near=None):
             ": it had not come yet" if graph is None else ": it has no roads"))
     if sc.block is None or sc.block.z is None or sc.block.src != sc.origin:
         raise SystemExit("no terrain block to drive on")
+    return sc, graph
+
+
+def drives(sc, graph, vehicles=("car", "truck"), near=None, both=False):
+    """([the Run of each vehicle], {vehicle: what it drove}, notes). near: (lat, lon, metres) to stay within; both: down every
+    road from either end (counted once)."""
     if near:
         near = (*sc.world_of(near[0], near[1]), near[2])
-    out, events, notes = {}, collections.defaultdict(list), []
+    out, runs, notes = {}, [], []
     for name in vehicles:
-        r = Run(sc, graph, VEHICLES[name], near)
+        r = Run(sc, graph, VEHICLES[name], near, both)
         out[name] = {k: round(d, 2) for k, d in r.length.items()}
         out[name]["not_sent_km"] = round(r.not_sent / 1000, 2)
-        for e in r.events:
-            events[e["kind"]].append(e)
+        r.solid = None                      # (large, and done with)
+        runs.append(r)
     if not sc.block.graded:
         notes.append("the terrain block is the first one, not yet shaped for the roads: steps and grades are the raw ground's")
-    if not cap.meta.get("settled") or checks._still_loading(cap, sc) is not None:
+    if not sc.cap.meta.get("settled") or checks._still_loading(sc.cap, sc) is not None:
         notes.append("the world had not finished loading: a missing floor or deck may only have been on its way")
     if not judged(out):
         notes.append("NOTHING WAS JUDGED: no lane of the AI's roads here is on the terrain block, has its road tile and takes this vehicle")
-    found = []
+    return runs, out, notes
+
+
+def run(cap, t=None, vehicles=("car", "truck"), near=None):
+    """{"vehicles": {name: what it drove}, "findings": [as checks.finding]}."""
+    sc, graph = world(cap, t)
+    runs, out, notes = drives(sc, graph, vehicles, near)
+    events, found = collections.defaultdict(list), []
+    for r in runs:
+        for e in r.events:
+            events[e["kind"]].append(e)
     for kind, places in _places(events).items():
         ex = []
         for p in places:

@@ -104,7 +104,7 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   stop signs, traffic lights and sidewalks where OpenStreetMap maps them (where traffic drives on the left, the
   signal poles stand on the left kerb with their arm over the road and the stop lines across the incoming lanes);
   railway lines as 3D track (ballast, sleepers and rails, rail bridges on piers, the ground cut and filled for the
-  line; abandoned and disused lines overgrown and rusty; lines not built yet left out), level crossings with the rails
+  line; disused lines overgrown and rusty; abandoned lines, whose rails are gone, and lines not built yet left out), level crossings with the rails
   flush in the road and crossbucks, flashing lights or gates (in the US as the FRA's crossing inventory lists them),
   and tram tracks (street track where trams run on the road). Opt-in (Settings > Experimental > Grouped level crossings, or `BNE_RAIL_XING=1`): a level crossing as
   one place (a barrier kit per approach, a rubber deck between the rails), crushed-stone ballast on tracks in use,
@@ -118,11 +118,18 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   beside the rail head, roofs on columns, benches, bins and lamps, footbridges, walkable underpasses, boarded track
   crossings and name boards (`BNE_RAILSTATIONS=off` turns them off). The catenary runs on through way joints and
   switches, with portals over three tracks or more, droppers and per-class wire materials. Opt-in: a physics
-  collider at the rails for riding them (Settings > Experimental > Solid railway rails, or `BNE_RAIL_COLLIDE=on`) and rail tunnels as tubes (Settings > Experimental > Railway tunnels, or `BNE_RAIL_TUNNELS=on`).
+  collider at the rails for riding them, made for train mods: switches your train is led through (the "Throw the next railway switch" key binding picks the way),
+  roads that rise over level crossings (Settings > Experimental > Solid railway rails, or `BNE_RAIL_COLLIDE=on`) and rail tunnels as tubes (Settings > Experimental > Railway tunnels, or `BNE_RAIL_TUNNELS=on`).
+- Real bus lines (from OpenStreetMap): **Bus lines** in the radial menu's Other ring lists the ones near you; the city bus
+  shows the line and its next stops on its signs, the GPS follows the stops, and served and missed stops are counted.
 - Gas stations with pumps, canopies and forecourts in the region's style, where the stock refuel prompt fills the
   tank.
 - Golf courses: mapped greens, fairways, rough and bunkers painted into the ground, and a flag at each mapped hole
   (from AnthonyGraceffa's contribution).
+- Sports pitches: the white lines of mapped football, tennis, basketball and volleyball pitches (from Robitnik's
+  contribution; off by default, Settings > Experimental > Sports pitch markings).
+- Storefronts: made-up signs, painted fronts and entrances for mapped shops, restaurants and malls (from doichoiboi's
+  contribution; off by default, Settings > Experimental > Storefronts).
 - Worn dirt and gravel roads: potholes, broken patches, the odd deep pit and a lean to one side on minor dirt roads,
   rougher forest tracks, smoother main gravel roads (from RiDexSS's contribution).
 - Street trees, fire hydrants, benches and bins along sidewalks where the street is really built up (its buildings,
@@ -260,8 +267,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   air-conditioning units spread by roof size on shops, offices and warehouses, each kept inside the roof's outline.
 - Measured roofs from national LoD2 building models: each building's roof shape (flat, gabled, hipped, half-hipped,
   mansard, pyramidal, ...), height and roof rise fill what the map does not say, in Germany (the states' models),
-  Switzerland and Liechtenstein (swissBUILDINGS3D), Estonia and Vienna. Where a model
-  has no roof type, the shape is read from its roof faces when the data is built. A small file per ~25 km, fetched
+  Switzerland and Liechtenstein (swissBUILDINGS3D), Estonia and Vienna. New Zealand's (measured from
+  LINZ's lidar, with each roof's colour from LINZ's aerial photos) are prepared but not published yet. Where a model has no roof type, the shape is read from its roof faces when the data is built. A small file per ~25 km, fetched
   once per area; `BNE_LOD2_ROOFS=off` turns it off.
   `BNE_GRADE_GUARD=on` (off by default; Settings > Experimental > Road steepness limit) adds a last pass over a cell's road plans: roads that meet at a node get one height
   and ease to it smoothly at a grade fit for their class, and the grades the earlier passes made stay under a ceiling per class.
@@ -350,6 +357,14 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   globe with its photos, search for places, pick a spot with a click, set a GPS route or teleport there; its compass
   needle turns with the view. The map key opens the 2D or 3D map, whichever you used last, and each has a button for
   the other. Any camera more than about 150 miles up sees the Earth as a globe too.
+  Its **Layers** button turns street names, places, gas stations, EV chargers, aircraft and other players on or off.
+  Layers on both maps also shows the date of the map data the world is built from.
+  On the 2D map, Layers > **Shops & places** shows shops, restaurants, hotels, sights and stations when you zoom in, and
+  **City border** (off by default) the border of the city at the middle of the map.
+- The game's minimap: the names of the streets around you, and a zoom of your own (Settings > Interface > **Minimap zoom**,
+  or two keys to bind under Options > Controls).
+- **City** HUD app: the city and region you are in, over the minimap's coordinates. If you have changed your HUD layout,
+  add it from the apps menu, under BeamNG.Earth.
 - **Altitude** HUD app (hidden by default; add it from the apps menu, under BeamNG.Earth): height above sea level and
   above the ground, and how fast you climb or fall, in the game's units (feet or metres).
 - GPS routes to any destination (OSRM on OpenStreetMap), with the stock route arrows on the road and the route
@@ -380,7 +395,12 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **+ Stop**; neither is offered before a destination is set) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
   can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
   next stop; Autodrive should stop at each one; unit-tested only so far); a stop you arrive at leaves the list; a destination set on either map keeps the stops, while the radial menu's **Nearest station** replaces the destination and empties them, and **Clear stops** keeps the destination.
-- **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
+- **Turn-by-turn navigation** on a GPS route: the next turn with its road, exit number and lanes, the time of arrival and
+  the speed limit on screen (an app in the .Earth HUD layout), spoken in your language or as a chime. The maps' GPS box
+  lists all directions.
+- **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic). While it is on, the
+  buttons under the GPS box on either map make it cruise faster or slower than each road's limit, in steps of 5 mph
+  (10 km/h with metric units); it should still brake for bends, traffic and stops. The choice is kept.
 - Saved places and recent places; "Where you left off" in the level select puts you back where you last drove (it
   is saved as you drive, at teleports and when the game closes).
 
@@ -497,12 +517,13 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **Local road state** are on by default as well, from the same update (New puddles (server) stays off: it is in the
   shared world data's key), and so is the Weather page's **New puddle look**. With a switch away from its default, the server may build some places itself (the
   shared prebuilt world data is made for the defaults) and rebuilds places you visited. **Road signs** and **Dutch road
-  signs**; **Revamped roads** (an experimental Preview, off by default; the road revamp is still in progress and some places may look worse than with it off. One switch for all its parts: lane and width changes that aim to follow what the road's speed needs, deck curves by speed, footbridges that should not block the road, abandoned railways that should not cross roads, racetracks that aim to keep their surface and get no street poles along them); **French and European road scenery** (each European country's guardrails, sign faces, bus stops and street
+  signs**; **Revamped roads** (an experimental Preview, off by default; the road revamp is still in progress and some places may look worse than with it off. One switch for all its parts: lane and width changes that aim to follow what the road's speed needs, deck curves by speed, footbridges that should not block the road, abandoned railways that should not cross roads, racetracks that aim to keep their surface and get no street poles along them; and, where there is lidar elevation, roads that aim for the real road's height, hills and sideways tilt); **French and European road scenery** (each European country's guardrails, sign faces, bus stops and street
   edges; in France also its markings, bend and traffic signs, speed cameras, utility poles and regional houses);
   **Guard rails at drops**; **Widened entrances**; **Right of way by road class** (stop signs and stopping AI at
-  unsignalised junctions); **Bumpy road surfaces**; **Rough dirt roads**; **Tyre polish, crack networks and
+  unsignalised junctions); **Bumpy road surfaces**; **Rough dirt roads**; **Banked country roads**
+  (country roads take the sideways tilt of the real road, read from lidar elevation); **Tyre polish, crack networks and
   manholes**; **Road steepness limit**; **Rougher land off the roads**; **Rock
-  faces in deep road cuts**; **Ground over shallow tunnels**; **More undersea tunnels**; **Traffic through tunnels**;
+  faces in deep road cuts**; **Ground over shallow tunnels**; **Traffic through tunnels**;
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);
@@ -611,7 +632,8 @@ downloaded file (or this folder); the map cache is `.cache/beamng-earth` in your
 `C:\Users\<you>\.cache\beamng-earth` on Windows).
 
 **The map cache on another drive:** in the game, settings page > Download cache > **Cache folder**: **Change...** opens
-your system's folder window, or type or paste a folder and press **Use**. Or start the app once with `--cache-dir PATH`
+your system's folder window, or type or paste a folder and press **Use** (a window outside the game then asks you to
+confirm it). Or start the app once with `--cache-dir PATH`
 (e.g. a shortcut to `BeamNG.Earth-<version>.exe --cache-dir "D:\BeamNG.Earth cache"`). It is used from the next start
 and remembered; `default` goes back. Move the old cache folder there first to keep what is already downloaded.
 
@@ -625,7 +647,12 @@ the app patches. When the app starts the native Linux game itself, it adds `-noL
 then compiled its shaders for that start and loaded about 3 s slower. This should help in some cases; it is not
 confirmed to fix it. Starts through Steam (including the app's fallback to Steam), a Flatpak / snap Steam, the
 Windows build under Proton and Windows don't get it. If you already put `-noLoadShaderCache` in the game's Steam launch options, the native game the app
-starts gets it twice (the app passes your launch options on); whether the game minds is untested.
+starts gets it twice (the app passes your launch options on); whether the game minds is untested. The app should leave its copy out when nothing that
+feeds the game's shaders (the game, your mods, start options, the graphics card) changed since a start that ended normally, so later starts
+load faster (in one Steam Deck test about a minute); `BNGE_SHADER_STAMP=off` always adds it. The app also
+always adds it when Steam's launch options start the game through another command (such as `gamemoderun %command%`), for
+it cannot tell what that command starts, or when. It has been tried on one Steam Deck (six starts);
+not on Windows, and not with such a command.
 
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
 looks where BeamNG itself records its folder and, on Windows, in the Epic Games Launcher's list of installed games.
@@ -667,7 +694,7 @@ docstring; for the .exe run `tools/build_bootloader.py` first: a bootloader buil
 false positives); GitHub Actions (`.github/workflows/release.yml`) builds both and publishes the release `v<VERSION>`
 whenever `main` gets a `VERSION` without one. Release zip of the source: `python3 tools/package.py`.
 
-BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages. Each language's catalog covers all 1,210 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
+BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages, and Ukrainian and Czech (most texts; the rest in English). Each of the 13 catalogs covers all 1,260 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the language chosen in the game's options, else the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
 
 Tests: `cd server && python3 -m unittest discover -s tests -t tests` and
 `cd mod/tests && for f in test_*.lua; do luajit $f; done` (no luajit: `pip install lupa`, then
@@ -696,7 +723,8 @@ BeamNG.Earth runs on [BeamMP](https://beammp.com/) servers (in testing): drive t
    launcher, unchanged (BeamMP's code is AGPL-3.0, [github.com/BeamMP](https://github.com/BeamMP)). If BeamMP isn't
    installed, the app asks once: **Yes / No / Don't ask again / Have it already** (the last one asks where your
    launcher is: Enter opens your system's file window, or type or paste the path; `--beammp-launcher PATH` sets it
-   too, and it is kept for the next starts). To change it later: settings page > Multiplayer > **BeamMP launcher**.
+   too, and it is kept for the next starts). To change it later: settings page > Multiplayer > **BeamMP launcher** (a
+   path typed there is confirmed in a window outside the game).
    - **Windows:** Yes downloads BeamMP's official launcher from BeamMP's GitHub releases (checked against the checksum
      BeamMP publishes; Windows Firewall then asks once whether it may use the network: allow it).
    - **Linux and Steam Deck:** BeamMP publishes no Linux download, so Yes builds its launcher on your computer from
@@ -797,11 +825,12 @@ would be sent, with the files to read, and nothing is sent until you click **Sen
 
 User names, home folders, e-mail and IP addresses are removed from all of it, also from the copy kept on your
 computer. Reports are sent **privately** to the BeamNG.Earth developers (the project's own server,
-`earth.tgforever.net`) and are **not published**; they are kept 90 days. A random install id (no name or account)
-goes with each report so reports from one computer can be told apart. Sending is your choice each time, so it works
-with the usage statistics off too. The send runs in the background, is retried, and a report not sent yet goes at the
-next start; the window then shows a short report id (like `K7QD-3M9X`) to quote on Discord or GitHub. **Open GitHub
-issue page** still opens a ready-to-post public issue if you prefer that. Details: [TELEMETRY.md](TELEMETRY.md#reports-you-send).
+`earth.tgforever.net`) and are **not published**; they are kept 90 days. The developers read them with the help of AI
+tools, including cloud-hosted ones. A random install id (no name or account) goes with each report so reports from one
+computer can be told apart. Sending is your choice each time, so it works with the usage statistics off too. The send
+runs in the background, is retried, and a report not sent yet goes at the next start; the window then shows a short
+report id (like `K7QD-3M9X`) to quote on Discord or GitHub. **Open GitHub issue page** still opens a ready-to-post
+public issue if you prefer that. Details: [TELEMETRY.md](TELEMETRY.md#reports-you-send).
 
 ## Data sources and attribution
 The repository contains only code; all map data is downloaded at runtime and cached locally.
@@ -819,6 +848,10 @@ The repository contains only code; all map data is downloaded at runtime and cac
 - Canada: HRDEM (contains information licensed under the Open Government Licence - Canada, Natural Resources
   Canada); British Columbia: LidarBC terrain, surface models (tree heights) and orthophotos (contains
   information licensed under the Open Government Licence - British Columbia).
+- New Zealand (prepared, not published yet): roof shapes, heights and colours measured from LINZ's lidar models, aerial photos and NZ Building
+  Outlines (LINZ and the councils that commissioned the surveys, CC BY 4.0), data changed.
+- New Zealand (`BNE_NZORTHO=0` turns them off): aerial photos (c) Land Information New Zealand (LINZ) and the councils that commissioned them,
+  CC BY 4.0, data changed (every licensor by name: CREDITS.md, "New Zealand aerial photos: licensors").
 - Roads, buildings, water and places: Overture Maps / OpenStreetMap contributors (lane counts, widths and speed limits from OpenStreetMap via OSM US Layercake); trees from a
   canopy height model; airports from OurAirports.
 - Oil wells and refineries: OpenStreetMap contributors (ODbL; the bundled `oil_wells.npz` and `refineries.npz`).

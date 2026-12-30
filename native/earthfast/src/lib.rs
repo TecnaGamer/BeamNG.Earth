@@ -5,15 +5,21 @@
 // whose keys vary per process or per Rust release. A site that needs one anyway carries a narrow #[allow(...)] with its
 // reason; `cargo clippy` fails on a new one.
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
+mod childenv;
 mod cliffcuts;
 mod powerplants;
+mod cellgrid;
 mod mapcells;
+mod runwaymarks;
+mod busbays;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
+mod lifetime;
 mod cliffplacement;
 mod clifffar;
 mod cliffstock;
+mod gameinstall;
 mod cliffground;
 mod cliffselect;
 mod clifflod;
@@ -23,6 +29,7 @@ mod deckpieces;
 mod cliffstrips;
 mod clifftransition;
 use crate::dm::Dm;
+mod companion;
 mod dm;
 mod roadsysbind;
 mod roadareas;
@@ -32,12 +39,25 @@ mod deckreach;
 mod demsample;
 mod demtiles;
 mod follow;
+mod footlanding;
+mod followprof;
+mod raildeck;
+mod ruralbank;
 mod terrainready;
+mod profileenable;
+mod profilemsg;
+mod profileprefs;
+mod installflow;
+mod reloadfiles;
+mod reloadpipe;
+mod restartpolicy;
 mod provisional;
 mod dembias;
 mod regionaldem;
+mod steamruntime;
 mod lidarbc;
 mod polardem;
+mod launchcache;
 mod dmmatmul;
 mod species;
 mod pyin;   // (species.rs' validated-input layer: the only reader of its callers' objects)
@@ -46,15 +66,20 @@ mod reach;
 mod devraster;
 mod roofs;
 mod onewayjoin;
+mod osmtile;
 mod osmrows;
 mod textcol;
+mod pages;
 mod osmjoin;
 mod lanesjoin;
+mod worldprops;
 mod domes;
 mod roofphoto;
+mod pins;
 mod gravity;
 mod polyproject;
 mod lanesections;
+mod manifest;
 mod s3url;
 mod netfetch;
 mod countrymap;
@@ -63,11 +88,20 @@ mod carriageways;
 mod spaceclouds;
 mod cdaez;
 mod texdds;
+mod texdds_py;
+mod texture_output;
+mod textureinstall;
+mod textureplan;
+mod texturestamp;
+mod installfiles;
+mod installerplan;
+mod stockassets;
 mod clearance;
 mod f32z;
 mod blockstore;
 mod packz;
 mod gpu;
+mod launchgpu;
 mod traffic;
 mod dsm;
 mod vegmask;
@@ -76,18 +110,34 @@ mod roadsmooth;
 mod roadshape;
 mod shore;
 mod photofill;
+mod pitches;
 mod ambience;
 mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow.py)
 mod gradeguard;
+mod turbines;
 mod power;
 mod underpass;
 mod coarseease;
 mod junctionsnap;
 mod landings;
 mod embank;
+mod openclear;
+mod pointgrid;
 mod tunnelcover;
 mod tunnelapproach;
+mod tunnelmouth;
 mod tunnelchain;
+mod tunnelopen;
+mod tunnelroom;
+mod tunnellevel;
+mod tunnelarms;
+mod tunnelbore;
+mod tunnelside;
+mod tunnelbeside;
+mod tunnelstreet;
+mod tunnelsill;
+mod decktube;
+mod tunnelwhole;
 mod tunnelrec;
 mod portal;
 mod gradesep;
@@ -97,29 +147,39 @@ mod deckjoints;
 mod deckmerge;
 mod levels;
 mod levelrules;
+mod launchconsole;
 mod tapers;
 mod islands;
 mod ribbons;
+mod markrules;
 mod groundpaint;
 mod medians;
 mod deautobahn;
 mod speedsigns;
 mod roadsigns;
 mod townsigns_de;
+mod cacheindex;
 mod dirsigns;
 mod dirsigns_face;
+mod threedshape;
+mod threedyaw;
 mod cachemap;
+mod abutfill;
 mod areacover;
+mod geo_frame;
 mod geotiles;
 mod chaingraph;
 mod geocontent;
 mod farcontent;
+mod parkplan;
 mod sidewalks;
 mod townwalk;
 mod roadz;
 mod nvdb_marks;
 mod fartex;
+mod rock_inputs;
 mod photojpeg;
+mod missindex;
 mod leafon;
 mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
@@ -135,84 +195,143 @@ mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, s
 mod photomesh;
 mod deshadow;
 mod colormatch;
+mod mpwire;
 mod finished_tile;
 mod farglobal;
+mod farowner;
 mod farlocal;
 mod farpvs;
 mod farsel;
 mod dirtsteps;
 mod drivefeat;
 mod dirtnoise;
+mod driveinputs;
 mod racedig;
 mod racejoin;
 mod railmesh;
 mod railstations;
 mod catenary;
+mod beammp;
 mod railfit;
 mod gridinterp;
 mod dejunction;
 mod streetlabels;
 mod host;
+mod server_flags;
 mod perfclean;
+mod privacyregion;
+mod launchcrash;
 mod membudget;
+mod cpu_detection;
+mod cpu_split;
+mod memwatch;
+mod placedest;
+mod preload;
+mod warmpriority;
+mod worker_sizing;
 mod mdhtml;
+mod steamoptions;
+mod steamlaunch;
+#[cfg(unix)]
+mod shaderstamp;
+mod localization;
 mod reportpack;
 mod farrestore;
 mod roadlanes;
+mod laneclear;
 mod propassembly;
 mod waytags;
 mod pmtiles;
 mod airtraffic;
+mod gamelifecycle;
 mod radio;
 mod underdeck;
+mod deckcover;
 mod deckground;
+mod launchchoice;
+mod gamelog;
 mod railseam;
 mod stageshare;
 mod terrainpacks;
 mod classgrid;
 mod frontage;
+mod frontrefine;
+mod linethin;
 mod furnstations;
+mod apppaths;
 mod delineators;
 mod stationgeom;
+mod busground;
+mod startplace;
 mod busstation;
+mod bridgepiers;
+mod girders;
+mod surveyage;
 mod railpiers;
 mod bdtopo;
+mod hedgerows;
+mod linuxchoice;
 mod nycmassing;
 mod rooftop;
 mod bldmesh;
+mod placedetails;
 mod specs;
 mod gsrows;
 mod places;
+// Routing, place lookup and directions.
+mod directions;
+mod geocode_providers;
+mod geocode_ranking;
+mod geopoint;
+mod groundahead;
+mod map_labels;
+mod place_names;
+mod placecandidates;
+mod places_api;
+mod routeahead;
+mod routegeometry;
+mod routeprovider;
+mod routeresponse;
+
 mod planends;
 mod planset;
 mod corridor;
+mod sharehelper;
 mod approach;
 mod junctions;
 mod wallsindex;
+mod mpshare;
 mod roadwalls;
 mod mappedlamps;
 mod vegclumps;
 mod natural;
 mod roadwear;
+mod roadsettings;
 mod roadtone;
 mod railbeds;
 mod railprof;
 mod raildrawn;
+mod tagindex;
 mod railindex;
 mod railnode;
 mod stationzone;
 mod seawater;
+mod shellbottom;
 mod subpoly;
+mod parkclear;
+mod vegseat;
 mod railunder;
 mod railcrossings;
 mod railspans;
 mod osmml;
 mod railxing;
+mod crossingkits;
 mod roadnet;
 mod structures;
 mod osmtagshards;
 mod buildyears;
 mod buildcolours;
+mod wearplan;
 mod gradebins;
 mod batter;
 mod par;
@@ -220,10 +339,12 @@ mod bc1fast;
 mod l0roads;
 mod groundphoto;
 mod genground;
+mod bakepack;
 mod ggshapes;
 mod ggshade;
 mod layerfold;
 mod terrainblock;
+mod relief;
 mod blockgrid;
 mod blockphoto;
 mod farstandin;
@@ -235,16 +356,30 @@ mod meshparts;
 mod shelterfit;
 mod tilecuts;
 mod bldclear;
+mod modelfit;
+mod tilepacks;
 mod bnwt;
 mod cip;
 mod quality;
+
+// Source and packaged launcher, add-ons, radio and graphics settings.
+mod addon_registry;
+mod launchlocation;
+mod launchprofile;
+mod radio_controls;
+mod radio_directory;
+mod startsupervisor;
+mod worldgraphics;
+
 mod aerialcov;
 mod decisions;
 mod decslice;  // the decision archives' digests (tq567: decisions.canonical / slice_digest / dep_digest / ring)
 mod decslice_core;
+mod experiment;
 mod lidarz;
 mod jobtrace;  // the opt-in job trace (tq384 stage 0, server/jobtrace.py)
 mod demledger;  // tq334's session answer ledger (server/demledger.py): loopback listener on Rust threads
+mod launchmonitor;
 mod paintlist;
 mod paintpar;
 mod nearcross;
@@ -350,6 +485,31 @@ fn island_band_ring<'py>(py: Python<'py>, poly: PyReadonlyArray2<'py, f64>, segs
     Ok(numpy::ndarray::Array2::from_shape_vec((out.len(), 2), out.into_iter().flatten().collect()).unwrap().into_pyarray(py))
 }
 
+/// As island_band_ring, with a narrower band where the island has no room for one of radius: (ring, the band's width) or
+/// None for less than narrowest.
+#[pyfunction]
+fn island_band_fit<'py>(py: Python<'py>, poly: PyReadonlyArray2<'py, f64>, segs: PyReadonlyArray2<'py, f64>,
+                        hw: PyReadonlyArray1<'py, f64>, cx: f64, cy: f64, rays: usize, step: f64,
+                        rmax: f64, radius: f64, narrowest: f64)
+                        -> PyResult<Option<(Bound<'py, PyArray2<f64>>, f64)>> {
+    let p = poly.as_array();
+    if p.ncols() != 2 || p.nrows() < 3 || segs.as_array().ncols() != 4
+        || segs.as_array().nrows() != hw.as_array().len() || hw.as_array().is_empty() || rays < 3
+        || !(step.is_finite() && step > 0.0 && rmax.is_finite() && rmax > 0.0
+             && radius.is_finite() && narrowest > 0.0 && radius >= narrowest) {
+        return Err(pyo3::exceptions::PyValueError::new_err("invalid island polygon, carriageways or band dimensions"));
+    }
+    let (x, y) = (p.column(0).to_vec(), p.column(1).to_vec());
+    let s = to_segs(&segs);
+    let h = hw.as_array().to_vec();
+    let out = py.detach(|| island_kerb::Boundary { x: &x, y: &y, segments: &s, half: &h }
+                        .band_fit([cx, cy], rays, step, rmax, radius, narrowest));
+    Ok(out.map(|(ring, width)| {
+        let ring = numpy::ndarray::Array2::from_shape_vec((ring.len(), 2), ring.into_iter().flatten().collect()).unwrap();
+        (ring.into_pyarray(py), width)
+    }))
+}
+
 /// Indices of later kerbs that follow an earlier outline within the tolerance.
 #[pyfunction]
 fn duplicate_island_bands(py: Python<'_>, rings: Vec<PyReadonlyArray2<'_, f64>>, tolerance: f64) -> PyResult<Vec<usize>> {
@@ -420,12 +580,12 @@ fn clear_of(segs: PyReadonlyArray2<f64>, half: PyReadonlyArray1<f64>, owner: PyR
 #[pyfunction]
 fn dual_side(a: PyReadonlyArray2<f64>, b: PyReadonlyArray2<f64>, gap_min: f64, gap_max: f64, cos_par: f64)
              -> (f64, f64) {
-    dual_side_core(a.as_array(), b.as_array(), gap_min, gap_max, cos_par, false)
+    dual_side_core(a.as_array(), b.as_array(), gap_min, gap_max, cos_par)
 }
 
 /// dual_side on views (roads' spec kernels call it in Rust).
 pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarray::ArrayView2<f64>, gap_min: f64,
-                             gap_max: f64, cos_par: f64, require_overlap: bool) -> (f64, f64) {
+                             gap_max: f64, cos_par: f64) -> (f64, f64) {
     let ka = a.nrows();
     let kb = b.nrows();
     if ka < 2 || kb < 2 {
@@ -475,10 +635,8 @@ pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarr
         let lk = len[k].max(1e-9);
         let (tax, tay) = (seg[k][0] / lk, seg[k][1] / lk);
         let (mut best, mut bj, mut nx, mut ny) = (f64::INFINITY, 0usize, 0.0, 0.0);
-        let mut beyond_end = false;
         for j in 0..mb {
-            let projection = ((qx - b[[j, 0]]) * bs[j][0] + (qy - b[[j, 1]]) * bs[j][1]) / bl2[j];
-            let f = projection.clamp(0.0, 1.0);
+            let f = (((qx - b[[j, 0]]) * bs[j][0] + (qy - b[[j, 1]]) * bs[j][1]) / bl2[j]).clamp(0.0, 1.0);
             let (px, py) = (b[[j, 0]] + bs[j][0] * f, b[[j, 1]] + bs[j][1] * f);
             let d = (px - qx).dhypot(py - qy);    // (as np.hypot: ties at a shared vertex pick the same segment)
             if d < best {
@@ -486,15 +644,12 @@ pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarr
                 bj = j;
                 nx = px;
                 ny = py;
-                beyond_end = (j == 0 && projection < 0.0) || (j + 1 == mb && projection > 1.0);
             }
         }
         let bn = bl2[bj].sqrt();
         let (tbx, tby) = (bs[bj][0] / bn, bs[bj][1] / bn);
         let par = (tax * tbx + tay * tby).abs() >= cos_par;
-        // The continuation of a street can be parallel and within gap_max of its end.
-        // A sample beyond that endpoint has no carriageway alongside it.
-        if best >= gap_min && best <= gap_max && par && !(require_overlap && beyond_end) {
+        if best >= gap_min && best <= gap_max && par {
             ok_n += 1;
             let (vx, vy) = (nx - qx, ny - qy);
             let c = tax * vy - tay * vx;
@@ -726,7 +881,9 @@ fn segment_crossings_lists(py: Python<'_>, parts: Vec<PyReadonlyArray2<'_, f64>>
 pub(crate) fn segment_crossings_core(pa: numpy::ndarray::ArrayView2<f64>, ps: numpy::ndarray::ArrayView1<i64>,
                                      ga: numpy::ndarray::ArrayView2<f64>, gs: numpy::ndarray::ArrayView1<i64>)
                                      -> Vec<(usize, usize, f64, f64, f64)> {
-    segment_crossings_scan::<false>(pa, ps, ga, gs)
+    // (a part's runs of segments the ground segment cannot cross passed over, as for the railways: the same arithmetic
+    // bounded, so the same crossings; a viaduct's 600 segments were each tried against every street round it)
+    segment_crossings_scan::<true>(pa, ps, ga, gs)
 }
 
 fn segment_crossings_scan<const RAIL_RUNS: bool>(pa: numpy::ndarray::ArrayView2<f64>, ps: numpy::ndarray::ArrayView1<i64>,
@@ -2585,29 +2742,56 @@ fn sections_of(s: &[f64], g: &[f64], gc: &[f64], open_cover: f64, full_cover: f6
 /// has a tunnel under (side_l / side_r: the ground beside it) to `need` under it, ramps of `grade` from its ends; the
 /// kinds read on cover_g, short open gaps under no cutting closed (tunnelchain::close_gaps). prm: [open_cover,
 /// full_cover, need, grade, flat_m, min_run, gap_m, trench_m, open_cover of a buried line, start is a portal, end is a
-/// portal (1 / 0), a part of a buried network (1 / 0)]. (floor, kinds, buried)
-#[pyfunction]
+/// portal (1 / 0), a part of a buried network (1 / 0), the steepest its ramps may be made to be roofed
+/// (tunnelchain::Roof; without it a stretch may be dug and roofed nowhere)]; street: per sample whether a street on
+/// the ground crosses over it (tunnel_street_marks). (floor, kinds, buried)
+#[pyfunction(signature = (s, g, cover_g, side_l, side_r, prm, min_n, street=None))]
 #[allow(clippy::too_many_arguments)]
 fn tunnel_sections_buried<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g: PyReadonlyArray1<'py, f64>,
                                cover_g: PyReadonlyArray1<'py, f64>, side_l: PyReadonlyArray1<'py, f64>,
-                               side_r: PyReadonlyArray1<'py, f64>, prm: PyReadonlyArray1<'py, f64>, min_n: usize)
+                               side_r: PyReadonlyArray1<'py, f64>, prm: PyReadonlyArray1<'py, f64>, min_n: usize,
+                               street: Option<PyReadonlyArray1<'py, f64>>)
                                -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>, bool) {
     let (s, g, gc) = (s.as_slice().unwrap(), g.as_slice().unwrap(), cover_g.as_slice().unwrap());
     let prm = prm.as_slice().unwrap();
-    let ends = if prm.len() >= 11 { (prm[9] > 0.5, prm[10] > 0.5) } else { (true, true) };
-    let (floor, buried) = tunnelchain::buried_floor_flag(s, g, gc, side_l.as_slice().unwrap(),
-                                                         side_r.as_slice().unwrap(), prm[0], prm[2], prm[3], prm[4],
-                                                         prm[5], ends);
+    let mut ends = if prm.len() >= 11 { (prm[9] > 0.5, prm[10] > 0.5) } else { (true, true) };
+    let roof = (prm.len() >= 13).then(|| tunnelchain::Roof {
+        covered: prm[8],
+        max_grade: prm[12],
+        street: street.as_ref().map_or(&[][..], |v| v.as_slice().unwrap()),
+    });
+    if roof.is_some() && prm[11] <= 0.5 && !g.is_empty() {
+        // (a joint of a network the burial left alone, at the ground: the road is in the open there, so a part dug from
+        // it needs its ramp as from a portal)
+        let last = g.len() - 1;
+        ends.0 |= gc[0] - g[0] < prm[0];
+        ends.1 |= gc[last] - g[last] < prm[0];
+    }
+    // (a part of a buried network joined inside: its joints are the network's buried floor, so the hull between them has
+    // something over it all along, but not the box under the street: Perth's 1.4 km tunnel under Northbridge lay
+    // straight between its joints, 4 m under the streets over it, their road through its roof. Held to its box's cover)
+    let bare = match roof {
+        Some(r) if prm[11] > 0.5 => r.covered.max(prm[0]),
+        _ => prm[0],
+    };
+    let (floor, buried, short) = tunnelchain::buried_floor_short(s, g, gc, side_l.as_slice().unwrap(),
+                                                         side_r.as_slice().unwrap(), bare, prm[2], prm[3], prm[4],
+                                                         prm[5], ends, roof);
     // (a part of a buried network, prm[11]: joined inside to a floor the burial lowered, it is the ramp up from it:
     // I-395's 106 m piece from the tunnel under Washington's Mall up to D Street was a tube to its last metre)
     // (a buried line covered only where its box fits under the ground: prm[8], its portals where the ramps reach that;
     // a network's part between joints keeps the hull's own measure: under ground that undulates it was open in places)
     let open = if buried && prm.len() >= 9 { prm[8] } else { prm[0] };
     let buried = buried || (prm.len() >= 12 && prm[11] > 0.5);
-    let mut kinds = kinds_of(gc, &floor, open, prm[1], min_n);
+    let lids = if short { tunnelchain::keep_lids(s, g, gc, &floor, prm[0], open) } else { gc.to_vec() };
+    let mut kinds = kinds_of(&lids, &floor, open, prm[1], min_n);
     if prm.len() >= 8 {
         tunnelchain::close_gaps(s, gc, side_l.as_slice().unwrap(), side_r.as_slice().unwrap(), &mut kinds, prm[6],
                                 prm[7]);
+    }
+    // (and a line that lies mostly shallower than a full tube without having been dug: its portals in the real cutting)
+    if roof.is_some() && (buried || tunnelchain::mostly_shallow(s, gc, &floor, &kinds, prm[1])) {
+        tunnelchain::boxed_shallow(s, gc, &floor, &mut kinds, prm[1]);
     }
     (floor.into_pyarray(py), kinds.into_pyarray(py), buried)
 }
@@ -2854,29 +3038,8 @@ fn route_samples<'py>(py: Python<'py>, lat: PyReadonlyArray1<'py, f64>, lon: PyR
                       step: f64) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
     let (lat, lon) = (lat.as_array(), lon.as_array());
     let n = lat.len().min(lon.len());
-    let (mut ola, mut olo) = (Vec::new(), Vec::new());
-    if n > 0 {
-        ola.push(lat[0]);
-        olo.push(lon[0]);
-    }
-    let m = 111320.0;
-    let c = lat.get(0).copied().unwrap_or(0.0).to_radians().dcos();
-    let xy = |i: usize| (lon[i] * m * c, lat[i] * m);
-    let (mut next, mut cum) = (step, 0.0);
-    for i in 1..n {
-        let ((ax, ay), (bx, by)) = (xy(i - 1), xy(i));
-        let seg = (bx - ax).dhypot(by - ay);
-        while step > 0.0 && next <= cum + seg && next <= max_m {
-            let t = if seg > 0.0 { (next - cum) / seg } else { 0.0 };
-            ola.push(lat[i - 1] + (lat[i] - lat[i - 1]) * t);
-            olo.push(lon[i - 1] + (lon[i] - lon[i - 1]) * t);
-            next += step;
-        }
-        cum += seg;
-        if cum >= max_m {
-            break;
-        }
-    }
+    let (ola, olo): (Vec<_>, Vec<_>) = routeahead::samples(n, |i| (lat[i], lon[i]), max_m, step)
+        .into_iter().unzip();
     (ola.into_pyarray(py), olo.into_pyarray(py))
 }
 
@@ -2886,6 +3049,13 @@ fn route_samples<'py>(py: Python<'py>, lat: PyReadonlyArray1<'py, f64>, lon: PyR
 #[pyfunction]
 fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usize) -> Bound<'py, PyArray1<f64>> {
     let z = z.as_array();
+    let own;
+    let zs = match z.as_slice() { Some(v) => v, None => { own = z.to_vec(); &own } };
+    median_core(zs, half).into_pyarray(py)
+}
+
+/// median_profile's work on a slice (ruralbank.rs calls it too).
+pub(crate) fn median_core(z: &[f64], half: usize) -> Vec<f64> {
     let n = z.len();
     let mut buf: Vec<f64> = Vec::with_capacity(2 * half + 1);
     let out: Vec<f64> = (0..n).map(|i| {
@@ -2895,7 +3065,7 @@ fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usi
         buf.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         buf[h]
     }).collect();
-    out.into_pyarray(py)
+    out
 }
 
 /// grading.smooth_profile: Gaussian smoothing of a profile sampled every step m (turned about its end points past the
@@ -2904,9 +3074,16 @@ fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usi
 fn smooth_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, step: f64, sigma: f64)
                        -> Bound<'py, PyArray1<f64>> {
     let z = z.as_array();
+    let own;
+    let zs = match z.as_slice() { Some(v) => v, None => { own = z.to_vec(); &own } };
+    smooth_core(zs, step, sigma).into_pyarray(py)
+}
+
+/// smooth_profile's work on a slice (ruralbank.rs calls it too).
+pub(crate) fn smooth_core(z: &[f64], step: f64, sigma: f64) -> Vec<f64> {
     let n = z.len();
     if n < 3 || sigma <= 0.0 {
-        return z.to_vec().into_pyarray(py);
+        return z.to_vec();
     }
     let r = (3.0 * sigma / step).ceil() as usize;
     let mut k: Vec<f64> = (0..=2 * r).map(|i| {
@@ -2943,7 +3120,7 @@ fn smooth_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, step: f64
         }
         acc
     }).collect();
-    out.into_pyarray(py)
+    out
 }
 
 /// roads._seg_dist_min: the distance from (px, py) to the polyline line (k, >= 2).
@@ -3181,7 +3358,6 @@ fn rock_core(img: numpy::ndarray::ArrayView3<u8>, u: numpy::ndarray::ArrayView2<
     Some(out)
 }
 
-#[pyfunction]
 fn rock<'py>(py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>, u: PyReadonlyArray2<'py, f64>, area: RockArea)
              -> PyResult<Option<Bound<'py, numpy::PyArray3<u8>>>> {
     let (img, u) = (rgb.as_array(), u.as_array());
@@ -3401,8 +3577,31 @@ fn polyline_min_dist(l: &numpy::ndarray::ArrayView2<f64>, px: f64, py: f64) -> f
 /// ~2 m inside the loop (even-odd) and farther than margin from the loop's closed line.
 #[pyfunction]
 fn loop_crossed(poly: PyReadonlyArray2<f64>, pts: PyReadonlyArray2<f64>, margin: f64) -> bool {
-    let pl = poly.as_array();
-    let p = pts.as_array();
+    loop_crossed_by(&poly.as_array(), &pts.as_array(), margin)
+}
+
+/// Whether one of the roads (road k: xy[off[k]..off[k + 1]], its box boxes[k] x0, y0, x1, y1) but those of skip runs
+/// through the inside of the loop poly: loop_crossed of each whose box meets the loop's. (islands.find asked road by
+/// road: the hundreds of thousands of loops of a bundle of one-way streets.)
+#[pyfunction]
+fn loop_crossed_any(poly: PyReadonlyArray2<f64>, boxes: PyReadonlyArray2<f64>, off: PyReadonlyArray1<i64>,
+                    xy: PyReadonlyArray2<f64>, skip: Vec<usize>, margin: f64) -> PyResult<bool> {
+    let (pl, b, off, xy) = (poly.as_array(), boxes.as_array(), off.as_slice()?, xy.as_array());
+    if b.ncols() != 4 || off.len() != b.nrows() + 1 || off.windows(2).any(|w| w[0] < 0 || w[0] > w[1])
+        || off[off.len() - 1] as usize > xy.nrows() {
+        return Err(pyo3::exceptions::PyValueError::new_err("loop_crossed_any: inconsistent roads"));
+    }
+    let (mut lx, mut ly, mut hx, mut hy) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for r in pl.rows() {
+        lx = lx.min(r[0]); hx = hx.max(r[0]);
+        ly = ly.min(r[1]); hy = hy.max(r[1]);
+    }
+    Ok((0..b.nrows()).any(|k| b[[k, 0]] <= hx && b[[k, 1]] <= hy && b[[k, 2]] >= lx && b[[k, 3]] >= ly
+        && !skip.contains(&k)
+        && loop_crossed_by(&pl, &xy.slice(numpy::ndarray::s![off[k] as usize..off[k + 1] as usize, ..]), margin)))
+}
+
+fn loop_crossed_by(pl: &numpy::ndarray::ArrayView2<f64>, p: &numpy::ndarray::ArrayView2<f64>, margin: f64) -> bool {
     let n = pl.nrows();
     if n == 0 || p.nrows() == 0 {
         return false;
@@ -4908,72 +5107,6 @@ fn apply_horizon(hp: &[f32], w: usize, b: &mut [f32], n: usize, p: usize, steps:
     }
 }
 
-/// grading.Grader._over_tunnels for one covered tunnel, into mask (m,) in place: the points (e, n) over the line xy
-/// (k, 2) within hw of it, along it from keep_in inside its ends. Only segments whose box (+ hw) meets the points' box
-/// are visited (the Gotthard road tunnel: 4,200 segments). The numpy version's float64 sums, point for point.
-#[pyfunction]
-fn over_tunnel(py: Python<'_>, mut mask: numpy::PyReadwriteArray1<'_, bool>, e: PyReadonlyArray1<'_, f64>,
-               n: PyReadonlyArray1<'_, f64>, xy: PyReadonlyArray2<'_, f64>, hw: f64, keep_in: f64) {
-    let (ev, nv, xv) = (e.as_array(), n.as_array(), xy.as_array());
-    let mut mv = mask.as_array_mut();
-    release(py, ev.len() * xv.shape()[0].max(1), || {
-        let np_ = ev.len();
-        let k = xv.shape()[0];
-        if np_ == 0 || k < 2 {
-            return;
-        }
-        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for i in 0..np_ {
-            x0 = x0.min(ev[i]);
-            x1 = x1.max(ev[i]);
-            y0 = y0.min(nv[i]);
-            y1 = y1.max(nv[i]);
-        }
-        let mut sj = vec![0.0f64; k];
-        let mut l2 = vec![0.0f64; k - 1];
-        for j in 0..k - 1 {
-            let (ab0, ab1) = (xv[[j + 1, 0]] - xv[[j, 0]], xv[[j + 1, 1]] - xv[[j, 1]]);
-            l2[j] = (ab0 * ab0 + ab1 * ab1).max(1e-12);
-            sj[j + 1] = sj[j] + l2[j].sqrt();
-        }
-        let total = sj[k - 1];
-        // (the points by east: each segment visits only those within its box's east range, not every point; a
-        // rounded line has 2-4x the segments, 2026-11-12. The same mask: a point is in when any segment takes it.)
-        let mut order: Vec<usize> = (0..np_).filter(|&i| ev[i].is_finite() && nv[i].is_finite()).collect();
-        order.sort_by(|&p, &q| ev[p].total_cmp(&ev[q]));
-        let sorted_e: Vec<f64> = order.iter().map(|&i| ev[i]).collect();
-        for j in 0..k - 1 {
-            let (a0, a1, b0, b1) = (xv[[j, 0]], xv[[j, 1]], xv[[j + 1, 0]], xv[[j + 1, 1]]);
-            if a0.min(b0) - hw > x1 || a0.max(b0) + hw < x0 || a1.min(b1) - hw > y1 || a1.max(b1) + hw < y0 {
-                continue;
-            }
-            let (ab0, ab1) = (b0 - a0, b1 - a1);
-            let len = l2[j].sqrt();
-            let (lo_e, hi_e) = (a0.min(b0) - hw, a0.max(b0) + hw);
-            let (lo_n, hi_n) = (a1.min(b1) - hw, a1.max(b1) + hw);
-            let first = sorted_e.partition_point(|&x| x < lo_e);
-            let last = sorted_e.partition_point(|&x| x <= hi_e);
-            for &i in &order[first..last] {
-                if mv[i] || nv[i] < lo_n || nv[i] > hi_n {
-                    continue;
-                }
-                let t = ((ev[i] - a0) * ab0 + (nv[i] - a1) * ab1) / l2[j];
-                if !(t > 0.0 && t < 1.0) {
-                    continue;
-                }
-                let s_ = sj[j] + t * len;
-                if !(s_ > keep_in && s_ < total - keep_in) {
-                    continue;
-                }
-                let d = ((ev[i] - a0) * ab1 - (nv[i] - a1) * ab0).abs() / len;
-                if d <= hw {
-                    mv[i] = true;
-                }
-            }
-        }
-    });
-}
-
 /// riverlines._confluences' test: for each point p (m, 2), is any segment a -> b (s, 2) nearer than its hw (s)? float64
 /// as numpy's broadcast (squared length sum, clipped projection, np.hypot), bit for bit.
 #[pyfunction]
@@ -5038,6 +5171,9 @@ fn points_near_segments<'py>(py: Python<'py>, p: PyReadonlyArray2<'py, f64>, a: 
 /// m a square just past a tube's end rises over its floor to be cut (tunnel_holes): a wedge into the opening
 const TUNNEL_WEDGE_M: f64 = 1.5;
 
+/// m over a low arch's floor a corner of a terrain square stands at least to be cut away in it (tunnel_holes)
+const STANDS_M: f64 = 1.0;
+
 /// roads.tunnel_hole_mask for one tunnel part, into mask (n, n) in place: the samples (ix, iy) of the block (heights u,
 /// sample at (x0 + ix * square, y0 + iy * square)) over the tube's footprint (half width hw) beside a segment of xy
 /// (k, 2) whose ground lies between its floor z (k,) and the vault th (+- margin); for a low arch (low) instead its
@@ -5080,8 +5216,9 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
             let ix1 = (((hix + g - x0) / square).ceil() as i64).min(n - 2);
             let iy1 = (((hiy + g - y0) / square).ceil() as i64).min(n - 2);
             // a point: 0 off the arch (beside it, or past a portal), 1 in a mouth band, 2 over the vault
-            let class = |x: f64, y: f64| -> u8 {
-                let (mut bd, mut bs, mut bt) = (f64::INFINITY, 0.0, 0.5);
+            // with its floor there
+            let class = |x: f64, y: f64| -> (u8, f64) {
+                let (mut bd, mut bs, mut bt, mut bf) = (f64::INFINITY, 0.0, 0.5, 0.0);
                 for j in 0..k - 1 {
                     let (ax, ay) = (xv[[j, 0]], xv[[j, 1]]);
                     let (abx, aby) = (xv[[j + 1, 0]] - ax, xv[[j + 1, 1]] - ay);
@@ -5092,16 +5229,17 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
                     if d < bd {
                         bd = d;
                         bs = sj[j] + t * (sj[j + 1] - sj[j]);
+                        bf = zv[j] + t * (zv[j + 1] - zv[j]);
                         bt = if (j == 0 && t0 < 0.0) || (j == k - 2 && t0 > 1.0) { -1.0 } else { t };
                     }
                 }
                 // (within the tube's own width: a square past it had no floor under it, a void beside the road)
-                if bd > hw || bt < 0.0 { return 0; }
-                if (bs <= end_m && m0) || (bs >= total - end_m && m1) { 1 } else { 2 }
+                if bd > hw || bt < 0.0 { return (0, 0.0); }
+                (if (bs <= end_m && m0) || (bs >= total - end_m && m1) { 1 } else { 2 }, bf)
             };
             if ix0 > ix1 || iy0 > iy1 { return; }
             let cols = (ix1 - ix0 + 2) as usize;
-            let mut cls = vec![0u8; cols * (iy1 - iy0 + 2) as usize];
+            let mut cls = vec![(0u8, 0.0f64); cols * (iy1 - iy0 + 2) as usize];
             for iy in iy0..=iy1 + 1 {
                 for ix in ix0..=ix1 + 1 {
                     cls[(iy - iy0) as usize * cols + (ix - ix0) as usize] =
@@ -5111,8 +5249,13 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
             for iy in iy0..=iy1 {
                 for ix in ix0..=ix1 {
                     let at = |dx: i64, dy: i64| cls[(iy - iy0 + dy) as usize * cols + (ix - ix0 + dx) as usize];
-                    let c = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
-                    if c.contains(&1) && (c.contains(&2) || (band && !c.contains(&0))) {
+                    let q = [(0, 0), (1, 0), (0, 1), (1, 1)];
+                    let c = q.map(|(dx, dy)| at(dx, dy).0);
+                    // (tunnelbeside.rs: the ground dips from this tube's roof into another road's lanes, or rises from
+                    // its own mouth to another's roof: a square standing up in the tube)
+                    let over = q.map(|(dx, dy)| uv[[(iy + dy) as usize, (ix + dx) as usize]] - at(dx, dy).1);
+                    let stands = !c.contains(&0) && over.iter().any(|&v| v < th) && over.iter().any(|&v| v > STANDS_M);
+                    if stands || (c.contains(&1) && (c.contains(&2) || (band && !c.contains(&0)))) {
                         mv[[iy as usize, ix as usize]] = true;
                     }
                 }
@@ -6746,6 +6889,7 @@ fn exit_guard_counts() -> (isize, isize, isize) {
 // Py_mod_gil slot; a 3.13+ free-threaded build then re-enables the GIL instead of running the module without it).
 #[pymodule(gil_used = true)]
 fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    childenv::register(m)?;
     m.add_function(wrap_pyfunction!(countrymap::country_codes, m)?)?;
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns::dirsign_place, m)?)?;
@@ -6753,14 +6897,18 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_set_fonts, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_face, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_town_face, m)?)?;
+    manifest::register(m)?;
     m.add_function(wrap_pyfunction!(island_ring_rays, m)?)?;
     m.add_function(wrap_pyfunction!(island_band_ring, m)?)?;
+    m.add_function(wrap_pyfunction!(island_band_fit, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_island_bands, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::dsm_ground, m)?)?;
+    lifetime::register(m)?;
     m.add_function(wrap_pyfunction!(dsm::dem_ground, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::fill_holes, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::dedupe_polyline, m)?)?;
     m.add_function(wrap_pyfunction!(roadsmooth::road_smooth_line, m)?)?;
+    mpwire::register(m)?;
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck_radii, m)?)?;      // (390: BNE_DECK_K_SPEED)
     m.add_function(wrap_pyfunction!(roadgeom::deck_crest_radii, m)?)?;
@@ -6771,16 +6919,43 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bc7_encode_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_askew, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
+    bakepack::register(m)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_cover, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelarms::tunnel_arms_level, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelbore::wall_foot_over_bores, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelbeside::arch_beside, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelstreet::street_runs_over_tubes, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelstreet::hold_streets_over_tubes, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_side_joins, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_gap_joins, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_joint_heights, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_is_fork, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_squares_across, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_nodes_between, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelwhole::tunnel_whole_line, m)?)?;
+    m.add("TUNNEL_SHAPE_ABI", 1)?;    // (fast.ROAD_ABIS: the tunnel kernels' results by name)
+    m.add_function(wrap_pyfunction!(tunnelsill::tunnel_sill, m)?)?;
+    m.add_function(wrap_pyfunction!(decktube::deck_tube_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_kinds, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_land_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_copy_groups, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_hold, m)?)?;
+    m.add_function(wrap_pyfunction!(openclear::tunnel_clear_lanes, m)?)?;
+    m.add_function(wrap_pyfunction!(openclear::tunnel_floor_under, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelopen::tunnel_open_rooms, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelopen::tunnel_end_walls, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_bores, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_joined, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_shoulders, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_low_mouths, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_row_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
+    m.add_function(wrap_pyfunction!(gradesep::gradesep_rails_over_portals, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::lines_covered, m)?)?;
     m.add_function(wrap_pyfunction!(shore::shore_steps, m)?)?;
@@ -6790,6 +6965,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ambience::audio_biome, m)?)?;
     m.add_function(wrap_pyfunction!(ambience::sound_boxes, m)?)?;
     m.add_function(wrap_pyfunction!(ambience::shore_lines, m)?)?;
+    turbines::register(m)?;
     m.add_function(wrap_pyfunction!(power::power_line_layout, m)?)?;
     m.add_function(wrap_pyfunction!(lamps::lamp_stations, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_beside, m)?)?;
@@ -6808,6 +6984,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gradesep::gradesep_select, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_gather_rows, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_end_on, m)?)?;
+    m.add_function(wrap_pyfunction!(decks::deck_follow_held, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_pad, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_pad_rim, m)?)?;
     m.add_function(wrap_pyfunction!(islands::road_cycles, m)?)?;
@@ -6866,10 +7043,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(median_profile, m)?)?;
     m.add_function(wrap_pyfunction!(seg_dist_min, m)?)?;
     m.add_function(wrap_pyfunction!(contains_points, m)?)?;
-    m.add_function(wrap_pyfunction!(rock, m)?)?;
+    rock_inputs::register(m)?;
     m.add_function(wrap_pyfunction!(mip_levels, m)?)?;
     m.add_function(wrap_pyfunction!(srgb_monotonic, m)?)?;
     m.add_function(wrap_pyfunction!(loop_crossed, m)?)?;
+    m.add_function(wrap_pyfunction!(loop_crossed_any, m)?)?;
     m.add_function(wrap_pyfunction!(any_within, m)?)?;
     m.add_function(wrap_pyfunction!(shared_walls, m)?)?;
     m.add_function(wrap_pyfunction!(tangents, m)?)?;
@@ -6896,6 +7074,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(meshparts::mesh_parts, m)?)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_slots, m)?)?;
     m.add("MESH_VERTICES_MAX", meshparts::MAX_VERTICES)?;
+    m.add("SNAP_JUNCTIONS_ABI", 2)?;        // (2: snap_junctions' oneway; grading._Junctions checks it)
     m.add_function(wrap_pyfunction!(mesh_part_ends, m)?)?;
     m.add_function(wrap_pyfunction!(near_crossers, m)?)?;
     m.add_function(wrap_pyfunction!(clip_polyline, m)?)?;
@@ -6930,7 +7109,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(subdivide_tris, m)?)?;
     m.add_function(wrap_pyfunction!(deck_edges_covered, m)?)?;
     m.add_function(wrap_pyfunction!(points_near_segments, m)?)?;
-    m.add_function(wrap_pyfunction!(over_tunnel, m)?)?;
+    m.add_function(wrap_pyfunction!(openclear::over_tunnel, m)?)?;
+    m.add_function(wrap_pyfunction!(openclear::over_tunnels, m)?)?;
     m.add_function(wrap_pyfunction!(veg_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(follow_tris, m)?)?;
     m.add_function(wrap_pyfunction!(sharp_probes, m)?)?;
@@ -6952,13 +7132,18 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(deautobahn::autobahn_signs, m)?)?;
     m.add_function(wrap_pyfunction!(deautobahn::autobahn_columns, m)?)?;
+    m.add("AUTOBAHN_LANE_M", deautobahn::layout::LANE_M)?;     // (the lane width its layouts stand on; deautobahn.py checks it)
     m.add_function(wrap_pyfunction!(roadsigns::road_sign_place, m)?)?;
     m.add_function(wrap_pyfunction!(roadsigns::road_sign_mesh, m)?)?;
+    cacheindex::register(m)?;
     m.add_function(wrap_pyfunction!(dejunction::de_stretch, m)?)?;
     m.add_function(wrap_pyfunction!(dejunction::de_junction, m)?)?;
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_general, m)?)?;
+    threedshape::register(m)?;
+    threedyaw::register(m)?;
     m.add_class::<cachemap::CoverIndex>()?;
     m.add_function(wrap_pyfunction!(cachemap::cover_rect_tiles, m)?)?;
+    m.add_function(wrap_pyfunction!(abutfill::abut_between, m)?)?;
     m.add_function(wrap_pyfunction!(areacover::area_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(areacover::area_km2, m)?)?;
     m.add_function(wrap_pyfunction!(areacover::keys_in_boxes, m)?)?;
@@ -6975,6 +7160,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // pixel_corridor (roadzhk: the DSM pixels round a deck line, glki6's PR #1180)
     m.add_function(wrap_pyfunction!(roadz::tier_crossing_runs, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::pixel_corridor, m)?)?;
+    geo_frame::register(m)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_of, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_info, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_quad, m)?)?;
@@ -6988,6 +7174,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farglobal::far_global_select, m)?)?;
     m.add_function(wrap_pyfunction!(gravity::gravity_row_sums_f32, m)?)?;
     m.add_function(wrap_pyfunction!(gravity::gravity_row_sums_f64, m)?)?;
+    gravity::normal_binding::register(m)?;
+    gravity::radial::register(m)?;
+    gravity::field::register(m)?;
     m.add_function(wrap_pyfunction!(polyproject::polyline_project, m)?)?;
     m.add_function(wrap_pyfunction!(lanesections::geodesic_lengths, m)?)?;
     m.add_function(wrap_pyfunction!(lanesections::lane_runs, m)?)?;
@@ -7042,13 +7231,24 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<dirtnoise::DirtNoise>()?;
     m.add_function(wrap_pyfunction!(gridinterp::grid_bilinear2, m)?)?;
     m.add_function(wrap_pyfunction!(streetlabels::polyline_label_points, m)?)?;
+    launchchoice::register(m)?;
     m.add_function(wrap_pyfunction!(levels::bridge_level_spans, m)?)?;
     m.add_class::<classgrid::ClassGridCache>()?;
     m.add_class::<classgrid::ClassGridPlan>()?;
     m.add_function(wrap_pyfunction!(classgrid::class_grid_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(s3_dualstack_url, m)?)?;
+    linuxchoice::register(m)?;
     m.add_function(wrap_pyfunction!(carriageways::carriageway_profiles, m)?)?;
     m.add_function(wrap_pyfunction!(mdhtml::md_html, m)?)?;
+    m.add("PRIVACY_REGION_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(privacyregion::privacy_region, m)?)?;
+    m.add_function(wrap_pyfunction!(privacyregion::privacy_decide, m)?)?;
+    steamoptions::register(m)?;
+    steamlaunch::register(m)?;
+    // the launcher's -noLoadShaderCache rule (tq 781): its own ABI constant; without it the launcher passes the flag
+    #[cfg(unix)]
+    shaderstamp::register(m)?;
+    localization::register(m)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_clean, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_step, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_fingerprint, m)?)?;
@@ -7061,6 +7261,15 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(waytags::way_tag_rows, m)?)?;
     m.add_function(wrap_pyfunction!(waytags::lane_parts, m)?)?;
     m.add_function(wrap_pyfunction!(underdeck::deck_capped, m)?)?;
+    m.add("DECK_CAP_ABUT", true)?;
+    m.add_function(wrap_pyfunction!(underdeck::bank_top, m)?)?;
+    m.add_function(wrap_pyfunction!(underdeck::bank_top_of, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::open_road, m)?)?;
+    m.add("BRIDGE_ENDS_ABI", 2)?;    // (bank_top_of: grading._bridge_ends; open_road: roads._open_tunnels)
+    m.add("RAIL_DECKS_ABI", 1)?;     // (rail_seam_couple_decks, rail_deck_rooms: railways.decks_native)
+    m.add_function(wrap_pyfunction!(girders::girder_tops, m)?)?;
+    m.add_function(wrap_pyfunction!(surveyage::survey_older, m)?)?;
+    m.add_function(wrap_pyfunction!(surveyage::survey_older_at, m)?)?;
     m.add_function(wrap_pyfunction!(townsigns_de::town_sign_snap, m)?)?;
     m.add_function(wrap_pyfunction!(townsigns_de::town_sign_select, m)?)?;
     m.add_function(wrap_pyfunction!(gradeguard::grade_guard, m)?)?;
@@ -7076,6 +7285,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // lidar_gap_candidates)
     m.add_class::<levelrules::LevelLayer>()?;
     m.add_function(wrap_pyfunction!(levelrules::level_extras, m)?)?;
+    m.add_function(wrap_pyfunction!(levelrules::tunnel_ends_elsewhere, m)?)?;
     // 176: roofs::heightfield_roof; 177: roofs::triangulate_holes; 178: frontage::FrontageCoverage (PR #505's paved
     // frontages and European sidewalks: frontage_geometry.Coverage) beside them; 179: roofs::skeleton_roof; 180: its gables;
     // 181: grade_points' road ranks (rk, rank_fade, rank_height_fade: PR #1050)
@@ -7083,11 +7293,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 182: roofphoto::roof_photo_colours (buildings.RoofPhoto: roof colours from the cached orthophoto)
     m.add_function(wrap_pyfunction!(bdtopo::bdtopo_points, m)?)?;
     m.add_function(wrap_pyfunction!(bdtopo::bdtopo_match, m)?)?;
+    m.add_function(wrap_pyfunction!(bdtopo::bdtopo_unmatched, m)?)?;     // (PR #1422: needs the next VERSION)
+    m.add_function(wrap_pyfunction!(hedgerows::hedge_items, m)?)?;       // (PR #1425: likewise)
     // 183: bdtopo::bdtopo_points,
     // bdtopo::bdtopo_match (France's measured buildings, server/bdtopo.py: PR #456's BD TOPO join, ported)
     // 184: building_walls' vary / win_cells (wall_cells: the night windows' cells, PR #916 reworked)
     // 185: levelrules (LevelLayer: rules / near / lidar_lines, level_extras: roads.level_ranges' rules per
     // layer; deck_gaps_round, seg_hits, ends_near and tunnel_reach folded into them)
+    pins::register(m)?;
     m.add_function(wrap_pyfunction!(nycmassing::nyc_massing_match, m)?)?;
     // 186: nycmassing::nyc_massing_match (New York's measured massing, server/nycmassing.py: the 2014 3-D Building
     // Model's records joined to the map's footprints)
@@ -7098,6 +7311,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(devctx::dev_pois, m)?)?;
     m.add_class::<devctx::DevContext>()?;
     m.add_function(wrap_pyfunction!(furnstations::furniture_stations, m)?)?;
+    apppaths::register(m)?;
     m.add_function(wrap_pyfunction!(delineators::delineator_rows, m)?)?;
     m.add_function(wrap_pyfunction!(delineators::delineator_curvature, m)?)?;
     // 188: devctx (development.py's Context whole: dev_building_bits / dev_land_bits / dev_pois, the labels of a
@@ -7113,6 +7327,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 189: specs::RoadRules (roads.road_specs / bridge_specs / tunnel_specs / _structure_width / dual_carriageways a
     // layer at a time; carriageway, ring_width, dual_cap, switchbacks, _ramp_junction) and gsrows (gradesep._layer_rows,
     // _to_frame, _rows / _owners, _underpasses and _spans' back mapping)
+    m.add_function(wrap_pyfunction!(deckcover::deck_ground_cover, m)?)?;
     m.add_function(wrap_pyfunction!(deckground::deck_ground_probe, m)?)?;
     m.add_function(wrap_pyfunction!(deckground::deck_ground_fit, m)?)?;
     m.add_function(wrap_pyfunction!(deckground::deck_ground_apply, m)?)?;
@@ -7131,6 +7346,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // conversions without a broadcast array); lonlat_to_ecef / ecef_to_frame (a layer's ECEF kept, Features.xy_in in
     // another frame by the rotation alone); wallsindex (roadwidth.Walls' bucket index)
     // 197: building_walls' shop_band (an office tower's lobby sheet)
+    mpshare::register(m)?;
     m.add_function(wrap_pyfunction!(mappedlamps::lamp_road_yaw, m)?)?;
     m.add_function(wrap_pyfunction!(mappedlamps::points_along, m)?)?;
     // 199: mappedlamps (the mapped street lamps' arms toward their road, the mapped points along each road; 198 is
@@ -7144,6 +7360,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (Australia's eucalypts, temperate Europe's riverside poplars, North America's creosote bushes)
     // 200: places (solar farms, container stacks, trailer parks: area_grid; port cranes: edge_spots; marina boats:
     // berths; mapped street furniture off the carriageways: street_points)
+    placedetails::register(m)?;
     m.add_function(wrap_pyfunction!(places::area_grid, m)?)?;
     m.add_function(wrap_pyfunction!(places::edge_spots, m)?)?;
     m.add_function(wrap_pyfunction!(places::berths, m)?)?;
@@ -7152,7 +7369,21 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(places::roof_corners, m)?)?;
     m.add_function(wrap_pyfunction!(places::grid_marks, m)?)?;
+    directions::register(m)?;
+    geocode_providers::register(m)?;
+    geocode_ranking::register(m)?;
+    geopoint::register(m)?;
+    groundahead::register(m)?;
+    map_labels::register(m)?;
+    place_names::register(m)?;
+    placecandidates::register(m)?;
+    places_api::register(m)?;
+    routeahead::register(m)?;
+    routegeometry::register(m)?;
+    routeprovider::register(m)?;
+    routeresponse::register(m)?;
     m.add_function(wrap_pyfunction!(roadwear::wear_plan, m)?)?;
+    roadsettings::register(m)?;
     // 202: roadwear (wear_plan: tyre polish, concrete joints, cracks, patches, manholes, oil spots along a tile's roads)
     m.add_function(wrap_pyfunction!(roadtone::paint_lines_toned, m)?)?;
     // 203: roadtone (paint_lines_toned: the roads painted into the photo in its own pavement's tone)
@@ -7165,6 +7396,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pmtiles::pmt_header, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_find, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_layer, m)?)?;
+    m.add_function(wrap_pyfunction!(pmtiles::pmt_unplaced, m)?)?;
     // 206: pmtiles (Overture's own PMTiles archives: header, directories, MVT decode, a cell's layer whole from its
     // tiles, server/pmtiles.py; 205 left to another branch)
     // 207: farglobal::far_normal_err and far_global_mesh's 11th value err_n (the far terrain's pixel-error LOD, the
@@ -7174,6 +7406,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railbeds::rail_join_beds, m)?)?;
     // 209: railbeds (railprofile.smooth / join_beds: a node window's ground beds smoothed and its switches joined, in
     // one call each; that branch's 206)
+    pages::register(m)?;
     m.add_function(wrap_pyfunction!(osmtagshards::otg_decode, m)?)?;
     // 210: osmtagshards (otg_decode: a tile of the weekly OSM road tag shards, tools/build_osm_tag_shards.py,
     // server/osmtagshards.py; that branch's 207)
@@ -7185,8 +7418,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(junctions::junctions_find, m)?)?;
     // 211: planset (grading's plan-set merge: weld_continuations, trim_side_mouths, PlanPack and its near, _nearest_on)
     // 212: planset::plan_merge (_plan_set's weld, trim and pack at once, one reading of the plans)
-    m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
-    m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
     // 213: packz::zstd_pack / zstd_unpack (the revisit cache's pack records, server/revisitpack.py; that branch's 171)
     // 214: junctions::junctions_find (junctions.find: corners, cuts, crosswalks, ramps in one call)
     m.add_class::<reach::RoadReach>()?;
@@ -7261,6 +7492,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // nearest_segments), building_walls_np (Mesh's numpy blocks), segment_crossings_lists (roads._crossings)
     m.add_function(wrap_pyfunction!(tilecuts::road_cut_boxes, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::inside_road_cuts, m)?)?;
+    m.add_function(wrap_pyfunction!(tilecuts::road_ends_beside, m)?)?;
+    m.add_function(wrap_pyfunction!(tilecuts::inside_open_cuts, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::deck_floor, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::offset_polyline, m)?)?;
     m.add_class::<tilecuts::PointMemo>()?;
@@ -7276,8 +7509,16 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // footprint_clear: a footprint cut back to the asphalt's edge; GitHub #523 #543 #1184)
     m.add_function(wrap_pyfunction!(bldclear::footprint_road_overlap, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_clear, m)?)?;
+    m.add_function(wrap_pyfunction!(bldclear::footprint_deck_clear, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_pieces, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_twins, m)?)?;
+    // modelfit: a 3dmr.eu model's plan against the map's building outlines (threedmr.osm_yaw, model_footprint)
+    m.add_function(wrap_pyfunction!(modelfit::model_silhouette, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_fit_score, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_fit_yaw, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_own_outline, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_cover, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::osm_join_ways, m)?)?;
     // (and roadwidth.clearance_row: the room between a street's walls its carriageway keeps clear of)
     m.add_function(wrap_pyfunction!(clearance_row, m)?)?;
     m.add_function(wrap_pyfunction!(clearance_row32, m)?)?;
@@ -7290,6 +7531,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // 256: tunnel_side_ground (the ground beside a tunnel read out to the walls of a trench, held where a road on
         // the ground joins it; tunnel_sections_buried's network flag)
     // 257: membudget (budget.py / memwatch.py: the settings page's Max RAM, its tiers, sizes and watchdog; 254 before)
+    membudget::py::register(m)?;
+    cpu_detection::register(m)?;
+    cpu_split::register(m)?;
+    memwatch::register(m)?;
+    placedest::register(m)?;
+    preload::register(m)?;
+    warmpriority::register(m)?;
+    worker_sizing::register(m)?;
     m.add_function(wrap_pyfunction!(membudget::ram_auto_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_limit_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_tier, m)?)?;
@@ -7300,7 +7549,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(membudget::ram_swap_weight, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_counted_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_burst_room_mb, m)?)?;
+    runwaymarks::register(m)?;
+    busbays::register(m)?;
     // 637: the map cells of arrays of points (mapcells.cells_of / cell_of)
+    cellgrid::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_xy, m)?)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_cell, m)?)?;
         // 259: tunnel entrances (portal: portal_mesh, tunnel_cover_mesh, portal_style)
@@ -7319,21 +7571,40 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // 262: deterministic maths (dm: the libm crate in every kernel instead of the platform's C library; dm_vec and
         // the dm_<fn> scalars for server/dnp.py / dmath.py: Windows and Linux plan the same roads, GitHub #1169)
     dm::register(m)?;
+    companion::register(m)?;
     demsample::register(m)?;
     demtiles::register(m)?;
     follow::register(m)?;
+    ruralbank::register(m)?;
+    followprof::register(m)?;
+    raildeck::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
+    profileenable::register(m)?;
+    profilemsg::register(m)?;
+    profileprefs::register(m)?;
+    installflow::register(m)?;
+    reloadfiles::register(m)?;
+    reloadpipe::register(m)?;
     provisional::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
     regionaldem::register(m)?;
+    steamruntime::register(m)?;
     m.add_function(wrap_pyfunction!(lidarbc::bc_sample, m)?)?;
     m.add_function(wrap_pyfunction!(lidarbc::bc_sparse, m)?)?;
     polardem::register(m)?;
+    launchcache::register(m)?;
         // 264: 262 (deterministic maths) and 263 (stationgeom) in one module
     // 266: bldclear::footprint_twins (the same building mapped twice: one of the two outlines left out, London's
     // reports 2026-11-12); junctions_find's one-way / single-lane arms' stop lines (London reports 3, 8, 9)
     // and a rail / walkway bridge's piers kept off every road and footway under it
+    // (bridgepiers: roads.pier_sites; a pier clear of the widths of the roads and the decks under its bridge)
+    m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_arcs, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::deck_truss_depths, m)?)?;
+    m.add("BRIDGE_SUPPORTS_ABI", bridgepiers::SUPPORTS_ABI)?;    // (the next three; bridgetypes.supports_api)
+    m.add_function(wrap_pyfunction!(bridgepiers::lines_near_box, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::clear_of_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::pier_obstacles, m)?)?;
     // (railpiers: rail_pier_sites; railways._sited counted only the roads the track crosses at grade)
     m.add_function(wrap_pyfunction!(railpiers::rail_pier_sites, m)?)?;
     // 267: 266 and the in-game reports' privacy scrub, log tails and upload body (reportpack: report_scrub, report_scrub_json,
@@ -7371,10 +7642,18 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 282 (on 281): the shared decision archives (decisions: BNGD blocks of road plans and
     // cell facts, signed manifests, ed25519 checks, the npz transform; server/decisions.py, tools/build_decisions.py)
     decisions::register(m)?;
+    launchconsole::register(m)?;
     decslice::register(m)?;  // (tq567: needs the module number decisions.SLICE_NATIVE names)
+    experiment::register(m)?;
     // 285 (on 283; 284 is the governor branch's): the mod's textures encoded at install time from their lossless sources (texdds: texture_dds_files,
     // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
-    texdds::register(m)?;
+    texdds_py::register(m)?;
+    textureinstall::register(m)?;
+    textureplan::register(m)?;
+    texturestamp::register(m)?;
+    installfiles::register(m)?;
+    installerplan::register(m)?;
+    stockassets::register(m)?;
     // 287 (on 285; 286 is the stage-sharing branch's, 284 the governor branch's): the per-sample kernels on threads
     // under one cap per process (par: set_native_threads, native_threads; grade_points_binned's bins, the mip levels,
     // the CPU BC1 / BC7 encoders), the far textures' DDS on the CPU (bc1fast: dds_levels' integer mips and ISPC's BC1
@@ -7384,10 +7663,21 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bc1fast::bc1_encode_fast, m)?)?;
     m.add_function(wrap_pyfunction!(bc1fast::mip_levels_fast, m)?)?;
     m.add_function(wrap_pyfunction!(bc1fast::bc1_ispc_linked, m)?)?;
+    sharehelper::register(m)?;
     // 290 (286 on its branch; 288 and 289 are other branches'): road stages shared by the server's processes (stageshare:
     // stage_claim, stage_wait, stage_release, stage_busy, stage_put, stage_get; server/plancache.py's stage_*,
     // grading._Planner._road_stage)
     stageshare::register(m)?;
+
+    // Source and packaged launcher, add-ons, radio and graphics settings.
+    addon_registry::register(m)?;
+    launchlocation::register(m)?;
+    launchprofile::register(m)?;
+    radio_controls::register(m)?;
+    radio_directory::register(m)?;
+    startsupervisor::register(m)?;
+    worldgraphics::register(m)?;
+
     // 293 (291 and 292 are other branches'): RoadReach.grow takes the driver's intent (intent_turn, intent_brake,
     // intent_s: server/reach.py intent())
     // 295 (on 293; 294 is the stage-sharing fix branch's; written as 288 on 285, then 291 on 290): a ground photo's
@@ -7403,6 +7693,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 297: domes::dome_roof (a dome over any outline from its centroid or pole of inaccessibility: Streets GL's
     // CurvedRoofBuilder, MIT; server/buildings.py _dome)
     domes::register(m)?;
+    launchgpu::register(m)?;
     // 298: buildyears::oby_decode (a tile of the OSM building construction years, tools/build_osm_building_years.py,
     // server/osmyears.py: the towers' facades by era, buildings.plan)
     buildyears::register(m)?;
@@ -7429,8 +7720,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pmtiles::pmt_ranges, m)?)?;
     // 306: genground::gg_fill_polys / gg_regions / gen_ground (the generated ground, BNE_GEN_GROUND: a block's 1 m base
     // colour from Sentinel-2 and the map's regions instead of a 1 m aerial photo; server/genground.py)
+    farowner::register(m)?;
     genground::register(m)?;
     host::register(m)?;
+    server_flags::register(m)?;
     netfetch::register(m)?;
     // 307: gen_ground(..., gr, gc): its sampling lattices on the global texel grid, the caller's square with a halo
     // (Codex review of 306: overlapping blocks drew the same ground in other colours)
@@ -7463,6 +7756,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_finish, m)?)?;
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_clip, m)?)?;
     m.add_function(wrap_pyfunction!(cliffcuts::cliff_cut_toes, m)?)?;
+    gameinstall::register(m)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_output, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_restore, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_clusters, m)?)?;
@@ -7552,6 +7846,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 362: Wire.consumed / unread: the read side's flow control (asyncio's StreamReader: reading stops past 128 KiB the
     // handler has not consumed, goes on at 64 KiB; Codex review of 28c35fc0), poses merged as they come
     // 371: phase 1 merged onto 370 (the host as 362 had it)
+    m.add_function(wrap_pyfunction!(crossingkits::crossing_posts, m)?)?;
     m.add_function(wrap_pyfunction!(railxing::corridor_ground, m)?)?;
     // 372: railxing::corridor_ground (railxing.corridor_ground, BNE_RAIL_XING: a grid over the tracks' points, not
     // numpy's distance matrix per pair of lines; the same bits)
@@ -7579,6 +7874,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_todo, m)?)?;
     m.add_class::<roadnet::surfaces::SurfaceRules>()?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::regional_unpaved, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::surfaces::regional_tagged_share, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::nopass::no_passing, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::map_surface_values, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::aisles, m)?)?;
     // 380: R2a's surfaces (roadnet::surfaces: SurfaceRules.token / kind / spec_surfaces / sweden_surfaces,
@@ -7648,6 +7945,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // layered rule for BNE_RACEWAY_DIG: a raceway ending on another gives way to it, raceway_dominance)
     // 440: racejoin's joins with their reach (5-tuples), raceway_join_reach, through lines at a node; race_dig_floor's
     // round_up_at (the coordinator's range 440-449 for this branch)
+    m.add_function(wrap_pyfunction!(laneclear::lane_posts, m)?)?;
+    m.add_function(wrap_pyfunction!(laneclear::corner_posts, m)?)?;
+    m.add_function(wrap_pyfunction!(laneclear::tunnel_street_runs, m)?)?;
+    m.add_function(wrap_pyfunction!(laneclear::lane_barriers, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::assembly_cull, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::wire_cull, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::wire_assembly_cull, m)?)?;
@@ -7671,6 +7972,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railfit::rail_road_ends, m)?)?;
     m.add_function(wrap_pyfunction!(railfit::station_platform_trim, m)?)?;
     m.add_function(wrap_pyfunction!(railseam::rail_seam_couple_ground, m)?)?;
+    m.add_function(wrap_pyfunction!(railseam::rail_seam_couple_decks, m)?)?;
     // 420: railfit (BNE_RAIL_ROAD_FIT, the reports r63 / r64 / r92): rail_crossing_runs = railways.crossing_records (the
     // 3D track's cut and the crossing deck from one record), rail_road_ends = dead_ends' road test, station_platform_trim =
     // railstations._off_roads; railseam::rail_seam_couple_ground = grading.seam_on_ground (BNE_RAIL_SEAM_NATURAL, r61 / r62 / r80)
@@ -7689,12 +7991,17 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // territories' set kept)
     m.add_function(wrap_pyfunction!(onewayjoin::oneway_join_ends, m)?)?;
     // 452: the full port's oneway_joins.apply (onewayjoin::oneway_join_ends: one-way ends moved to the two-way's lane)
+    osmtile::register(m)?;
     m.add_function(wrap_pyfunction!(osmrows::osm_rows, m)?)?;
     m.add_function(wrap_pyfunction!(osmrows::osm_tags, m)?)?;
     // 453: the full port's OpenStreetMap tag rows (osmrows: osmtags._rows, tags_and_ways' tag dicts)
     m.add_function(wrap_pyfunction!(textcol::text_column, m)?)?;
     // 454: the full port's mapgeom.text_column (textcol: the decode's text attributes as one "<U" array)
     m.add_function(wrap_pyfunction!(osmjoin::osm_join, m)?)?;
+    m.add_function(wrap_pyfunction!(osmjoin::osm_own_way_lanes, m)?)?;
+    m.add("WIDTH_REJECTED_ABI", 2)?;        // (width_rejected's ramps: one-way links tested too)
+    m.add("UNDERPASS_ABI", 2)?;             // (underpass_offsets' 8th setting, hold and pins: roads through a lowered junction)
+    m.add("OSM_WAY_LANES_ABI", 1)?;         // (osm_own_way_lanes' interface; osmtags.join checks it)
     // 455: the full port's osmtags.join columns (osmjoin: way ids, the same-named ways, the float and text columns,
     // the lanes of the same-named way going the same way; roadlanes.join stays Python)
     m.add_function(wrap_pyfunction!(lanesjoin::lane_count, m)?)?;
@@ -7722,6 +8029,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railspans::rail_span_clip, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_hits, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_distance, m)?)?;
+    m.add_function(wrap_pyfunction!(railspans::rail_bridge_ends, m)?)?;
     // 487: the full port's railways._span_underpasses / _clip / _underpass_masks / _underpass_distance (railspans: a
     // node window's parts over the road tunnels and cut to the window in one call)
     m.add_function(wrap_pyfunction!(structures::heights::structure_heights, m)?)?;
@@ -7733,6 +8041,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<railindex::RailIndex>()?;
     m.add_function(wrap_pyfunction!(railindex::rail_parts_select, m)?)?;
     m.add_class::<railunder::UnderpassIndex>()?;
+    shellbottom::register(m)?;
+    parkclear::register(m)?;
+    vegseat::register(m)?;
     m.add_class::<railunder::UnderpassSeen>()?;
     m.add_function(wrap_pyfunction!(railunder::rail_underpass_select, m)?)?;
     // 491: the full port's railways.parts feature loop (railindex: a layer's rail features per frame in a RailIndex,
@@ -7754,6 +8065,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 18 km gabled roof, report W545TFKJ); street_points finds a spot clear of every carriageway (report 5T7V9FNQ).
     // 500: enu_rings and enu_bounds (mapgeom.enu_rings / enu_bounds: many rings' frame conversion in one call, the
     // per-ring enu_xy calls of railways.crossings, ChainView._todo and the like)
+    wearplan::register(m)?;
     m.add_function(wrap_pyfunction!(roadwear::surface_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadwear::puddle_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadwear::puddle_atlas_px, m)?)?;
@@ -7818,6 +8130,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railindex::surface_rail_samples, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::grade::surface_grade_sections, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::lane_surface, m)?)?;
+    m.add_function(wrap_pyfunction!(roadshape::ringends::ring_ends, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::deck::deck_slab_solid, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::deck::deck_slab_rows, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::deck::deck_ramp_offsets, m)?)?;
@@ -7835,9 +8148,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadshape::profile::profile_members, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::profile::profile_solve, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::pins::profile_pin_field, m)?)?;
+    m.add("PIN_FLAT", 1)?;           // profile_pin_field takes qflat
+    m.add("PIN_HOLD", 1)?;           // and qhold
     // 516: v2 P3a (roadshape::profile: the stretches from anchor to anchor through a chain's decks and their joint
     // height solve, shadow only, BNE_ROADSHAPE=profile)
     // 521: v2 P3b (roadshape::pins::profile_pin_field: the joint profile's approach ground into the graded ground)
+    worldprops::register(m)?;
     bldmesh::register(m)?;
     powerplants::register(m)?;
     // 519: the full Rust port's r2a19 (bldmesh: buildings.Mesh as BldMesh, the box-frame roofs, lids, cornices, boxes,
@@ -7851,6 +8167,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 523: v2 P3c (profile_pin_field: each approach's pin weight local to its own line and abutment)
     // 529: try598 with 526 and 523 (P3c) merged; 525, 527, 528 are other branches'
     m.add_function(wrap_pyfunction!(railprof::rail_profile, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_over_roads, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_deck_room, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_deck_rooms, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_lowest_limits, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_tunnel_bed, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_approach_rays, m)?)?;
     // 525: the full port's railways.profile (railprof: the beds, the decks' approach levels, the underpasses'
@@ -7869,6 +8189,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 537: try598 with 536 (P3e) and 535 (port2b) merged
     // 545: bus station feature extraction, layout, render and collision meshes (Codex GPT-6.2-Astra port).
     busstation::register(m)?;
+    busground::register(m)?;
+    startplace::register(m)?;
     // 548: try598 with 547 and 545 (busstation) merged
     m.add_function(wrap_pyfunction!(railcrossings::rail_crossing_roads, m)?)?;
     m.add_function(wrap_pyfunction!(railcrossings::rail_cut_worn, m)?)?;
@@ -7883,15 +8205,22 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(townwalk::town_brick, m)?)?;
     m.add_function(wrap_pyfunction!(townwalk::town_slab, m)?)?;
     m.add_function(wrap_pyfunction!(frontage::town::town_paving, m)?)?;
+    m.add_function(wrap_pyfunction!(frontrefine::frontage_refine, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::line_thin, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::line_thin_xy, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::seg_dists, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_area_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_weld, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_outline, m)?)?;
+    m.add_function(wrap_pyfunction!(sidewalks::town::town_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(sidewalks::town::town_conform, m)?)?;
     // 561: merged
     // 562: merged
     // 563: merged
     m.add_function(wrap_pyfunction!(terrainblock::block_coordinates, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_up, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_quantize, m)?)?;
+    relief::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_mask, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_write_ter, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_carve, m)?)?;
@@ -7907,6 +8236,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::build_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_base_photo, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_rgba, m)?)?;
+    markrules::register(m)?;
     m.add_class::<blockphoto::BlockPhotoOverlap>()?;
     m.add_function(wrap_pyfunction!(farstandin::far_standin, m)?)?;   // 597
     m.add_function(wrap_pyfunction!(landcover::landcover_samples, m)?)?;
@@ -7915,21 +8245,28 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::block_height_at, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_dry_west, m)?)?;
     // 564: merged
+    tagindex::register(m)?;
+    // (PR #1556, the next number): rail_bridge_ends, bus_wall_run; rail_pier_obstacles keeps a motorway's or trunk road's piers off the verge beyond its carriageway
+    // (railways.PIER_SHOULDER_ON)
     railmesh::register(m)?;
     railstations::register(m)?;
     catenary::register(m)?;
+    beammp::register(m)?;
     // 596: the road surface + bridge rewrite's shadow product and M0 audit (native/roadsys; BNE_ROADSYS=shadow); 600: M2's
     // heights squares (RoadsysSquare, roadsys_square, roadsys_blend; BNE_ROADSYS=heights); 603: M3's structures
     // (RoadsysEnds, roadsys_handover_zone: the deck ends' hand-over on the anchor's lattice, BNE_ROADSYS=structures;
     // road_exact's always-exact parts, "ho"); 606: M4's surface decks (roadsys_decks: decks from the road system's own
     // structure faces, BNE_ROADSYS=surface)
+    parkplan::register(m)?;
     roadsysbind::register(m)?;
     tunnelrec::register(m)?;
     // 599: unalign::collider_unalign (colliders off the axis-aligned lattice, cdae.COLLIDER_UNALIGN_M)
+    driveinputs::register(m)?;
     unalign::register(m)?;
     // 604 (603 and 605 kept for other branches): cip (architecture v2's compact per-cell inputs: the lossless cell
     // codec of named arrays and blobs; cip_encode_cell, cip_cell_info, cip_decode; server/cip.py, tools/build_cip.py)
     cip::register(m)?;
+    missindex::register(m)?;
     // 610: RoadsysSegments(xsec=...): the road system's cross-sections from OSM's street tags (native/roadsys xsec.rs,
     // BNE_ROADSYS_XSEC=on)
     // 608: OSM's mapped road areas (area:highway=*): roadareas::oah_decode (a tile of tools/build_osm_road_areas.py,
@@ -7940,6 +8277,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 614: quality (the per-cell data-quality record, the adaptive plan's J2: quality_counts, quality_record,
     // quality_meta, quality_fields; server/quality.py, tools/build_cip.py's "q" section)
     quality::register(m)?;
+    restartpolicy::register(m)?;
     // 611 (608-610 kept for other branches): natural (OpenStreetMap's mapped natural features, BNE_NATURAL_*: mapped
     // trees and tree rows, forests' leaf type, natural ground, cliffs along mapped lines, depth bands; server/natural.py)
     natural::register(m)?;
@@ -7976,6 +8314,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 635 (633 and 634 kept for the tunnel and winter W3 branches): tpacks_* (terrainpacks.rs: the ledger, prune, cap
     // and one-time wipe of our photo packs in the game's terrain texture cache, server/terrainpacks.py)
     terrainpacks::register(m)?;
+    // foot_landing_points, foot_landing (footlanding.rs, #1605: footbridges.add calls them)
+    footlanding::register(m)?;
+    launchcrash::register(m)?;
     // 636 (the tunnel branch's 633 renumbered over dev's 635): tunnel plan T1 round 3, the tunnel record's lids under
     // a road crossing over the tube kept (tunnel.rs StrokeIn.held), RoadsysSquare.tunnel_pins (the squares' targets as
     // without the record: roadsys.pins_near legacy)
@@ -7995,6 +8336,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // seat_plan: roadsys_seat_plan; roadsys_handover_zone's zpre / tops, RoadsysEnds.seat_band)
     m.add_function(wrap_pyfunction!(embank::embank_lift, m)?)?;
     m.add_function(wrap_pyfunction!(embank::embank_along, m)?)?;
+    pitches::register(m)?;       // (sports pitches' lines: pitch_tags / pitch_lines / pitch_within / pitch_chunks)
     // 644: snow::snow_band_table_relief (W2's band table cut to the cell's real relief; 642 / 643 are taken by the
     // tunnels' and the roads' branches)
     // 647: airtraffic::adsb_compact / adsbdb_route (live air traffic: an ADS-B network's answer as the mod's rows, an
@@ -8016,6 +8358,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
+    gamelog::register(m)?;
     snowpack::py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
@@ -8031,6 +8374,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (roadlayercache.decode) and gsrows::gradesep_styles (gradesep._layer_rows); the native train of 2026-11-28
     // carries 662 (rail tunnels, far swaps) and 663 (power plants) with it: 664 has every kernel of the three
     radio::register(m)?;
+    gamelifecycle::register(m)?;
     // 654 (the tunnel branch's kernels; 645-653 are taken by other branches): tunnel plan T1 round 5, legacy per tunnel:
     // RoadsysSquare.tunnel_lines (each tunnel range on a pin line's stroke, in place of tunnel_pins' nearest one) and
     // roadsys_pins_legacy (square.rs legacy_weights); tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's
@@ -8043,8 +8387,20 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 659 (655-658 are taken by other branches): the tunnel kernels above on dev's 649, and t1j's one profile through
     // an underwater portal (tunnelapproach.rs: tunnel_approach_lines, tunnel_profile_bounds, tunnel_approach_apply, tunnel_mid_joins)
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_walks, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_deck_ahead, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_portal_arms, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_brow_up, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_profile_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_apply, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_blends, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_ramps, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_sides, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_own_ends, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_lower, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_high, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelroom::tunnel_first_metres, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelroom::tunnel_portal_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_mid_joins, m)?)?;
     // 667 (665-666 are taken by other branches): the tunnel kernels above (654, then 659 on their branch) on dev's 664,
     // and t1k's tunnel_lanes_in_box (tunnelchain.rs: the safety net, a road's lane inside an underwater box's clear space)
@@ -8059,6 +8415,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 671: roadsys_end_groups for the deck seat hand-over.
     // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
     // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
+    tilepacks::register(m)?;
     roadstate::py::register(m)?;
     // 675: the finished road deck partitioned into bounded collision-only pieces.
     m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
@@ -8085,10 +8442,25 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // + roads-worse-fix's 695: one number above all three; the roadsys guards stay 697 (KernelFloorTest).
     // 698 (tq265 friday merge, native rebuild; winter's merge recipe): winter's far slot leases renumbered above
     // the roads' 697, = fast.MIN_VERSION (the interface itself is still FAR_LEASE_ABI 1).
+    // 708 (the road train, 2026-12-26: PRs #2206, #2203, #2141, #2200, #2201 and #2166 on dev's 704; their branches all
+    // still said 703, so an older module without their kernels passed the start check; 705 and 707 are claimed by #1588
+    // and #1565): roadsys QP_FORMAT 15 and SQ_FORMAT 12, the tunnel kernels' new arguments (tunnel_clear_lanes,
+    // tunnel_mouth_ramps, tunnel_end_walls, tunnel_is_fork, tunnel_approach_apply), deck_trim_overlaps' seventh and
+    // eighth values, deck_follow_held, abut_between, bank_top, the lanes' laneclear / parkclear / vegseat /
+    // shellbottom / dualpair kernels. = fast.MIN_VERSION and the roadsys guards (KernelFloorTest).
+    // 709 (the road train's drives, 2026-12-27; a 708 module has the old rows): roadsys net.rs Stroke.outer (through
+    // lanes past a left and a right fork at once) and Stroke.hang (squeezed lanes move over gradually), ceil.rs
+    // (a small road's fill at a tunnel's mouth); SQ_FORMAT 13, PIECE_FORMAT 3.
+    // 710 (three faults of the road train's pictures, 2026-12-27; a 709 module has the old heights): roadsys endmatch.rs
+    // lifts_held (a deck end's lift fades out in its own part, UP_GRADE), tunnelmouth.rs in_width (a street over the lid
+    // does not hold a mouth up whose cut is the portal's own sample alone), levelrules.rs Prm.end_node, the level
+    // layer's 21st parameter (a 709 module ignores it without an error). SQ_FORMAT and PIECE_FORMAT stay: neither
+    // record is made with the three, and a mapped range is in their segments' digests.
     // The crossed-face hold (the crossed faces' edges as chain_heights' holds in SqStroke.floors) was cut (tq259 r15); a crossing's own stations only.
     // roads-worse-fix's own note: (695, tq259 Codex r238c / d259, THE CUT: SQ_FORMAT 7, the record names each run end's owner tunnel end, rule P's moved portal shelved (a portal is the mapped end), the stub rule in the record, legacy one question per tunnel range, KEEP_ARMS_MAX 16 in resolve_joint and both case readers, a mouth arm never a ramp nor a ramp's deck, floors in the square key; roadsys_tunnel_mouths 10-tuple (owner feature, owner point, inner); roads-general-rule renumbers above, 696); (694, tq257 Codex r238b #1-#4: SQ_FORMAT 6, one pairing rule at a node (resolve_joint: active mouths by the legacy flags, then a maximum matching first by rank), the keep problem stored (kcases), one legacy question per tunnel end (tq), tunnel_lines 7-tuple (tuns 9-tuples: dx per end, r238b #4), roadsys_pins_legacy (questions, flags, case blob; tuns 8-tuples); 693, tq255 Codex r238a #3: SQ_FORMAT 5, mlows apart from lows, keep_by tagged by tunnel, tunnel_lines keep groups, roadsys_pins_legacy kws / kbuilt / klegacy; 692, tq255 Codex r238a: keep_ends pairs one deck arm with one tunnel arm per joint (direction, flow), tunnel_goes_on shared by the record and the mapped fallback, loops read per end; 690 / 691 are roads-general-rule / waterfloor; 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     jobtrace::register(m)?;   // (the opt-in job trace, tq384 stage 0; JOBTRACE_ABI 1 names its interface)
     demledger::register(m)?;  // (tq334's session answer ledger; DEM_LEDGER_ABI 1 names its interface)
+    launchmonitor::register(m)?;
     species::register(m)?;   // (vegetation's species rules, species.rs, PR #1545 (ambafatima); not called by the server yet)
     m.add_class::<nvdb_marks::Nvdb99Index>()?;
     m.add_function(wrap_pyfunction!(nvdb_marks::nvdb99_next, m)?)?;
@@ -8096,6 +8468,37 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(nvdb_marks::nvdb99_match, m)?)?;
     // 704 (outside-train-1222, one number for the train): rail_seg_hits (PR #1718), nvdb99_* (nvdb_marks.rs, PR #1621)
     // and sidewalk_mesh2's kind 2, a slab with a vertical back (PR #1614, BNE_MAPPED_FOOTPATHS only).
-    m.add("VERSION", 704)?;  // (703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 711 (the reviewed branches of 2026-12-27 together): roadsys QP_FORMAT 16 and SQ_FORMAT 14, the new kernels and the
+    // changed arguments of tunnel_mouth_ramps, structure_widths and others: listed in server/fast.py's note of 711.
+    // 712 (tq712; 705-711 are taken): the winter road kernels' results (snow.rs, snowpack.rs, roadstate.rs) changed under
+    // 704, no new interface: a 704 module from before them must not pass fast.MIN_VERSION.
+    // 716 (2026-12-28): 711 and 712 together, no other change: a module of only one of them must not pass.
+    // 717 (the lanes of 2026-12-28 together): 713 (PRs #2272-#2279): frontage_refine, line_thin, line_thin_xy, seg_dists,
+    // ring_area2 (their Python is gone), loop_crossed_any, openclear::over_tunnels; and without a new call: deckground.rs'
+    // and segment_crossings' boxes, countrymap.rs' run boxes, islands.rs' way home, restore_tiles.rs' photo digest.
+    // 714 (Rust wave 2): the ports of PRs #2158, #2159, #2163, #2165, #2168, #2169, #2170, #2211, #2216, #2218, #2219 and
+    // #2220, listed in server/fast.py's note of 717; each module has its own ABI constant.
+    // Also in 717: roadsys QP_FORMAT 17 (PR #2137, no road dug under the sea: roadsys.HEIGHTS_KERNEL and the others 717),
+    // survey_relief (SURVEY_RELIEF_ABI 1) and demsample.rs' kept buffers,
+    // and vegmask.rs' thin_tops on a flat grid (the tree group: the same tops, no new call).
+    // 718 (Rust wave 3, 715 on its branch): the launcher's, installer's and parking plans' ports, listed in
+    // server/fast.py's note of 718; each has its own ABI constant.
+    // 726 (the joined lanes, PRs #2309 and #2310, landed together with wave 3): osm_own_way_lanes
+    // (OSM_WAY_LANES_ABI 1), snap_junctions' oneway (SNAP_JUNCTIONS_ABI 2) and AUTOBAHN_LANE_M 3.7.
+    // Also in 726: Rust wave 4 (718 on its branch; PRs #2123, #2134): routing, geocoder, places and the launcher's policy,
+    // listed in server/fast.py's note of 726; each has its own ABI constant.
+    // Also in 726: Rust wave 5 (703 and 718 on its branches; PRs #2122, #2124, #2133, #2135): installer, memory profiles and
+    // watchdog, CPU placement, host streams, profiler, settings, launcher, add-ons and radio, each with its own ABI constant
+    // (PreloadQueue, RamGate.share and traffic_visuals have no Python caller: the Python there does more).
+    // 728 (PR #2313; 727 was never released): the fourth tunnel batch: tunnel_sill, deck_tube_room,
+    // tunnel_level_joined, and tunnel_sections_buried / tunnel_chain_nodes with other floors (TUNNEL_SHAPE_ABI 1).
+    // 729: the bridge landing: the bridge supports' lines_near_box, clear_of_lines and pier_obstacles (PR #2319,
+    // BRIDGE_SUPPORTS_ABI 1), and the eighth bridge batch (BRIDGE_ENDS_ABI 2, RAIL_DECKS_ABI 1, roadsys QP 18 / SQ 15).
+    // 734 (PR #2224; 730 to 733 are taken by other branches): parts of the kernels (climate, dm, pmtiles, roadnet, roadwalls,
+    // snow, specs and others) in files of their own, which the Rust world server reads too; the same results, no new call.
+    // 735: the lanes through roads (PR #2373): underpass_offsets' hold, pins and eighth setting, width_rejected's ramps, and
+    // other heights of gradebins and approach_add (UNDERPASS_ABI 2, WIDTH_REJECTED_ABI 2); with tq 781, the launcher's shader
+    // store stamp (SHADER_STAMP_ABI 3).
+    m.add("VERSION", 735)?;  // (735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

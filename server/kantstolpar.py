@@ -68,10 +68,10 @@ def tile_rows(frame, near_roads, box, elev, country, mapped=()):
         p, t = stations(np.asarray(pts, np.float64)[:, :2])
         for side in (1.0, -1.0):        # (+1 left of the geometry)
             q = p + np.c_[-t[:, 1], t[:, 0]] * side * (spec.width / 2 + OUT_M)
-            bands = getattr(elev, "content_bands", None)
-            if bands and bands.intersects(q, 1.0):
-                continue
             ok = (q[:, 0] >= x0) & (q[:, 0] < x1) & (q[:, 1] >= y0) & (q[:, 1] < y1)
+            bands = getattr(elev, "content_bands", None)
+            if bands and ok.any():
+                ok[np.flatnonzero(ok)[bands.modules(q[ok], 1.0)]] = False
             for line, reach in others:
                 ok &= motesfri._distance(q, line) > reach
             for a, b in zip(rails[:, :2], rails[:, 2:]) if len(rails) else ():

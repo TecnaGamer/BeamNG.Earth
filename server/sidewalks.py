@@ -168,29 +168,8 @@ def simplify(pts, tol=LEAN_TOL_M):
     k = len(pts)
     if k <= 2:
         return np.arange(k)
-    keep = np.zeros(k, bool)
-    keep[0] = keep[-1] = True
-    stack = [(0, k - 1)]
-    while stack:
-        a, b = stack.pop()
-        if b - a < 2:
-            continue
-        seg = pts[b] - pts[a]
-        rel = pts[a + 1:b] - pts[a]
-        L2 = float(dnp.matmul(seg, seg))
-        if L2 > 0:
-            t = np.clip(dnp.matmul(rel, seg) / L2, 0.0, 1.0)
-            d = rel - t[:, None] * seg
-        else:
-            d = rel
-        d2 = (d * d).sum(1)
-        i = int(np.argmax(d2))
-        if d2[i] > tol * tol:
-            m = a + 1 + i
-            keep[m] = True
-            stack.append((a, m))
-            stack.append((m, b))
-    return np.nonzero(keep)[0]
+    fast.require(713, "line_thin")      # (linethin.rs; under 8 columns: the callers' lines have 2 to 6)
+    return fast._ef.line_thin(pts, float(tol))
 
 
 def _soft_parts(p):
@@ -646,6 +625,42 @@ def _slab_edges(walk):
         return a[:, :2], b[:, :2]
     curb, out = run_geometry(walk["pts"], walk.get("side", 1), walk["w"])
     return curb[:, :2], curb[:, :2] + walk["w"] * out
+
+
+def back_tops(walks):
+    """The back edges of the draped v2 runs and corners among walks, z the slab's top there: [(k, 3)]."""
+    out = []
+    for walk in walks:
+        if "corner" in walk:
+            if walk["corner"].get("abs"):
+                out.append(np.asarray(walk["corner"]["outer"], np.float64)[:, :3])
+            continue
+        if walk.get("hv") is None or len(walk["hv"]) != len(walk["pts"]):
+            continue
+        curb, direction = run_geometry(walk["pts"], walk["side"], walk["w"], walk.get("end_n"))
+        arc = np.r_[0., np.cumsum(dnp.hypot(*np.diff(curb[:, :2], axis=0).T))]
+        front, back = (_ef.town_outline(curb, direction, walk["front_widths"]) if walk.get("front_widths") else
+                       (curb, np.column_stack((curb[:, :2] + walk["w"] * direction, curb[:, 2]))))
+        at = arc if len(front) == len(arc) else np.r_[0., np.cumsum(dnp.hypot(*np.diff(front[:, :2], axis=0).T))]
+        width = dnp.hypot(*(back[:, :2] - front[:, :2]).T)
+        out.append(np.column_stack((back[:, :2], front[:, 2] + dnp.interp(at, arc, walk["hv"]) + width * CROSS_SLOPE)))
+    return out
+
+
+def fit_areas(areas, walks):
+    """The paved areas' (townwalk.paving) points on the ground raised or lowered to the tops of the walks they meet, in
+    place (earthfast town_fit): at the ground + CURB_H they stood 2-4 cm off them (Paris, Place de la Concorde)."""
+    if not areas or not hasattr(fast._ef, "town_fit"):      # (a kernel before it: as before)
+        return
+    edges = back_tops(walks)
+    if not edges:
+        return
+    off = np.r_[0, np.cumsum([len(e) for e in edges])].tolist()
+    edges = np.ascontiguousarray(np.concatenate(edges))
+    for area in areas:
+        p = area["pts"]
+        top = np.column_stack((p[:, :2], p[:, 2] + CURB_H))
+        p[:, 2] = fast._ef.town_fit(np.ascontiguousarray(top, np.float64), edges, off) - CURB_H
 
 
 def _slab_quads(curb, back):

@@ -6,14 +6,17 @@
   python tools/worldlab render  build/lab/a --camera orbit:400,200,35   a picture of it (--mode kind, load, level ...)
   python tools/worldlab pick    build/lab/a 640 400 --camera ...        what is at that pixel of the picture
   python tools/worldlab drive   build/lab/a                             a car and a truck down every road the AI uses
-  python tools/worldlab compare build/lab/a build/lab/b                 what a change of the code changed
+  python tools/worldlab rails   build/lab/a                             a wheelset round every railway switch and crossing
+  python tools/worldlab compare build/lab/a build/lab/b                 what a change of the code changed, and which floor, road or headroom
   python tools/worldlab view    build/lab/a                             walk round it in a browser
   python tools/worldlab pack    38.85 -98.2 --out build/lab/kansas.zip  a place's map data in one file, for
   python tools/worldlab capture --pack build/lab/kansas.zip --out ...   ... captures without a network
+  python tools/worldlab pr --pack build/lab/kansas.zip --out build/lab/pr      this branch against dev: exit status 0 pass, 1 new fault, 2 not judged
 
-Only `capture` and `pack` start a server; the others read the recording. Every command but view has --json. docs/WORLDLAB.md.
+Only `capture`, `pack` and `pr` start a server; the others read the recording. Every command but view has --json. docs/WORLDLAB.md.
 """
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -176,6 +179,20 @@ def do_drive(a):
     return 1 if any(f["severity"] == "error" for f in r["findings"]) or not drive.judged(r["vehicles"]) else 0
 
 
+def do_rails(a):
+    import railcheck
+    import scene
+    sc = scene.Scene(scene.Capture(a.capture), a.at_time)
+    if sc.origin is None:
+        raise SystemExit(f"no world yet at {sc.t:.1f} s of the capture: no anchor was committed")
+    lines = None
+    if a.lines:
+        lines = railcheck.routes(scene.Scene(scene.Capture(a.lines)), sc.origin)
+    r = railcheck.check(sc, lines, a.near)
+    print(json.dumps(r, indent=1) if a.json else railcheck.text(r))
+    return 1 if r["faults"] or not r["track_m"] else 0
+
+
 def do_report(a):
     import report
     import scene
@@ -186,8 +203,67 @@ def do_report(a):
 def do_compare(a):
     import report
     import scene
-    d = report.compare(scene.Capture(a.a), scene.Capture(a.b))
-    print(json.dumps(d, indent=1) if a.json else report.compare_text(d))
+    import surfaces
+    if not a.drive and a.vehicle:
+        raise SystemExit("--vehicle is for --drive")
+    caps = scene.Capture(a.a), scene.Capture(a.b)
+    scenes = [scene.Scene(c) for c in caps]
+    d = {**report.compare(*caps, scenes), "surfaces": surfaces.compare(*scenes, a.near)}
+    del scenes
+    if a.drive:
+        import drive
+        import faults
+        d["drive"] = faults.compare(*caps, list(drive.VEHICLES) if a.vehicle in (None, "both") else [a.vehicle], a.near)
+    print(json.dumps(d, indent=1) if a.json else "\n".join([report.compare_text(d), "", surfaces.text(d["surfaces"])] + (["", faults.text(d["drive"])] if a.drive else [])))
+    return 1 if a.drive and faults.failed(d["drive"]) else 0
+
+
+def _told(s, stream):
+    """Print for do_pr: whatever comes of it (a reader that has gone, a full disk), the verdict is the exit status."""
+    if stream is None:                  # (closed before Python began: print would take stdout)
+        return
+    with contextlib.suppress(AttributeError, ValueError, OSError):
+        stream.reconfigure(errors="backslashreplace")
+    try:
+        print(s, file=stream, flush=True)
+    except (OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError):          # (nor does the last flush at the end fail)
+            nul = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(nul, stream.fileno())
+            os.close(nul)
+
+
+def do_pr(a):
+    def say(s):
+        _told(s, sys.stderr)
+    import signal
+
+    def stop(*_):
+        raise KeyboardInterrupt
+    before = {}
+    for n in filter(None, (getattr(signal, k, None) for k in ("SIGTERM", "SIGHUP"))):       # (a cancelled job and a closed terminal
+        if signal.getsignal(n) != signal.SIG_IGN:                                           # clean up as Ctrl+C does; nohup stays)
+            with contextlib.suppress(ValueError):               # (not the main thread)
+                before[n] = signal.signal(n, stop)
+    try:
+        import pr
+        code, r = pr.run(a, say)
+        out = json.dumps(r, indent=1) if a.json else pr.text(r, a.out)
+    except KeyboardInterrupt:
+        say("stopped")
+        return 130
+    except SystemExit as e:             # (never 1, which says that the change is at fault)
+        say(e)
+        return 2
+    except Exception:
+        import traceback
+        say(traceback.format_exc())
+        return 2
+    finally:
+        for n, h in before.items():
+            signal.signal(n, h)
+    _told(out, sys.stdout)
+    return code
 
 
 def do_view(a):
@@ -289,12 +365,35 @@ def parser():
     p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="only the roads this near a place (150 m)")
     moment(p)
 
+    p = add("rails", do_rails, "Push a wheelset round every railway switch and level crossing of a capture made with --setting "
+            "expRailCollide=true; exit status 1 when it met a fault or there was nothing to run on.")
+    p.add_argument("capture")
+    p.add_argument("--lines", metavar="CAPTURE", help="along the routes of this other capture of the place (one of an older server)")
+    p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="only the routes this near a place (150 m)")
+    moment(p)
+
     p = add("report", do_report, "Load times, weights, the server's jobs and downloads.")
     p.add_argument("capture")
 
-    p = add("compare", do_compare, "What differs between two captures of one place.")
+    p = add("compare", do_compare, "What differs between two captures of one place, and where floor, road or headroom was lost, gained or moved.")
     p.add_argument("a")
     p.add_argument("b")
+    p.add_argument("--drive", action="store_true", help="also drive both (as `drive` does) and say which road faults are new, worse, "
+                   "better or fixed in b; exit status 1 when there is a new or worse error, or nothing could be judged")
+    p.add_argument("--vehicle", choices=("car", "truck", "both"), help="with --drive (both)")
+    p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="surfaces, and the roads of --drive, only this near a place (150 m)")
+
+    p = add("pr", do_pr, "Build a place from the code before and after a change, and say if the roads got worse: exit status 0 pass, 1 a new or worse "
+            "error, 2 could not judge. It runs the code of both sides on this computer.")
+    p.add_argument("--base", default="dev", metavar="REF", help="what the change is for (default %(default)s, or a remote's); the change is held against the "
+                   "commit where it left it")
+    p.add_argument("--head", default="HEAD", metavar="REF", help="the change (default %(default)s; . is the checkout as it is, with what is not committed)")
+    p.add_argument("--pack", action="append", required=True, metavar="FILE", help="a place's map data (worldlab pack; repeatable)")
+    p.add_argument("--out", required=True, metavar="DIR", help="a new folder for report.json, the captures and the pictures, or an earlier run's: "
+                   "a capture whose code did not change is used again")
+    p.add_argument("--build", action="store_true", help="build the server's Rust kernel of both sides (needed when the change is in it; needs Rust, minutes)")
+    p.add_argument("--no-pictures", action="store_true", help="no before and after pictures")
+    p.add_argument("--timeout", type=float, default=900.0, help="give up settling after this many s, each capture (default %(default)s)")
 
     for name, p in sub.choices.items():
         p.add_argument("--json", action="store_true", help="JSON, for scripts and agents")

@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import busstationmesh as bm  # noqa: E402
+import fast  # noqa: E402
 import railstationmesh as rm  # noqa: E402
 import railstations as rs  # noqa: E402
 from test_railstations import stations_of  # noqa: E402
@@ -75,6 +76,39 @@ class PlatformMeshTest(unittest.TestCase):
         V = tops(m, rm.KERB[0])
         self.assertLess(V[:, 2].min(), 100.0 - bm.SLAB_FOOT_M + 0.01)
         self.assertGreater(V[:, 2].max(), 100.0 + rm.RAIL_TOP_M)
+
+    def test_a_platform_spans_a_streets_cutting(self):
+        """GitHub #2138: over the street under the station the platform sagged and its walls closed it."""
+        st = no_links(stations_of("vinnytsia")[0])
+        st.roofs = []
+        pl = max((p for p in st.platforms if rm._ref_tracks(p)), key=lambda p: float(np.ptp(p.ring, axis=0).max()))
+        st.platforms = [pl]
+        c = pl.ring.mean(0)
+        t = np.asarray(rm._ref_tracks(pl)[0], float)[:, :2]
+        i = int(np.argmin(np.hypot(*(t[:-1] + np.diff(t, axis=0) / 2 - c).T)))
+        u = (t[i + 1] - t[i]) / np.hypot(*(t[i + 1] - t[i]))
+
+        def build(depth):
+            m = bm._Mesh()
+            rm.build(None, BIG, [st], bm.DrawnGround(lambda xy: np.where(np.abs((xy - c) @ u) < 8.0, 100.0 - depth, 100.0)), m)
+            V, T, _uv, mats, idx = m.result(BIG, (0.0, 0.0, 0.0))
+            return np.asarray(V, float), np.asarray(T), mats, np.asarray(idx)
+        flat, cut = build(0.0), build(6.0)
+        near = np.abs((cut[0][:, :2] - c) @ u) < 5.0
+        self.assertTrue(near.any())
+        self.assertGreater(cut[0][near, 2].min(), 100.0 - 1.5, "open under the platform")
+        self.assertAlmostEqual(cut[0][:, 2].max(), flat[0][:, 2].max(), delta=0.01)     # (level: no sag)
+        T = cut[1][cut[3] == cut[2].index(rm.KERB[0])]
+        P = cut[0][T]
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        self.assertTrue((n[:, 2] < -0.9 * np.linalg.norm(n, axis=1)).any(), "an underside")
+        bank = [bm.DrawnGround(lambda xy, s=s: 100.0 - s * np.clip(np.abs((xy - c) @ np.array([-u[1], u[0]])) - 2.0, 0, 6))
+                for s in (0.0, 1.0)]                    # (an embankment under the track: the walls go down as before)
+        if len(rm._ref_tracks(pl)) == 1:
+            low = [rm.bm.ground(None, g, pl.ring).min() for g in bank]
+            m = bm._Mesh()
+            rm.build(None, BIG, [st], bank[1], m)
+            self.assertLess(m.result(BIG, (0.0, 0.0, 0.0))[0][:, 2].min(), low[1] + 0.01)
 
     def test_strips_only_on_the_track_edge(self):
         st = no_links(stations_of("vinnytsia")[0])
@@ -295,6 +329,38 @@ class UnderpassTest(unittest.TestCase):
             zf, lid = ru.levels(None, FLAT, st, links[0])
             self.assertAlmostEqual(lid, 100.0 - ru.SINK_M, delta=1e-6)
             self.assertAlmostEqual(lid - zf, ru.CEIL_D + ru.CLEAR_M, delta=1e-6)
+
+    def test_no_passage_under_a_railway_bridge(self):
+        """GitHub #2138: the walkway follows a road's cutting under the railway's bridge; its passage was dug
+        3 m under the cutting's floor, its lid over the lanes."""
+        import railbridges as rb
+        import railunderpass as ru
+        st, links = self.under("vinnytsia")
+        ln = links[0]
+        path = rb.resample(ln.xy)
+        k, at = ln.crosses[0]
+        s = rb._arc(path)
+        p = np.array([np.interp(at, s, path[:, 0]), np.interp(at, s, path[:, 1])])
+        track = np.asarray(st.tracks[k][1], float)[:, :2]
+        i = int(np.argmin(np.hypot(*(track[:-1] + np.diff(track, axis=0) / 2 - p).T)))
+        u = track[i + 1] - track[i]
+        u /= np.hypot(*u)
+
+        def ground(half, depth, side=0.0):
+            """A cutting across the track, half wide each way of the crossing; side: a slope past it on one side."""
+            def at(xy):
+                d = (xy - p) @ u
+                return np.where(np.abs(d) < half, 100.0 - depth, np.where(d > 0, 100.0 - side, 100.0))
+            return bm.DrawnGround(at)
+        cut = ground(8.0, 5.8)
+        self.assertTrue(ru.in_open(None, cut, st, ln))
+        m = bm._Mesh()
+        ru.add(m, None, cut, st, ln)
+        self.assertFalse(len(m.result(BIG, (0.0, 0.0, 0.0)) or ()))
+        self.assertEqual(ru.hole_parts(None, cut, st, ln), [])
+        for name, g in (("flat", FLAT), ("a shallow dip", ground(8.0, 1.0)), ("a slope", ground(8.0, 5.8, 5.8))):
+            self.assertFalse(ru.in_open(None, g, st, ln), name)
+            self.assertTrue(ru.hole_parts(None, g, st, ln), name)
 
     def test_passage_floor_walls_ceiling_lights_and_pits(self):
         import railunderpass as ru

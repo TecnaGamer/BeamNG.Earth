@@ -40,14 +40,15 @@ def runs(frame, rows, blockers, box, elev):
                 valid &= medians.project(centres, points)[2] > other_width/2. + .10
         z = medians._heights(frame, elev, centres)
         valid &= np.isfinite(z)
+        bands = getattr(elev, "content_bands", None)
+        if bands:       # (a bridge end's stations only, GitHub #1650)
+            at = np.flatnonzero(valid)
+            valid[at[bands.modules(centres[at], .5)]] = False
         indices = np.flatnonzero(valid)
         for group in np.split(indices, np.flatnonzero(np.diff(indices) != 1)+1):
             if len(group) < 2:
                 continue
             source = np.c_[centres[group], z[group], normals[group], station[group]]
-            bands = getattr(elev, "content_bands", None)
-            if bands and bands.intersects(centres[group], .5):
-                continue
             for piece in roads.clip_polyline(source, *box):
                 piece = piece[np.r_[True, dnp.norm(np.diff(piece[:, :2], axis=0), axis=1) > 1e-6]]
                 if len(piece) < 2:

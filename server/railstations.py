@@ -17,6 +17,7 @@ country's norm (norm()).
 """
 import math
 import os
+import time
 
 import numpy as np
 import fast
@@ -336,6 +337,7 @@ import threading
 from collections import OrderedDict
 
 _memo = OrderedDict()
+_short = {}     # key -> (when, its faults, stations): groups laid out from stand-in cells (_group)
 _memo_lock = threading.Lock()
 MEMO_N = 64     # groups kept (about 20 kB each). 12 were too few in a city of stations: nine road tiles in central
                 # Sydney use 18 groups, and each one pushed out was laid out again for the next tile (their median 2.9 s
@@ -446,13 +448,20 @@ def _group(md, frame, group):
         if key in _memo:
             _memo.move_to_end(key)
             return _memo[key]
+        short = _short.get(key)
     import countrybounds
     import mapcells
+    import mapdata
+    import revisit
+    if short is not None and time.monotonic() - short[0] < mapdata.STAND_IN_S:
+        revisit.taken(short[1])
+        return short[2]
     lons = np.array([g[0] for g in group])
     lats = np.array([g[1] for g in group])
     cells = mapcells.cells_for_points(lats, lons, pad_lat=GROUP_PAD_DEG[1], pad_lon=GROUP_PAD_DEG[0], max_cells=64)
     names = ("infrastructure", "buildings", "roads")
-    cds = mapcells.load_cells(md, cells, names)
+    with revisit.scope(local=True) as read:
+        cds = mapcells.load_cells(md, cells, names)
     layers = {name: [cd.layers.get(name) for cd in cds] for name in names}
     e, n, _ = frame.geodetic_to_enu(lats, lons, np.zeros(len(lats)))
     centre = (float(np.mean(e)), float(np.mean(n)))
@@ -466,10 +475,49 @@ def _group(md, frame, group):
     for st in found:
         st.country = country
     with _memo_lock:
+        if read.n:      # (laid out from stand-in cells: again once they may have come, and short for every reader)
+            _short[key] = (time.monotonic(), (read.n, read.lidar, read.until), found)
+            while len(_short) > MEMO_N:
+                _short.pop(next(iter(_short)))
+            return found
+        _short.pop(key, None)
         _memo[key] = found
         while len(_memo) > MEMO_N:
             _memo.popitem(last=False)
     return found
+
+
+def _has_seed(feats):
+    """Whether an infrastructure layer may hold a station point: a row of SEED_CLASSES (the classes rail_station_groups
+    takes, in railstations/mod.rs: change both together). Remembered on the layer with the class column it was read
+    from; True for a column of a type not known here (the kernel reads it)."""
+    import mapgeom
+    if feats is None or not len(feats):
+        return False
+    col = feats.attrs.get("class")
+    if col is None:
+        return False
+    memo = feats.__dict__.get("_rail_seed")
+    if memo is None or memo[0] is not col:
+        if isinstance(col, getattr(mapgeom, "TextCol", ())):    # (its distinct texts: every row's, perhaps more)
+            has = not SEED_CLASSES.isdisjoint(col.vals)
+        elif type(col) is np.ndarray and col.ndim == 1 and col.dtype.kind == "U":
+            has = any((col == c).any() for c in SEED_CLASSES)
+        else:
+            has = True
+        memo = feats.__dict__["_rail_seed"] = (col, has)
+    return memo[1]
+
+
+def _seeds_near(md, frame, bounds):
+    """Whether a cell rail_station_groups reads for the tile box bounds may hold a station point (the same cells, read
+    the same way: a short one is a fault here too)."""
+    import mapcells
+    x0, y0, x1, y1 = bounds
+    la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1]), np.zeros(4))
+    cells = mapcells.cells_for_points(la, lo, pad_lat=0.005, pad_lon=0.005, max_cells=64)
+    return any(_has_seed(cd.layers.get("infrastructure"))
+               for cd in mapcells.load_cells(md, cells, ("infrastructure",)))
 
 
 def stations_near(md, frame, box, shared=False):
@@ -483,10 +531,14 @@ def stations_near(md, frame, box, shared=False):
     bounds = (x0, y0, x1, y1)
     fast.require(584, "rail_stations_near")
     try:
+        if not _seeds_near(md, frame, bounds):      # (the kernel compares the class of every row of the cells)
+            return []
         found = fast._ef.rail_station_groups(md, frame, bounds, shared, _group)
     except Exception as ex:
         logging.getLogger("earthd.railstations").warning("rail stations of the tile at %s: %s: %s",
                                                          tuple(round(float(v)) for v in box[:2]), type(ex).__name__, ex)
+        import revisit
+        revisit.fault()         # (what is built without them is not kept)
         return []
     return fast._ef.rail_stations_near(found, frame, bounds)
 

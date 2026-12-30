@@ -17,11 +17,13 @@ import gzip
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 
 import numpy as np
 
+import dmath
 import exitsigns
 import fast
 import dnp
@@ -152,16 +154,14 @@ def km_text(metres, factor, rounding):
 def _arrays(rows, box, margin, table, routes_of):
     """dirsign_place's road arrays of the speed-signs' rows ({fid: (line, pts, meta, cons, limits, skips, zone)}:
     speedsigns._cell_rows'; their zone column unread) near box."""
-    x0, y0, x1, y1 = box
     ll, xy, off, meta = [], [], [0], []
     con_at, con_id, con_off = [], [], [0]
     rt_id, rt_from, rt_to, rt_off = [], [], [], [0]
     skip, skip_off = [], [0]
     ids = {}
-    for fid, (line, pts, m, cons, _limits, skips, *_) in sorted(rows.items()):
-        if (pts[:, 0].max() < x0 - margin or pts[:, 0].min() > x1 + margin or
-                pts[:, 1].max() < y0 - margin or pts[:, 1].min() > y1 + margin):
-            continue
+    here = [f for f, n in zip(rows, speedsigns.near([r[1] for r in rows.values()], box, margin)) if n]
+    for fid in sorted(here):
+        line, pts, m, cons, _limits, skips, *_ = rows[fid]
         ll.append(line)
         xy.append(pts)
         off.append(off[-1] + len(pts))
@@ -253,7 +253,8 @@ def _row_content(style, row, table, pl, factor, rounding, show_en, plates=True):
 
 def _face(out_dir, vfs_dir, style, plate_keys, kind, content, face):
     """(material name, vfs texture path, width m, height m) of a board's face: drawn once (by its hash)."""
-    plates = [style["plates"][k] for k in plate_keys]
+    by_kind = style.get("plates_by_kind", {}).get(kind, {})
+    plates = [by_kind.get(k, style["plates"][k]) for k in plate_keys]
     board = style["board"][kind]
     flat = [*board["bg"], *board["ink"], *board["trim"], face["cap_m"], face["en_share"], face["min_w_m"],
             face["max_w_m"], face["inset_m"], face["trim_w_m"], 0.0, 0.0, 0.0]
@@ -312,6 +313,19 @@ def steps_back(boards, rows, frame):
     out[cand] = germany.contains(lo, la)
     return out
 
+REACH_MARGIN_M = 30000.0     # in_reach: past the farthest place a board can name (the tile, its margin, the arms)
+
+
+def in_reach(pl, lat, lon, placement):
+    """Whether a board of a tile round (lat, lon) can name any place of the snapshot (dirsign_place's own distance,
+    widened): most of the world has none, and its road tiles read the roads of the cells around for nothing."""
+    r = max(placement["near_max_m"], placement["far_max_m"]) + REACH_MARGIN_M
+    dy = np.abs(pl.array[:, 1] - lat) * 111320.0
+    dx = np.abs((pl.array[:, 0] - lon + 180.0) % 360.0 - 180.0) * 111320.0 * dmath.cos(
+        math.radians(min(89.0, abs(lat) + r / 111320.0)))
+    return bool(((dx <= r) & (dy <= r)).any())
+
+
 def build_tile(md, frame, tx, ty, elev, context, decks, left_hand, mph, out_dir, vfs_dir, show_en=True, aid=None, *,
                autobahn=False):
     """(mesh, faces) of road tile (tx, ty)'s direction boards: the mesh as signstream.write_tile takes it
@@ -324,6 +338,9 @@ def build_tile(md, frame, tx, ty, elev, context, decks, left_hand, mph, out_dir,
     pl = places()
     box = roads.tile_bbox(tx, ty)
     x0, y0, x1, y1 = box
+    la, lo, _ = frame.enu_to_geodetic(np.array([(x0 + x1) / 2]), np.array([(y0 + y1) / 2]), 0.0)
+    if not in_reach(pl, float(la[0]), float(lo[0]), st["placement"]):
+        return None, {}         # (no board names a place here, and one without a place has no country's style)
     # (the repeats of a board are thinned over a cell of a grid: the roads of every cell the tile's boards could share)
     m = max(speedsigns.MARGIN_M, st["placement"]["repeat_m"] + REPEAT_MARGIN_M)
     la, lo, _ = frame.enu_to_geodetic(np.array([x0 - m, x1 + m]), np.array([y0 - m, y1 + m]), 0.0)

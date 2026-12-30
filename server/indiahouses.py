@@ -275,6 +275,8 @@ def eligible(spec, attrs):
     cls = str(attrs.get("class") or "").lower()
     if cls not in HOUSE_CLASSES | UNTYPED | SHOP_CLASSES or attrs.get("_in_part") or attrs.get("building_height"):
         return False
+    if attrs.get("_retail_front"):
+        return False                    # (the Storefronts setting's one-floor shop front: buildings._retail_frontages)
     if attrs.get("_holes"):
         return False                    # (a courtyard: the flat roof is drawn solid)
     if named_nonhouse(attrs):
