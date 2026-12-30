@@ -1032,17 +1032,16 @@ def far_photo_roads(size, px):
     return roadsmod.ROADS_IN_GROUND and imagery.gutter_square(0, 0, size, px)[2] / px <= PHOTO_ROADS_MAX_TEXEL
 
 
-def mask_texels(size, px):
-    """Are the texels of a square of size m over px (its gutter included) fine enough for a road mask: the one rule of
-    road_mask, the snow's (snowroad.photo_mask) and what asks for a texture's (far_snow_roads)."""
-    return size / max(px, 1) <= ROAD_MASK_MAX_TEXEL
+def snow_texels(size, px):
+    """Are the texels of a square of size m over px (its gutter included) fine enough for the snow's road classes
+    (snowcover.road_classes): the paint's own limit, so no painted road is covered as the fields are."""
+    return size / max(px, 1) <= PHOTO_ROADS_MAX_TEXEL
 
 
 def far_snow_roads(size, px):
     """Whether the snow of this far tile's guttered texture has a road mask (snowcover.masks), so its road shares are
-    drawn: finer texels than the paint's (far_photo_roads)."""
-    import imagery
-    return roadsmod.ROADS_IN_GROUND and mask_texels(imagery.gutter_square(0, 0, size, px)[2], px)
+    drawn: wherever its roads are painted (far_photo_roads)."""
+    return far_photo_roads(size, px)
 
 
 def paint_square(rgb, frame, x0, y0, size, surface, widths=None, simple=False, pending=None, pads=None):
@@ -1177,14 +1176,14 @@ def put_road_mask(texture_path, mask):
     return path
 
 
-def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=None):
+def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=None, max_texel=None):
     """The built carriageways' coverage (px x px uint8, 255 on the road, antialiased) of a tile photo's square
     [x0, x0 + size]² (its gutter included: the mask lines up with it on UV0), or None (texels coarser than
     ROAD_MASK_MAX_TEXEL, no roads, no cell cached). corners: with the junctions' curb corners (corner_pads: 60 % of
     a city block's mask time; the generated ground's regions go without them, genground.py). pads: the gas station
     pads [(lat, lon)] drawn (a far tile's snapshot, earthd.Server.tile_pads, the one its texture and keys have);
-    None: the surface's own (_square_pads)."""
-    if surface is None or not mask_texels(size, px):
+    None: the surface's own (_square_pads). max_texel: another limit than ROAD_MASK_MAX_TEXEL (the snow's)."""
+    if surface is None or size / max(px, 1) > (max_texel or ROAD_MASK_MAX_TEXEL):
         return None
     pads = pads_mask(frame, x0, y0, size, px, _square_pads(frame, x0, y0, size, surface) if pads is None else pads)
     lots = lots_mask(frame, x0, y0, size, px, _square_lots(frame, x0, y0, size, surface))

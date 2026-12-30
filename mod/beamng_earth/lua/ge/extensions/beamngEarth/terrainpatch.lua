@@ -35,13 +35,19 @@ M.PIECES_PER_FRAME = 2
 -- "it looked like they were floating ... the collision terrain was a little broken"). An island 130 m or more off
 -- the block's centre already wants a patch (its 320 m box reaches past MARGIN_M), so patches overlapped the block
 -- all the time.
-M.COVER_MARGIN = 2
+-- Block and cells lie on one 128 m grid, so the block's outer cells are flush with its edges: with a margin asked for
+-- there too they were made, and a 128 m wide band all round the block had both grounds, the cells' 8 m grid up to 0.6 m
+-- over the road beside a cutting (cars hit a step nobody sees, in game 2026-12-30). The block has no ground in the
+-- last sample's width of its east and north sides (lattice.lua): the next cell reaches APRON_M over it.
+M.COVER_MARGIN = 2      -- m inside the block's edge where a car surely stands on it (groundReady)
+M.APRON_M = 2           -- as the server's terrainpatch.APRON_M: a cell reaches this far past its west and south sides
 
 local patches = {}      -- key -> { box, cells (paths), pending, wantedAt, retryAt }
 local cells = {}        -- path -> { path, x, y, refs, id (its TSStatic, once made) }
 local queue = {}        -- cells to make, in order
 local anchorId = nil
 local lastBlock = nil   -- the terrain block's box {x0, y0, x1, y1} at the last update (groundReady)
+local lastX, lastY = nil, nil   -- its corner then (the box is one table, changed in place)
 local since = math.huge
 local clock = 0
 
@@ -78,9 +84,9 @@ function M.wanted(islands, b)
   return out
 end
 
-local function requestCollision()
+local function requestCollision(box)
   local ok, roads = pcall(require, 'beamngEarth/roads')
-  if ok and roads.requestCollision then roads.requestCollision() end
+  if ok and roads.requestCollision then roads.requestCollision(box) end
 end
 
 -- Collision rebuilds so far (roads.reloads); nil: not counted (a cell is then taken as solid once made)
@@ -131,14 +137,14 @@ function M.clear()
   patches, cells, queue = {}, {}, {}
 end
 
--- The queued cells made, PIECES_PER_FRAME a frame; the collision rebuilt once the queue is empty.
--- Pure: does the block box b {x0, y0, x1, y1} cover cell c's whole square (COVER_MARGIN in)?
+-- Pure: does the block box b {x0, y0, x1, y1} cover cell c's whole square (but what the next cell's apron covers)?
 function M.covered(c, b)
   if not b then return false end
-  local h, m = M.PIECE_M / 2, M.COVER_MARGIN
-  return c.x - h >= b[1] + m and c.y - h >= b[2] + m and c.x + h <= b[3] - m and c.y + h <= b[4] - m
+  local h, a = M.PIECE_M / 2, M.APRON_M
+  return c.x - h >= b[1] and c.y - h >= b[2] and c.x + h <= b[3] + a and c.y + h <= b[4] + a
 end
 
+-- The queued cells made, PIECES_PER_FRAME a frame; the collision rebuilt once the queue is empty.
 local function makeQueued()
   local made = 0
   while made < M.PIECES_PER_FRAME and #queue > 0 do
@@ -155,6 +161,9 @@ end
 -- Each frame (core.lua): aid the active anchor, foci (collisionfoci.last), active { x, y } (the active car), block the
 -- terrain block's box {x0, y0, x1, y1} or nil; send(msg) to the server.
 function M.update(dt, aid, foci, active, block, send)
+  -- (the block moved: looked at in this frame, the cells it covers now are under the player's car)
+  local bx, by = block and block[1], block and block[2]
+  if bx ~= lastX or by ~= lastY then lastX, lastY, since = bx, by, math.huge end
   lastBlock = block
   if not M.ENABLED then
     if next(patches) then M.clear() end
@@ -167,21 +176,23 @@ function M.update(dt, aid, foci, active, block, send)
   since = 0
   if aid ~= anchorId then M.clear(); anchorId = aid end
   if not aid then return end
-  -- the block moved: cells it now covers go, cells it left are made again
-  local gone = false
+  -- the block moved: cells it now covers go, cells it left are made again. A deleted cell collides until the next
+  -- collision rebuild, which waits up to 30 s while the player drives (roads.ROLL_DEFER_S): asked for with the cell's
+  -- box, it is due by the player's distance to it.
+  local h = M.PIECE_M / 2
   for _, c in pairs(cells) do
     if M.covered(c, block) then
       if c.id then
         local o = scenetree.findObjectById(c.id)
         if o then o:delete() end
-        c.id, c.reloadsAtMake, gone = nil, nil, true
+        c.id, c.reloadsAtMake = nil, nil
+        requestCollision({ c.x - h, c.y - h, 0, c.x + h, c.y + h, 0 })
       end
     elseif not c.id and not c.queued then
       c.queued = true
       queue[#queue + 1] = c
     end
   end
-  if gone then requestCollision() end
   local cf = require('beamngEarth/collisionfoci')
   local act = active and { x = active.x, y = active.y, r = cf.PLAYER_R, active = true } or nil
   local want = M.wanted(cf.islands(foci or {}, act), block)
@@ -246,12 +257,15 @@ function M.groundReady(x, y)
     return true
   end
   local h, n = M.PIECE_M / 2, reloadCount()
+  local lo = h + M.APRON_M
   for _, c in pairs(cells) do
-    if c.id and math.abs(x - c.x) <= h and math.abs(y - c.y) <= h then
+    local dx, dy = x - c.x, y - c.y
+    if c.id and dx >= -lo and dx <= h and dy >= -lo and dy <= h then
       return n == nil or c.reloadsAtMake == nil or n > c.reloadsAtMake
     end
   end
-  return false
+  -- the band COVER_MARGIN wide inside the block's edge, with no cell there: the block's own ground
+  return b ~= nil and x >= b[1] and y >= b[2] and x <= b[3] and y <= b[4]
 end
 
 -- The terrain block's box {x0, y0, x1, y1} at the last update, or nil (mpsession: other players' cars float off it)

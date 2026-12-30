@@ -25,6 +25,12 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
 
 - **The style by the car.** Power per tonne and 0–100 time of the car the traffic already has decide how likely each
   style is (a 420 hp Bolide is reckless ~6 times in 10, a heavy van rarely).
+- **The country** (`S.COUNTRY`, the window's switch): the shares and how far over the limit by the country the road graph
+  names (`graph.rules.country`). The figures are estimates, from `speeding.lua`'s own profiles and what each country fines.
+- **Germany's motorways with no limit** (`S.openRoad`, its own switch): calm 105–130, normal 125–170 km/h, reckless as
+  ever. The graph does not pass "none" on: a motorway at the class default of 120 is taken for open, so on a straight a
+  signed 120 is too. The speed sign on the screen shows sign 282 there.
+- **Heavy vehicles** (7 m and longer, or over 3.5 t): never reckless, the outer lane, 82–98 km/h at most.
 - **Lanes.** Calm and normal drivers keep to the outer lane of a road with two or more lanes their way, reckless ones
   to the inner one; a respawned car is put in the lane its style likes. Left-hand traffic is mirrored.
 - **Overtaking.** On multi-lane roads on either side; on a road with one lane each way a reckless driver may pass a slow
@@ -33,7 +39,14 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   tick the car pulls out, after its signal; if anything changed, it stays in its lane. Aborts back off, wait for the
   passed car and return. This is an estimate from the road graph and the cars the AI sees, not a guarantee: head-on
   near misses are still possible and have not been measured on the built-in version.
-- **Turn signals** before every lane change, earlier for calm drivers.
+  A reckless driver with a lane beside it starts to pass up to 130 m before the slower car (`LN.earlyLead`, the road's
+  bend taken out by `LN.unbend`). Nobody moves back in front of a car to be passed again within 12 s, or straight back to
+  the lane just left (`LN.catchUp`, `LN.justLeft`).
+- **Turn signals** (`turnSignals`, in each car): from the car's own route, for turns, exits and lane changes; what the
+  game's AI leaves on is put out. A lane move is signalled first (2.2 s calm, 1.0 s normal, 0.4 s reckless) and made as
+  soon as the lane is free, or dropped after 3 s more.
+- **The lane for the exit.** The car tells the turn ahead on its route: it gets over in time, one lane at a time
+  (`LN.turnStep`), and makes no move away from it (`LN.turnBars`).
 - **The player.** Honk or flash and the car ahead in your lane moves right when it can (10 s memory). A reckless
   driver pushed from behind speeds up if the lane ahead is clear.
 - **Respawns.** Cars seen by the camera are held back from being taken away (for a while, not for ever). A respawned
@@ -50,7 +63,13 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   most 8 user files; a file read in 64 KB pieces, at most 256 KB and 2000 lines a frame, never more than 8 MB + 1 byte
   of it, and one known by its size to be over 8 MB is not opened; 200 000 cameras in all); a file over a limit or with
   no camera in it is left out, and a new reading replaces the data in use only once complete. Only the 0.1 degree tiles within 3 km of the player are kept.
+- **Simplified cars' power** (`topspec`, `topSpeed` in the car; its own switch): past 90 km/h a `simple_traffic` car gets
+  the power its full car's figures (top speed, horsepower) call for; it was out of breath at about 150 km/h.
 - **Mod cars in traffic** (off by default): installed mod vehicles join the simple traffic, with a soft, capped launch.
+  One too many for the adaptive amount rests, switched off, and is woken when there is room (`_modCarRest`).
+- **Semis** (its own switch): while hwTraffic is installed, up to two of its one-vehicle semis (`us_semi`,
+  `hwt_articulated*.pc` in its own zip; nothing of it is included here), only while the player is on a road of 60 km/h and
+  more or with two lanes one way; none in BeamMP with shared traffic. Distances are measured to their tail (`MC.tail`).
 - **At traffic lights** (`sighook`, in each car): the AI stops at the line, not 2 m past it; a reckless driver runs a
   yellow only when it cannot stop in comfort and the line is under 3 s away. BeamNG.Earth's junctions keep their cycle
   when the road graph is applied again (`onTrafficSignalsReset`: every `bne_*` sequence put back where its own clock
@@ -58,19 +77,34 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
 - **Stuck cars cleared**: witnesses of a crash do not stop in their lane; insurance stops between two traffic cars, and
   any stop after a bump on a fast road, are let go; wrecks and face-offs blocking a queue are moved or put elsewhere;
   backing up into the car behind and U-turns off fast roads are stopped in the car (`revGuard`, `turnLanes`).
+  Such a car is held with the parking brake once it stands: with the AI's arcade gearbox its brake pedal is the reverse
+  throttle. A route that folds back on itself (A B C B A) is replaced from the fold on by the road's own way on
+  (`turnLanes.unfold`), and after a lane change the plan's nodes keep the new lane (`turnLanes.keepLane`).
+- **Obstacles** (`obstacles`): a car stops only for what it would touch (a ray along the road at its own place across it),
+  not for a rail or post beside its lane; on other maps than BeamNG.Earth's nothing counts as invisible. Ground missing
+  for under 2 s (a road rebuild) is no pit; missing 250 m and more from the player, it is the end of what is loaded.
+- **Parked cars in a lane** (`parked`, its own switch): a parking spot that shuts a lane is banned, the car on it moved to
+  a free one 120–400 m from the player when unseen, or once a car has waited 6 s behind it. All undone when switched off.
 - **Respawn spots**: none right in front of the player or an AI car coming fast; a respawn put too close is put back
   again, farther; a car put onto a bridge's deck, not under it; sub-half-metre seams by junctions taken out of the
-  graph (`seams`).
+  graph (`seams`). None within BeamNG.Earth's edge guard (`navgraph.GUARD_M`), where the car would be taken away again at
+  the next look, and none within 110 m of another BeamMP player.
+- **Nothing vanishes in sight.** A lowered traffic amount switches off unseen cars only and waits for the rest
+  (`_poolLower`); a car up to 600 m off counts as seen when it is about to go, and so does one near another BeamMP player.
+- **Launched at the player's pace.** A reckless car put back on a road limited to 79 km/h or more, facing the player's
+  way, starts at the player's speed (162 km/h at most); on a fast one-way road also near a slip road's junction.
 - **Lane changes** for a turn wait while the target lane is taken (`turnLanes`); a pass is driven at its pass speed once
   on the oncoming lane; a car flashed by the player in the inner lane yields more readily.
-- **After a launch** the car goes straight into the gear for its speed (`launchGear`); traffic engines start warm
+- **After a launch** the car goes straight into the gear for its speed (`launchGear`, by the speed over
+  the ground, also on ice); traffic engines start warm
   (`warmEngine`: no cold-exhaust vapour in winter).
 - **Winter** (`winter`, `winterDrive`): with BeamNG.Earth's own slowing on snow (`speeding.lua`) switched off, the grip
   BeamNG.Earth's `winter.lua` reports caps calm and normal drivers, softens throttle and launches, and stops oncoming
   passes on slippery roads; in the car the AI plans with its share of the real grip. Note for `winter.lua`: in 0.41
   `obj:getStaticFrictionCoef()` already follows the slippery ground (0.47 on asphalt at -11 C, 2026-12-17), so the AI's
   `staticFrictionCoefMult` set to the road's grip counts the grip twice; `winterDrive` works the multiplier out from
-  what the game says for the cars it drives.
+  what the game says for the cars it drives. The icy spots come from the add-on Winter Road Grip, if it is installed:
+  before one a driver lifts off (at most 5 km/h under its speed at a time); a reckless one keeps its speed.
 - **hwTraffic beside it** (`hwcompat`): cars hwTraffic takes are handed over with everything of this module taken out,
   its model cars are seen by ours, and the game's traffic is set up again when hwTraffic emptied it. No robot delivery
   vans on fast roads.
@@ -82,9 +116,10 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   `settings.lua` while the setting is on, not by `modScript.lua`). `setEnabled(on)` is called by `settings.lua` `M.APPLY.trafficStyles`; on
   load it reads `trafficStyles` itself. The window's own *On* writes the setting back.
 - `beamngEarth/trafficstyles/`: the pure parts (`styles`, `lanes`, `modcars`, `obstacles`, `cameras`, `sighook`,
-  `logger`, `stopline`, `seams`, `hwcompat`, `winter`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.
+  `logger`, `stopline`, `seams`, `hwcompat`, `winter`, `topspec`,
+  `parked`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.
 - `lua/vehicle/extensions/beamngEarth/trafficstyles/`: the in-car helpers (`launchGear`, `revGuard`, `turnLanes`,
-  `warmEngine`, `winterDrive`), loaded into a car by the commands it is sent while it is one of ours, unloaded when it
+  `topSpeed`, `turnSignals`, `warmEngine`, `winterDrive`), loaded into a car by the commands it is sent while it is one of ours, unloaded when it
   is given back, handed to hwTraffic, or the setting goes off.
 - The window: **Ctrl+Alt+D** (`beamngEarth_trafficStylesWindow`, Options → Controls → Gameplay; free in the stock
   keyboard map and BeamNG.Earth's, checked by `test_keybinds`), imgui, as the add-on had it; only while the setting is
@@ -137,7 +172,7 @@ python tools/run_lua_tests.py test_trafficstyles test_trafficstyles_styles test_
   test_trafficstyles_modcars test_trafficstyles_obstacles test_trafficstyles_cameras test_trafficstyles_logger \
   test_trafficstyles_sighook test_trafficstyles_onoff test_trafficstyles_hwcompat test_trafficstyles_launchgear \
   test_trafficstyles_revguard test_trafficstyles_seams test_trafficstyles_stopline test_trafficstyles_turnlanes \
-  test_trafficstyles_warmengine test_trafficstyles_winter test_scoping test_settings test_keybinds
+  test_trafficstyles_parked test_trafficstyles_topspec test_trafficstyles_topspeed test_trafficstyles_turnsignals test_trafficstyles_warmengine test_trafficstyles_winter test_scoping test_settings test_keybinds
 ```
 
 On 2026-12-19 (dev merged, second stage) these all passed under LuaJIT 2.1 (Lupa): 1,166 checks in the 17

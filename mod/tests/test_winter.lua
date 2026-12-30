@@ -146,7 +146,14 @@ n = #calls
 road.drivability, road.posted = 1.0, 29.06       -- a motorway: P0 dry
 W.update(1.0)
 T.check(#calls == n, 'not before the dwell')
-for _ = 1, 6 do W.update(1.0) end
+road.drivability, road.posted = 0.8, 11.2        -- (a crossing: the own street again a second later)
+W.update(1.0)
+road.drivability, road.posted = 1.0, 29.06
+W.update(1.0)
+W.update(1.0)
+T.check(#calls == n, 'a road crossed for a second counts for nothing: the dwell starts anew')
+W.update(1.0)
+T.check(#calls > n, 'the new road\'s grip 2 s after it was first seen, not 5')
 T.check(byName().ASPHALT_OLD == core_environment.groundModels.ASPHALT_OLD.cdata, 'P0 dry: stock cdata back')
 T.check(W.speedFactor() == 1, 'dry: full speed')
 
@@ -430,6 +437,88 @@ do
   T.check(byName().ASPHALT_OLD.staticFrictionCoefficient < offMu, 'Winter\'s packed snow stays with it off')
   _G.beamngEarth_weather = had
   W.reset()
+end
+
+-- a big city's streets are treated too (wintercity.lua; #1641): its side streets' ice, on bridges as well, is a wet,
+-- salted road, gritted where salt no longer works; not in a village, not where nobody salts, never the snow
+do
+  local C = require('beamngEarth/wintercity')
+  local black = { 'black_ice', 0, -4, 'black_ice', 0, 0, 1 }
+  local t = C.treat(black)
+  T.check(t[1] == 'salt_wet' and t[3] == -4 and black[1] == 'black_ice', 'ice at -4 degC: salted (a copy)')
+  t = C.treat({ 'ice', 1, -12, 'ice', 1, 0, 1 })
+  T.check(t[1] == 'ice' and t[6] == 1 and C.treat({ 'packed_icy', 30, -4, 'loose', 60, 0, 1 })[6] == 1,
+    'too cold for salt, or on packed snow: grit')
+  for _, c in ipairs({ 'packed', 'loose', 'slush', 'dusting', 'wet', 'dry' }) do
+    local r = { c, 30, -4, c, 30, 0, 1 }
+    T.check(C.treat(r) == r, c .. ': as it was')
+  end
+  T.check(C.treat(nil) == nil, 'no row: none')
+  local function town(pop, dist) return { { name = 'A', population = pop, dist = dist } } end
+  T.check(C.inside(town(1000000, 10000)) and not C.inside(town(1000000, 11500)), 'a million: about 10.8 km')
+  T.check(C.inside(town(1000000, 11500), true) and not C.inside(town(1000000, 12000), true), 'left 1 km further out')
+  T.check(C.inside(town(13000000, 19900)) and not C.inside(town(13000000, 20100)), 'at most 20 km')
+  T.check(not C.inside(town(99000, 10)) and not C.inside(town(0, 10)) and not C.inside({}) and not C.inside(nil),
+    'a smaller town, one without a figure, none')
+
+  local asks, answer = 0, nil
+  local iced = W.roadValues(black, 0.12)[1]
+  local hadApi, hadObj, hadId = rawget(_G, 'beamngEarth_api'), getObjectByID, be.getPlayerVehicleID
+  _G.beamngEarth_api = { toGeo = function() return 55.7, 37.6 end,
+    towns = function(_, _, _, fn) asks, answer = asks + 1, fn return asks end }
+  local p = { x = 0, y = 0, z = 0 }
+  getObjectByID = function() return { getPosition = function() return p end } end
+  be.getPlayerVehicleID = function() return 7 end
+  road.drivability, road.posted = 0.8, 11.2
+  W.reset()
+  W._setClass(3)
+  local function put(regime, r, d)
+    local st = state(r, d)
+    st.regime = regime
+    W.onState(st)
+  end
+  local function mu(n) return byName()[n].staticFrictionCoefficient end
+  local dry = { 'dry', 0, 3, 'dry', 0, 0, 1 }
+  put(3, { 'packed', 40, -5, 'packed', 40, 0, 1 }, dry)
+  W.update(1.0)
+  T.check(asks == 0, 'no ice on any street: no question')
+  put(0, black, black)
+  W.update(1.0)
+  T.check(asks == 0 and math.abs(mu('ASPHALT') - iced) < 1e-9, 'a climate without salting: no question, the ice stays')
+  put(1, black, black)
+  W.update(1.0)
+  T.check(asks == 0 and math.abs(mu('ASPHALT') - iced) < 1e-9, 'a mild climate (main roads salted only): the same')
+  T.check(C.matters({ regime = 2, roads = { black } }) and not C.matters({ regime = 1, roads = { black } }),
+    'crews for the side streets from regime 2')
+  put(3, dry, black)
+  W.update(1.0)
+  T.check(asks == 1 and math.abs(mu('ASPHALT') - iced) < 1e-9, 'an iced bridge: the towns asked for, ice until the answer')
+  answer({ towns = {}, complete = false })
+  W.update(1.0)
+  T.check(asks == 1, 'a partial answer: not again at once')
+  for _ = 1, 30 do W.update(1.0) end
+  T.check(asks == 2, '... but after RETRY_S')
+  answer({ towns = town(1300000, 4000), complete = true })
+  W.update(1.0)
+  T.check(mu('ASPHALT') == 0.72 and mu('ASPHALT_OLD') == 0.96, 'the city: its bridge salted, the dry street dry')
+  T.check(not W.readout():find('ice'), 'the readout names no ice (' .. W.readout() .. ')')
+  for _ = 1, 60 do W.update(1.0) end
+  T.check(asks == 2, 'known and not moved: not asked again')
+  p.x = 1600
+  W.update(1.0)
+  T.check(asks == 3 and mu('ASPHALT') == 0.72, '1.6 km on: asked again, the city kept meanwhile')
+  answer({ towns = town(1300000, 30000), complete = true })
+  W.update(1.0)
+  T.check(math.abs(mu('ASPHALT') - iced) < 1e-9, 'out of the city: ice')
+  p.x = 3300
+  W.update(1.0)
+  local late = answer
+  W.onTeleport()
+  late({ towns = town(1300000, 10), complete = true })
+  put(3, dry, black)
+  T.check(math.abs(mu('ASPHALT') - iced) < 1e-9, 'an answer for the place left by a teleport: not taken')
+  W.reset()
+  _G.beamngEarth_api, getObjectByID, be.getPlayerVehicleID = hadApi, hadObj, hadId
 end
 
 T.done('test_winter')

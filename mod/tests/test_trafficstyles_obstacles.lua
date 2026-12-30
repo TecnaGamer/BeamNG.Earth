@@ -57,6 +57,24 @@ check('in path: the segment nearest a side street, not', O.inPath(100, 30, 95, 1
   { { 0, 0, 100, 0, 5 }, { 100, 0, 100, 200, 5 } }) == false)
 check('in path: no road, not', O.inPath(110, 2, 50, 2, 1, 0, {}) == false)
 
+-- would the car touch it: its own width, its way along the road at the hit
+check('half width: half the car and a little, 1.0 .. 1.5 m', math.abs(O.halfWidth(2.1) - 1.15) < 1e-9 and O.halfWidth(1.5) == 1.0
+  and math.abs(O.halfWidth(4) - 1.5) < 1e-9 and math.abs(O.halfWidth(nil) - 1.05) < 1e-9)
+do
+  local x, y, ux, uy = O.wayAt(110, 3.2, 50, 1.75, 1, 0, straight)
+  check('its way at the hit: from 6 m short of it, at its own place across', x == 104 and math.abs(y - 1.75) < 1e-9 and ux == 1 and uy == 0)
+  x, y, ux = O.wayAt(10, -3.2, 50, -1.75, -1, 0, straight)
+  check('its way at the hit: heading west', x == 16 and math.abs(y + 1.75) < 1e-9 and ux == -1)
+  x, y, ux, uy = O.wayAt(100 + 40 * c30, 40 * s30, 50, 1.75, 1, 0, bend)
+  check('its way at the hit: along the bent road there', math.abs(ux - c30) < 1e-9 and math.abs(uy - s30) < 1e-9
+    and math.abs(x - (100 + 34 * c30 - 1.75 * s30)) < 1e-9 and math.abs(y - (34 * s30 + 1.75 * c30)) < 1e-9)
+  check('its way: no road, none', O.wayAt(1, 1, 0, 0, 1, 0, {}) == nil)
+end
+check('between the edges: no pad', O.betweenEdges(50, 5.2, straight) and not O.betweenEdges(50, 5.4, straight))
+check('off BeamNG.Earth: everything drawn there, the ground too', O.kind(nil, nil, 'Forest:theForest', true) == 'drawn'
+  and O.kind(nil, nil, 'TerrainBlock:x', true) == 'drawn' and O.act('drawn', 5, 25, true, false) == nil
+  and O.act('drawn', 5, 25, true, true) == 'slow')
+
 check('stop cap: none left 20 m short of it', O.stopCap(20) == 0 and O.stopCap(5) == 0)
 check('stop cap: grows with the room', math.abs(O.stopCap(70) - math.sqrt(300)) < 1e-9 and O.stopCap(120) > O.stopCap(70))
 check('side lanes: its way only, the inner one first', table.concat(O.sideLanes(3, { 3, 4 }, 4), ',') == '4'
@@ -124,6 +142,19 @@ do
   check('queuedBehind: two with it ahead on their way (not itself, past it, beside, facing away, 40 m back)',
     O.queuedBehind(400, 0, list) == 2, O.queuedBehind(400, 0, list))
   check('queuedBehind: a car across the road counts the queue behind it all the same', O.queuedBehind(400, 0.5, list) == 2)
+end
+
+-- the end of what is loaded, far from the player: not braked for, put elsewhere just before it
+do
+  local e, now = O.worldEdge(80, 25, 340)
+  check('far off: the end of what is loaded, not there yet', e and not now)
+  e, now = O.worldEdge(35, 25, 340)
+  check('... there: put elsewhere', e and now)
+  check('near the player: a pit', not O.worldEdge(10, 25, 120))
+  local gap = {}
+  check('no ground: not a pit at once', not O.missingLong(gap, 100, 0, 10) and not O.missingLong(gap, 104, 0, 11))
+  check('... gone for 2 s: one', O.missingLong(gap, 100, 0, 12))
+  check('... there again in between: from the start', not O.missingLong(gap, 100, 0, 14) and #gap == 1)
 end
 
 print(string.format('%d passed, %d failed', passed, failed))
