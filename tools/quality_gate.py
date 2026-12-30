@@ -39,6 +39,7 @@ MODULES = (
     "test_native_stress",
     "test_bridge_level_spans",
     "test_linux_question",
+    "test_far_jobs",
     "test_shape_river_port", "test_blockcache",
     "test_barriers", "test_boundary_rendering",
     "test_far_sizes",

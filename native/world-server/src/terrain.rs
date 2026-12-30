@@ -16,6 +16,8 @@ pub mod tilevotes;
 pub mod read;
 #[path = "../../earthfast/src/relief/core.rs"]
 pub mod relief;
+#[path = "../../earthfast/src/host/farstate/jobs.rs"]
+pub mod far_jobs;
 pub mod resident;
 #[path = "../../earthfast/src/photobudget/core.rs"]
 pub mod photobudget;

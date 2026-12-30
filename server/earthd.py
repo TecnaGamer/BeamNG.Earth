@@ -9952,13 +9952,15 @@ class Server:
         if any(getattr(c, "lod_ramp", 1.0) < 1.0 and (c.map_view or c.map_open) for c in self.connections):
             return          # (the 3D map's coarse steps: their tiles go at the next step; sharpened once at full detail)
         boost = MAP_RETEX_BOOST if self.map_on() else 1      # (the 3D map: re-renders in the far-tile processes)
-        while self.retex_todo and self.retex_busy < self.retex_inflight * boost:
-            # (the 3D map: only into far-tile slots no build of a tile not shown yet needs; Tucson 2026-11-07: eight
-            # re-renders held the gate and the far field built 110 tiles a minute; Conn._stream pumps again)
-            if boost > 1 and self.retex_busy >= self.retex_inflight and \
-                    sum(c.far.busy() for c in self.connections) + \
-                    self.retex_busy >= self.far_limit():
+        while self.retex_todo:
+            admission = msgs.retex_admission(self.retex_busy, self.retex_inflight, boost)
+            if admission == "full":
                 return
+            if admission == "check":
+                # A map re-render may borrow a slot only if no new terrain needs it.
+                builds = sum(c.far.busy() for c in self.connections)
+                if not msgs.retex_room(builds, self.retex_busy, self.far_limit()):
+                    return
             wait = self._retex_next - time.monotonic()
             if wait > 0:
                 self._retex_timer = self.loop.call_later(wait, self._retex_wake)
@@ -9967,7 +9969,7 @@ class Server:
             if ck is None:
                 return
             self.retex_todo.discard(ck)
-            self._retex_next = time.monotonic() + 1.0 / (self.retex_rate * boost)
+            self._retex_next = msgs.retex_next(time.monotonic(), self.retex_rate, boost)
             prev = self.tiles[ck]
             tile = prev.tile if prev.tile is not None else farfield.tile_of(ck[1])
             viewers = self._retex_viewers(ck)
@@ -9996,8 +9998,8 @@ class Server:
                 if self.retex_stats["refused"] <= 3:
                     log.warning("live retexture not started: %r", e)
                 n = self._retex_refused_n = getattr(self, "_retex_refused_n", 0) + 1
-                self._retex_timer = loop.call_later(min(RETEX_REFUSED_MAX_S, RETEX_REFUSED_S * 2 ** min(n - 1, 16)),
-                                                    self._retex_wake)
+                delay = msgs.retex_retry(n, RETEX_REFUSED_S, RETEX_REFUSED_MAX_S)
+                self._retex_timer = loop.call_later(delay, self._retex_wake)
                 return
             if lease is None:               # (_retex_pick passed over busy slots: not reached)
                 wants.pop(ck, None)
@@ -10213,6 +10215,36 @@ async def await_private_block(server, future):
     except asyncio.CancelledError:
         future.add_done_callback(lambda f: discard_private_block(server, f))
         raise
+
+
+def _job_waiters(state, except_aid=None):
+    while (waiters := state._job_waiters(except_aid)) is None:
+        time.sleep(0)
+    return waiters
+
+
+def _busy_far(self):
+    """Observe futures on the connection loop, outside the state guard."""
+    return sum(not waiter.done() for waiter in _job_waiters(self))
+
+
+def _cancel_far(self, except_aid=None):
+    """Cancel this connection's waiters. The producers retain their leases."""
+    for waiter in _job_waiters(self, except_aid):
+        waiter.cancel()
+
+
+def require_far_jobs():
+    fast.require(739, "far terrain jobs")
+    fast.require_abi("FAR_JOBS_ABI", 1, "far terrain jobs")
+    if not callable(getattr(getattr(msgs, "FarState", None), "_job_waiters", None)) or not all(
+            callable(getattr(msgs, name, None)) for name in ("retex_admission", "retex_room", "retex_next", "retex_retry")):
+        raise fast.NativeMissing(f"Missing far terrain job kernel. {fast.REBUILD}")
+
+
+if getattr(msgs, "FAR_JOBS_ABI", None) == 1:
+    msgs.FarState.busy = _busy_far
+    msgs.FarState.cancel = _cancel_far
 
 
 def terrain_lease_kernel():
@@ -16067,6 +16099,7 @@ def run(ap, args):
         farpvsmod.require_camera()
         import threedmr                     # (binds its kernels)
         require_map_screen()
+        require_far_jobs()
         fast.model_shape_api(threedmr)
         deckspansmod.require_spans()
         fast.model_yaw_api(threedmr)

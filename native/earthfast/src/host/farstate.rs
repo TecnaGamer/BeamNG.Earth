@@ -40,6 +40,9 @@ type Ck = (i64, Key);
 mod reveal;
 
 type Group = (Vec<Key>, Vec<Key>);
+#[path = "farstate/jobs.rs"]
+mod jobs;
+
 type GKey = (i64, Vec<Key>, Vec<Key>);
 
 /// Python's None as an anchor id (a connection with no active anchor): no real anchor has it.
@@ -662,6 +665,32 @@ impl St {
         }
         Ok(r)
     }
+}
+
+/// Only a borrowed slot needs an observation of outstanding builds.
+#[pyfunction]
+fn retex_admission(busy: usize, reserved: usize, boost: usize) -> &'static str {
+    match jobs::admission(busy, reserved, boost) {
+        jobs::Admission::Full => "full",
+        jobs::Admission::Reserved => "reserved",
+        jobs::Admission::CheckTerrain => "check",
+    }
+}
+
+#[pyfunction]
+fn retex_room(builds: usize, busy: usize, limit: usize) -> bool {
+    jobs::room(builds, busy, limit)
+}
+
+#[pyfunction]
+fn retex_next(now: f64, rate: f64, boost: usize) -> PyResult<f64> {
+    jobs::next_start(now, rate, boost)
+        .ok_or_else(|| pyo3::exceptions::PyZeroDivisionError::new_err("float division by zero"))
+}
+
+#[pyfunction]
+fn retex_retry(failures: usize, first: f64, ceiling: f64) -> f64 {
+    jobs::retry_delay(failures, first, ceiling)
 }
 
 impl FarState {
@@ -1392,16 +1421,15 @@ impl FarState {
         PyList::new(py, ks)
     }
 
-    /// Builds this connection waits on that are not done yet.
-    fn busy(&self, py: Python<'_>) -> PyResult<usize> {
-        let st = self.lock(py)?;
-        let mut n = 0;
-        for (_, (f, _)) in st.inflight.iter() {
-            if !f.bind(py).call_method0("done")?.is_truthy()? {
-                n += 1;
-            }
-        }
-        Ok(n)
+    /// Snapshot in insertion order. The host polls or cancels only after
+    /// the guard is dropped. Contention asks it to retry, not to sleep here.
+    #[pyo3(signature = (except_aid=None))]
+    fn _job_waiters(&self, py: Python<'_>, except_aid: Option<i64>) -> PyResult<Option<Vec<Py<PyAny>>>> {
+        let Some(st) = self.try_lock()? else { return Ok(None) };
+        Ok(Some(st.inflight.iter()
+            .filter(|(key, _)| jobs::cancel_waiter(key.0, except_aid))
+            .map(|(_, (f, _))| f.clone_ref(py))
+            .collect()))
     }
 
     fn has_inflight(&self, py: Python<'_>) -> PyResult<bool> {
@@ -1418,20 +1446,6 @@ impl FarState {
     fn futures<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let st = self.lock(py)?;
         PyList::new(py, st.inflight.iter().map(|(_, (f, _))| f.bind(py)))
-    }
-
-    /// Every build's waiter cancelled (the streamer cancelled); except_aid: those of that anchor kept (a commit).
-    #[pyo3(signature = (except_aid = None))]
-    fn cancel(&self, py: Python<'_>, except_aid: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
-        let keep = match except_aid { Some(a) => Some(aid_of(a)?), None => None };
-        let fs: Vec<Py<PyAny>> = {
-            let st = self.lock(py)?;
-            st.inflight.iter().filter(|(c, _)| keep != Some(c.0)).map(|(_, (f, _))| f.clone_ref(py)).collect()
-        };
-        for f in fs {
-            f.bind(py).call_method0("cancel")?;
-        }
-        Ok(())
     }
 
     /// Server.in_use's part: (anchorId, key) of every tile this connection shows, has been sent, wants or builds
@@ -1939,6 +1953,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(conn_send, m)?)?;
     m.add("FAR_PUMP_ABI", 1)?;
     m.add_class::<FarState>()?;
+    m.add("FAR_JOBS_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(retex_admission, m)?)?;
+    m.add_function(wrap_pyfunction!(retex_room, m)?)?;
+    m.add_function(wrap_pyfunction!(retex_next, m)?)?;
+    m.add_function(wrap_pyfunction!(retex_retry, m)?)?;
     m.add_function(wrap_pyfunction!(far_swap_groups, m)?)?;
     farselect::register(m)?;
     Ok(())
