@@ -49,21 +49,21 @@ def native_missing():
     return _fast().NativeMissing
 
 
-def _native_kernel(what, *markers):
+def _native_kernel(what, *markers, version=1):
     """The native module with the interfaces named by markers, checked when a call needs them: a start that reads no
     setting loads nothing."""
     fast = _fast()
     fast.require(718, what)
     for marker in markers:
-        if getattr(fast._ef, marker, None) != 1:
-            raise fast.NativeMissing(f"{what} needs {marker} 1: {fast.REBUILD}")
+        if getattr(fast._ef, marker, None) != version:
+            raise fast.NativeMissing(f"{what} needs {marker} {version}: {fast.REBUILD}")
     return fast._ef
 
 
 @functools.cache
-def launcher_kernel(abi, what):
+def launcher_kernel(abi, what, version=1):
     """_native_kernel for the launcher's own process, checked once per interface."""
-    return _native_kernel(what, abi)
+    return _native_kernel(what, abi, version=version)
 
 
 def data_dir():

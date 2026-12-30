@@ -638,6 +638,10 @@ UNDER_JOINT_FADE_M = 20.0   # ... blended back to its own over this
 # junction's other roads, 6.1 m down for the underpass: more than snap_junctions takes (JUNCTION_MAX_M), so it stood
 # as a 5 m step in 8 m (a 91 % grade) where it met them. Within a lane's width, as the junctions' own reach.
 UNDER_NODE_M = float(os.environ.get("BNE_UNDER_NODE", "2.0"))
+# A road going on through a junction with a lowered one (its middle there, not its end: the dip's network joins ends)
+# takes its drop there and climbs back at this grade at most: a driveway kept its height across the road lowered under
+# Hospental's bridge, a bank 1.8 m high over all its lanes (46.62053, 8.57108: a car flipped on it, 2026-12-29)
+UNDER_THROUGH_GRADE = 0.08
 # A dip never takes a road under the sea's surface (+ UNDER_SEA_M): the sea's WaterBlock tiles flood their whole square
 # (seatiles.py), so on low ground by the sea or a tidal river the dug road lay under water (Perth's Mitchell and Kwinana
 # Freeways by the Swan River, GitHub #515, #518: ground 1-3 m up, dug up to UNDER_MAX_DROP_M; rebuilt offline
@@ -4796,7 +4800,7 @@ class _Planner:
         cla, clo = np.asarray(cla, f64), np.asarray(clo, f64)
         keys = sorted(set(mapcells.cells_for_bbox(float(cla.min()), float(clo.min()), float(cla.max()),
                                                   float(clo.max()))) | {key}, key=str)
-        bridges, ground, over, limits = [], {}, [], []
+        bridges, ground, over, limits, pins = [], {}, [], [], []
         for k in keys:
             c = self._cell_enu(k)
             limits += c.get("height_limits", ())
@@ -4813,13 +4817,15 @@ class _Planner:
             # railways.deck_heights lays it: no single-span test)
             bridges += [(line, True, True) for line in c.get("rail_decks", ())]
             gl, gi = c["ground"], c["ground_ids"]
+            links = c.get("ground_link") or [False] * len(gl)
+            pins += [np.asarray(c[w], f64).reshape(-1, 2) for w in ("ends", "mouths") if w in c]
             for n_ in np.flatnonzero(_boxes_meet(c["ground_box"], lo, hi)).tolist():
                 (line, _h, cls), (fid, j, how) = gl[n_], gi[n_]
                 if cls in UNGRADED or len(line) < 2:
                     continue
                 got = ground.get((fid, j))      # (the longest copy of a part, as each cell has it)
                 if got is None or len(line) > len(got[0]):
-                    ground[(fid, j)] = (line, how, cls)
+                    ground[(fid, j)] = (line, how, cls, links[n_])
         if not bridges or not ground:
             return
         # (single spans: neither end continues into another bridge part; deduplicated across cells, a piece lying
@@ -5057,7 +5063,11 @@ class _Planner:
             net = [(i, sc, d, under_speed_grade(ground[gids[int(i)]][2],
                                                  smoothing_reach(ground[gids[int(i)]][1]), d))
                    for i, sc, d in net]
-        offsets = underpass_offsets(lines, net, queries)
+        # (a motorway or trunk never follows a lowered road it meets, its slip roads do: _never_raised's, the other way round)
+        hold = [ground[g][2] in APPROACH_SKIP and not ground[g][3] for g in gids]
+        # (nor any road at its own bridge's end or its tunnel's mouth: a street through the dip, its bridge 40 m on, took
+        # the abutment down with it, 1.6 m of a 3 m dip)
+        offsets = underpass_offsets(lines, net, queries, hold, np.concatenate(pins) if pins else None)
         for rxy, members, reqs in runs:
             on = [k for k, (ln, _q) in enumerate(queries) if ln in members]
             if on:
@@ -6072,6 +6082,15 @@ class _Planner:
             for ring, out_ in [(r, rail_xy) for r in rail] + [(r, rail_gxy) for r in rail_g]:
                 out_.append(rxy[k0:k0 + len(ring)])
                 k0 += len(ring)
+        mouths = []
+        if f is not None and len(f) and ground:
+            ml = [placement.ring(self.frame, f, i, np.asarray(r, np.float64), sp, str(f.ids[i]))[[0, -1]]
+                  for i, sp in enumerate(roadsmod.tunnel_specs(f)) if sp is not None
+                  for r in roadsmod.tunnel_parts(f, i) if len(r) >= 2]
+            if ml:
+                ml = np.concatenate(ml)
+                me, mn, _ = self.frame.geodetic_to_enu(ml[:, 1], ml[:, 0], 0.0)
+                mouths = np.stack([np.asarray(me, np.float64), np.asarray(mn, np.float64)], axis=1)
         limits = []
         if f is not None and len(f) and ground and (RAIL_SIGNED_ON or roadsmod.ROAD_SIGNED_ON):
             # (not a bridge's own limit, with the road signs on: a road under is not cleared by it; off: as before)
@@ -6100,6 +6119,7 @@ class _Planner:
                 "ends": np.asarray(ends, np.float64).reshape(-1, 2), "rail_bridges": rail_xy, "rail_ground": rail_gxy,
                 "rail_decks": [r for r, track in zip(rail_xy, rail_track) if track],      # (those with a track on them)
                 "height_limits": limits,
+                "mouths": np.asarray(mouths, np.float64).reshape(-1, 2),        # (the ends of the tunnels' parts)
                 # (each line's box [min e, min n, max e, max n], made once: the passes skip the far ones at once)
                 "ground_box": _line_boxes([g[0] for g in ground_l]), "rail_ground_box": _line_boxes(rail_gxy)}
 
@@ -11272,7 +11292,7 @@ def _limit_at(limits, pt):
     return roadsmod.limit_at(limits, pt, LIMIT_NEAR_M)
 
 
-def underpass_offsets(lines, requirements, queries=None):
+def underpass_offsets(lines, requirements, queries=None, hold=None, pins=None):
     """Smooth underpass dips along joined ground roads, never across space (earthfast.underpass_offsets; after
     wyo-backroads' PR #374): m (<= 0) to add to the roads' heights.
 
@@ -11281,7 +11301,9 @@ def underpass_offsets(lines, requirements, queries=None):
     queries: [(line, points (k, 2) on it)] where the offsets are asked (default: every line's own points); one
     array per query (per line by default). Roads join where their ends meet; a node shared by several roads takes
     one offset in each, the eighth norm combines nearby dips without summing their depths, loose ends stay pinned
-    and only joined ground junctions carry a dip past the road under the bridge. Pure."""
+    and only joined ground junctions carry a dip past the road under the bridge; a road going on through a junction with
+    a lowered one takes its drop there (UNDER_THROUGH_GRADE), but for those of hold (per line, True: never), and never at one of pins
+    ((k, 2): the bridges' ends and tunnels' mouths). Pure."""
     import fast
     fast.require(85, "underpass_offsets")
     f64 = np.float64
@@ -11303,8 +11325,11 @@ def underpass_offsets(lines, requirements, queries=None):
     qxy = np.ascontiguousarray(np.vstack(qs)) if sum(len(q) for q in qs) else np.zeros((0, 2))
     qline = np.repeat(np.array([int(l) for l, _q in queries], np.int64), [len(q) for q in qs])
     prm = np.array([UNDER_FLAT_M, UNDER_GRADE, UNDER_MAX_GRADE, UNDER_MAX_DROP_M, UNDER_JOINT_FLAT_M,
-                    UNDER_JOINT_FADE_M, UNDER_NODE_M], f64)
-    out = fast._ef.underpass_offsets(xy, starts, req, qxy, qline, prm)
+                    UNDER_JOINT_FADE_M, UNDER_NODE_M, UNDER_THROUGH_GRADE], f64)
+    fast.require(0, "underpass_offsets' hold")     # (its interface: fast.ROAD_ABIS)
+    held = np.asarray([False] * len(pts) if hold is None else hold, np.uint8)
+    out = fast._ef.underpass_offsets(xy, starts, req, qxy, qline, prm, held,
+                                     np.ascontiguousarray(np.zeros((0, 2)) if pins is None else pins, f64))
     return np.split(out, np.cumsum([len(q) for q in qs])[:-1])
 
 
@@ -11794,7 +11819,8 @@ def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, f
     """m to add to a road plan's vertices (xy (n, 2)) rising to `lift` at its first (at_end False) or last vertex (a
     bridge's abutment), falling off along the road (arc length) on a cosine ramp whose steepest grade is APPROACH_GRADE;
     at most what keeps the fill slope (side_run x the height out, SLOPE_RUN by default) clear of the other roads
-    [(line (k, 2), half width)] beside it, with APPROACH_GAP_M to spare. fill_z (the plan's heights): less by what the
+    [(line (k, 2), half width)] beside it, with APPROACH_GAP_M to spare. Where that caps the raised end itself, a ramp up to
+    what is left there. fill_z (the plan's heights): less by what the
     road climbs above its raised end (a ramp's surface, not an offset). None when nothing is raised. earthfast
     approach_add (approach.rs). Pure."""
     import fast
