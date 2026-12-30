@@ -7370,6 +7370,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 637: the map cells of arrays of points (mapcells.cells_of / cell_of)
     cellgrid::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_xy, m)?)?;
+    mapcells::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_cell, m)?)?;
     imageryprep::register(m)?;
         // 259: tunnel entrances (portal: portal_mesh, tunnel_cover_mesh, portal_style)
