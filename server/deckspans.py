@@ -26,6 +26,7 @@ import numpy as np
 
 import dmath
 import dnp
+import fast
 
 log = logging.getLogger("earthd.deckspans")
 
@@ -181,38 +182,15 @@ def _on_path(segs, path):
     along it (|cos| >= PATH_ALIGN against its nearest leg) and is reached within LANE_S (the time at its foot on that
     leg, linear between the leg's ends): the bridge's own time to reach, not its tile's (a long tile met early can hold
     a bridge farther on, Codex r304 P3)."""
-    a, b = path[:-1, :2], path[1:, :2]
-    ea, eb = path[:-1, 2], path[1:, 2]
-    ab = b - a
-    L = dnp.hypot(ab[:, 0], ab[:, 1])
-    ok = L > 1e-6
-    if not ok.any():
-        return False
-    a, ab, L, ea, eb = a[ok], ab[ok], L[ok], ea[ok], eb[ok]
-    # (only the legs whose box comes within PATH_TOL_M of the steps' box: a few of the path's ~100-160)
-    lo = np.minimum(segs[:, 0:2].min(0), segs[:, 2:4].min(0)) - PATH_TOL_M
-    hi = np.maximum(segs[:, 0:2].max(0), segs[:, 2:4].max(0)) + PATH_TOL_M
-    e = a + ab
-    ok = (np.maximum(a[:, 0], e[:, 0]) >= lo[0]) & (np.minimum(a[:, 0], e[:, 0]) <= hi[0]) & \
-        (np.maximum(a[:, 1], e[:, 1]) >= lo[1]) & (np.minimum(a[:, 1], e[:, 1]) <= hi[1])
-    if not ok.any():
-        return False
-    a, ab, L, ea, eb = a[ok], ab[ok], L[ok], ea[ok], eb[ok]
-    mx = (segs[:, 0] + segs[:, 2]) * 0.5
-    my = (segs[:, 1] + segs[:, 3]) * 0.5
-    t = np.clip(((mx[:, None] - a[None, :, 0]) * ab[None, :, 0] + (my[:, None] - a[None, :, 1]) * ab[None, :, 1])
-                / (L * L)[None, :], 0.0, 1.0)
-    d = dnp.hypot(a[None, :, 0] + t * ab[None, :, 0] - mx[:, None], a[None, :, 1] + t * ab[None, :, 1] - my[:, None])
-    j = np.argmin(d, 1)                         # each step's nearest path leg
-    n = np.arange(len(segs))
-    near = d[n, j] <= PATH_TOL_M
-    if not near.any():
-        return False
-    sx, sy = segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1]
-    sl = np.maximum(dnp.hypot(sx, sy), 1e-9)
-    cos = np.abs((sx * ab[j, 0] + sy * ab[j, 1]) / (sl * L[j]))
-    eta = ea[j] + t[n, j] * (eb[j] - ea[j])
-    return bool((near & (cos >= PATH_ALIGN) & (eta <= LANE_S)).any())
+    return require_lane().bridge_on_path(segs, path, PATH_TOL_M, PATH_ALIGN, LANE_S)
+
+
+def require_lane():
+    fast.require(738, "bridge lane")
+    fast.require_abi("BRIDGE_LANE_ABI", 1, "bridge lane")
+    if not all(callable(getattr(fast._ef, name, None)) for name in ("bridge_lane_pick", "bridge_on_path")):
+        raise fast.NativeMissing(f"Missing bridge lane kernels. {fast.REBUILD}")
+    return fast._ef
 
 
 def lane_path(tree, x, y, vx, vy, reach_m):
@@ -325,27 +303,12 @@ def lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, ground_busy, now, i
         car = car()
     if not car:
         return None, []
-    reach_m = LANE_S * v
     sent, building = getattr(tr, "sent", ()), getattr(tr, "building", ())
     retry = getattr(tr, "retry", None) or {}
-    capped = inflight >= LANE_MAX
-    order = sorted((float(d), k) for k, d in ((k, car.get(k)) for k in bridges)
-                   if d is not None and float(d) <= reach_m and k not in sent)
-    plan, promote = [], None
-    for _d, k in order[:LANE_TESTS]:    # (nearest first; the path test only until both answers are known)
-        if len(plan) >= LANE_MAX and (promote is not None or capped):
-            break
-        segs = bridges[k]
-        ahead = ((segs[:, 0] - x) * vx + (segs[:, 1] - y) * vy >= 0.0) | \
-            ((segs[:, 2] - x) * vx + (segs[:, 3] - y) * vy >= 0.0)
-        if not (ahead.any() and _on_path(segs[ahead], path)):
-            continue
-        if len(plan) < LANE_MAX:
-            plan.append(k)
-        # (cooling down after a failure: never the guard's one immediate retry, roads.GeoTracker.on_pose)
-        if promote is None and not capped and k not in building and retry.get(k, 0.0) <= now:
-            promote = k
-    return promote, plan
+    rows = [(k, float(d), k in building, retry.get(k, 0.0), steps)
+            for k, steps in bridges.items() if (d := car.get(k)) is not None and k not in sent]
+    return require_lane().bridge_lane_pick(path, rows, (x, y, vx, vy, v),
+                                           (PATH_TOL_M, PATH_ALIGN, LANE_S, LANE_TESTS, LANE_MAX), now, inflight)
 
 
 class Spans:

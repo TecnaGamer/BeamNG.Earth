@@ -27,6 +27,8 @@ mod pose;
 mod bridge_steps;
 mod bridge_grid;
 mod pose_view;
+mod bridgelane;
+mod bridge_pick;
 pub mod farstate;
 pub mod msgs;
 pub mod pyjob;
@@ -337,6 +339,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     stream::register(m)?;
     worldhello::register(m)?;
     trackers::register(m)?;
+    bridge_pick::register(m)?;
     renewal::register(m)?;
     bridge_grid::register(m)?;
     matslots::register(m)?;

@@ -16034,6 +16034,7 @@ def run(ap, args):
         fast.model_shape_api(threedmr)
         deckspansmod.require_spans()
         fast.model_yaw_api(threedmr)
+        deckspansmod.require_lane()
         fast.road_api()
         deckspansmod.require_steps()
     except fast.NativeMissing as ex:

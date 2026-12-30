@@ -21,3 +21,5 @@ pub mod sweep;
 #[path = "../../earthfast/src/host/farcover.rs"]
 pub mod far_cover;
 pub mod worldhello;
+#[path = "../../earthfast/src/host/bridgelane.rs"]
+pub mod bridge_lane;
