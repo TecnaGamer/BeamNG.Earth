@@ -34,7 +34,10 @@ fn app_path_typed<'py>(path: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyAny
 #[pyfunction]
 fn app_path_reset(path: &Bound<'_, PyAny>, cache: bool) -> PyResult<bool> {
     if path.is_exact_instance_of::<PyString>() {
-        return Ok(core::reset(&path.cast::<PyString>()?.to_string_lossy(), cache));
+        return Ok(core::reset(
+            &path.cast::<PyString>()?.to_string_lossy(),
+            cache,
+        ));
     }
     // The settings API accepts Python objects. Let their string operations
     // preserve the caller's exceptions before any directory is touched.
@@ -218,7 +221,9 @@ impl<'py> core::Console for Console<'_, 'py> {
         if answer.is_none() {
             return Ok(None);
         }
-        Ok(Some(answer.cast::<PyString>()?.to_string_lossy().into_owned()))
+        Ok(Some(
+            answer.cast::<PyString>()?.to_string_lossy().into_owned(),
+        ))
     }
     fn browse(&mut self) -> PyResult<(String, Option<String>)> {
         self.browse.call0()?.extract()
