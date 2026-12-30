@@ -6,20 +6,24 @@ mod policy;
 mod query;
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("BAKE_PACK_ABI", 2)?;
+    m.add("BAKE_PACK_ABI", 3)?;
     m.add_function(wrap_pyfunction!(policy::bp_switches, m)?)?;
     m.add_function(wrap_pyfunction!(policy::bp_meta_init, m)?)?;
-    m.add_function(wrap_pyfunction!(query::bp_packs, m)?)?;
+    m.add_function(wrap_pyfunction!(query::bp_names, m)?)?;
     m.add_function(wrap_pyfunction!(query::bp_matches, m)?)?;
-    m.add_function(wrap_pyfunction!(query::bp_find, m)?)?;
+    m.add_function(wrap_pyfunction!(query::bp_eligible, m)?)?;
     m.add_function(wrap_pyfunction!(query::bp_plans_key, m)?)?;
     m.add_function(wrap_pyfunction!(query::bp_facts_key, m)?)?;
-    m.add_function(wrap_pyfunction!(archive::bp_writer_init, m)?)?;
-    m.add_function(wrap_pyfunction!(archive::bp_writer_add, m)?)?;
-    m.add_function(wrap_pyfunction!(archive::bp_writer_close, m)?)?;
-    m.add_function(wrap_pyfunction!(archive::bp_pack_init, m)?)?;
-    m.add_function(wrap_pyfunction!(archive::bp_pack_get, m)?)?;
-    m.add_function(wrap_pyfunction!(archive::bp_index_of, m)?)?;
-    m.add_function(wrap_pyfunction!(index::bp_read_index, m)?)?;
+    m.add("BP_COPY_CHUNK", index::COPY_CHUNK)?;
+    m.add("BP_LENGTH_BYTES", index::LENGTH_BYTES)?;
+    m.add_function(wrap_pyfunction!(archive::bp_prefix, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::bp_payload_start, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::bp_check_magic, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::bp_record_item, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::bp_fields, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::bp_position, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::bp_complete, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::bp_index_document, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::bp_index_row, m)?)?;
     Ok(())
 }
