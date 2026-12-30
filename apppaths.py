@@ -12,7 +12,6 @@ the settings page's text box in the game). confirm() asks a yes / no question in
 Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md, "Permission to run a program"). Beside
 launcher.py (the server imports it from one folder up)."""
 import base64
-import contextlib
 import functools
 import json
 import os
@@ -31,8 +30,6 @@ APPROVALS = "approvals.json"    # in data_dir(): the player's answers to confirm
 CONFIRM_S = 75                  # a question left open this long is closed: no answer
 CONFIRM_HOLD_S = 3              # its buttons work from this long after it opened (Windows)
 SHOWN_MAX = 300                 # a longer path is not asked about: the window shows all of it
-ASK_MAX = 4                     # questions refused or left unanswered in one run of the app: then no more are asked
-ASK_TIMEOUTS = 2                # ... and one question left unanswered this often is not asked again
 GAME_WIN = "BeamNG.drive.exe"
 GAME_LINUX = os.path.join("BinLinux", "BeamNG.drive.x64")
 
@@ -520,51 +517,11 @@ def answer_text(answer, option):
     return _permission().app_answer_text(answer, option)
 
 
-_window = threading.Lock()          # one question at a time
-_file = threading.RLock()           # approvals.json's reads and writes in this process (_locked: every process's)
-LOCK_S = 10                         # another process's lock waited for this long, then done without it
+_file = threading.RLock()  # serialize in-process access, then lock the shared file
 
 
-def _try_lock(fd, on):
-    """Lock (on) or unlock the open file fd; the lock ends with its process. BlockingIOError / PermissionError: another
-    process has it."""
-    if os.name == "nt":
-        import msvcrt
-        os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_NBLCK if on else msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB if on else fcntl.LOCK_UN)
-
-
-@contextlib.contextmanager
-def _locked(path):
-    """One reader or writer of path at a time, in this process and the others (the launcher and the world server both
-    keep answers), by a lock on path.lock. Without it where there can be none (a read-only folder)."""
-    with _file:
-        fd, locked = None, False
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
-            end = time.monotonic() + LOCK_S
-            while not locked:
-                try:
-                    _try_lock(fd, True)
-                    locked = True
-                except (BlockingIOError, PermissionError):
-                    if time.monotonic() >= end:
-                        break
-                    time.sleep(0.02)
-        except OSError:
-            pass
-        try:
-            yield
-        finally:
-            if fd is not None:
-                if locked:
-                    with contextlib.suppress(OSError):
-                        _try_lock(fd, False)
-                os.close(fd)
+def _approvals():
+    return launcher_kernel("APP_APPROVALS_ABI", "saved permissions")
 
 
 class Approvals:
@@ -581,28 +538,18 @@ class Approvals:
         self._forgets = {}          # key -> how often forget() was called for it (forgets)
 
     def _read(self):
-        try:
-            with open(self.path, encoding="utf-8") as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            d = None
-        d = d if isinstance(d, dict) else {}
-        allowed, refused = d.get("allowed"), d.get("refused")
-        items = refused.get("items") if isinstance(refused, dict) and refused.get("run") == self.run else None
-        items = {k: v for k, v in items.items() if isinstance(v, list)} if isinstance(items, dict) else {}
-        return allowed if isinstance(allowed, dict) else {}, items if self._unsaved is None else self._unsaved
+        return _approvals().approval_read(self.path, self.run, self._unsaved, json.loads)
 
     def _write(self, allowed, items):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        tmp = f"{self.path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"allowed": allowed, "refused": {"run": self.run, "items": items}}, f, indent=2)
-        os.replace(tmp, self.path)
-        self._unsaved = None
+        _approvals().approval_write(self, allowed, items, os.getpid(), json.dumps)
+
+    def _snapshot(self):
+        with _file, _approvals().approval_lock(self.path):
+            return self._read()
 
     def allowed(self, key):
-        with _locked(self.path):
-            return bool(key) and key in self._read()[0]
+        with _file, _approvals().approval_lock(self.path):
+            return _approvals().approval_allowed(self, key)
 
     def forgets(self, key):
         """How often key was forgotten here: a Yes asked for before the last time does not count (allow, ask: since)."""
@@ -611,33 +558,17 @@ class Approvals:
     def allow(self, key, since=None):
         """Keep a Yes (OSError when it cannot be written). since: forgets(key) when it was asked for; False, and
         nothing kept, when key was forgotten after that."""
-        with _locked(self.path):
-            if since is not None and self.forgets(key) != since:
-                return False
-            allowed, items = self._read()
-            allowed[key] = time.strftime("%Y-%m-%d")
-            items.pop(key, None)
-            self._write(allowed, items)
-            return True
+        with _file, _approvals().approval_lock(self.path):
+            return _approvals().approval_allow(self, key, since, time.strftime)
 
     def forget(self, key):
         """Take a Yes back (OSError when the file cannot be read or written: the Yes may still be there)."""
-        with _locked(self.path):
-            self._forgets[key] = self.forgets(key) + 1      # (first: a question open now is over either way)
-            with contextlib.suppress(FileNotFoundError):
-                open(self.path, "rb").close()       # (_read takes a file it cannot open for an empty one)
-            allowed, items = self._read()
-            if allowed.pop(key, None) is not None:
-                self._write(allowed, items)
+        with _file, _approvals().approval_lock(self.path):
+            _approvals().approval_forget(self, key)
 
     def _refuse(self, key, answer):
-        with _locked(self.path):
-            allowed, items = self._read()
-            items.setdefault(key, []).append(answer)
-            try:
-                self._write(allowed, items)
-            except OSError:
-                self._unsaved = items
+        with _file, _approvals().approval_lock(self.path):
+            _approvals().approval_refuse(self, key, answer)
 
     def ask(self, key, text, keep=True, opening=None, since=None):
         """The player's answer to text: "yes" at once when key is allowed already, else from the window (opening():
@@ -645,40 +576,7 @@ class Approvals:
         (forgets(key), by default as it is now). Otherwise "no", "timeout" (may be asked once more), "limit" (asked
         enough in this run), "busy" (another question is open), "none" (no window here), "unsaved" or "removed"
         (forgotten meanwhile)."""
-        if since is None:
-            since = self.forgets(key)
-        if keep and self.allowed(key):
-            return "yes"
-        if not _window.acquire(blocking=False):
-            return "busy"
-        try:
-            with _locked(self.path):
-                allowed, items = self._read()
-            if keep and key in allowed:
-                return "yes"
-            before = items.get(key, [])
-            if "no" in before:
-                return "no"
-            if len(before) >= ASK_TIMEOUTS or sum(len(v) for v in items.values()) >= ASK_MAX:
-                return "limit"
-            if keep and self.forgets(key) != since:
-                return "removed"
-            if opening:
-                opening()
-            got = self.confirm("BeamNG.Earth", text, "Allow", "Don't allow")
-            if got == "yes" and keep:
-                try:
-                    if not self.allow(key, since):
-                        return "removed"
-                except OSError:
-                    return "unsaved"
-            elif got in ("no", "timeout"):
-                self._refuse(key, got)
-                if got == "timeout" and len(before) + 1 >= ASK_TIMEOUTS:
-                    return "limit"
-            return got
-        finally:
-            _window.release()
+        return _approvals().approval_ask(self, key, text, keep, opening, since)
 
 
 def ask_path(question, want, accept, ask=None, say=print, name=None, start=None, tries=3):
