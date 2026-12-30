@@ -1755,8 +1755,17 @@ position; vehicles see water they drive into, but not water that appears around 
   read; a texture past those has no window and reads nothing, no heights for its woods either. So north of 80 N a texture goes
   by the photo's own water, where it had "no data, so sea" before: an inland lake there can freeze. The first window of a
   global tile of zoom 4 can read up to 272 shards of the pack (430 ms and 48 MB on a made-up one), only for anchors very far
-  north. Where a part cannot be read (no data there, as the sea has) the texture is not kept, and the lakes in its box count as
-  not known until its next whole read (`_lakes`): it is drawn with all the ice there is, and any change of the ice draws it again.
+  north. Where a part cannot be read (no data there, as the sea has) the texture is drawn with all the ice there is and is not
+  kept. **The invariant of the repaints** (`snowcover.look_changes`, `Server.snow_short_probe`): a shown texture is listed to
+  be drawn again whenever the spec made for it now differs from the one it was drawn from. Two halves keep it. A change of
+  the field is judged from the change alone, all the ice in the tables round the texture counted, lake or none: nothing is
+  remembered per map box (such a memory was the last answer for the box, not what each texture shown over it was drawn from,
+  and gave three faults in a row). And a texture drawn from a short read carries a mark (`TileInfo.snow_short`, a block's
+  photo in `base_short`); every 5 to 6 minutes (the packs ask for a failed part again after 5) the marked ones' specs are
+  made again off the event loop, and those that are whole are listed; while the part stays away nothing is drawn again. The
+  price: a change of the ice alone (the day's turn at midnight UTC, a day's new map) draws the textures without a lake
+  again too, into the key they had (`test_snow_flap.DrawnFromTest` checks the invariant over random orders of failures,
+  renders and changes).
   **One rule** (`pack_water`, `water_split`): a texel is asked once how far it is water, and its body how far it is still;
   what of the water is frozen is ice, the rest of it open, the rest of the texel land. Two tests, a loose one for open
   water and a strict one for ice, had left all between them dark: rings at the shores, cuts across bays, lines on photo
@@ -1805,7 +1814,7 @@ position; vehicles see water they drive into, but not water that appears around 
   Counting every cell within two of a wide body as its shore was tried and dropped: it froze the Rhine at Cologne and the Danube at Vienna. A pack of the same JRC data at about 55 m would
   place the shores; it is not built. The sea and other rivers stay open, and so does a lake where no snow lies. The snow
   pack's rows have no lake ice yet (six columns: read as open). A texture's key has only the ice it can show
-  (`snowcover._look_of`): none for a texture without a water mask and without a lake in the water share pack
+  (`snowcover.spec_for_box`): none for a texture without a water mask and without a lake in the water share pack
   (`snow_lakes_in`), no wide lakes' share without a wide lake, and no row more than 300 m of height from its ground
   (`snow_ice_as_read`); the picture is made from the same clamped rows. The water objects near the player do not freeze.
 - **Rivers (2026-10-13):** Overture `river` / `stream` polygons (not drains or ditches; canals with

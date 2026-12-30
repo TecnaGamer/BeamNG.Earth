@@ -1276,6 +1276,9 @@ class TileInfo:
     grid_size: float | None = None      # a global tile's grid's own edge (m, farfield.Built.size), with grid (_retexture)
     tex_faults: tuple | None = None     # its texture's fault record (revisit.record) when a retexture made it (_retexture):
     # retexture keeps the cliff shape tinted from that texture only with it, whole (rule K; None: none, not kept)
+    snow_short: bool = False    # its texture was drawn from a short read of the winter packs (snowcover Spec.short, the
+    # spec of that render): listed to be drawn again once its spec is whole (Server.snow_short_probe). On the record, so
+    # it goes where the texture goes and ends with it
 
 
 def warm_cell_key(frame, key, x, y, vx, vy):
@@ -6212,7 +6215,7 @@ class Server:
         if name is not None and aid is not None and Server._snow_block_since(self, gen0, (aid, cx, cy)):
             self.base_stale.add((aid, cx, cy))      # (its snow changed since the snapshot: not kept, base_refresh)
         if name is not None:
-            Server._base_snow_note(self, name, gen0)
+            Server._base_snow_note(self, name, gen0, snow)
         if bk is not None and name is not None:
             self._base_keep(anchor, cx, cy, bk, name, (f0,),
                             (photo[-1], canopies[-1]) if canopies and canopies[-1] is not None and photo else None)
@@ -6351,8 +6354,7 @@ class Server:
             roads = Server._snow_roads_of(self, tile, info)
             if uni is not None:
                 return uni[0] if roads else uni[1]
-            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_tile_box(self, ck, tile), roads,
-                                             Server._snow_water_of(self, tile, info))
+            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_tile_box(self, ck, tile), roads)
         except Exception as e:          # (no frame for it: as before, made again)
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
@@ -6376,27 +6378,100 @@ class Server:
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
 
-    def _base_snow_note(self, name, gen0):
+    def _base_snow_note(self, name, gen0, snow=None):
         """Photo name was made with the snow of generation gen0 (any thread): the terrain publication (_hm_done, on the
         event loop, where snow_changed runs) checks it again (_base_snow_recheck). A change published after the photo's
-        own last check but before the block is in hm (snow_changed walks hm only) was lost (Codex r279-round2 P2)."""
+        own last check but before the block is in hm (snow_changed walks hm only) was lost (Codex r279-round2 P2).
+        snow: the spec it was painted from (None: taken whole from the revisit cache), for _base_drawn."""
         gens = getattr(self, "base_snow_gens", None)
         if gens is None:
             gens = self.base_snow_gens = {}
-        gens[name] = int(gen0)
+        gens[name] = (int(gen0), bool(getattr(snow, "short", False)))
         while len(gens) > 4096:                     # (names never published: the oldest dropped)
             gens.pop(next(iter(gens)))
 
     def _base_snow_recheck(self, key, info):
         """(event loop) Block key enters hm with info: its photo stale (base_stale) when the snow changed for it after the
-        generation the photo was made with (_base_snow_note). Called as Server._base_snow_recheck(self, ...)."""
+        generation the photo was made with (_base_snow_note), and marked when it was painted from a short read
+        (_base_drawn). Called as Server._base_snow_recheck(self, ...)."""
         gens = getattr(self, "base_snow_gens", None)
         name = info.get("base") if isinstance(info, dict) else None
         if not gens or not name:
             return
         g = gens.pop(name, None)
-        if g is not None and Server._snow_block_since(self, g, key):
+        if g is None:
+            return
+        Server._base_drawn(self, key, g[1])
+        if Server._snow_block_since(self, g[0], key):
             self.base_stale.add(key)
+
+    def _base_drawn(self, key, short):
+        """(event loop) The photo block key shows now was painted from a short read of the winter packs (snowcover
+        Spec.short), or not: base_short, the blocks whose photo snow_short_probe lists once their spec is whole. By
+        block, set with each photo shown: what that photo was painted from, as TileInfo.snow_short is a far texture's.
+        Called as Server._base_drawn(self, ...)."""
+        marks = self.__dict__.setdefault("base_short", set())
+        (marks.add if short else marks.discard)(key)
+
+    def snow_short_probe(self):
+        """(event loop: the net tick) The shown textures drawn from a short read of the winter packs (TileInfo.snow_short,
+        the far tiles'; base_short, the blocks' photos) whose spec is whole now: listed to be drawn again, a far tile as
+        for a new input (far_stale: live, nearest first), a photo in base_stale. This is the second half of the INVARIANT
+        (snowcover.look_changes): a shown texture is listed whenever the spec made for it now differs from the one it
+        was drawn from; a part of a pack that came back changes no field, so nothing else would list it, and a lake
+        drawn as the sea stayed until the next change of the weather. The specs are made in a worker thread (the packs
+        are read there, and a part that failed is asked for again after winterpacks.RETRY_S, which is how often this
+        looks), one look at a time. While the part stays away nothing is listed and nothing drawn: no loop.
+        Called as Server.snow_short_probe(self)."""
+        import winterpacks
+        if not snowcovermod.ON or self.loop is None or self.loop.is_closed() \
+                or time.monotonic() < self.__dict__.get("_snow_probe_at", 0.0):
+            return
+        marks = self.__dict__.setdefault("base_short", set())
+        marks.intersection_update([k for k in marks if k in self.hm and k[0] in self.anchors])  # (blocks that are gone)
+        # (a global tile's square is every anchor's: tile_where; another's tile whose anchor is gone is on its way out)
+        of = lambda aid: next(iter(self.anchors.values()), None) if aid == GLOBAL_AID else self.anchors.get(aid)
+        tiles = [(ck, info, of(ck[0])) for ck, info in self.tiles.items()
+                 if getattr(info, "snow_short", False) and of(ck[0]) is not None]
+        blocks = [(k, self.anchors[k[0]]) for k in marks]
+        if not tiles and not blocks:
+            return
+        self._snow_probe_at = math.inf      # (one look at a time)
+
+        def whole(spec, *a):
+            try:
+                return not getattr(spec(self, *a), "short", False)
+            except Exception as e:          # (not known: still short)
+                log.debug("snow: a short texture's spec: %s: %s", type(e).__name__, e)
+                return False
+
+        def look():         # (a worker thread, the loop's own: the tile pool is the far writers', farowner)
+            return ([(ck, info) for ck, info, anchor in tiles
+                     if whole(Server.far_snow, anchor, info.tile if getattr(info, "tile", None) is not None
+                              else farfield.tile_of(ck[1]), getattr(info, "tex_px", 0) or None)],
+                    [k for k, anchor in blocks if whole(Server.base_snow, anchor, k[1], k[2])])
+
+        def done(fut):
+            self._snow_probe_at = time.monotonic() + winterpacks.RETRY_S
+            if fut.cancelled() or fut.exception() is not None:
+                return
+            far, base = fut.result()
+            for ck, info in far:
+                if self.tiles.get(ck) is info and info.snow_short:      # (still the texture that was looked at)
+                    info.snow_short = False         # (listed from here on: stale)
+                    Server.far_stale(self, ck, info, pump=False, event=True)
+            for k in base:
+                if k in marks and k in self.hm:
+                    marks.discard(k)
+                    self.base_stale.add(k)
+            if far or base:
+                log.info("snow: %d far textures and %d block photos drawn without a part of a winter pack are drawn "
+                         "again: it is had now", len(far), len(base))
+                self._retex_pump()
+        try:
+            self.loop.run_in_executor(None, look).add_done_callback(done)
+        except RuntimeError:                # (the executor shut: the server is going)
+            self._snow_probe_at = time.monotonic() + winterpacks.RETRY_S
 
     def _snow_block_since(self, gen0, key):
         """Did block key's photo look change after snow generation gen0 (read before the photo job's snapshot)? A
@@ -6426,15 +6501,6 @@ class Server:
             node = tile.base if isinstance(tile, farfield.Piece) else tile
             px = int(getattr(info, "tex_px", 0) or 0) or int(self.tex_size(node.level))
             return Server._snow_draws_roads(tile, px)
-        except Exception:
-            return True
-
-    def _snow_water_of(self, tile, info):
-        """May far tile info's snow have a water mask (_snow_draws_water, at _snow_roads_of's size)?"""
-        try:
-            node = tile.base if isinstance(tile, farfield.Piece) else tile
-            px = int(getattr(info, "tex_px", 0) or 0) or int(self.tex_size(node.level))
-            return Server._snow_draws_water(tile, px)
         except Exception:
             return True
 
@@ -8287,7 +8353,7 @@ class Server:
             self._coarse_im = im
         return im or None
 
-    def coarse_texture(self, anchor, tile, ck, zoom, gref, px):
+    def coarse_texture(self, anchor, tile, ck, zoom, gref, px, snow):
         """Worker thread: a coarse cover's global tile (FIRST_RAMP) with its texture from the coarse imagery alone
         (coarse_imagery: its few satellite tiles fetched here while the far-tile process builds the geometry, then
         rendered there, raw): (Built, (texture file, bytes, sources used)), or None (the usual way then). The
@@ -8302,7 +8368,7 @@ class Server:
         sq = imagerymod.gutter_square(x0q, y0q, size_q, px)
         tex = {"path": os.path.join(self.out_dir, texture), "px": px, "mask": None,
                "chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-               "season_mode": im.season_mode, "quick": False, "snow": self.far_snow(anchor, tile, px)}
+               "season_mode": im.season_mode, "quick": False, "snow": snow}
         args = (blockworker.far_global_tile, tile.z, tile.x, tile.y, zoom, gref, self.layout, tex)
         fut = self.far_pool.submit(*args)           # (its geometry meanwhile: kept, a second call reads it back)
         try:
@@ -8362,7 +8428,7 @@ class Server:
             zoom = farfield.global_dem_zoom(tile.z, self.layout.cells)
             gref = farfield.global_dem_zoom(tile.z + 1, self.layout.cells)
             if self.far_pool is not None and self.imagery is not None and cover and not quick:
-                coarse = self.coarse_texture(anchor, tile, ck, zoom, gref, px_t)
+                coarse = self.coarse_texture(anchor, tile, ck, zoom, gref, px_t, snow)
             if coarse is not None:
                 built, done = coarse
                 tex_b = revisitmod.received(done)       # (the worker's faults: rule K)
@@ -8664,6 +8730,7 @@ class Server:
         if material is not None:
             info.rev = self.tex_rev.get(ck, 0)
             info.cm_pending = frozenset(pending or ())
+            info.snow_short = bool(getattr(snow, "short", False))    # (the one spec of this texture, wherever it was made)
             if ck in self.degraded:
                 info.stale = True
         return info
@@ -9123,7 +9190,8 @@ class Server:
             if got is not None:
                 return replace(prev, texture=texture, tex_bytes=got[0], tex_seconds=time.perf_counter() - t0,
                                cm_pending=frozenset(), stale=False, rev=prev.rev + 1, tex_px=px, coarse=False,
-                               tex_faults=getattr(got, "revisit_faults", None))     # (the worker's record)
+                               tex_faults=getattr(got, "revisit_faults", None),     # (the worker's record)
+                               snow_short=bool(getattr(snow, "short", False)))
         if self.worker_retex() and self.far_pool is not None and self.imagery is not None and \
                 type(tile) is farfield.Tile and tile.level > 0:
             # the 3D map: the sharper texture (its photos in now) from the raw photos in a far-tile process, many at
@@ -9145,7 +9213,8 @@ class Server:
             if got is not None:
                 return replace(prev, texture=texture, tex_bytes=got[0], tex_seconds=time.perf_counter() - t0,
                                cm_pending=frozenset(), stale=False, rev=prev.rev + 1, tex_px=px, coarse=False,
-                               tex_faults=None)     # (no record carried back: none, not prev's)
+                               tex_faults=None,     # (no record carried back: none, not prev's)
+                               snow_short=bool(getattr(snow, "short", False)))
         with revisitmod.scope() as f0:      # (this render's faults: kept only when whole, rule K)
             try:
                 rgb, used = self.render_tile(anchor, tile, px, pending)
@@ -9169,7 +9238,7 @@ class Server:
                 | snowcovermod.credit_ids(snow)
         return replace(prev, texture=texture, tex_bytes=tex_bytes, tex_seconds=time.perf_counter() - t0,
                        cm_pending=frozenset(pending), stale=False, rev=prev.rev + 1, credits=sources, tex_px=px,
-                       coarse=False, tex_faults=revisitmod.record(f0))
+                       coarse=False, tex_faults=revisitmod.record(f0), snow_short=bool(getattr(snow, "short", False)))
 
     def start_world_warm(self, anchor):
         """The rough earth (the user, 2026-11-07: "keep a very rough version of earth that we can easaly load at all times
@@ -13626,6 +13695,8 @@ class Connection:
                     return
                 info.pop("baseRetryAt", None)
                 old, info["base"] = info.get("base"), name
+                # (the photo shown from here on: painted from a short read of the winter packs, or not)
+                Server._base_drawn(s, key, not kept and bool(getattr(snow, "short", False)))
                 if old and old != name and old != s.base_name(key):
                     # (kept until the block goes, prune_hm, with its pack: the mod may still show it a while, its
                     # refresh deferred at speed (core BASE_LATER_MS), and a material rebuild then needs the pack;
@@ -15203,6 +15274,7 @@ async def main_async(args, restart=None):
                 c.refresh_status()
             if server.degraded and not server.imagery_down():
                 server.retex_degraded()
+            server.snow_short_probe()       # (textures drawn without a part of a winter pack: is it had now?)
     ticker = asyncio.create_task(net_log())
     profile_task = asyncio.create_task(runtimeprofiler.stream(server))
 

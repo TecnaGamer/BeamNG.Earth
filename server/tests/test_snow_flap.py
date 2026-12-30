@@ -22,6 +22,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fast  # noqa: E402
@@ -308,7 +310,7 @@ class LookChangeTest(unittest.TestCase):
                         self.assertEqual(sigs[0] != sigs[1], mask is not None, what)
                         self.assertEqual(earthd.Server._snow_roads_of(srv, tile, SimpleNamespace(tex_px=px)),
                                          mask is not None, what)
-                        self.assertEqual(earthd.Server._snow_water_of(srv, tile, SimpleNamespace(tex_px=px)),
+                        self.assertEqual(earthd.Server._snow_draws_water(tile, px),
                                          water is not None, what)
                         if not isinstance(tile, farfield.GTile):
                             node = tile.base if isinstance(tile, farfield.Piece) else tile
@@ -537,6 +539,248 @@ class ReskinTest(unittest.TestCase):
         types = [m["type"] for m in msgs[m0:]]
         self.assertNotIn("roads_tile", types)
         self.assertEqual(types.count("roads_skin"), len(skinned))
+
+
+@unittest.skipUnless(fast._ef is not None and getattr(fast._ef, "VERSION", 0) >= snowcover.LOOK_NATIVE, "earthfast 733")
+class DrawnFromTest(unittest.TestCase):
+    """THE INVARIANT (snowcover.look_changes, Server.snow_short_probe): a shown texture is listed to be drawn again
+    (stale; a block's photo in base_stale) whenever the spec made for it now differs from the one it was drawn from, and
+    one drawn from a short read of the winter packs stays marked (TileInfo.snow_short, Server.base_short) until the
+    look that finds its spec whole lists it. Nothing kept per map box decides it.
+    A model of the server: far tiles (two pieces of one node among them, a coarse one without a water mask) and block
+    photos over a made-up water pack whose halves east and west of Greenwich can fail, a snow field by cell; a render is
+    the spec the server makes (far_snow, base_snow) and the mark _make_tile and _retexture put on the record."""
+
+    FRAME = (59.0, -0.004)
+    # (ck, x0, y0, size, texels a side): a and b are the pieces of one node; d has no water mask
+    FAR = (("a", -512.0, -512.0, 1024.0, 1024), ("b", -512.0, -512.0, 1024.0, 1024),
+           ("c", -128.0, -128.0, 256.0, 512), ("d", -8192.0, -8192.0, 16384.0, 256),
+           ("e", -6000.0, -1000.0, 2048.0, 512))
+    BLOCKS = ((1, 0.0, 0.0), (1, 1024.0, 0.0))
+
+    def setUp(self):
+        import earthd
+        import geodesy
+        import heightmap
+        from test_snowcover import LookTest, winter
+        self.earthd, self.S = earthd, earthd.Server
+        cm = winter("real")
+        self.sc = cm.__enter__()
+        self.addCleanup(cm.__exit__, None, None, None)
+        self.addCleanup(self.sc.set_packs, None)
+        self.down, self.share = set(), lambda la, lo: np.full(np.broadcast(la, lo).shape, 180)
+        packs = LookTest.water_packs(lambda la, lo: self.share(la, lo))
+        read = packs.water_grid
+
+        def grid(*box):
+            g = read(*box)
+            if "raises" in self.down:
+                raise OSError("no shard")
+            lon = g.west + (np.arange(g.values.shape[1]) + 0.5) * g.res
+            gone = ("east" in self.down) & (lon > 0.0) | ("west" in self.down) & (lon < 0.0)
+            if not gone.any():
+                return g
+            v = g.values.copy()
+            v[:, gone] = 255
+            return g._replace(values=v, short=True)
+        packs.water_grid = grid
+        self.sc.set_packs(packs)
+        self.frame = geodesy.EnuFrame(*self.FRAME)
+        anchor = SimpleNamespace(id=1, frame=self.frame)
+        tile = lambda x0, y0, size: SimpleNamespace(level=0, size=size, bbox=(x0, y0, x0 + size, y0 + size))
+        self.tile = {(1, k): (tile(x0, y0, size), px) for k, x0, y0, size, px in self.FAR}
+        self.asked = []
+
+        class Loop:
+            def is_closed(self):
+                return False
+
+            def run_in_executor(self, _pool, fn, *a):
+                f = Future()
+                f.set_result(fn(*a))
+                return f
+        srv = self.srv = SimpleNamespace(
+            tiles={}, hm={}, anchors={1: anchor}, base_stale=set(), near_visual="detail", far_owner={},
+            loop=Loop(), tex_size=lambda level: 1024, map_on=lambda: False, _retex_pump=lambda: None,
+            _retex_viewers=lambda ck: True, layout=SimpleNamespace(block=int(round(1024.0 / heightmap.SQUARE))),
+            retex_request=lambda ck, pump=True, event=False: self.asked.append(ck))
+        srv.tile_where = lambda a, t: self.S.tile_where(srv, a, t)
+        self.anchor, self.drawn, self.n = anchor, {}, 0
+        self.field = None
+
+    # -- the model
+    def cells(self, rnd, old=None, part=1.0):
+        """A field's tables by cell round the frame; of old's, a share `part` of the cells made anew."""
+        sc, out = self.sc, dict(old or {})
+        for i in range(714, 727):
+            for j in range(118, 131):
+                if old is not None and rnd.random() >= part:
+                    continue
+                small, wide = rnd.choice((0, 0, 8)), rnd.choice((0, 0, 8))
+                rows = tuple((h, 8, rnd.choice((3, 3, 4)), 8, 3, 0, small, wide) for h in (0, 150, 300))
+                out[(i, j)] = sc.lake_table(rows) if rnd.random() < 0.1 else sc.Table(rows, sc.NO_ROAD, wide and 1)
+        return out
+
+    def weather(self, cells):
+        """The field is cells from now on, as snow.Service publishes a change: the provider first, then snow_changed."""
+        old, self.field = self.field, self.sc.Field(0.25, cells=cells)
+        self.sc.set_provider(lambda *_: self.field)
+        if old is not None:
+            self.S.snow_changed(self.srv, fields=(old, self.field))
+
+    def spec(self, key):
+        if len(key) == 3:
+            return self.S.base_snow(self.srv, self.anchor, key[1], key[2])
+        return self.S.far_snow(self.srv, self.anchor, *self.tile[key])
+
+    def render(self, key):
+        """The texture of far tile key (anchor, name) or the photo of block key made now and shown."""
+        srv, snow = self.srv, self.spec(key)
+        self.n += 1
+        if len(key) == 3:
+            name = f"base{self.n}"
+            self.S._base_snow_note(srv, name, getattr(srv, "snow_gen", 0), snow)
+            srv.hm[key] = {"base": name}
+            srv.base_stale.discard(key)
+            self.S._base_snow_recheck(srv, key, srv.hm[key])
+        else:
+            tile, px = self.tile[key]
+            srv.tiles[key] = SimpleNamespace(material="m", texture=f"t{self.n}.dds", stale=False, tile=tile, tex_px=px,
+                                             retex_repeat=0, snow_short=bool(snow.short))
+        self.drawn[key] = snow
+
+    def listed(self, key):
+        if len(key) == 3:
+            return key in self.srv.base_stale
+        return self.srv.tiles[key].stale
+
+    def marked(self, key):
+        if len(key) == 3:
+            return key in getattr(self.srv, "base_short", ())
+        return self.srv.tiles[key].snow_short
+
+    def look(self):
+        """Server.snow_short_probe, its wait over; the keys it listed."""
+        before = {k for k in self.drawn if self.listed(k)}
+        self.srv._snow_probe_at = 0.0
+        self.S.snow_short_probe(self.srv)
+        return {k for k in self.drawn if self.listed(k)} - before
+
+    def check(self, why, looked=False):
+        for key, drawn in self.drawn.items():
+            now = self.spec(key)
+            if drawn.short:
+                self.assertTrue(self.listed(key) or self.marked(key), (why, key, "drawn short, on no list"))
+                if looked and not now.short:
+                    self.assertTrue(self.listed(key), (why, key, "its part is back and looked at: not listed"))
+                continue
+            if now.short:       # (drawn whole: against the whole spec of now)
+                down, self.down = self.down, set()
+                try:
+                    now = self.spec(key)
+                finally:
+                    self.down = down
+            if tuple(now.sig) != tuple(drawn.sig):
+                self.assertTrue(self.listed(key), (why, key, "would be drawn from another spec, not listed"))
+
+    # -- the review's case
+    def test_a_sibling_read_whole_hides_no_repaint(self):
+        """The review of a404723ac: piece a drawn with the shard east of it failed (its pond counts as wide by the missing
+        part: open); the shard back, its sibling b drawn whole (no wide lake in their square); then the wide lakes' share
+        alone goes from 0 to 8. Drawn afresh a is white: it is listed, by the change and, without one, by the look."""
+        ice = lambda small, wide: {(i, j): self.sc.Table(tuple((h, 8, 3, 8, 3, 0, small, wide) for h in (0, 150, 300)),
+                                                         self.sc.NO_ROAD, 0) for i in range(714, 727) for j in range(118, 131)}
+        for change in (True, False):
+            with self.subTest(change=change):
+                self.srv.tiles.clear()
+                self.drawn.clear()
+                self.field = None
+                self.weather(ice(8, 0))
+                self.down = {"east"}
+                self.render((1, "a"))
+                self.assertTrue(self.drawn[(1, "a")].short)
+                self.down = set()
+                self.render((1, "b"))
+                self.assertFalse(self.drawn[(1, "b")].short)
+                if change:
+                    self.weather(ice(8, 8))
+                    self.assertTrue(self.srv.tiles[(1, "a")].stale, "the wide ice came: a is drawn again")
+                else:
+                    self.assertEqual(self.look(), {(1, "a")}, "the shard is back: a is drawn again, b is not")
+                self.check("the review's case", looked=not change)
+
+    def test_no_repaint_while_the_part_stays_away(self):
+        """A texture drawn short is not drawn again for as long as its part cannot be read, however often it is looked at;
+        once it can, once."""
+        import random
+        self.weather(self.cells(random.Random(1)))
+        self.down = {"east"}
+        keys = [(1, k) for k, *_ in self.FAR] + list(self.BLOCKS)
+        for key in keys:
+            self.render(key)
+        short = {k for k in keys if self.drawn[k].short}
+        self.assertTrue(short and {(1, "a"), (1, "b"), self.BLOCKS[0]} <= short, short)
+        for _ in range(50):
+            self.assertEqual(self.look(), set())
+        self.assertEqual(self.asked, [])
+        self.check("away")
+        self.down = set()
+        self.assertEqual(self.look(), short)
+        self.check("back", looked=True)
+        for key in short:
+            self.render(key)
+        self.assertEqual((self.look(), [k for k in keys if self.listed(k) or self.marked(k)]), (set(), []))
+
+    # -- any order
+    def test_any_order_of_failures_renders_and_changes(self):
+        """Random sequences of pack parts failing and coming back, renders (of siblings, of what is listed, of anything),
+        changes of the lakes' and the snow's shares, and looks: after each step the invariant holds for every shown
+        texture, and a look lists only what can be drawn whole now."""
+        import random
+        shares = {"ponds that are wide by a missing part": lambda la, lo: np.full(np.broadcast(la, lo).shape, 180),
+                  "a wide lake": lambda la, lo: np.full(np.broadcast(la, lo).shape, 250),
+                  "a lake in the east": lambda la, lo: np.where(lo > 0.002, 250, 0),
+                  "ponds": lambda la, lo: np.where((np.floor(la * 250 + 1e-6) % 8 < 2) & (np.floor(lo * 250 + 1e-6) % 8 < 2), 240, 0),
+                  "dry": lambda la, lo: np.full(np.broadcast(la, lo).shape, 40)}
+        keys = [(1, k) for k, *_ in self.FAR] + list(self.BLOCKS)
+        steps = {"short": 0, "looked": 0, "listed by a change": 0, "listed by a look": 0}
+        for seed in range(24):
+            rnd = random.Random(7280 + seed)
+            name = rnd.choice(sorted(shares))
+            self.share, self.down = shares[name], set()
+            self.srv.tiles.clear(), self.srv.hm.clear(), self.srv.base_stale.clear(), self.drawn.clear()
+            getattr(self.srv, "base_short", set()).clear()
+            self.field = None
+            self.weather(self.cells(rnd))
+            for key in keys:
+                if rnd.random() < 0.3:
+                    self.down = {rnd.choice(("east", "west", "raises"))}
+                self.render(key)
+            self.down = set(rnd.sample(("east", "west"), rnd.randrange(3)))
+            for n in range(36):
+                do, looked = rnd.choice(("fail", "back", "render", "serve", "weather", "weather", "look")), False
+                if do == "fail":
+                    self.down = self.down | {rnd.choice(("east", "west", "raises"))}
+                elif do == "back":
+                    self.down = self.down - {rnd.choice(("east", "west", "raises"))} if rnd.random() < 0.6 else set()
+                elif do == "render":
+                    self.render(rnd.choice(keys))
+                elif do == "serve":         # (the repaint queue: what is listed, drawn again)
+                    for key in [k for k in keys if self.listed(k)]:
+                        self.render(key)
+                elif do == "weather":       # (one cell's ice, a few cells', or all of the field)
+                    before = {k for k in keys if self.listed(k)}
+                    self.weather(self.cells(rnd, self.field.cells, rnd.choice((0.01, 0.01, 0.1, 1.0))))
+                    steps["listed by a change"] += len({k for k in keys if self.listed(k)} - before)
+                else:
+                    new, looked = self.look(), True
+                    for key in new:
+                        self.assertFalse(self.spec(key).short, (seed, n, key, "listed by a look, still short"))
+                    steps["listed by a look"] += len(new)
+                    steps["looked"] += 1
+                steps["short"] += sum(s.short for s in self.drawn.values())
+                self.check((seed, name, n, do), looked)
+        self.assertTrue(all(v > 20 for v in steps.values()), steps)
 
 
 if __name__ == "__main__":

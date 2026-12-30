@@ -725,7 +725,7 @@ class FieldTest(FieldFakes, unittest.TestCase):
                 for _ in range(8):
                     frame = geodesy.EnuFrame(46.375 + rnd.uniform(-0.3, 0.3), -87.375 + rnd.uniform(-0.3, 0.3))
                     s, w, n, e = box = snowcover.box_of(frame, -750.0, -750.0, 1500.0)
-                    if snowcover.look_changes(old, new, box, False, False):
+                    if snowcover.look_changes(old, new, box, False):
                         moved += 1
                         self.assertTrue(any(s <= b[2] + pad and n >= b[0] - pad and w <= b[3] + pad and e >= b[1] - pad
                                             for b in named), (box, late, gone))

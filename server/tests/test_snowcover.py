@@ -571,7 +571,8 @@ class LookTest(unittest.TestCase):
 
     def test_ice_is_keyed_only_where_a_lake_can_be(self):
         """A coarse texture (no water mask) without a lake in the water share pack reads no lake ice: one key whatever
-        the ice, and no re-render of it; with a lake, a hole in the pack, no pack or a mask, the ice counts."""
+        the ice; with a lake, a hole in the pack, no pack or a mask, the ice counts. A change of the ice lists every one of
+        them to be drawn again, the dry one too (look_changes goes by the change alone: its invariant)."""
         sq = (self.frame, -2000.0, -2000.0, 4000.0)
         near = lambda la, lo: (np.abs(la - PLAINS[0]) < 0.004) & (np.abs(lo - PLAINS[1]) < 0.004)
         packs = {"dry": lambda la, lo: np.full(np.broadcast(la, lo).shape, 40),
@@ -585,7 +586,7 @@ class LookTest(unittest.TestCase):
                 fields.append(sc.field_for(*box))
             for name, at in packs.items():
                 sc.set_packs(None if at is None else self.water_packs(at))
-                self.assertTrue(sc.look_changes(*fields, box, False, False), f"{name}: no spec yet, not known")
+                self.assertTrue(sc.look_changes(*fields, box, False), name)
                 sigs = {True: set(), False: set()}
                 for f in fields:
                     sc.set_provider(lambda *_, f=f: f)
@@ -595,14 +596,10 @@ class LookTest(unittest.TestCase):
                     self.assertEqual(sc.without_ice(full).sig, sc.spec_for_square(*sq, water=False).sig, name)
                 self.assertEqual(len(sigs[True]), 2, name)
                 self.assertEqual(len(sigs[False]), 1 if name == "dry" else 2, name)
-                self.assertEqual(sc.look_changes(*fields, box, False, False), name != "dry", name)
-                self.assertTrue(sc.look_changes(*fields, box, False, True), name)
+                # (the change alone decides what is drawn again, also the dry one, whose key stays: look_changes)
+                self.assertTrue(sc.look_changes(*fields, box, False), name)
                 bare = sc.Field(0.25, uniform=sc.Table(((150, 0, 0, 0, 0, 0, 8, 8),), sc.NO_ROAD, 0))
-                self.assertTrue(sc.look_changes(fields[0], bare, box, False, False), "the snow itself")
-            # (a large one too: its pack window has all a render reads)
-            sc.set_packs(self.water_packs(packs["dry"]))
-            sc.spec_for_box(39.0, -90.0, 41.0, -88.0)
-            self.assertFalse(sc.look_changes(*fields, (39.0, -90.0, 41.0, -88.0), False, False))
+                self.assertTrue(sc.look_changes(fields[0], bare, box, False), "the snow itself")
             sc.set_packs(None)
 
     def test_only_a_wide_lake_reads_the_wide_ice(self):
@@ -624,7 +621,7 @@ class LookTest(unittest.TestCase):
                     sigs.add(sp.sig)
                     pics.append(sc.look(sp, *sq, U, -2000.0, -2000.0, 4000.0 / 64, None, mask).apply(img).tobytes())
                 self.assertEqual((len(sigs), len(set(pics))), (2, 2) if wide else (1, 1), name)
-                self.assertEqual(sc.look_changes(*fields, box, True, True), wide, name)
+                self.assertTrue(sc.look_changes(*fields, box, True), name)
             sc.set_packs(None)
 
     def test_ice_out_of_reach_is_not_keyed(self):
@@ -651,15 +648,14 @@ class LookTest(unittest.TestCase):
             a, b = state(low, both), state(lambda z: 8 if z > 2000 else low(z), both)
             self.assertEqual(a[0].lake_heights(*box), (1180, 1900))
             self.assertEqual(a[1].sig, b[1].sig)
-            for water in (True, False):
-                self.assertFalse(sc.look_changes(a[0], b[0], box, False, water))
+            self.assertFalse(sc.look_changes(a[0], b[0], box, False))
             c = state(lambda z: 8 if z == 1650 else low(z), both)
             self.assertNotEqual(a[1].sig, c[1].sig)
-            self.assertTrue(sc.look_changes(a[0], c[0], box, False, True))
+            self.assertTrue(sc.look_changes(a[0], c[0], box, False))
             # the ground not known (a cell not loaded, the south): every row counts; the sea has none
             whole = state(low, None)
             self.assertNotEqual(whole[1].sig, a[1].sig)
-            self.assertTrue(sc.look_changes(whole[0], state(lambda z: 8 if z > 2000 else low(z), None)[0], box, False, True))
+            self.assertTrue(sc.look_changes(whole[0], state(lambda z: 8 if z > 2000 else low(z), None)[0], box, False))
             self.assertIsNone(state(low, ())[0].lake_heights(*box))
             U = np.linspace(1480.0, 1600.0, 65)[None, :].repeat(65, 0)
             pic = lambda sp: sc.look(sp, *sq, U, -2000.0, -2000.0, 4000.0 / 64, None, mask).apply(img)
@@ -1519,8 +1515,7 @@ class DateLineTest(unittest.TestCase):
                         failed.append(1)
                         sp = sc.spec_for_square(*sq, water=False)
                         self.assertTrue(sp.short)
-                        self.assertNotIn(box, sc._lakes)
-                        self.assertTrue(sc.look_changes(now, frost, box, False, water=False))
+                        self.assertTrue(sc.look_changes(now, frost, box, False))
 
     def test_a_failed_part_beside_a_lake_thaws_nothing(self):
         """Its review again: with a shard next to the texture's failed, the water in the texture counts as wide by the missing
@@ -1548,7 +1543,6 @@ class DateLineTest(unittest.TestCase):
                 sc.set_provider(lambda *_: now)
                 if before:
                     sc.spec_for_square(*sq)
-                    self.assertEqual(sc._lakes[sc.box_of(*sq)][1], False)
                 sc.set_provider(lambda *_: frost)
 
                 def centre():
@@ -1563,7 +1557,7 @@ class DateLineTest(unittest.TestCase):
                 self.assertGreater(white, 200)
                 self.assertGreater(red, 200)
                 for roads in (True, False):
-                    self.assertTrue(sc.look_changes(frost, now, sc.box_of(*sq), roads, water=False))
+                    self.assertTrue(sc.look_changes(frost, now, sc.box_of(*sq), roads))
 
     def test_no_heights_south_of_the_pack(self):
         """Round 7's review: a frozen field and a texture just south of the equator, or one with nothing but the sea: no frozen
