@@ -61,8 +61,8 @@ class RequireTest(unittest.TestCase):
         one, 710 (the road train with its drives' and pictures' fixes, 2026-12-27; 708 and 709 were never released) the one after, 711 (that day's reviewed branches together) and 712 (the winter road kernels) never shipped alone, nor did 716 with both, 717 (the lanes of 2026-12-28 with it) came next, 718 (Rust wave 3) never
         shipped alone, 726 (it with the joined lanes, PRs #2309 and #2310) came next, then 728 (the fourth tunnel batch,
         PR #2313; 727 was never released), 729 (the bridge landing with PR #2319), 734 (PR #2224), 735 (the lanes
-        through roads, PR #2373, with tq 781), 736 (the fifth
-        tunnel batch, PR #2389), 737 (the Rust waves 6 to 10, PR #2381), 738 (the launcher and
+        through roads, PR #2373, with tq 781), 736 (with the tunnel batch of
+        PR #2389, never shipped), 737 (the Rust waves 6 to 10, PR #2381), 738 (the launcher and
         add-on ports) and 739 (the outside contributors' batch) is it now."""
         def ef(**kw):
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
