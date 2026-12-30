@@ -41,6 +41,7 @@ import dnp
 import linz
 
 import mapcells
+import norway_sr16
 import pacer
 import revisit
 import nzfarm
@@ -180,6 +181,23 @@ CLUMP_OF = {G_CONIFER: G_CONIFER_CLUMP, G_PINE_WEST: G_CONIFER_CLUMP, G_REDWOOD:
             G_NZ_BROADLEAF: G_NZ_BROADLEAF_CLUMP, G_NZ_EVERGREEN: G_MEDITERRANEAN_CLUMP,   # (holm oaks' own filler)
             G_NZ_PINE: G_CONIFER_CLUMP}
 CLUMP_GROUPS = tuple(sorted(set(CLUMP_OF.values())))
+# Norway's SR16 forest map (norway_sr16.py, BNE_SR16): a tree's group in a stand the map has as spruce, pine or broadleaf.
+# A tree of the stand's kind stays as it is (a mapped oak wood's oaks); another is the kind's own: spruce, Scots pine,
+# birch (Norway's broadleaf stands are mostly birch), in the open (_OPEN) and as a clump too. Not in the table: untouched.
+def _sr16_table():
+    out = {}
+    for spruce, pine, birch, conifers, broadleaves in (
+            (G_SPRUCE, G_PINE_EU, G_BIRCH, (G_CONIFER, G_PINE_WEST), (G_DECIDUOUS, G_OAK, G_BEECH)),
+            (G_SPRUCE_OPEN, G_PINE_EU_OPEN, G_BIRCH_OPEN, (G_CONIFER_OPEN, G_PINE_WEST_OPEN),
+             (G_DECIDUOUS_OPEN, G_OAK_OPEN, G_BEECH_OPEN)),
+            (G_CONIFER_CLUMP, G_CONIFER_CLUMP, G_BIRCH_CLUMP, (), (G_DECIDUOUS_CLUMP, G_OAK_CLUMP, G_BEECH_CLUMP))):
+        out.update({g: (spruce, pine, birch) for g in (spruce, pine, *conifers)})
+        out.update({g: (spruce, pine, g) for g in (birch, *broadleaves)})
+    return out
+
+
+SR16_GROUPS = _sr16_table()
+SR16_GROUP_TABLE = tuple(SR16_GROUPS.get(g, (g, g, g)) for g in range(len(BASE_GROUPS)))
 CLUMP_CELL_M = 18.0
 CLUMP_MIN = 3
 CLUMP_ROWS_MAX = 2000       # clump rows a tile sends at most (beside TILE_ROWS_MAX's single items)
@@ -1071,6 +1089,8 @@ class Vegetation:
         self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
         import standalonepaths
         self._standalone_paths = standalonepaths.enabled()
+        fetcher = getattr(md, "fetcher", None)
+        self._sr16 = norway_sr16.Source(fetcher, cache_dir) if norway_sr16.ON and fetcher is not None else None
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
         self._short_at = {}             # the _mem keys built short (_short): (time.monotonic() when built, the least s it is kept: _load)
         self._lock = threading.Lock()
@@ -1247,6 +1267,7 @@ class Vegetation:
         if roadsurf.ON and roadsurf.NOW:
             return None                 # (BNE_ROADSURF_NOW, a test switch: verdicts live, not fixed for the run)
         import germanroads
+        import indiaroads
         import roads as roadsmod
         widths = None
         if self.widths is not None:
@@ -1262,7 +1283,7 @@ class Vegetation:
         ident = {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
                  "forest": leaftype.forest_id(leaftype.PATHS),
                  "natural": natural.veg_key(),
-                 "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
+                 "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION, indiaroads.VERSION],
                  "widths": widths,
                  "urban": self.surface is not None, "dem": dem_id,
                  "canopy": mapdata._source("canopy", "")[1],       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
@@ -1276,6 +1297,8 @@ class Vegetation:
         # (tq557 iso-F: a cell a release before masked with road answers it may have had from the decision archive:
         # never read again, whatever the namespace)
         ident["iso"] = revisit.ISO_EPOCH
+        if self._sr16 is not None:          # (off: the key of before; the border data decides which cells it is asked for)
+            ident["sr16"] = norway_sr16.ident()
         if self._standalone_paths:
             ident["standalone-paths-v7"] = getattr(self.surface, "urban", None) is not None
         return ident
@@ -1764,7 +1787,30 @@ class Vegetation:
                 _sourced(part, S.S_DERIVED, S.S_DERIVED, S.S_DEFAULT)
             _sourced(bales, S.S_PRIOR)
             extra = [p if p.source is not None else _sourced(p, S.S_MAPPED) for p in extra]
+        if self._sr16 is not None and norway_sr16.wanted(x, y) and \
+                not self._classify_sr16(key, (ex0, ey0, ex1, ey1), tree):
+            self._measured_late(norway_sr16.RETRY_S)
         return _concat_all([tree, scatter, edge, planted, hedges, rows, bales] + extra)
+
+    def _classify_sr16(self, key, bounds, tree):
+        """Refine only canopy group IDs after clumps have been placed, keeping mapped leaf types."""
+        eligible = (tree.kind == KIND_TREE) & np.isin(tree.group, tuple(SR16_GROUPS))
+        if tree.gsource is not None:
+            eligible &= tree.gsource == natural.S_PRIOR
+        if not eligible.any():
+            return True
+        lat, lon = tree.lat[eligible], tree.lon[eligible]
+        x, y = _to3857(lon, lat)
+        before = tree.group[eligible]
+        groups = self._sr16.groups(key, bounds, lat, lon, x, y, before, SR16_GROUP_TABLE)
+        if groups is None:
+            return False
+        tree.group[eligible] = groups
+        if tree.gsource is not None:
+            changed = np.flatnonzero(eligible)[groups != before]
+            tree.gsource = tree.gsource.copy()
+            tree.gsource[changed] = natural.S_MEASURED
+        return True
 
     def _belt_trees(self, belts, tree, off, chm):
         """Items for nzfarm.belt_items' rows (None: none), those off roads, buildings and water (the mask off) and not

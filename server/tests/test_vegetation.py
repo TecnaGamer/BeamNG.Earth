@@ -1289,11 +1289,12 @@ class CellKeyTest(unittest.TestCase):
     FOREST = "ef16c485d6f6bfd4c919d28b5b9ce99ed05950769e98296ecd9c89c756ceaa0e"
     # (and the species maps' digest, vegetation.data_key: PR #1545, VERSION 37)
     SPECIES = "bfa494cf494c"
-    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"forest":["' + FOREST +
+    # (and India's road profile's version, indiaroads.VERSION: PR #1799)
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4","in-roads-v6"],"forest":["' + FOREST +
                   '"],"iso":1,"layers":{"roads":10},'
                   '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"","species":"' + SPECIES + '",'
                   '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
-    ISO1_FOLDER = "b673a504621e9967f8e8d348"
+    ISO1_FOLDER = "554e70eb8ac3717315cc2abd"
 
     def test_default_identity_is_db446ba51s_salted(self):
         """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity
@@ -1313,7 +1314,8 @@ class CellKeyTest(unittest.TestCase):
             text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
             self.assertEqual(text, self.ISO1_IDENT)
             self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1, forest=[self.FOREST],
-                                                    species=self.SPECIES))
+                                                    species=self.SPECIES,
+                                                    facts=[35, "measured2", "de-roads-v4", "in-roads-v6"]))
             self.assertEqual(v._folder(), self.ISO1_FOLDER)
             self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", f"v{veg.VERSION}",
                                                                  self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))

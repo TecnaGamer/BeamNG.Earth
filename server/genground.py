@@ -494,6 +494,13 @@ def base_kinds(classes, lat, lon):
         sub = base[urban]
         sub[surfacemod.lawns(lat[urban], lon[urban])] = LAWN
         base[urban] = sub
+        import spainhouses      # (Spain's towns paved: surface.spain_paving's samples, the same lawns)
+        if spainhouses.ON:
+            lat, lon, _ = np.broadcast_arrays(lat, lon, urban)
+            es = np.zeros(urban.shape, bool)
+            es[urban] = spainhouses.in_spain(lat[urban], lon[urban])
+            if es.any():
+                base[es] = np.where(spainhouses.urban_lawns(lat[es], lon[es]), np.uint8(LAWN), np.uint8(CONCRETE))
     return base
 
 
@@ -616,6 +623,25 @@ def _axis_rings(frame, fid, f, i, key, more):
     return out
 
 
+def lawns_over_squares(items):
+    """polygons' items with the lawns and grass whose middle lies in a square or pedestrian area drawn over it (its order,
+    a surface's): mapped as their own polygons and not the square's inner rings, they were paved over. Only a lawn
+    smaller than that square (it[1] is -area): a big park round a small one would hide what is mapped in it."""
+    squares = [(it[1], it[5][0]) for it in items if it[0] == 1 and it[6][0] == "land_use"
+               and (_attr(it[6][1], "class", it[6][2]) or "") in ("pedestrian", "plaza")]
+    if not squares:
+        return items
+    import plazas
+    out = []
+    for it in items:
+        if it[0] == 0 and it[4] in (LAWN, GRASS) and it[5]:
+            c = np.asarray(it[5][0], np.float64)[:, :2].mean(0)[None]
+            if any(it[1] > big and bool(plazas._inside_many(sq, c)[0]) for big, sq in squares):
+                it = (1,) + it[1:]
+        out.append(it)
+    return out
+
+
 def polygons(frame, x0, y0, size, px, feats_list, more=None):
     """(poly (px, px) uint32: 0 or 1 + the index of the polygon over each texel, kinds (polygons,) uint8, dirs
     (polygons, 2) each one's rows' direction (east, north; with BNE_PITCHES=on a third column, 1 where a pitch has its
@@ -660,6 +686,7 @@ def polygons(frame, x0, y0, size, px, feats_list, more=None):
     poly = np.zeros((px, px), np.uint32)
     if not items:
         return poly, np.zeros(0, np.uint8), np.zeros((0, 2)), np.zeros(0)
+    items = lawns_over_squares(items)
     items.sort(key=lambda it: it[:4])
     pts, ring_off, poly_off, kinds, phases = [], [0], [0], [], []
     apts, askip, aring, apoly = [], [], [0], [0]
@@ -802,6 +829,36 @@ def _line_rows(layer, f, mapped_slabs=False):
     return out
 
 
+def off_ground(f, i):
+    """Road or railway i's (start, end) fractions of its length in a tunnel or on a bridge by the map's own flags
+    (roads.tag_level_ranges); () if none or the layer has no such rules. A line with a layer tag is left out whole
+    (_line_rows); one with only the flags drew its ballast across the square over its tunnel."""
+    import roads
+    if "flags" not in f.rules and "level" not in f.rules:
+        return ()
+    return tuple((float(a), float(b)) for a, b, _ in roads.tag_level_ranges(f, i))
+
+
+def on_ground(r, off):
+    """The pieces of polyline r (n, 2+) outside the fractions off of its length: [r] without any."""
+    if not off or len(r) < 2:
+        return [r]
+    s = np.concatenate([[0.], np.cumsum(dnp.hypot(*np.diff(r[:, :2], axis=0).T))])
+    if s[-1] <= 0:
+        return [r]
+    s = s / s[-1]
+    keep, a = [], 0.
+    for lo, hi in sorted(off) + [(1., 1.)]:
+        if lo > a + 1e-9:
+            keep.append((a, lo))
+        a = max(a, hi)
+    out = []
+    for lo, hi in keep:
+        ends = [[dnp.interp(q, s, r[:, k]) for k in range(r.shape[1])] for q in (lo, hi)]
+        out.append(np.vstack([ends[0], r[(s > lo) & (s < hi)], ends[1]]))
+    return out
+
+
 def lines(frame, x0, y0, size, px, roads_list, water_list, infra_list):
     """(line (px, px) uint32: 0 or 1 + the index of the line over each texel, kinds (lines,) uint8) of line_items,
     buffered to their widths (earthfast.gg_fill_lines), in their order."""
@@ -811,6 +868,7 @@ def lines(frame, x0, y0, size, px, roads_list, water_list, infra_list):
     pts, offs, halves, kinds, keys, seen = [], [0], [], [], [], set()
     items = sorted(line_items(roads_list, water_list, infra_list), key=lambda it: it[:2])
     xys = {}
+    road_ids = {id(f) for f in roads_list if f is not None}
     for order, fid, kind, half, f, i in items:
         if (order, fid) in seen:
             continue
@@ -818,16 +876,17 @@ def lines(frame, x0, y0, size, px, roads_list, water_list, infra_list):
         xy = xys.get(id(f))
         if xy is None:
             xy = xys[id(f)] = f.xy_in(frame)
+        off = off_ground(f, i) if id(f) in road_ids else ()
         for part in f.parts(i, xy):
             for ring in part:
-                r = np.asarray(ring, np.float64)
-                if len(r) < 2 or r[:, 0].max() < x0 - half or r[:, 0].min() > x0 + size + half \
-                        or r[:, 1].max() < y0 - half or r[:, 1].min() > top + half:
-                    continue
-                pts.append(np.stack([(r[:, 0] - x0) / t, (top - r[:, 1]) / t], 1))
-                offs.append(offs[-1] + len(r))
-                halves.append(half / t)
-                kinds.append(kind)
+                for r in on_ground(np.asarray(ring, np.float64), off):
+                    if len(r) < 2 or r[:, 0].max() < x0 - half or r[:, 0].min() > x0 + size + half \
+                            or r[:, 1].max() < y0 - half or r[:, 1].min() > top + half:
+                        continue
+                    pts.append(np.stack([(r[:, 0] - x0) / t, (top - r[:, 1]) / t], 1))
+                    offs.append(offs[-1] + len(r))
+                    halves.append(half / t)
+                    kinds.append(kind)
     line = np.zeros((px, px), np.uint32)
     if not kinds:
         return line, np.zeros(0, np.uint8)
@@ -843,6 +902,8 @@ def canopy_grid(mx, my, rasters):
     """The canopy height (m, uint8; CANOPY_NODATA where none) at the texels (Web-Mercator metres mx, my: _grid's)
     from the cells' canopy Rasters (EPSG:3857, nearest pixel)."""
     out = np.full(mx.shape, CANOPY_NODATA, np.uint8)
+    if not rasters:  # None as well as []: all nodata
+        return out
     # Bound the masks and gathered float64 coordinates even when a single raster
     # covers the whole block. Keep the raster order (the last overlap wins).
     for r in rasters:
@@ -1701,8 +1762,9 @@ def _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg,
 # and made again after FAR_RETRY_S).
 FAR_VERSION = 5                 # shared slope grid for rock colour (4: two outputs, here and in PR #2250)
 # The pavement's tone over the generated ground (surface.GEN_PAVED_TONE): in the far tiles' key (far_key) and the block
-# photo's (earthd.Server.base_revisit_key, whose stale lookup sees past the code key). 1: no light band, a grey cap
-PAINT_VERSION = 1
+# photo's (earthd.Server.base_revisit_key, whose stale lookup sees past the code key). 1: no light band, a grey cap;
+# 2: no ballast over a tunnel, no lot over an underground car park, a square's lawns green
+PAINT_VERSION = 2
 FAR_SQ_M = 1024.0
 FAR_MIN_T = 2.0
 FAR_MAX_T = 2.0

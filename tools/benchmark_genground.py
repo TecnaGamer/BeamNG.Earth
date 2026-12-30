@@ -1,4 +1,5 @@
-"""Offline generated-ground benchmark. Run once per fresh process on Linux for peak RSS.
+"""Offline generated-ground benchmark. Linux only (it imports the Unix-only `resource` module). Run once per
+fresh process for peak RSS.
 Use --incomplete to force uncached fields and --empty for no map data. With --pair,
 generate both ground and canopy textures using a synthetic forest floor. Compare
 digests across revisions with the same native build profile and thread limit.

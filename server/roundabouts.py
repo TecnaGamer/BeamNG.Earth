@@ -266,7 +266,7 @@ def entry_marks(roads_list, signals, country, priority, crosswalks, left_hand=Fa
     if str(country or "").upper() in TEETH_COUNTRIES:
         teeth, _gone = markings.give_way_lines(arms, crosswalks, left_hand, markings.teeth_gap(country))
         return list(teeth), {}
-    dashes, cuts = markings.wait_lines(arms, crosswalks, left_hand)
+    dashes, cuts = markings.wait_lines(arms, crosswalks, left_hand, country)
     if str(country or "").upper() in DOUBLE_COUNTRIES:
         moved = [(fid, sp, _from(line, DOUBLE_GAP_M), wide) for fid, sp, line, wide in arms]
         more, _cuts = markings.wait_lines([a for a in moved if a[2] is not None], crosswalks, left_hand)

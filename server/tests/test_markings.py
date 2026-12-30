@@ -39,10 +39,40 @@ class StyleTest(unittest.TestCase):
         self.assertEqual(markings.style("FR").centre_rural, (3.0, 10.0), "France keeps its T1")
         self.assertIs(markings.style("MC"), markings.style("FR"))
 
+    def test_spain_has_the_lines_of_its_norm(self):
+        es = markings.style("ES")
+        self.assertEqual((es.centre, es.w, es.w_motorway, es.edge, es.edge_motorway, es.double_gap),
+                         ("line_white", 0.10, 0.10, 0.15, 0.20, 0.10))
+        self.assertEqual((es.centre_urban, es.lane_urban), ((2.0, 5.5),) * 2, "M-1.3")
+        self.assertEqual((es.centre_rural, es.lane_rural), ((3.5, 9.0),) * 2, "M-1.2")
+        self.assertEqual(es.lane_motorway, (5.0, 12.0), "M-1.1")
+        self.assertIsNot(markings.style("PT"), es, "Portugal keeps the common style")
+
+    def test_spanish_roads_are_drawn_with_them(self):
+        line = np.array([[0.0, 0, 0], [99.0, 0, 0]])
+
+        def drawn(spec, kind, osm=None):
+            return [(w, round(float(np.ptp(np.asarray(ln)[:, 0])), 3)) for lk, w, ln in
+                    roads.extras(spec, line, 4.5, country="ES", osm=osm) if lk.get("kind") == kind]
+        town = drawn(roads.Spec(7.0, "paved", True, "secondary", False), "centre")
+        self.assertEqual({w for w, _ in town}, {0.10})
+        self.assertEqual(max(m for _, m in town), 2.0)
+        self.assertEqual(max(m for _, m in drawn(roads.Spec(7.0, "paved", False, "secondary", False), "centre")), 3.5)
+        four = drawn(roads.Spec(14.0, "paved", True, "primary", False, lanes=4), "centre")
+        self.assertEqual(four, [(0.10, 99.0)] * 2, "M-2.3: a double solid line")
+        motorway = roads.Spec(11.0, "paved", False, "motorway", True, lanes=2)
+        self.assertEqual(max(m for _, m in drawn(motorway, "lane")), 5.0)
+        self.assertEqual({w for w, _ in drawn(motorway, "edge")}, {0.20})
+        bus = drawn(roads.Spec(7.0, "paved", True, "primary", True, lanes=2), "lane",
+                    {"lanes": "2", "bus:lanes": "no|designated"})
+        self.assertEqual({w for w, _ in bus}, {0.30})
+        self.assertEqual(max(m for _, m in bus), 1.0, "M-1.7")
+
     def test_belgian_zebras_have_half_metre_bars(self):
         import junctions
         got = markings.crosswalk_look(junctions.CROSSWALK, markings.style("BE"))
         self.assertEqual((got["tl"], got["w"], got["m"]), (4.0, junctions.CROSSWALK["w"], junctions.CROSSWALK["m"]))
+        self.assertEqual(markings.crosswalk_look(junctions.CROSSWALK, markings.style("ES")), got, "Spain's M-4.3 too")
         for country in ("FR", "NL", "DE", "SE", "US", "GB"):
             self.assertIs(markings.crosswalk_look(junctions.CROSSWALK, markings.style(country)), junctions.CROSSWALK)
 

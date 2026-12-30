@@ -167,6 +167,10 @@ class RequireTest(unittest.TestCase):
                         self.assertRaisesRegex(fast.NativeMissing, f"{name} {want}.*{'none' if have is None else have}"):
                     fast.road_api()
             setattr(old, name, want)
+        with mock.patch.object(fast, "_ef", old), \
+                self.assertRaisesRegex(fast.NativeMissing, "ROADEND_CIRCLES_ABI 1.*none"):
+            fast.road_api()
+        old.ROADEND_CIRCLES_ABI = 1
         with mock.patch.object(fast, "_ef", old):
             fast.road_api()
         with mock.patch.object(fast, "_ef", None), self.assertRaises(fast.NativeMissing):

@@ -214,6 +214,11 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'ky_interstate_medians.json')}{SEP}.",
            # threedmr.position_fix's offline table (probe/position_audit.json's own OSM-measured corrections)
            "--add-data", f"{os.path.join(server, 'threedmr_position_fixes.json')}{SEP}."]
+    # the licence texts CREDITS.md names, where it says they are (the zip's list: tools/package.py)
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import package
+    for rel in package.licence_texts():
+        cmd += ["--add-data", f"{os.path.join(ROOT, *rel.split('/'))}{SEP}{os.path.dirname(rel)}"]
     # Cliff geometry inputs are read beside the server modules, including in a frozen app.
     for name in ("cliff_height.png", "cliff_cut_height.png", "cliff_arid_cut_height.png",
                  "cliff_canyon_height.png", "cliff_transition_means.json"):

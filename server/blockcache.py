@@ -242,9 +242,12 @@ def env_key():
     # tracing on through the launcher's server-only variables keys as off, jobtrace.strip_server_env. Codex r366 P1 #2,
     # r384 P1 #1)
     import jobtrace
+    import spainhouses
     out = []
     for k, v in os.environ.items():
         if k.startswith("BNGE_") and k not in _ENV_IGNORED:
+            if k == spainhouses.BORDERS_ENV and not spainhouses.ON:     # (read with the Spanish look on only)
+                continue
             if k in _ENV_UNSET_AT and v.strip() == _ENV_UNSET_AT[k]:    # (revisit._ns_parse's reading of "off")
                 continue
             if k == "BNGE_SERVER_ENV":

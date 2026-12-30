@@ -39,12 +39,20 @@ For the OpenStreetMap keys read by the server and weekly data builders, see the
 | Overture Maps file index | `stac.overturemaps.org` | The list of which file holds which part of the world. | The app carries its own copy of the list, which is used instead. | named |
 | OpenStreetMap road details (OSM US Layercake) | `data.openstreetmap.us` | OpenStreetMap's own road tags matched to the roads: lanes, widths, sidewalks, surfaces, speed limits, roads under construction. | Roads keep their width, lane and sidewalk estimates from their class and the land around them. | optional |
 | NVDB type 99, Vegoppmerking (Statens vegvesen, NLOD) | `nvdbapiles.atlas.vegvesen.no` | Measured centre and edge markings for supported two-way paved roads in Norway, including tunnels. Set `BNE_NVDB_MARKINGS=on` to opt in. | The usual generated markings remain wherever matching is inconclusive or data is missing. | optional |
+| NVDB Skiltplate, type 96 (Statens vegvesen) | `nvdbapiles.atlas.vegvesen.no` | Surveyed place-name and tunnel-name signs in Norway, opt-in with `BNE_NVDB_SIGNS=on` and direction signs enabled. | Stock road signs. | optional |
 
 The marking source is fetched through `netfetch` by map cell using NVDB API v4
 `/vegobjekter/api/v4/vegobjekter/99`. The query requests geometry and properties
 in EPSG:4326 and follows the API's `start` cursor on the same endpoint. Responses
 are kept in the map cache for 14 days. This feature ships zero source data files,
 so there are no bundled-data SHA-256 entries. [NVDB data terms](https://www.nvdb.no/rammer-regelverk/vilkar-og-ansvar/vilkar-for-bruk-av-data/)
+
+For Norwegian name signs, the server asks the official [NVDB read API](https://nvdb-docs.atlas.vegvesen.no/nvdbapil/v4/introduksjon/Oversikt/)
+for type 96 by a zoom-15 bounding box through `netfetch`. The filter selects plain place-name signs (727.1) and
+tunnel-name signs (727.4). It requests EPSG:4326 and includes metadata, properties, geometry and road location,
+then follows the response's `metadata.neste.start` cursor at the same endpoint. Complete cells are cached for
+14 days. The live source is licensed under [NLOD 2.0](https://data.norge.no/nlod/no/2.0). The feature ships
+zero NVDB sign data files, so there are no bundled data SHA-256 values. [NVDB data terms](https://www.nvdb.no/rammer-regelverk/vilkar-og-ansvar/vilkar-for-bruk-av-data/)
 
 ## Terrain heights (elevation)
 
@@ -119,7 +127,15 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 |---|---|---|---|---|
 | ESA WorldCover (10 m land cover) | `esa-worldcover.s3.eu-central-1.amazonaws.com` | What covers the ground: forest, grass, fields, bare rock, sand, built-up land. It picks the ground materials (and their grip), rocks, which streets count as town streets, and the sounds of the landscape. | Places not visited before get a plain default ground until it answers; they are painted again once it does. | named |
 | Meta / WRI canopy heights | `dataforgood-fb-data.s3.amazonaws.com` | The trees: where each one stands and how tall it is, from a map of tree heights metre by metre (forests, gaps, clearings, street trees). | Places not visited before have no trees until it answers. | named |
+| SR16 dominant tree groups, NIBIO | `https://wms.nibio.no/cgi-bin/sr16`, layer `SRVTRESLAG` | With `BNE_SR16=on`, canopy vegetation in mainland Norway uses the mapped spruce, pine and broadleaf stands to choose stock tree models. | The normal vegetation rules supply tree groups. | optional |
 | NOAA NCEI bathymetry | `gis.ngdc.noaa.gov` | The depth of the sea along coasts (down to about 3 m detail along US coasts): the sea floor you can drive or sink into. | New coasts get a plain, evenly sloping sea floor. | named |
+
+The SR16 fetch uses WMS 1.3.0 `GetMap` with `CRS=EPSG:3857`, a map cell's bounds and a 256 × 256
+transparent PNG. The server requests these on demand through `netfetch` and caches them locally under
+`mapdata/sr16-wms-v1-<half-year>/`, reading them again each half-year. The [published legend](https://register.geonorge.no/data/documents/tegneregler_sr16_v2_presentasjonsregler-nibio-sr16-20220128_.pdf)
+defines the three solid colours the native kernel reads. Mixed stands and cells without coverage
+keep the existing tree groups. The project uses its existing Overture country index to check the
+cell and tree locations. No SR16 data is bundled.
 
 ## Railways, airports and other details
 
@@ -177,6 +193,8 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 
 - **Country and state borders, big town names** (Natural Earth): the world map.
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
+- **Spain's provinces** (IGN's administrative limits through es-atlas, simplified to ~200 m; `server/data/es_provinces.json`):
+  which regional building style a place in Spain takes (`BNE_ES_HOUSES=on`).
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
 - **Ecoregions, forest leaf types, European tree genera** (RESOLVE Ecoregions 2017; Copernicus Global Land Cover
   100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The trees' species are chosen by

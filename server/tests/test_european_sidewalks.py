@@ -278,6 +278,31 @@ class EuropeanSidewalksTest(unittest.TestCase):
         self.assertGreater(left.setback, 0.)
         self.assertIsNone(right)
 
+    def test_measured_village_keeps_separately_mapped_sidewalk_out(self):
+        class Widths:
+            def frontage(self, ll, width):
+                return ((.8, .8, .8), (.8, .8, .8))
+
+            def widths(self, fid, ll):
+                return None
+
+        for country in ("FR", "RO"):
+            for separate in (1, -1):
+                with self.subTest(country=country, separate=separate):
+                    feats = self.features([[(20, 100), (175, 100)]], ["residential"])
+                    feats.attrs["osm_sidewalk"] = np.array(["both"])
+                    feats.attrs["osm_sidewalk_" + ("left" if separate == 1 else "right")] = np.array(["separate"])
+                    spec = roads.Spec(5.8, "paved", True, "residential", False, lanes=2)
+                    left, right = europewalks.village_walks(spec, country, "both", buildings=Widths().frontage(None, 0))
+                    self.assertIsNotNone(left)
+                    self.assertIsNotNone(right)
+                    spec = spec._replace(street=europewalks.Street(left, right, 0., True))
+                    with mock.patch.object(europewalks, "country_for", return_value=country):
+                        measured = roads._measured_widths(feats, [spec], Widths().widths)[0]
+                    self.assertEqual([side for side, _ in measured.street.walks()], [-separate])
+                    self.assertEqual(roads._separate_walk_sides(feats, 0)[1], (separate,))
+                    self.assertEqual(measured.width, spec.width)
+
     def test_parallel_pieces_of_a_tertiary_street_need_oneway_evidence(self):
         feats = self.features([[(20, 100), (90, 100)], [(20, 111), (90, 111)]], ["tertiary"] * 2)
         feats.attrs["name"] = np.array(["Village road"] * 2)
@@ -285,6 +310,20 @@ class EuropeanSidewalksTest(unittest.TestCase):
         self.assertEqual(roads.dual_carriageways(feats, specs), specs)
         paired = roads.dual_carriageways(feats, [spec._replace(oneway=True, dir=1) for spec in specs])
         self.assertTrue(all(sp.median is not None for sp in paired))
+
+    def test_spanish_living_streets_are_one_level(self):
+        spec = roads.Spec(6.5, "paved", True, "living_street", True)
+
+        def walks(country, name="Calle Mayor", **kw):
+            got = europewalks.plan(spec._replace(**kw), country, 2.17, 41.387, name, "both", None, (.8, .8), True)
+            return [w for _, w in got.street.walks()]
+        for k in range(12):             # (every surface the palette draws)
+            es = walks("ES", f"Calle {k}")
+            self.assertEqual(len(es), 2)
+            for w in es:
+                self.assertLessEqual(w.height, europewalks.LOW_EDGE_HEIGHT)
+                self.assertNotIn(w.surface, europewalks.SINGLE_LEVEL_SURFACE)
+        self.assertTrue(all(w.height > europewalks.LOW_EDGE_HEIGHT for w in walks("FR") + walks("ES", cls="residential")))
 
     def test_belgian_sidewalks_are_paved_with_slabs_pavers_or_sett(self):
         got = [europewalks.street_surface("BE", f"Straat {n}", "residential", 4.35, 50.85, "Brussel")
