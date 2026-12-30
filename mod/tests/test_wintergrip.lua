@@ -897,6 +897,11 @@ do
   check('off: winter.lua\'s own values', tune.attached() == nil and next(gain) ~= nil)
   check('off: the car\'s ruts taken back', run('packed', true) == nil and E.getSettings().on == false)
   E.setEnabled(true)
+  check('on again: ruts sent', run('packed', true) ~= nil)
+  E.onVehicleResetted(1); sentCmd = nil
+  E.setEnabled(false)
+  check('off right after a reset: the car\'s ruts taken back too', sentCmd ~= nil and sentCmd:find('set({})', 1, true) ~= nil, tostring(sentCmd))
+  E.setEnabled(true)
   check('on: at work', run('packed', true) ~= nil and tune.attached() == W and W.SLOTS.loose[1] ~= stock and E.getSettings().on == true)
   winterRoadGrip = {}
   E.onUpdate(1, 1)

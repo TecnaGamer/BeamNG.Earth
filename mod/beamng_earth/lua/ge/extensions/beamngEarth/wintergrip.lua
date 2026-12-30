@@ -879,8 +879,10 @@ end
 function M.onNavgraphReloaded() lastBuild.dirty = true end
 
 -- A reloaded car (a new vehicle, a part change) has lost the extension: send again.
-function M.onVehicleSpawned(id) sent[id] = nil end
-function M.onVehicleResetted(id) sent[id] = nil end
+-- Its entry stays, with no signature: a reset car still has its ruts, and switching off must still take them back.
+local function sendAgain(id) if sent[id] then sent[id] = { sig = '', at = -math.huge } end end
+function M.onVehicleSpawned(id) sendAgain(id) end
+function M.onVehicleResetted(id) sendAgain(id) end
 function M.onVehicleDestroyed(id) sent[id] = nil end
 
 function M.onClientEndMission()
