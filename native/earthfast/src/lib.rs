@@ -278,6 +278,8 @@ mod localization;
 mod reportpack;
 mod report_counts;
 mod farrestore;
+mod retirement;
+mod pruning;
 mod roadlanes;
 mod roadlayer;
 mod laneclear;
@@ -7457,6 +7459,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     blockstore::writer::register(m)?;  // BlockWriter, BLOCK_WRITER_ABI 1 (server/blockcache.py; PR #1866)
     // 275 (on 274; was 270 on its branch): a cached place's far field put back in one call (farrestore: far_restore, far_shape_stamp;
     // server/farrestore.py; 269 was left for the block chunk cache)
+    retirement::register(m)?;
     m.add_function(wrap_pyfunction!(farrestore::far_restore, m)?)?;
     m.add_function(wrap_pyfunction!(farrestore::far_shape_stamp, m)?)?;
     // 276 (on 275; was 271 on its branch): the 1 m aerial packs' coverage files (aerialcov: aerial_cov_table, aerial_pack_where,
