@@ -19,12 +19,6 @@ else:
 
 AVAILABLE = _ef is not None
 
-# Keep the server-facing executor API. The native queue never owns a
-# Python job, worker or future. v2host imports threading only on use.
-if getattr(_ef, "SCHED_ABI", None) == 1:
-    import v2host
-    _ef.Sched, _ef.Lane = v2host.Sched, v2host.Lane
-
 # --- the exit: no thread on top of the kernels' Rust frames while the interpreter finalizes -------------------------
 # CPython before 3.14 (the packaged app's 3.12) ends every other thread that takes the GIL during finalization with
 # pthread_exit(), on Linux a forced unwind through all the thread's frames. A background thread in a kernel then (the
@@ -40,8 +34,14 @@ EXIT_WAIT_S = 3.0       # at most this long for the threads in Python on top of 
 
 
 def _exit_hook():
-    import pacer
-    pacer.exiting(EXIT_WAIT_S)          # (its sleepers woken: none sleeps on into the finalization)
+    try:
+        import pacer
+    except ModuleNotFoundError as exc:
+        if exc.name != "pacer":
+            raise
+        # The client-mod build ships no pacing workers. Still enter the native exit guard.
+    else:
+        pacer.exiting(EXIT_WAIT_S)      # wake the sleepers before their kernels park
     if getattr(_ef, "VERSION", 0) >= 622:
         _ef.begin_exit(EXIT_WAIT_S)
 
