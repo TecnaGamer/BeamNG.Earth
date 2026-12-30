@@ -714,7 +714,8 @@ def attach(user_dir, wait_s=600.0, log=None, block=True, with_cloudctl=False, st
         unavailable(e)
         return None
     base = wait_module(proc, stop=stop)     # (read_image says why when it never shows)
-    if stop.is_set():                   # (the launcher ends: nothing was tried, so no "not applied" either)
+    # (the launcher ends, or the game did before its module showed: nothing was tried, so no "not applied" either)
+    if stop.is_set() or (base is None and not proc.alive()):
         proc.close()
         return None
     try:

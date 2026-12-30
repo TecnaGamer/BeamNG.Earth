@@ -144,7 +144,7 @@ def stamp(plain, name_len, material):
 # In particular these functions must be called directly, never from a PyO3 worker.
 _Plan = None
 if getattr(fast._ef, "FAR_RESTORE_ABI", None) == 1:
-    fast.require(738, "far restore batches")
+    fast.require(743, "far restore batches")
     _Plan = fast._ef.FarRestorePlan
 
 

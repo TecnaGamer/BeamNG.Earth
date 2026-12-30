@@ -10354,7 +10354,7 @@ _register_far_pump(msgs)
 
 def _far_cfg():
     """earthfast.FarState's constants and callables (Connection.far)."""
-    fast.require(738, "far build scheduling")
+    fast.require(743, "far build scheduling")
     if getattr(msgs, "FAR_PUMP_ABI", None) != 1:
         raise fast.NativeMissing(f"far build scheduling needs FAR_PUMP_ABI 1: {fast.REBUILD}")
     return {"log": log, "monotonic": lambda: time.monotonic(), "tile_of": farfield.tile_of,
@@ -16030,6 +16030,8 @@ def run(ap, args):
             raise fast.NativeMissing("Road appearance requires a rebuilt earthfast module.")
         fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
         farrestoremod.require_plan()
+        for name in ("FAR_DELTA_ABI", "FAR_SIGHT_ABI", "FAR_PUMP_ABI"):    # (asked again at first use)
+            fast.require_abi(name, 1, "far tiles")
         fast.slot_api()
         fast.rockface_api()
         fast.far_owner_api()

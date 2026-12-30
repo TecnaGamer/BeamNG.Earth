@@ -3464,8 +3464,9 @@ def run(args):
             # off with BNGEARTH_TERFAST_WIN=0 or BNGEARTH_TERFAST_OFF=1)
             try:
                 import enginepatch_terfast
-                threading.Thread(target=enginepatch_terfast.attach, args=(user_dir,), kwargs={"log": say},
-                                 name="enginepatch-terfast", daemon=True).start()
+                threading.Thread(target=enginepatch_terfast.attach, args=(user_dir,),
+                                 kwargs={"log": say, "stop": patch_stop}, name="enginepatch-terfast",
+                                 daemon=True).start()
             except Exception as e:
                 say(f"(engine patches, terfast: {e})")
         if early:

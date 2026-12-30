@@ -255,12 +255,23 @@ class AttachWaits(unittest.TestCase):
         self.assertIn("ready", self.status(ep.STATUS_FILE))
 
     def test_dtsmooth_says_why_when_it_never_shows(self):
+        """The game runs on and the time is up (here after one look)."""
         proc = self.Proc([])
-        with mock.patch.object(proc, "alive", lambda: False):
+        with mock.patch.object(ep, "wait_module",
+                               lambda p, stop=None, wait=ep.wait_module: wait(p, wait_s=0.0, stop=stop)):
             got, images = self.dtsmooth(proc)
         self.assertIsNone(got)
         self.assertEqual((images, proc.closed), ([], 1))
         self.assertIn("is not loaded in process 7", self.status(ep.STATUS_FILE))
+
+    def test_dtsmooth_game_ended_during_the_wait_writes_no_status(self):
+        """The game closes before its module shows: nothing was tried, so no "not applied" either."""
+        proc = self.Proc([])
+        with mock.patch.object(proc, "alive", lambda: False):
+            got, images = self.dtsmooth(proc)
+        self.assertIsNone(got)
+        self.assertEqual((images, proc.closed, proc.reads), ([], 1, []))
+        self.assertIsNone(self.status(ep.STATUS_FILE))
 
     def test_a_stop_during_the_wait_writes_no_status(self):
         stop = self.Stop()
@@ -276,10 +287,28 @@ class AttachWaits(unittest.TestCase):
         import enginepatch_terfast as et
         proc = self.Proc([None, None, self.BASE])
         with mock.patch.object(ep, "WinProcess", lambda pid: proc):
-            self.assertIsNone(et.attach(self.user, log=lambda s: None))
+            self.assertIsNone(et.attach(self.user, log=lambda s: None, stop=self.Stop()))
         self.assertEqual((proc.looks, proc.closed), (3, 1))
         self.assertIn(self.BASE + 0x1000, proc.reads)
         self.assertNotIn("not loaded", self.status(et.STATUS_FILE))
+
+    def test_terfast_game_ended_during_the_wait_writes_no_status(self):
+        import enginepatch_terfast as et
+        proc = self.Proc([])
+        with mock.patch.object(proc, "alive", lambda: False), mock.patch.object(ep, "WinProcess", lambda pid: proc):
+            self.assertIsNone(et.attach(self.user, log=lambda s: None, stop=self.Stop()))
+        self.assertEqual((proc.closed, proc.reads), (1, []))
+        self.assertIsNone(self.status(et.STATUS_FILE))
+
+    def test_terfast_stop_during_the_wait_writes_no_status(self):
+        """The launcher ends while the game still runs."""
+        import enginepatch_terfast as et
+        stop = self.Stop()
+        proc = self.Proc([], on_look=stop.set)
+        with mock.patch.object(ep, "WinProcess", lambda pid: proc):
+            self.assertIsNone(et.attach(self.user, log=lambda s: None, stop=stop))
+        self.assertEqual((proc.looks, proc.closed, proc.reads), (1, 1, []))
+        self.assertIsNone(self.status(et.STATUS_FILE))
 
 
 if __name__ == "__main__":

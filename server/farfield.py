@@ -680,7 +680,7 @@ def clip_built(built, poly):
 
 # --- horizon mode (M1h) ------------------------------------------------------------------
 def _sight_native():
-    fast.require(738, "far horizon visibility")
+    fast.require(743, "far horizon visibility")
     if getattr(fast._ef, "FAR_SIGHT_ABI", None) != 1:
         raise fast.NativeMissing(f"far horizon needs FAR_SIGHT_ABI 1: {fast.REBUILD}")
     return fast._ef

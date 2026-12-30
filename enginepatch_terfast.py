@@ -401,29 +401,36 @@ class TerFastWin:
             self.stop.wait(ep.FLAG_POLL_S)
 
 
-def attach(user_dir, wait_s=600.0, log=None, block=True):
+def attach(user_dir, wait_s=600.0, log=None, block=True, stop=None):
     """Windows: wait for the game process, patch it and follow the level flag (in a thread unless block). The
-    TerFastWin, or None (the status file says why)."""
+    TerFastWin, or None (the status file says why). stop: the launcher's; set during a wait, or the game gone before
+    its module showed, nothing was tried and no status is written."""
+    stop = stop if stop is not None else threading.Event()
     if env_off():
         report_sticky(user_dir, "off (BNGEARTH_TERFAST_OFF / BNGEARTH_TERFAST_WIN=0)", log)
         return None
     t0 = time.monotonic()
     pid = None
-    while time.monotonic() - t0 < wait_s:
+    while not stop.is_set() and time.monotonic() - t0 < wait_s:
         pid = ep.game_pid()
         if pid:
             break
-        time.sleep(1.0)
+        stop.wait(1.0)
     if not pid:
-        report_sticky(user_dir, "not applied: the game process was not found", log)
+        if not stop.is_set():
+            report_sticky(user_dir, "not applied: the game process was not found", log)
         return None
-    time.sleep(3.0)         # (the executable mapped and relocated)
+    if stop.wait(3.0):      # (the executable mapped and relocated)
+        return None
     try:
         proc = ep.WinProcess(pid)
     except OSError as e:
         report_sticky(user_dir, f"not applied: {e}", log)
         return None
-    base = ep.wait_module(proc)     # (apply says why when it never shows)
+    base = ep.wait_module(proc, stop=stop)     # (apply says why when it never shows)
+    if stop.is_set() or (base is None and not proc.alive()):
+        proc.close()
+        return None
     t = TerFastWin(proc, user_dir, log)
     why = t.apply(check=os.environ.get("BNGEARTH_TERFAST_CHECK", "") not in ("", "0"), base=base)
     if why:
