@@ -12,6 +12,8 @@ pub mod read;
 pub mod relief;
 pub mod resident;
 pub mod roads;
+#[path = "../../earthfast/src/farhorizon/sight.rs"]
+pub mod sight;
 pub mod slope;
 pub mod surface;
 pub mod zoom;
