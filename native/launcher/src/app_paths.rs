@@ -94,6 +94,8 @@ pub fn tools_in_order(
     }
 }
 
+pub mod linux_question;
+
 pub struct Command {
     pub argv: Vec<String>,
     pub env: Vec<(&'static str, String)>,

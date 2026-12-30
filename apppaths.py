@@ -20,7 +20,6 @@ import re
 import shutil
 import subprocess
 import sys
-import textwrap
 import threading
 import time
 
@@ -464,13 +463,8 @@ def _confirm_commands(title, text, yes, no):
     # (an empty text box, not buttons or a list: there arrows, Space and Enter could choose Allow. Both programs read \n
     # and \\ in their text. zenity's entry takes it as plain text, no markup, with _ marking a shortcut key; kdialog's
     # takes & as that mark and a text with a tag as rich text)
-    lines = "\n".join(textwrap.fill(line, 90) for line in f"{text}\n\n{TYPE_IT}".split("\n")).replace("\\", "\\\\")
-    limit = ["timeout", str(CONFIRM_S)] if shutil.which("timeout") else []      # (kdialog has no time limit of its own)
-    argv = {"zenity": ["zenity", "--entry", "--title", title, "--text", lines.replace("_", "__"), "--timeout",
-                       str(CONFIRM_S)],
-            "kdialog": limit + ["kdialog", "--title", title, "--inputbox",
-                                lines.replace("&", "&&").replace("<", "\u2039"), ""]}
-    return [(tool, argv[tool], {}) for tool in _linux_tools(("zenity", "kdialog"))]
+    return launcher_kernel("APP_LINUX_QUESTION_ABI", "Linux permission prompt").app_linux_question(
+        title, f"{text}\n\n{TYPE_IT}", str(CONFIRM_S), shutil.which, _linux_tools)
 
 
 def confirm(title, text, yes, no, run=None):
