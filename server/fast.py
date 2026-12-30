@@ -7,6 +7,7 @@ what is missing when it cannot be loaded.
 """
 import os
 import sys
+from functools import cache
 
 # Keep NumPy local to the array adapters. CPU placement needs require() before BLAS starts.
 try:
@@ -67,7 +68,7 @@ if _ef is not None and sys.version_info < (3, 14):
 # 702 (tq334): demledger.rs, the session answer ledger (dem_ledger_start / ask / stats / stop / hmac; DEM_LEDGER_ABI 1, server/demledger.py checks both): a loopback listener on Rust threads in the process that minted the endpoint token. 701 is left to #1588 (airports); renumber at merge if needed.
 # 702 (tq1545 slice B, PR #1545): species.rs, vegetation's species rules (species_groups / conifer_share / conifer_odds / veteran_oaks / open_groups / coast_palms; SPECIES_ABI 1, checked at start by require_far_lease), in the same 702 rebuild as tq334's dem_ledger_* (701 is left to #1588); the branch merging second keeps one 702 line and joins the notes.
 # 703 (tq567 / tq557, the isolation release): decslice.rs / decslice_core.rs, the decision digests in Rust (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index, tq567) and dec_ways_record / dec_ways_parse / dec_merge with DEC_SLICE_RULE (tq557; decisions.SLICE_NATIVE 703 names them). MIN_VERSION 703: the highest number a server call requires (the rule: MIN_VERSION = the highest the server needs).
-MIN_VERSION = 734 # (734: PR #2224, parts of the kernels in files of their own that the Rust world server reads too, the same results and no new call; 729: the bridge landing, 2026-12-29: the bridge supports' lines_near_box / clear_of_lines / pier_obstacles, BRIDGE_SUPPORTS_ABI 1 (PR #2319), and the eighth bridge batch, BRIDGE_ENDS_ABI 2, RAIL_DECKS_ABI 1; 728: the fourth tunnel batch, 2026-12-29 (727 was never released): tunnel_sill, deck_tube_room, tunnel_level_joined, and tunnel_sections_buried / tunnel_chain_nodes with other floors, TUNNEL_SHAPE_ABI 1 (PR #2313); 726: the joined lanes of 2026-12-29 with wave 3: osm_own_way_lanes, snap_junctions' oneway, AUTOBAHN_LANE_M 3.7 (PRs #2309, #2310); 718: Rust wave 3, note below; 717: the lanes of 2026-12-28 together, note below; 716: 711 and 712 together, 2026-12-28; 712: the winter road kernels' new results; 711: the reviewed branches of 2026-12-27 together, note below; 710: three faults of the road train's pictures, 2026-12-27, note below; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits, read by every railway beside a road; 703: tq567 decision digests and tq557 dec_ways_* / dec_merge / DEC_SLICE_RULE, the isolation release; 702: species.rs (#1545) with tq334's dem_ledger_*; 700: jobtrace_*, the opt-in job trace (BNGE_JOBTRACE), tq384 stage 0; 699: roadtone green_cast, tq340; 698: winter's far slot leases renumbered above the roads' 697 at the friday merge; 696: the far slot leases, farowner.py: restore_batches publish callable, restore_publish / restore_finished by lease, start_renewal through Server._far_admit, also identified by name: FAR_LEASE_ABI, require_far_lease (682 was first used here, but pr1588-fix numbered its airport kernels 682 too, and 683-695 are taken on other branches); 678: 673: the deck seat r5 kernels on dev's 672 local road state; 672: roadstate.rs, the local road state L1 (was 665); 671: roadsys_end_groups, the deck seat round 5 hand-over end groups; 670: the deck seat kernels (seat_plan / zone_tops, wire_assembly_cull, the roadsys_reads feature selector, roadsys_decks skew_query and roadsys_ceil_covered_box); 669: the tunnel kernels (654, 659, 667 on their branch, then 668 there: shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal hoods, t1k round 4's shell cuts at diverging lanes) on dev's 668; 668: Earth Radio database and tuner; 664: the road paint-list decode, roads.regional_unpaved / merged_surface / osm_surface_column / _regional_rows, mapgeom.RuleTable.rows rule_row_index, roads._cell_ranges range_snapshot / range_todo, roadlayercache.decode road_cache_items, gradesep._layer_rows gradesep_styles (Codex port 9); 663: powerplants.rs, the power plants' index, kit and tower shells, the host's plant tracker; 662: rail_profile's TUNNEL_NEED_M (rail tunnels under the ground) and FarState.forget_shown (far tiles the mod never had, sent again); 656: snow.rs road water film and evaporation, black ice from a thin film, grip pass 2 (was 642); 655: snowobs / snowfield, local weather S1 (was 645); 652: paintpar.rs, the ground photos' tone paint on several threads and paint_step_ms; 651: the terrain block's elementwise kernels threaded, the same bits; 650: the GPU service, gpu_info / gpu_last / gpu_stats / gpu_allowed, and RGBA integer mips for bc7.mips; 649: roadsys_kept_ends / approach_run / ramp_dz and embank_lift / along, M5 round 8 (first numbered 643); 647: airtraffic adsb_compact / adsbdb_route, the live air traffic; 648: phenology leaf_calendar, the trees' leaf cycle, and texdds' coverage derive; 644: snow_band_table_relief, the snow bands cut to the cell's relief; 641: roadwear puddle_spots, the aquaplaning's puddles; 640: winter W3, snowroad.rs and SnowLook's 15 road slots; 639: roadwear puddle_plan) the newest kernel signature the server calls (earthd checks it at start) ...
+MIN_VERSION = 738 # (738: the launcher and add-on ports (PRs #2384 to #2388 and #2390 to #2393), each with its own ABI constant; 737: the Rust waves 6 to 10 (PR #2381), each new kernel with its own ABI constant; 736: never shipped (PR #2389 waits); with PRs #2380, #2396 and #2397; 735: the lanes through roads (PR #2373): underpass_offsets' hold, pins and eighth setting, width_rejected's ramps, other heights of gradebins and approach_add, UNDERPASS_ABI 2, WIDTH_REJECTED_ABI 2; with tq 781, the launcher's shader store stamp; 734: PR #2224, parts of the kernels in files of their own that the Rust world server reads too, the same results and no new call; 729: the bridge landing, 2026-12-29: the bridge supports' lines_near_box / clear_of_lines / pier_obstacles, BRIDGE_SUPPORTS_ABI 1 (PR #2319), and the eighth bridge batch, BRIDGE_ENDS_ABI 2, RAIL_DECKS_ABI 1; 728: the fourth tunnel batch, 2026-12-29 (727 was never released): tunnel_sill, deck_tube_room, tunnel_level_joined, and tunnel_sections_buried / tunnel_chain_nodes with other floors, TUNNEL_SHAPE_ABI 1 (PR #2313); 726: the joined lanes of 2026-12-29 with wave 3: osm_own_way_lanes, snap_junctions' oneway, AUTOBAHN_LANE_M 3.7 (PRs #2309, #2310); 718: Rust wave 3, note below; 717: the lanes of 2026-12-28 together, note below; 716: 711 and 712 together, 2026-12-28; 712: the winter road kernels' new results; 711: the reviewed branches of 2026-12-27 together, note below; 710: three faults of the road train's pictures, 2026-12-27, note below; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits, read by every railway beside a road; 703: tq567 decision digests and tq557 dec_ways_* / dec_merge / DEC_SLICE_RULE, the isolation release; 702: species.rs (#1545) with tq334's dem_ledger_*; 700: jobtrace_*, the opt-in job trace (BNGE_JOBTRACE), tq384 stage 0; 699: roadtone green_cast, tq340; 698: winter's far slot leases renumbered above the roads' 697 at the friday merge; 696: the far slot leases, farowner.py: restore_batches publish callable, restore_publish / restore_finished by lease, start_renewal through Server._far_admit, also identified by name: FAR_LEASE_ABI, require_far_lease (682 was first used here, but pr1588-fix numbered its airport kernels 682 too, and 683-695 are taken on other branches); 678: 673: the deck seat r5 kernels on dev's 672 local road state; 672: roadstate.rs, the local road state L1 (was 665); 671: roadsys_end_groups, the deck seat round 5 hand-over end groups; 670: the deck seat kernels (seat_plan / zone_tops, wire_assembly_cull, the roadsys_reads feature selector, roadsys_decks skew_query and roadsys_ceil_covered_box); 669: the tunnel kernels (654, 659, 667 on their branch, then 668 there: shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal hoods, t1k round 4's shell cuts at diverging lanes) on dev's 668; 668: Earth Radio database and tuner; 664: the road paint-list decode, roads.regional_unpaved / merged_surface / osm_surface_column / _regional_rows, mapgeom.RuleTable.rows rule_row_index, roads._cell_ranges range_snapshot / range_todo, roadlayercache.decode road_cache_items, gradesep._layer_rows gradesep_styles (Codex port 9); 663: powerplants.rs, the power plants' index, kit and tower shells, the host's plant tracker; 662: rail_profile's TUNNEL_NEED_M (rail tunnels under the ground) and FarState.forget_shown (far tiles the mod never had, sent again); 656: snow.rs road water film and evaporation, black ice from a thin film, grip pass 2 (was 642); 655: snowobs / snowfield, local weather S1 (was 645); 652: paintpar.rs, the ground photos' tone paint on several threads and paint_step_ms; 651: the terrain block's elementwise kernels threaded, the same bits; 650: the GPU service, gpu_info / gpu_last / gpu_stats / gpu_allowed, and RGBA integer mips for bc7.mips; 649: roadsys_kept_ends / approach_run / ramp_dz and embank_lift / along, M5 round 8 (first numbered 643); 647: airtraffic adsb_compact / adsbdb_route, the live air traffic; 648: phenology leaf_calendar, the trees' leaf cycle, and texdds' coverage derive; 644: snow_band_table_relief, the snow bands cut to the cell's relief; 641: roadwear puddle_spots, the aquaplaning's puddles; 640: winter W3, snowroad.rs and SnowLook's 15 road slots; 639: roadwear puddle_plan) the newest kernel signature the server calls (earthd checks it at start) ...
 # 704 (outside-train-1222): rail_seg_hits (PR #1718, server/railways.py requires it) and the nvdb99_* kernels (PR #1621, only with BNE_NVDB_MARKINGS=on: nvdb_markings.NATIVE), and sidewalk_mesh2 kind 2 (PR #1614, only with BNE_MAPPED_FOOTPATHS=on); MIN_VERSION 704 (rail_seg_hits is a default call).
 # 708 (the road train, 2026-12-26: PRs #2206, #2203, #2141, #2200, #2201, #2166; 705 and 707 are claimed by #1588 and #1565): roadsys prof.rs QP_FORMAT 15 and square.rs SQ_FORMAT 12 (HEIGHTS_KERNEL / SURFACE_KERNEL / POOL_KERNEL 708), the tunnel kernels' changed arguments, deck_trim_overlaps' eighth value, deck_follow_held, abut_between, bank_top and the lane kernels. Their branches kept 703, so a module without them passed; MIN_VERSION 708 refuses it.
 # 709 (the road train's drives, 2026-12-27): roadsys net.rs Stroke.outer / Stroke.hang, ceil.rs at a tunnel's mouth, square.rs SQ_FORMAT 13, product.rs PIECE_FORMAT 3 (HEIGHTS_KERNEL / SURFACE_KERNEL / POOL_KERNEL 709, CEIL_KERNEL 709): the same calls, other rows; MIN_VERSION 709 refuses the unreleased 708 module.
@@ -102,6 +103,12 @@ MIN_VERSION = 734 # (734: PR #2224, parts of the kernels in files of their own t
 # the queue and calls preload_far / preload_same), PR #2133 (host streams, world dispatch and hello, session sweep, terrain
 # file leases, profiler, road settings; its traffic_visuals is not used) and PR #2135 (folder lookup, server profile, source
 # start, add-on registry, radio, live graphics).
+# PR #2128 (Rust wave 7; its number is chosen when the module is rebuilt, 703 and 716 on its branch say nothing here): the
+# road tiles' map requests (ROAD_NEEDS_ABI), the road layer and layout caches (ROAD_LAYER_IO_ABI, ROAD_LAYOUT_ABI), the level
+# ranges between cells and their parts (ROAD_MAP_RANGES_ABI, ROAD_INTERVALS_ABI), tunnel portals clear of the roads over them
+# (PORTAL_CLEAR_ABI), the bridge chains, fit, overlaps, stacks, paths, branches, curves and easing (BRIDGE_CHAIN_ABI,
+# DECK_FIT_ABI, DECK_OVERLAP_ABI, DECK_STACKS_ABI, DECK_PATH_ABI, DECK_BRANCHES_ABI, DECK_CURVE_ABI, DECK_EASING_ABI) and the
+# sea tiles' low roads (LOW_ROADS_ABI): the same results, their Python is gone, each checked by name at its first use.
 if os.environ.get("BNE_BATTER", "off") == "vanilla":
     # ... with the vanilla slopes on (grading.BATTER_ON: batter_apply_vw, 503) too: never below the default (it was
     # set to 503 outright, which let a 505 binary start in that mode and fail at the first sidewalk, Codex r2a18)
@@ -194,7 +201,8 @@ def model_yaw_api(host=None):
 
 # the road kernels' interfaces by name (require_abi); AUTOBAHN_LANE_M: the lane width the Autobahn signs' layouts stand on
 # (roads.LANE_W's motorway, deautobahn.LANE_M)
-ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1, "AUTOBAHN_LANE_M": 3.7,
+ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1, "UNDERPASS_ABI": 2, "WIDTH_REJECTED_ABI": 2,
+             "AUTOBAHN_LANE_M": 3.7,
              # an older module has tunnel_sections_buried and tunnel_chain_nodes too, with other floors
              "TUNNEL_SHAPE_ABI": 1,
              # an older module has gradebins, railprofile, railseam and roadsys too, with other bridge ends and tracks
@@ -210,11 +218,41 @@ def require_abi(name, want, what):
                             f"{'none' if have is None else have}: {REBUILD}{_loaded()}")
 
 
+def _process_module():
+    require(726, "process readings")
+    require_abi("PROCESS_READINGS_ABI", 1, "process readings")
+    return _ef
+
+
+# Keep one provider for process handles and counters for the lifetime of this interpreter.
+# Tools that never read process data can still import fast without a compiled module.
+_PROCESS_MODULE = _process_module() if getattr(_ef, "PROCESS_READINGS_ABI", None) == 1 else None
+
+
+def process_api():
+    return _PROCESS_MODULE if _PROCESS_MODULE is not None else _process_module()
+
+
 def road_api():
     """The road kernels' interfaces, all of ROAD_ABIS (the server's start: refused there, or every cell of a mixed install
     was planned without its junctions, one warning each)."""
     for name, want in ROAD_ABIS.items():
         require_abi(name, want, "road planning")
+
+
+def _host_memory_module():
+    """The OS readers need a rebuilt 726 even on machines with no cgroup."""
+    require(726, "host memory")
+    require_abi("HOST_MEMORY_ABI", 1, "host memory")
+    return _ef
+
+# Keep the validated provider for this interpreter. Tools can still import fast
+# without a local build until a caller needs the memory counters.
+_HOST_MEMORY = _host_memory_module() if getattr(_ef, "HOST_MEMORY_ABI", None) == 1 else None
+
+
+def host_memory_api():
+    return _HOST_MEMORY if _HOST_MEMORY is not None else _host_memory_module()
 
 
 def require_far_lease(what):
@@ -282,6 +320,13 @@ class _Missing:
         return missing
 
 
+@cache
+def snow_clock():
+    require(728, "snow refresh times")
+    require_abi("SNOW_CLOCK_ABI", 1, "snow refresh times")
+    return _ef
+
+
 def slot_api():
     """Check the pooled shape writer before the server starts any work."""
     require(714, "pooled shape publication")
@@ -307,6 +352,13 @@ def native(version, what):
         return _ef
     except NativeMissing:
         return _Missing(version, what)
+
+
+@cache
+def snow_tables():
+    require(728, "snow tables and road shares")
+    require_abi("SNOW_TABLE_ABI", 1, "snow tables and road shares")
+    return _ef
 
 
 def segments(lines_hw):
@@ -681,3 +733,10 @@ def photo_jpeg(rgb, quality, full_chroma):
     import numpy as np
     require(563, "photo_jpeg")
     return _ef.photo_jpeg(np.asarray(rgb, np.uint8), quality, full_chroma)
+
+
+def allocator_api():
+    """Worker allocator, process priority and event-loop priority."""
+    require(726, "worker allocator")
+    require_abi("ALLOCATOR_ABI", 1, "worker allocator")
+    return _ef

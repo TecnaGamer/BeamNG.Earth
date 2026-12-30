@@ -58,37 +58,19 @@ def user_base(user_dir):
     return _native().game_user_base(user_dir)
 
 
+def _registry():
+    import apppaths
+    return apppaths.launcher_kernel("LAUNCH_REGISTRY_ABI", "Windows installation registry")
+
+
 def read_registry_values(path=r"Software\BeamNG\BeamNG.drive"):
     """[(name, value)] under HKEY_CURRENT_USER\\path ([] off Windows or without the key)."""
-    try:
-        import winreg
-    except ImportError:
-        return []
-    out = []
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
-            i = 0
-            while True:
-                try:
-                    name, v, _ = winreg.EnumValue(k, i)
-                except OSError:
-                    break
-                out.append((name, v))
-                i += 1
-    except OSError:
-        pass
-    return out
+    return _registry().launch_registry_values(path)
 
 
 def read_steam_path():
     """Steam's folder from HKCU\\Software\\Valve\\Steam SteamPath, or None."""
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
-            v = winreg.QueryValueEx(k, "SteamPath")[0]
-            return v if isinstance(v, str) and v else None
-    except (ImportError, OSError):
-        return None
+    return _registry().launch_registry_steam()
 
 
 def steam_roots(homes):

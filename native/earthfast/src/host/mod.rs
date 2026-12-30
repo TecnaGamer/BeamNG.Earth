@@ -29,6 +29,7 @@ pub mod pyjob;
 pub mod pyjson;
 pub mod sched;
 mod control;
+mod pool;
 mod profiler;
 mod profiler_rows;
 mod requests;
@@ -325,6 +326,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     msgs::register(m)?;
     farstate::register(m)?;
     control::register(m)?;
+    pool::register(m)?;
     profiler::register(m)?;
     profiler_rows::register(m)?;
     requests::register(m)?;

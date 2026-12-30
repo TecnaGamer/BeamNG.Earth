@@ -517,8 +517,13 @@ class SeatLateWaitTest(unittest.TestCase):
                 self.assertNotIn(SKEY, s.hm)
                 self.assertEqual(s.roads_need.get(SKEY), "seat")        # (outlives the block ...)
                 self.assertIs(s.block_pool(SKEY, earthd.LANE_PREFETCH, None), s.block_pool_)   # (... and routes nothing)
-        src_prune = inspect.getsource(earthd.Server.prune)
-        self.assertIn("busy.update(k[0] for k in self.hm_inflight)", src_prune)
+        # (prune's busy set, retirement.rs: an old anchor stays while one of its blocks is in flight, and goes after)
+        old = types.SimpleNamespace(far_owner={}, far_deleting={}, far_waiters={}, hm_inflight={(1, 0.0, 0.0): None},
+                                    prov_info={}, anchors={1: types.SimpleNamespace(), 9: types.SimpleNamespace()},
+                                    connections=[], tiles={}, lod_errs={}, tex_rev={})
+        self.assertEqual(earthd.Server._retirement().anchor_retire(old, 9)[0], [])
+        old.hm_inflight.clear()
+        self.assertEqual([b[0] for b in earthd.Server._retirement().anchor_retire(old, 9)[0]], [1])
 
     def test_eviction_keeps_a_block_being_rebuilt(self):
         s, anchor, pool = _seat_server(hm={SKEY: dict(SHORT_BLOCK), (1, 0.0, 0.0): {"ter": "a"}})

@@ -6,21 +6,21 @@ fallback"): the game's folder, the download cache's folder (GitHub #254) and the
 The launcher's remembered choices are app.json in data_dir() ({"cacheDir": ..., "gameDir": ..., "launchMode": ...}:
 launchMode is written by the launcher only, gameinstall.py); the launcher reads
 them at its start, the world server writes them from the settings page (they apply at the next start). pick() opens
-the system's own file or folder window: PowerShell's dialogs on Windows, kdialog or zenity on Linux; ("none", None) when
-there is none (Wine, Steam's Game Mode, no desktop), and the caller asks for the path as text (ask_path in a console,
-the settings page's text box in the game). confirm() asks a yes / no question in a window of the system's, and
-Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md, "Permission to run a program"). Beside
-launcher.py (the server imports it from one folder up)."""
+the system's own file or folder window: earth-picker.exe (native/picker) or else PowerShell's dialogs on Windows,
+kdialog or zenity on Linux; ("none", None) when there is none (Wine, Steam's Game Mode, no desktop), and the caller
+asks for the path as text (ask_path in a console, the settings page's text box in the game). confirm() asks a yes / no
+question in a window of the system's, and Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md,
+"Permission to run a program"). Beside launcher.py (the server imports it from one folder up)."""
 import base64
 import contextlib
 import functools
 import json
+import ntpath
 import os
 import re
 import shutil
 import subprocess
 import sys
-import textwrap
 import threading
 import time
 
@@ -31,9 +31,10 @@ APPROVALS = "approvals.json"    # in data_dir(): the player's answers to confirm
 CONFIRM_S = 75                  # a question left open this long is closed: no answer
 CONFIRM_HOLD_S = 3              # its buttons work from this long after it opened (Windows)
 SHOWN_MAX = 300                 # a longer path is not asked about: the window shows all of it
-ASK_MAX = 4                     # questions refused or left unanswered in one run of the app: then no more are asked
-ASK_TIMEOUTS = 2                # ... and one question left unanswered this often is not asked again
 GAME_WIN = "BeamNG.drive.exe"
+PICKER_EXE = "earth-picker.exe"         # our small Windows programs (windows_helper): the file and folder window
+CONSENT_EXE = "earth-consent.exe"       # the permission question
+GAME_QUERY_EXE = "earth-game-query.exe"     # the game's processes and their command lines (launcher.py)
 GAME_LINUX = os.path.join("BinLinux", "BeamNG.drive.x64")
 
 
@@ -51,21 +52,35 @@ def native_missing():
     return _fast().NativeMissing
 
 
-def _native_kernel(what, *markers):
+def _native_kernel(what, *markers, version=1):
     """The native module with the interfaces named by markers, checked when a call needs them: a start that reads no
     setting loads nothing."""
     fast = _fast()
     fast.require(718, what)
     for marker in markers:
-        if getattr(fast._ef, marker, None) != 1:
-            raise fast.NativeMissing(f"{what} needs {marker} 1: {fast.REBUILD}")
+        if getattr(fast._ef, marker, None) != version:
+            raise fast.NativeMissing(f"{what} needs {marker} {version}: {fast.REBUILD}")
     return fast._ef
 
 
 @functools.cache
-def launcher_kernel(abi, what):
+def launcher_kernel(abi, what, version=1):
     """_native_kernel for the launcher's own process, checked once per interface."""
-    return _native_kernel(what, abi)
+    return _native_kernel(what, abi, version=version)
+
+
+def windows_helper(name):
+    """The full path of one of our small Windows programs (native/picker, native/consent, native/gamequery), or None: a
+    source checkout has them only after tools/build_native.py --windows-helpers, and PowerShell does the same work
+    without them. Looked for in the packaged app or this checkout's build folder only, never on PATH."""
+    root = getattr(sys, "_MEIPASS", None) or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                          "build", "winhelpers")
+    exe = os.path.join(root, name)
+    return exe if os.path.isfile(exe) else None
+
+
+def _powershell():
+    return shutil.which("powershell") or shutil.which("powershell.exe")
 
 
 def data_dir():
@@ -268,22 +283,25 @@ def in_steam_library(path):
 def _env():
     """The environment for a dialog program: without the packaged app's own libraries (bmplaunch.child_env: in the
     AppImage a system program found the app's older libraries first)."""
-    try:
-        import bmplaunch
-        return bmplaunch.child_env()
-    except Exception:
-        return dict(os.environ)
+    import bmplaunch
+    return bmplaunch.child_env()
 
 
 def _linux_tools(order=None):
     """The dialog programs on this desktop, the one to use first (order: else the desktop's own first); none without a
     desktop or in Steam's Game Mode (no windows to show)."""
     env = os.environ
-    return _native().app_dialog_tools(bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")),
-                                      bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")),
-                                      env.get("XDG_CURRENT_DESKTOP", ""), order, shutil.which)
+    names = _picker_kernel().app_dialog_candidates(
+        bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")), bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")),
+        env.get("XDG_CURRENT_DESKTOP", ""), order)
+    return [name for name in names if shutil.which(name)]
 
 
+def _picker_kernel():
+    return launcher_kernel("APP_PICKER_ABI", "file picker")
+
+
+# The PowerShell windows, for when earth-picker.exe is not there or does not work.
 # Windows' own folder window (the Explorer-style one: IFileOpenDialog with FOS_PICKFOLDERS; WinForms'
 # FolderBrowserDialog is the old tree, 2026-10-25), owned by a hidden topmost window so it opens in front
 PS_FOLDER = r"""
@@ -366,10 +384,28 @@ def _dialog_script(folder):
 def pick_command(want, title, start, name=None, tool=None):
     """Return argv and extra environment, or None if this desktop has no supported dialog."""
     start = start if start and os.path.isdir(start) else os.path.expanduser("~")
-    if not IS_WIN and not tool:
+    script = None
+    if IS_WIN:
+        tool = tool or _powershell()
+        if not tool:
+            return None
+        if ntpath.basename(tool) != PICKER_EXE:
+            script = _dialog_script(want == "folder")
+    elif not tool:
         tool = next(iter(_linux_tools()), None)
-    return _native().app_dialog_command(IS_WIN, want, title, os.fspath(start), name or "", tool or "",
-                                        shutil.which, _dialog_script)
+    return _picker_kernel().app_picker_command(IS_WIN, want, title, os.fspath(start), name or "", tool or "", script)
+
+
+def _picker_answer(code, out):
+    """What earth-picker.exe's exit code and output mean: ("ok", path), ("cancel", None), or None when it could not ask
+    or its answer makes no sense."""
+    if code == 1 and not out:
+        return "cancel", None
+    try:
+        path = out.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return ("ok", path) if code == 0 and ntpath.isabs(path) and not any(c < " " for c in path) else None
 
 
 def pick(want, title, start=None, name=None, run=None):
@@ -377,23 +413,33 @@ def pick(want, title, start=None, name=None, run=None):
     there is no such window here (the caller asks for the path as text)."""
     if IS_WIN and os.environ.get("WINEPREFIX"):
         return "none", None
-    cmd = pick_command(want, title, start, name)
-    if not cmd:
-        return "none", None
-    argv, extra = cmd
-    env = dict(_env(), **extra)
+    helper = windows_helper(PICKER_EXE) if IS_WIN else None
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
-    try:
-        r = run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=PICK_S, **kw)
-    except (OSError, subprocess.SubprocessError):
-        return "none", None
-    return _native().app_dialog_result(r.returncode, (r.stdout or b"").decode("utf-8", "replace"))
+    for tool in (helper, None) if helper else (None,):      # (None: PowerShell, or the Linux desktop's own program)
+        cmd = pick_command(want, title, start, name, tool)
+        if not cmd:
+            break
+        argv, extra = cmd
+        try:
+            r = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, timeout=PICK_S, **kw)
+        except subprocess.TimeoutExpired:       # (a window nobody answered: not opened a second time)
+            break
+        except (OSError, subprocess.SubprocessError):
+            continue
+        out = r.stdout or b""
+        if not tool:
+            return _native().app_dialog_result(r.returncode, out.decode("utf-8", "replace"))
+        got = _picker_answer(r.returncode, out)
+        if got:
+            return got
+    return "none", None
 
 
 # --- a yes / no question outside the game -----------------------------------------------------------
 
+# Windows: earth-consent.exe (native/consent) asks. Without it this PowerShell window does, by the same rules.
 # Allow needs its box ticked first, and nothing in the window works for the first CONFIRM_HOLD_S. The box is not beside
 # the buttons in one panel, so the arrow keys do not reach it from them. The window closes by itself at the time limit
 # and when the server that asked is gone.
@@ -445,32 +491,30 @@ SURE = "I asked for this myself"        # the box to tick before Allow (Windows)
 ALLOW_WORD = "allow"                    # the word to type for a Yes (Linux): the driving keys do not spell it
 TYPE_IT = f"To allow it, type the word {ALLOW_WORD} below and press Enter. Anything else, or nothing, means no."
 
-# a dialog program that did not start (the loader's or the toolkit's own messages): not an answer
-DIALOG_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup error|version `[^']*' not found|"
-                           r"(?:cannot|failed to) open display|could not connect to display", re.I)
-
-
 def _confirm_commands(title, text, yes, no):
     """[(tool, argv, extra environment)] that ask it here, in the order to try; each opens with No as its answer."""
     if IS_WIN:
-        ps = shutil.which("powershell") or shutil.which("powershell.exe")
-        if os.environ.get("WINEPREFIX") or not ps:
+        if os.environ.get("WINEPREFIX"):
             return []
-        enc = base64.b64encode(PS_ASK.encode("utf-16-le")).decode("ascii")
-        return [("powershell", [ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc],
+        helper = windows_helper(CONSENT_EXE)
+        if helper:              # (alone: when it fails or its answer makes no sense, that is no permission)
+            argv = [helper]
+        else:
+            ps = _powershell()
+            if not ps:
+                return []
+            enc = base64.b64encode(PS_ASK.encode("utf-16-le")).decode("ascii")
+            argv = [ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc]
+        # ("powershell" names the way both answer: exit code 0 and exactly Yes, No or Timeout)
+        return [("powershell", argv,
                  {"BNGE_ASK_TITLE": title, "BNGE_ASK_TEXT": text, "BNGE_ASK_YES": yes, "BNGE_ASK_NO": no,
                   "BNGE_ASK_SURE": SURE, "BNGE_ASK_HOLD": str(CONFIRM_HOLD_S), "BNGE_ASK_LIMIT": str(CONFIRM_S),
                   "BNGE_ASK_SERVER": str(os.getpid())})]
     # (an empty text box, not buttons or a list: there arrows, Space and Enter could choose Allow. Both programs read \n
     # and \\ in their text. zenity's entry takes it as plain text, no markup, with _ marking a shortcut key; kdialog's
     # takes & as that mark and a text with a tag as rich text)
-    lines = "\n".join(textwrap.fill(line, 90) for line in f"{text}\n\n{TYPE_IT}".split("\n")).replace("\\", "\\\\")
-    limit = ["timeout", str(CONFIRM_S)] if shutil.which("timeout") else []      # (kdialog has no time limit of its own)
-    argv = {"zenity": ["zenity", "--entry", "--title", title, "--text", lines.replace("_", "__"), "--timeout",
-                       str(CONFIRM_S)],
-            "kdialog": limit + ["kdialog", "--title", title, "--inputbox",
-                                lines.replace("&", "&&").replace("<", "\u2039"), ""]}
-    return [(tool, argv[tool], {}) for tool in _linux_tools(("zenity", "kdialog"))]
+    return launcher_kernel("APP_LINUX_QUESTION_ABI", "Linux permission prompt").app_linux_question(
+        title, f"{text}\n\n{TYPE_IT}", str(CONFIRM_S), shutil.which, _linux_tools)
 
 
 def confirm(title, text, yes, no, run=None):
@@ -478,6 +522,7 @@ def confirm(title, text, yes, no, run=None):
     "none" (no such window here). yes, no: the buttons' texts on Windows; on Linux only ALLOW_WORD typed gives "yes"."""
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
+    kernel = launcher_kernel("APP_CONFIRM_ABI", "permission dialog")
     for tool, argv, extra in _confirm_commands(title, text, yes, no):
         try:
             r = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -486,25 +531,20 @@ def confirm(title, text, yes, no, run=None):
             return "timeout"
         except (OSError, subprocess.SubprocessError):
             continue
-        out = (r.stdout or b"").decode("utf-8", "replace").strip()
-        if DIALOG_BROKEN.search((r.stderr or b"").decode("utf-8", "replace")):
-            continue
-        if tool == "powershell":
-            got = {"Yes": "yes", "No": "no", "Timeout": "timeout"}.get(out) if r.returncode == 0 else None
-        else:                           # (zenity's own time limit: 5; the timeout program's, for kdialog: 124)
-            got = {0: "yes" if out.lower() == ALLOW_WORD else "no", 1: "no",
-                   5 if tool == "zenity" else 124: "timeout"}.get(r.returncode)
+        got = kernel.app_confirm_answer(tool, r.returncode, r.stdout or b"", r.stderr or b"", ALLOW_WORD)
         if got:
             return got
     return "none"
 
 
-_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")     # (addons._REPO)
+def _permission():
+    return launcher_kernel("APP_PERMISSION_VALUES_ABI", "program permissions")
 
 
 def addon_key(repo):
-    """The Approvals key of a GitHub repository's program (owner/name, any case), or None when it is not one."""
-    return f"addon:{repo.lower()}" if isinstance(repo, str) and _REPO.fullmatch(repo) and ".." not in repo else None
+    """The permission key for this literal GitHub repository, or None for an invalid name."""
+    # Non-ASCII names (including unpaired filesystem surrogates) cannot be GitHub keys.
+    return _permission().app_addon_key(repo if isinstance(repo, str) and repo.isascii() else "")
 
 
 ASK_BEAMMP = ("The game wants BeamNG.Earth to use this program as your BeamMP launcher, and to run it at every start:"
@@ -512,20 +552,21 @@ ASK_BEAMMP = ("The game wants BeamNG.Earth to use this program as your BeamMP la
 ASK_CACHE = ("The game wants BeamNG.Earth to keep its downloads in this folder from the next start:"
              "\n\n{path}\n\nOnly allow it if you typed this yourself.")
 WAITING = "Waiting for your answer: BeamNG.Earth has opened a window outside the game (Alt+Tab)."
-_REFUSED = "Not allowed. To be asked again, close BeamNG.Earth and start it again."
-_ANSWERS = {
-    "no": _REFUSED, "limit": _REFUSED,
-    "timeout": "No answer in the window outside the game. Press the button again to be asked once more.",
-    "busy": "Another question from BeamNG.Earth is already open outside the game. Answer that one first.",
-    "unsaved": "Your answer could not be saved (is the disk full?).",
-    "removed": "Remove was pressed in the meantime: nothing was allowed or started.",
-    "none": "This needs your permission outside the game, and no window can be shown here. On a Steam Deck, start "
-            "BeamNG.Earth once in Desktop Mode and press the button there. Otherwise start it once with {option}."}
+
+
+@functools.cache
+def _answers():
+    return dict(_permission().app_answer_templates())
 
 
 def answer_text(answer, option):
-    """What the game shows for an answer of Approvals.ask other than "yes"; option: the app's own option for it."""
-    return _ANSWERS.get(answer, _REFUSED).format(option=option)
+    """Format the answer in Python, including arbitrary path arguments and invalid keys."""
+    messages = _answers()
+    return messages.get(answer, messages["no"]).format(option=option)
+
+
+def _approvals():
+    return launcher_kernel("APP_APPROVAL_DECISIONS_ABI", "permission decisions")
 
 
 _window = threading.Lock()          # one question at a time
@@ -662,13 +703,13 @@ class Approvals:
         try:
             with _locked(self.path):
                 allowed, items = self._read()
-            if keep and key in allowed:
-                return "yes"
             before = items.get(key, [])
-            if "no" in before:
-                return "no"
-            if len(before) >= ASK_TIMEOUTS or sum(len(v) for v in items.values()) >= ASK_MAX:
-                return "limit"
+            # File and window operations run entirely in Python. Only the
+            # snapshot needed to decide whether to prompt crosses the boundary.
+            decision = _approvals().approval_decision(bool(keep and key in allowed), "no" in before,
+                                                       len(before), sum(len(v) for v in items.values()))
+            if decision is not None:
+                return decision
             if keep and self.forgets(key) != since:
                 return "removed"
             if opening:
@@ -682,7 +723,7 @@ class Approvals:
                     return "unsaved"
             elif got in ("no", "timeout"):
                 self._refuse(key, got)
-                if got == "timeout" and len(before) + 1 >= ASK_TIMEOUTS:
+                if got == "timeout" and _approvals().approval_timeout_limit(len(before)):
                     return "limit"
             return got
         finally:
@@ -696,19 +737,29 @@ def ask_path(question, want, accept, ask=None, say=print, name=None, start=None,
     from localization import t
 
     ask = ask or input
-
-    def read(window):
+    kernel = _picker_kernel()
+    window = True
+    for _ in range(tries):
         hint = t("launcher.path.window") if window else t("launcher.path.type")
         try:
-            return ask(f"  {question}\n  {hint}") or ""
+            typed = ask(f"  {question}\n  {hint}") or ""
         except (EOFError, OSError):
             return None
-
-    def browse():
-        return pick(want, question, start=start, name=name)
-
-    def notice(index, path):
-        keys = ("launcher.path.noWindow", "launcher.path.cancelled", "launcher.path.missing")
-        say(t(keys[index], path=path) if path is not None else t(keys[index]))
-
-    return _native().app_path_prompt(tries, read, browse, notice, accept)
+        path = kernel.app_path_entry(typed, window)
+        if path is None:
+            return None
+        if not path:
+            state, path = pick(want, question, start=start, name=name)
+            if state == "none":
+                say(t("launcher.path.noWindow"))
+                window = False
+                continue
+            if state == "cancel":
+                say(t("launcher.path.cancelled"))
+                continue
+            path = path or ""
+        value = accept(path)
+        if value:
+            return value
+        say(t("launcher.path.missing", path=path))
+    return None

@@ -17,9 +17,8 @@ pub fn choice(folded: &str) -> Choice {
         "d" | "don't" | "dont" | "never" => Choice::Never,
         // Only explicit words and the advertised Y shortcut. In particular,
         // "s" can mean "skip" even in a locale that accepts "sim" or "sí".
-        "y" | "yes" | "ja" | "sí" | "si" | "oui" | "はい" | "예" | "tak" | "sim" | "да" | "是" => {
-            Choice::Install
-        }
+        "y" | "yes" | "ja" | "sí" | "si" | "oui" | "はい" | "예" | "tak" | "sim" | "да" | "так"
+        | "ano" | "是" => Choice::Install,
         _ => Choice::Skip,
     }
 }
@@ -136,7 +135,7 @@ mod tests {
         for s in ["", "s", "ye", "sí?", "no", "yes please"] {
             assert_eq!(choice(s), Choice::Skip);
         }
-        for s in ["sí", "y", "sim", "是", "oui"] {
+        for s in ["sí", "y", "sim", "是", "oui", "так", "ano"] {
             assert_eq!(choice(s), Choice::Install);
         }
         for v in [0., -0.01, 600.01, f64::NAN, f64::INFINITY] {

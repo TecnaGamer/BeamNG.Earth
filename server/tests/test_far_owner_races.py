@@ -22,7 +22,9 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from _plainkernel import PlainKernel  # noqa: E402
 import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
 import fast  # noqa: E402
@@ -1719,6 +1721,75 @@ class TerminalCleanup(unittest.TestCase):
             far, errors = self.collect(1, {ck: fut}, desired=desired, sent=sent)
             self.assertEqual((far.failed, errors), (set(), []), (desired, sent))
             self.assertFalse(far.is_inflight(ck))
+
+
+class AnchorCutoffs(unittest.TestCase):
+    def test_prepare_retry_and_held_cutoff(self):
+        s = earthd.Server.__new__(earthd.Server)
+        s._prune_ready = {2, 4, 7, 8, 10, 11}
+        s._prune_timer = None
+        s.prune_recheck = 0.1
+        s.held_anchors = lambda: {4, 9}
+        s.anchors = {6: None, 10: None}
+        s.connections = [SimpleNamespace(anchor_pins={1: 2})]
+        called = []
+
+        def blocked(cutoff):
+            called.append((cutoff, s._prune_ready.copy()))
+            s._prune_again(cutoff)
+
+        s.prune = blocked
+        with mock.patch.object(asyncio, "get_running_loop") as loop:
+            s._prune_pass()
+            self.assertEqual(called, [(4, {7, 8, 10, 11})])
+            self.assertEqual(s._prune_ready, {4, 8, 10, 11})
+            loop.return_value.call_later.assert_called_once_with(0.1, s._prune_pass)
+
+    def _pass(self, ready, held, answers):
+        """One _prune_pass with a stand-in kernel: (the steps in order, the native calls' arguments, _prune_ready)."""
+        s = earthd.Server.__new__(earthd.Server)
+        s._prune_ready, s._prune_timer, s.prune_recheck = set(ready), None, 0.1
+        s.held_anchors = lambda: held
+        s.anchors, s.connections = {6: None, 10: None}, []
+        got = []
+        kernel = PlainKernel(**{name: lambda *a, answer=answer: got.append(a) or answer
+                                for name, answer in answers.items()})
+
+        def prune(cutoff):                  # (lists folders, queues deletes, and asks again for a busy anchor)
+            kernel.idle(f"prune {cutoff}")
+            held.add(99)                    # (what a game holds meanwhile counts at the next pass)
+            s._prune_again(cutoff)
+        s.prune = prune
+        with mock.patch.object(s, "_retirement", return_value=kernel), \
+                mock.patch.object(asyncio, "get_running_loop"):
+            s._prune_pass()
+        return kernel.log, got, s._prune_ready
+
+    def test_prune_runs_between_two_native_calls(self):
+        log, got, ready = self._pass({4, 7, 8}, {4, 9}, {"anchor_cutoff": (4, {7, 8}), "anchor_compact": {4, 8}})
+        self.assertEqual(log, ["anchor_cutoff", "prune 4", "anchor_compact"])
+        self.assertEqual(got, [({4, 7, 8}, {4, 9}), ({4, 7, 8}, {4, 9}, {6, 10})])
+        self.assertEqual(ready, {4, 8})
+
+    def test_a_blocked_cutoff_prunes_nothing(self):
+        log, got, ready = self._pass({7, 8}, {4}, {"anchor_cutoff": (None, {7, 8}), "anchor_compact": {8}})
+        self.assertEqual(log, ["anchor_cutoff", "anchor_compact"])
+        self.assertEqual(got, [({7, 8}, {4}), ({7, 8}, {4}, {6, 10})])
+        self.assertEqual(ready, {8})
+
+    def test_retirement_indexes_only_unowned_entries_in_publication_order(self):
+        s = earthd.Server.__new__(earthd.Server)
+        s.anchors = dict.fromkeys([4, 3, 2, 1, 9])
+        s.far_owner, s.far_deleting, s.far_waiters, s.hm_inflight, s.prov_info = {}, {}, {}, {}, {}
+        s.connections = [SimpleNamespace(active=2, anchor_pins={3: 1, 5: 1})]
+        s.tiles = {(i, "tile"): None for i in (0, 1, 2, 3, 4, 9)}
+        s.lod_errs = {(1, "a"): 1.0, (1, "b"): 2.0}
+        s.tex_rev = {(4, "mesh"): 2}
+        batches, retry = s._retirement().anchor_retire(s, 9)
+        self.assertTrue(retry)
+        self.assertEqual(batches, [(4, [(4, "tile")], [], [(4, "mesh")]),
+                                   (1, [(1, "tile")], [(1, "a"), (1, "b")], [])])
+        self.assertEqual(list(s.anchors), [4, 3, 2, 1, 9])
 
 
 class PruneAnchors(unittest.TestCase):

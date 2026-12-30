@@ -345,12 +345,7 @@ def _window_s1(res, ci0, cj0, idx, tabs):
 
 def road_slots(road):
     """A table's road shares as the 15 (zone, class) slots: 15 values as given, 5 (the lanes') for every zone."""
-    r = [min(max(int(v), 0), 8) for v in tuple(road)]
-    if len(r) == 5:
-        r = r * 3
-    if len(r) != 15:
-        raise ValueError(f"snow table road shares: 5 or 15, got {len(r)}")
-    return r
+    return fast.snow_tables().snow_road_slots(road)
 
 
 def deep_possible():

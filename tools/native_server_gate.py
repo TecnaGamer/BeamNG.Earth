@@ -18,6 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "build" / "native-server"
 # Tested here: each crate with the feature sets it is tested with ("" = the default features).
 CRATES = {
+    # Desktop helpers land independently. Each one present must stay Python-free
+    # and run its release tests, including when the other helpers are absent.
+    "native/consent": ("",),
+    "native/gamequery": ("",),
+    "native/picker": ("",),
     "native/world-server": ("",),
     "native/elevation": ("",),
     "native/earthfast/transport": ("",),
@@ -25,7 +30,8 @@ CRATES = {
     "native/earthfast/ground-query": ("",),
     "native/texdds": ("",),
     "native/earthfast/world-host": ("map-tiles,country-bands,worldcover,wet-roads,snowpack-field",),
-    "native/launcher": ("", "cached-world", "bundled-mod,weather-http,elevation-http,snowpack-reader"),
+    "native/launcher": ("", "cached-world",
+                        "bundled-mod,weather-http,elevation-http,snowpack-reader,shader-stamp"),
 }
 # Tested by the other jobs of quality.yml or by quality_gate.py itself.
 ELSEWHERE = ("native/earthfast", "native/radio", "native/serverlist", "native/weathersynth", "native/wxrelay")

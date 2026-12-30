@@ -39,8 +39,11 @@ libc = { version = "0.2", optional = true }
 
 [features]
 default = ["app"]
-# The native launcher. Without it: app_paths and steam only, no dependencies (native/earthfast uses them).
+# The native launcher. Without it: app_paths and steam only, no dependencies.
 app = ["dep:earth-world", "dep:serde_json", "dep:serde"]
+# shader_stamp.rs, Unix only: its digest, the game's mod list and settings, names in a folder held open (openat and the
+# like). native/earthfast switches this one on without "app": it has all three crates anyway, serde_json with both features.
+shader-stamp = ["dep:sha2", "dep:serde_json", "dep:libc"]
 snowpack-reader = ["cached-world", "earth-world-host/snowpack-reader"]
 weather-http = ["cached-world", "earth-world-host/wet-roads", "dep:ureq", "dep:rustls"]
 elevation-http = ["cached-world", "dep:ureq", "dep:rustls"]
@@ -49,6 +52,7 @@ bundled-mod = ["cached-world", "dep:earth-texdds"]
 cached-world = ["app", "earth-world-host/map-tiles", "earth-world-host/worldcover", "serde/derive", "dep:zstd", "dep:libm", "dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
 
 [build-dependencies]
+serde_json = { version = "1", optional = true }
 zstd = { version = "0.13", default-features = false, optional = true }
 libm = { version = "0.2", optional = true }
 sha2 = { version = "0.10", optional = true }

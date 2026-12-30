@@ -104,6 +104,27 @@ class DeckTest(unittest.TestCase):
         c = np.c_[np.arange(0.0, 400.0, 4.0), np.full(100, 1.5)]
         self.assertTrue(roads._deck_stacks([a, c], [2.0, 1.0], [11.8, 11.8]))
 
+    def test_stacks_choose_first_tied_projection_and_exclude_terminal_station(self):
+        upper = np.array([[0., 0.], [50., 0.]])
+        lower = np.array([[0., 1.], [50., 1.], [0., 1.]])
+        got = roads._deck_stacks([upper, lower], [2., 1.], [10., 10.], step=10.)
+        self.assertEqual(got, [(0, s, 1, s) for s in (0., 10., 20., 30., 40.)])
+        self.assertEqual(tuple(type(v) for v in got[0]), (int, float, int, float))
+
+    def test_stacks_taper_away_from_a_shared_start(self):
+        upper = np.array([[0., 0.], [500., 0.]])
+        lower = np.array([[0., 0.], [500., 2.]])
+        both = [upper, lower]
+        got = roads._deck_stacks(both, [2, 1], [10., 10.], step=10.)
+        self.assertEqual([s for _, s, _, _ in got],
+                         [s for s in range(0, 500, 10) if s * roads.DECK_GRADE >= roads.DECK_ROAD_CLEAR])
+
+    def test_beside_includes_terminal_station(self):
+        upper = np.array([[0., 0.], [16., 0.]])
+        lines = [upper, upper + [0., 2.]]
+        self.assertEqual(roads._deck_beside(lines, [10., 10.], step=16.), [(0, 1)])
+        self.assertEqual(roads._deck_stacks(lines, [3., 1.], [10., 10.], step=16.), [(0, 0., 1, 0.)])
+
 
 class ParapetTest(unittest.TestCase):
     @staticmethod

@@ -206,6 +206,7 @@ class ConfirmTest(unittest.TestCase):
                 raise got
             return subprocess.CompletedProcess(argv, got[0], stdout=got[1], stderr=got[2])
         with mock.patch.object(apppaths, "IS_WIN", windows), \
+                mock.patch.object(apppaths, "windows_helper", return_value=None), \
                 mock.patch.object(apppaths.shutil, "which", side_effect=lambda n: n if windows or n in tools else None), \
                 mock.patch.dict(os.environ, {"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "KDE", "WINEPREFIX": "",
                                              "GAMESCOPE_WAYLAND_DISPLAY": ""}):
@@ -596,7 +597,7 @@ class AskPathTest(unittest.TestCase):
     def test_window_then_text_when_there_is_none(self):
         with mock.patch.object(apppaths, "pick", return_value=("none", None)):
             got = apppaths.ask_path("Where?", "folder", lambda p: p, ask=self.answers("", "/typed"), say=lambda m: None)
-        self.assertEqual(got, apppaths.clean("/typed"))
+        self.assertEqual(got, "/typed")     # (as typed: accept, the caller's, makes it a path of this system)
 
     def test_window_choice(self):
         with mock.patch.object(apppaths, "pick", return_value=("ok", "/picked")):

@@ -23,17 +23,6 @@ SMALL_CIP_DECODED_MB = 16
 SMALL_CIP_TILES_MB = 8      # cip.TILES_MB (96; the lean tiers' pmtiles.MEM_TILES_MB 32): its cells' files, ~0.3 MB each,
                             # on disk too. A desktop keeps both sizes: it has the memory, and on Windows a virus scanner
                             # may look at each file opened again
-ARENA_MAX = 2               # glibc malloc arenas a process (every profile): one per thread kept freed memory ...
-TRIM_S = 20.0               # ... and every TRIM_S the freed memory is given back (malloc_trim): a worker held ~1 GB
-                            # for ~0.3 GB of Python and numpy objects (traced, a Steam Deck 2026-10-20)
-SMALL_TRIM_S = 5.0          # ... on the small tiers (a call is 2-15 ms), where the process worked meanwhile ...
-TRIM_CPU_S = 0.05           # ... this much of CPU since the last one, and once more when it no longer does (what it
-                            # freed last took no CPU); an idle one is left alone
-MMAP_THRESHOLD = 2 * 2 ** 20    # ... and there, glibc: a block of this size or more is its own mapping, given back as soon as it is
-                                # freed. glibc's own rule raises the size to 32 MB as such blocks are freed: the map
-                                # data's arrays then stayed in the heap, free, until the next trim. (1 MB: three times
-                                # the system time)
-TRIM_THRESHOLD = 16 * 2 ** 20   # ... the free top of the heap kept (its rule off with the other: 128 KB, else)
 SMALL_FAR_WORKERS = 2       # far-tile worker processes (earthd --workers)
 SMALL_SERVER_SHARE = 0.5    # of the physical cores for the server (cpupin.SERVER_SHARE): one of four was too few
 # The imagery's background analyses (de-shadowing, colour seams) off: on a Steam Deck they kept one of the server's
@@ -207,35 +196,9 @@ def memory_notice(gb=None, tier_=None):
 
 
 def total_gb():
-    """The machine's RAM in GB (None if unknown). BNGE_TOTAL_GB: taken as this much (tests of the smaller tiers on a
-    bigger machine)."""
-    if os.environ.get("BNGE_TOTAL_GB"):
-        try:
-            return float(os.environ["BNGE_TOTAL_GB"])
-        except ValueError:
-            pass
-    try:
-        phys = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
-        lim = cgroup_limit_gb() if CGROUP_MEM else None
-        return min(phys, lim) if lim else phys      # (a container's or a scope's memory limit: CGROUP_MEM)
-    except (ValueError, OSError, AttributeError):
-        pass
-    try:                                    # Windows
-        import ctypes
-
-        class MS(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-        m = MS()
-        m.dwLength = ctypes.sizeof(MS)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-            return m.ullTotalPhys / 1e9
-    except Exception:
-        pass
-    return None
+    """Physical RAM in decimal GB, with the test override and cgroup limit."""
+    import fast
+    return fast.host_memory_api().host_memory_total(CGROUP_MEM, cgroup_limit_gb, os.environ.get("BNGE_TOTAL_GB"))
 
 
 # Linux: a memory limit on the server's control group (a container, systemd's MemoryMax, the low-memory tests' capped
@@ -247,17 +210,10 @@ _cg_dir = None
 
 
 def _cgroup_dir():
-    """This process's cgroup v2 folder (cached), or "" when there is none."""
+    """This process's cached cgroup v2 directory, or an empty string."""
     global _cg_dir
-    if _cg_dir is None:
-        _cg_dir = ""
-        try:
-            with open("/proc/self/cgroup") as f:
-                for line in f:
-                    if line.startswith("0::"):
-                        _cg_dir = CG_ROOT + line[3:].strip()
-        except OSError:
-            pass
+    import fast
+    _cg_dir = fast.host_memory_api().host_memory_dir(_cg_dir)
     return _cg_dir
 
 
@@ -265,83 +221,21 @@ CG_ROOT = "/sys/fs/cgroup"
 
 
 def cgroup_limit_gb(d=None, root=CG_ROOT):
-    """The tightest memory.max of this process's cgroup (folder d under root) and its parents in GB; None when none is
-    limited."""
-    d = _cgroup_dir() if d is None else d
-    best = None
-    while d and d.startswith(root) and len(d) > len(root):
-        try:
-            with open(os.path.join(d, "memory.max")) as f:
-                mx = f.read().strip()
-            if mx != "max":
-                best = int(mx) / 1e9 if best is None else min(best, int(mx) / 1e9)
-        except (OSError, ValueError):
-            pass
-        d = os.path.dirname(d)
-    return best
+    """Tightest hard limit in this cgroup or its parents, in decimal GB."""
+    import fast
+    return fast.host_memory_api().host_memory_scope(_cgroup_dir() if d is None else d, root, False)
 
 
 def cgroup_free_gb(d=None, root=CG_ROOT):
-    """The memory left under the tightest limit of this process's cgroup (folder d under root) and its parents
-    (memory.max less what is charged, the inactive file cache counted free), in GB; None when none is limited (or not
-    Linux)."""
-    d = _cgroup_dir() if d is None else d
-    best = None
-    while d and d.startswith(root) and len(d) > len(root):
-        try:
-            with open(os.path.join(d, "memory.max")) as f:
-                mx = f.read().strip()
-            if mx != "max":
-                with open(os.path.join(d, "memory.current")) as f:
-                    cur = int(f.read())
-                inactive = 0
-                try:
-                    with open(os.path.join(d, "memory.stat")) as f:
-                        for line in f:
-                            if line.startswith("inactive_file "):
-                                inactive = int(line.split()[1])
-                                break
-                except (OSError, ValueError):
-                    pass
-                left = max(0, int(mx) - cur + inactive) / 1e9
-                best = left if best is None else min(best, left)
-        except (OSError, ValueError):
-            pass
-        d = os.path.dirname(d)
-    return best
+    """Tightest remaining room including reclaimable inactive file cache."""
+    import fast
+    return fast.host_memory_api().host_memory_scope(_cgroup_dir() if d is None else d, root, True)
 
 
 def free_gb():
-    """The RAM free for new work now, in GB (Linux MemAvailable, or the room under a cgroup memory limit when smaller:
-    CGROUP_MEM; Windows ullAvailPhys; None if unknown)."""
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    free = int(line.split()[1]) * 1024 / 1e9
-                    if CGROUP_MEM:
-                        cg = cgroup_free_gb()
-                        if cg is not None:
-                            free = min(free, cg)
-                    return free
-    except (OSError, ValueError, IndexError):
-        pass
-    try:                                    # Windows
-        import ctypes
-
-        class MS(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-        m = MS()
-        m.dwLength = ctypes.sizeof(MS)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-            return m.ullAvailPhys / 1e9
-    except Exception:
-        pass
-    return None
+    """Memory available to this server in decimal GB."""
+    import fast
+    return fast.host_memory_api().host_memory_free(CGROUP_MEM, cgroup_free_gb)
 
 
 def small(gb=None, setting=None):
@@ -448,15 +342,7 @@ def apply(is_small=None):
     return is_small
 
 
-def _libc():
-    import ctypes
-    import ctypes.util
-    try:
-        return ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
-    except OSError:
-        return None
-
-
+_libc = None  # optional injected allocator provider, otherwise use the native heap
 _trimming = False
 _trim_small = False         # (_malloc_small: a small tier on glibc, where an idle process is not trimmed)
 
@@ -518,134 +404,43 @@ _swap_w = [None, -1e9]
 
 
 def swap_weight():
-    """The RAM one MB of swapped pages holds on this machine now (native ram_swap_weight: zram's compression ratio
-    for its share of the swap in use, a disk's pages whole), read every SWAP_WEIGHT_S at most; 1.0 off Linux or
-    when unknown."""
+    """RAM charged per swapped MiB, refreshed every SWAP_WEIGHT_S."""
+    import fast
     import time
-    now = time.monotonic()
-    if _swap_w[0] is not None and now - _swap_w[1] < SWAP_WEIGHT_S:
-        return _swap_w[0]
-    w = 1.0
-    try:
-        used_kb = 0
-        with open("/proc/swaps") as f:
-            for line in f.readlines()[1:]:
-                parts = line.split()
-                if len(parts) >= 4:
-                    used_kb += int(parts[3])
-        orig = ram = 0
-        if used_kb > 0:
-            import glob
-            for path in glob.glob("/sys/block/zram*/mm_stat"):
-                with open(path) as f:
-                    v = f.read().split()
-                if len(v) >= 3:
-                    orig += int(v[0])
-                    ram += int(v[2])
-        import fast
-        w = float(fast._ef.ram_swap_weight(used_kb / 1024.0, orig / 2 ** 20, ram / 2 ** 20))
-    except (OSError, ValueError, AttributeError):
-        w = 1.0
-    _swap_w[0], _swap_w[1] = w, now
-    return w
+    return fast.host_memory_api().host_memory_weight(time.monotonic(), _swap_w, SWAP_WEIGHT_S)
 
 
 def counted_mb(resident_mb, swapped_mb):
-    """MB of a process's memory as the ceilings count it: resident, and swapped at swap_weight (native ram_counted_mb).
-    A module older than earthfast 637 (no ram_counted_mb: the server refuses to start below fast.MIN_VERSION, but a
-    tool or a test may load one): swapped whole, as before."""
-    try:
-        import fast
-        return float(fast._ef.ram_counted_mb(resident_mb, swapped_mb, swap_weight()))
-    except AttributeError:
-        return resident_mb + swapped_mb
+    """Apply the cached swap compression weight to memory charged against the worker limit."""
+    import fast
+    return fast.process_api().ram_counted_mb(resident_mb, swapped_mb, swap_weight())
 
 
 def memory_mb(private=False):
-    """This process's memory in MB (Linux /proc: resident, and swapped at the RAM it holds, swap_weight; Windows:
-    private bytes), or None. private: its own resident pages only (Linux RssAnon: not the shared libraries' pages
-    every process maps; the whole server's table, tree_publish)."""
-    try:
-        rss = swap = 0
-        key = "RssAnon:" if private else "VmRSS:"
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith(key):
-                    rss = int(line.split()[1])
-                elif line.startswith("VmSwap:"):
-                    swap = int(line.split()[1])
-        return counted_mb(rss / 1024.0, swap / 1024.0)
-    except (OSError, ValueError):
-        pass
-    win = _win_memory()
-    return win[1] / 2 ** 20 if win else None
+    """Resident (anonymous only for private) plus weighted swap on Linux, private bytes on Windows, in MB."""
+    import fast
+    return fast.process_api().process_memory(bool(private), swap_weight)
 
 
 def _win_memory():
-    """(working set, private bytes) of this process in bytes (Windows), or None."""
-    if sys.platform != "win32":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class PMC(ctypes.Structure):
-            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
-                (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-                                               "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
-                                               "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
-                                               "PrivateUsage")]
-        c = PMC()
-        c.cb = ctypes.sizeof(c)
-        k32 = ctypes.WinDLL("kernel32")
-        k32.GetCurrentProcess.restype = wintypes.HANDLE
-        # (argtypes: without them ctypes passed the pseudo handle (2**64 - 1 as HANDLE) as a C int, OverflowError,
-        # and memory_mb returned None on every Windows machine: the worker memory ceiling never ran there, 2026-11-11 -
-        # 16 GB test PC: eight workers at 0.9-3.6 GB private each, 33 of 36.8 GB committed after 30 minutes)
-        k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD)
-        k32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
-        if k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
-            return c.WorkingSetSize, c.PrivateUsage
-    except Exception:
-        pass
-    return None
+    """Working set and private bytes for the Windows job trace, or None."""
+    import fast
+    return fast.process_api().process_win_memory() if sys.platform == "win32" else None
 
 
 def resident_mb():
-    """This process's memory in RAM now, in MB (Linux: its resident set; Windows: its working set, the mapped cache
-    files' pages in use included), or None: the memory log's "rss" (BNGE_TRACEMALLOC), which read 0 on Windows (from
-    josh-abrams' PR #1216)."""
-    try:
-        with open("/proc/self/statm") as f:
-            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2 ** 20
-    except (OSError, ValueError, AttributeError):
-        pass
-    win = _win_memory()
-    return win[0] / 2 ** 20 if win else None
+    """The process resident set in MB, including mapped cache pages."""
+    import fast
+    return fast.process_api().process_resident()
 
 
 def process_mb(pid):
-    """Another process's memory in MB as memory_mb counts its own (Linux: resident + swapped; Windows: private bytes),
-    or None."""
+    """Pool accounting uses whole swap on Linux and private memory on Windows."""
+    import fast
     try:
-        rss = swap = 0
-        with open(f"/proc/{int(pid)}/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    rss = int(line.split()[1])
-                elif line.startswith("VmSwap:"):
-                    swap = int(line.split()[1])
-        return (rss + swap) / 1024.0
-    except (OSError, ValueError):
-        pass
-    if sys.platform == "win32":
-        try:
-            import perfstats
-            got = perfstats._win_proc(int(pid))
-            return got[1] if got else None
-        except Exception:
-            pass
-    return None
+        return fast.process_api().process_pool(int(pid))
+    except (ValueError, OverflowError):
+        return None
 
 
 # A pool whose worker is still over ROTATE_MB (pools.RespawningPool's memory watch, every ROTATE_CHECK_S) is replaced
@@ -901,41 +696,13 @@ def shed_on():
     return bool(SHED_MB or LOW_FREE_GB or TREE_MB)
 
 
-def _win_birth(pid, handle=None):
-    """A Windows process's creation time (GetProcessTimes, 100 ns units since 1601), or None. handle: one the caller
-    holds open for it (a multiprocessing Process's sentinel: its pid not reused while open), read through, not closed."""
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.OpenProcess.restype = wintypes.HANDLE      # (64-bit handles)
-    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-    k32.GetProcessTimes.restype = wintypes.BOOL
-    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    own = handle is None
-    h = k32.OpenProcess(0x1000, False, int(pid)) if own else int(handle)     # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return None
-    try:
-        t = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
-        if not k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
-            return None
-        return t[0].dwHighDateTime << 32 | t[0].dwLowDateTime
-    finally:
-        if own:
-            k32.CloseHandle(h)
-
-
 def proc_birth(pid, handle=None):
-    """A process's birth, an int naming it with its pid (another process given the pid later has another), or None:
-    Linux its start time (/proc/<pid>/stat field 22, clock ticks after boot), Windows its creation time (through
-    handle when given: _win_birth)."""
+    """Linux start tick or Windows creation time. The caller keeps ownership of a process sentinel."""
+    import fast
     try:
-        if sys.platform == "win32":
-            return _win_birth(pid, handle)
-        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
-            return int(fh.read().rsplit(b")", 1)[1].split()[19])     # (fields from the 3rd, after the name)
-    except Exception:
+        borrowed = int(handle) if sys.platform == "win32" and handle is not None else None
+        return fast.process_api().process_birth(int(pid) if borrowed is None else 0, borrowed)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -957,183 +724,148 @@ def _retire_at(k):
     return (TREE_SLOTS + 1 + k) * _tree_struct().size
 
 
+@functools.cache
+def _records():
+    import fast
+    fast.require(726, "worker memory records")
+    fast.require_abi("MEM_RECORD_ABI", 1, "worker memory records")
+    if fast._ef.MEM_RECORD_LAYOUT != (TREE_SLOTS, RETIRE_SLOTS, _tree_struct().size):
+        raise fast.NativeMissing("Incompatible worker memory records. " + fast.REBUILD)
+    return fast._ef
+
+
 def shed_retired(procs):
-    """The server's main process: the processes of a replaced executor ((pid, birth) each, read with its sample;
-    a None birth skipped) are asked to drop their caches once, between jobs. False without the block."""
+    """Request one shed per replaced worker with a known birth. Keep completed writes on errors."""
     global _retire_next
     shm = _tree_attach()
     if shm is None:
         return False
     import time
-    st, now = _retire_struct(), time.time()
-    try:
-        for pid, birth in procs:
-            if birth is None:
-                continue
-            st.pack_into(shm.buf, _retire_at(_retire_next % RETIRE_SLOTS), int(pid), int(birth), now)
-            _retire_next += 1
-        return True
-    except Exception:
-        return False
-
-
-def _retired_ask(shm, mb):
-    """A worker: the reason when a record names it (its pid and birth: proc_birth) and no shed has run in it since it
-    met it (pending: _shed answers it) and it holds SHED_FLOOR_MB, else None."""
-    global _retire
-    pid = os.getpid()
-    r = _retire
-    if r is None or r[0] != pid:        # (first look, or forked: the parent's state is not this one's)
-        r = _retire = [pid, proc_birth(pid), False, False]
-    if r[2] or r[1] is None:
-        return None
-    if not r[3]:
-        st = _retire_struct()
-        try:
-            r[3] = any(p == pid and b == r[1]
-                       for p, b, _t in (st.unpack_from(shm.buf, _retire_at(k)) for k in range(RETIRE_SLOTS)))
-        except Exception:
-            return None
-        if not r[3]:
-            return None
-    if mb < SHED_FLOOR_MB:
-        return None                     # (kept: it may hold more after its next job)
-    return "its pool replaced: it finishes its jobs and exits"
+    ok, _retire_next = _records().memory_retire(shm.buf, procs, time.time(), _retire_next)
+    return ok
 
 
 def shed_ask(target_mb):
-    """The server's main process: every worker holding target_mb or more is asked to drop its caches (a new epoch in
-    the header). False without the block."""
+    """Publish a new watchdog epoch to all workers."""
     shm = _tree_attach()
     if shm is None:
         return False
     import time
-    st = _tree_struct()
+    return _records().memory_ask(shm.buf, target_mb, time.time)
+
+
+def _poll_records(shm, mb, worker=None):
+    global _asked_seen
+    native = _records()
     try:
-        epoch = st.unpack_from(shm.buf, TREE_SLOTS * st.size)[0]
-        st.pack_into(shm.buf, TREE_SLOTS * st.size, epoch + 1, float(target_mb), time.time())
-        return True
-    except Exception:
-        return False
+        if worker is None or worker[1] is None or worker[2] or worker[3]:
+            # Without a retirement scan only the epoch header is needed.
+            data = bytes(shm.buf[:_retire_at(0)])
+        else:
+            data = bytes(shm.buf)
+    except (ValueError, TypeError, BufferError):
+        # The table can close during shutdown. A request already seen still applies.
+        data = b""
+    _asked_seen, held, reason = native.memory_asked(
+        data, _asked_seen, mb, SHED_FLOOR_MB, tuple(worker) if worker is not None else None)
+    if held:
+        worker[3] = True
+    return reason
+
+
+def _retired_ask(shm, mb):
+    """Include the worker identity in this poll only when shedding is enabled."""
+    global _retire
+    pid = os.getpid()
+    if _retire is None or _retire[0] != pid:
+        _retire = [pid, proc_birth(pid), False, False]
+    return _poll_records(shm, mb, _retire)
 
 
 def shed_asked(mb):
-    """A worker holding mb: the reason when the watchdog asked for a shed it has not answered and mb is over its
-    target, else None (the epoch is taken as seen either way); or when its executor was replaced (_retired_ask)."""
-    global _asked_seen
+    """Consume a watchdog request and keep a retirement pending until this process sheds."""
     shm = _tree_attach() if os.environ.get(TREE_ENV) else None
     if shm is None:
         return None
-    retired = _retired_ask(shm, mb) if shed_on() else None
-    st = _tree_struct()
-    try:
-        epoch, target, _t = st.unpack_from(shm.buf, TREE_SLOTS * st.size)
-    except Exception:
-        return retired
-    if epoch <= _asked_seen:
-        return retired
-    _asked_seen = epoch
-    if mb < max(SHED_FLOOR_MB, target):
-        return retired
-    return f"the server over its memory limit, this process over {target:.0f} MB"
+    return _retired_ask(shm, mb) if shed_on() else _poll_records(shm, mb)
+
+
+def _memory_blocks():
+    import fast
+    fast.require(738, "worker memory table")
+    fast.require_abi("MEM_BLOCK_ABI", 2, "worker memory table")
+    if fast._ef.MEM_BLOCK_BYTES != (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size:
+        raise fast.NativeMissing("Incompatible worker memory table. " + fast.REBUILD)
+    return fast._ef
 
 
 def tree_init():
-    """The server's process, before its workers start: the shared block made and named for them (the slots and the
-    watchdog's header). Returns its name."""
+    """Create the readings, watchdog header and retirement slots before starting workers."""
     global _tree_shm, _tree_owner
+    import netstate
+    native = _memory_blocks()
+    tree_close()
     try:
-        from multiprocessing import shared_memory
-        size = (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size
-        _tree_shm = shared_memory.SharedMemory(create=True, size=size)
-        _tree_shm.buf[:size] = bytes(size)
+        _tree_shm = netstate.own_block(native.memory_block)
         _tree_owner = True
         os.environ[TREE_ENV] = _tree_shm.name
         return _tree_shm.name
     except Exception:
-        _tree_shm = None
+        tree_close()
         return None
 
 
 def tree_close():
-    global _tree_shm
+    global _tree_shm, _tree_owner, _tree_slot
     if _tree_shm is not None:
+        import netstate
         try:
-            _tree_shm.close()
-            if _tree_owner:
-                _tree_shm.unlink()
-        except Exception:
+            netstate.drop_block(_tree_shm)
+        except OSError:
             pass
-        _tree_shm = None
+        _tree_shm = _tree_slot = None
+        _tree_owner = False
 
 
 def _tree_attach():
     global _tree_shm
     if _tree_shm is None and os.environ.get(TREE_ENV):
+        native = _memory_blocks()
         try:
-            from multiprocessing import shared_memory
-            try:        # (3.13+: not handed to the resource tracker, which would unlink the server's block at our exit)
-                _tree_shm = shared_memory.SharedMemory(name=os.environ[TREE_ENV], track=False)
-            except TypeError:
-                _tree_shm = shared_memory.SharedMemory(name=os.environ[TREE_ENV])
-                try:
-                    from multiprocessing import resource_tracker
-                    resource_tracker.unregister(_tree_shm._name, "shared_memory")
-                except Exception:
-                    pass
-        except Exception:
-            os.environ.pop(TREE_ENV, None)      # (not again)
+            _tree_shm = native.memory_block(os.environ[TREE_ENV])
+        except (OSError, ValueError):
+            os.environ.pop(TREE_ENV, None)
     return _tree_shm
 
 
 def tree_publish(mb, now=None):
-    """This process's memory (MB) into its slot (taken at the first write: its own pid's, else a free or stale one).
-    Best effort: False when there is no block or no slot."""
+    """Write this process's reading. A missing block or a full fresh table returns False."""
     global _tree_slot
     shm = _tree_attach()
     if shm is None or mb is None:
         return False
     import time
     now = time.time() if now is None else now
-    st, pid = _tree_struct(), os.getpid()
+    native = _records()
     try:
-        if _tree_slot is None or st.unpack_from(shm.buf, _tree_slot * st.size)[0] != pid:
-            _tree_slot = None
-            start = pid % TREE_SLOTS
-            for i in range(TREE_SLOTS):
-                k = (start + i) % TREE_SLOTS
-                p, _, t = st.unpack_from(shm.buf, k * st.size)
-                if p in (0, pid) or now - t > TREE_FRESH_S:
-                    st.pack_into(shm.buf, k * st.size, pid, float(mb), now)
-                    if st.unpack_from(shm.buf, k * st.size)[0] == pid:
-                        _tree_slot = k
-                        break
-            if _tree_slot is None:
-                return False
-        st.pack_into(shm.buf, _tree_slot * st.size, pid, float(mb), now)
-        return True
-    except Exception:
+        ok, _tree_slot = native.memory_publish(shm.buf, os.getpid(), mb, now, TREE_FRESH_S, _tree_slot)
+        return ok
+    except (ValueError, TypeError, OverflowError, BufferError):
         return False
 
 
 def tree_total(now=None):
-    """(MB, processes) of the slots written within TREE_FRESH_S; (0.0, 0) without the block."""
+    """Sum fresh process readings in slot order using a private copy of the shared bytes."""
     shm = _tree_attach()
     if shm is None:
         return 0.0, 0
     import time
     now = time.time() if now is None else now
-    st = _tree_struct()
-    total, n = 0.0, 0
+    native = _records()
     try:
-        for k in range(TREE_SLOTS):
-            p, mb, t = st.unpack_from(shm.buf, k * st.size)
-            if p and now - t <= TREE_FRESH_S:
-                total += mb
-                n += 1
-    except Exception:
+        return native.memory_total(bytes(shm.buf), now, TREE_FRESH_S)
+    except (ValueError, TypeError, OverflowError, BufferError):
         return 0.0, 0
-    return total, n
 
 
 def tree_publisher():
@@ -1158,69 +890,27 @@ def tree_publisher():
 
 
 def _malloc_small(is_small=False):
-    """Linux (glibc): at most ARENA_MAX malloc arenas, and the freed memory given back every TRIM_S (a thread); on the
-    small tiers every SMALL_TRIM_S, and large blocks mapped alone (MMAP_THRESHOLD).
-
-    Nothing like it on Windows, measured there (josh-abrams' PR #1216; a 32-thread PC, four teleports round
-    Manhattan, the server's 17 processes two minutes after the last): its heaps keep little freed memory (7.0 GB in
-    use of the 7.8 GB committed, Python's own small-object arenas 1.77 of 1.83 GB), having no arena per thread.
-    HeapOptimizeResources and HeapCompact on every heap every 30 s left the processes' private bytes where they were
-    (12.60 GB for 12.65) and took up to 39 ms a call; ucrt's _heapmin gave nothing back in a test of 48 threads' mixed
-    allocations. (trim()'s HeapCompact runs only at a shed, after its caches are dropped.)"""
+    """Install the native allocator policy and own its daemon until interpreter exit."""
     global _trimming, _trim_small
-    if not sys.platform.startswith("linux") or _trimming:
-        return
-    libc = _libc()
-    if libc is None or not hasattr(libc, "malloc_trim"):
-        return
-    try:
-        libc.mallopt(-8, ARENA_MAX)         # M_ARENA_MAX
-        if is_small:
-            libc.mallopt(-1, TRIM_THRESHOLD)    # M_TRIM_THRESHOLD
-            libc.mallopt(-3, MMAP_THRESHOLD)    # M_MMAP_THRESHOLD
-    except Exception:
-        pass
+    import fast
     import threading
-    import time
-
-    def loop():
-        done, idle = 0.0, False     # (the process's CPU time after the last trim; it had not worked before that one)
-        while True:
-            time.sleep(SMALL_TRIM_S if is_small else TRIM_S)
-            was, idle = idle, time.process_time() - done < TRIM_CPU_S
-            if is_small and was and idle:
-                continue
-            try:
-                libc.malloc_trim(0)
-            except Exception:
-                return
-            done = time.process_time()
-    _trimming, _trim_small = True, bool(is_small)
-    threading.Thread(target=loop, daemon=True, name="malloc-trim").start()
+    target = fast.allocator_api().worker_allocator(sys.platform, _trimming, bool(is_small), _libc)
+    if target is not None:
+        _trimming, _trim_small = True, bool(is_small)
+        # Sleep outside the native call so the exit guard can finish immediately.
+        def run():
+            import time
+            while True:
+                time.sleep(target.interval)
+                if not target():
+                    return
+        threading.Thread(target=run, daemon=True, name="malloc-trim").start()
 
 
 def trim():
-    """Give the freed memory back now (glibc: malloc_trim; Windows: HeapCompact of the process's heaps, which
-    decommits their large free blocks: the C runtime's malloc is the process heap there; BNGE_WIN_TRIM=0 off)."""
-    libc = _libc() if sys.platform.startswith("linux") else None
-    if libc is not None and hasattr(libc, "malloc_trim"):
-        libc.malloc_trim(0)
-    elif sys.platform == "win32" and os.environ.get("BNGE_WIN_TRIM", "1") != "0":
-        try:
-            import ctypes
-            from ctypes import wintypes
-            k32 = ctypes.WinDLL("kernel32")
-            k32.GetProcessHeaps.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
-            k32.GetProcessHeaps.restype = wintypes.DWORD
-            k32.HeapCompact.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-            k32.HeapCompact.restype = ctypes.c_size_t
-            n = k32.GetProcessHeaps(0, None)
-            heaps = (wintypes.HANDLE * max(1, n))()
-            n = min(k32.GetProcessHeaps(len(heaps), heaps), len(heaps))
-            for i in range(n):
-                k32.HeapCompact(heaps[i], 0)
-        except Exception:
-            pass
+    """Return unused memory at a shed. Windows can opt out of heap compaction."""
+    import fast
+    fast.allocator_api().worker_trim(sys.platform, os.environ.get("BNGE_WIN_TRIM", "1"), _libc)
 
 
 # Windows has no niceness: priority classes. The server's own (earthd --nice, default 10) is "below normal"; its workers
@@ -1230,54 +920,20 @@ def trim():
 # (cpupin.split: 2 of a 6-core CPU), which the road and block workers can fill for minutes on a first visit; then the
 # far workers got nothing at all (a Windows player, i5-9400F, 1.6.1: "distant land 5/514", only the land near the car
 # loading). os.nice elsewhere only weights the share.
-WIN_BELOW_NORMAL = 0x4000
-
-
 def lower_priority(nice, worker=False):
-    """This process below the game: os.nice(nice) where it exists; on Windows the "below normal" class for the
-    server (worker False, nice > 0); a worker keeps the class it inherited. Returns the change made, for the log
-    ("nice +n", "below normal", None)."""
-    if not nice or nice <= 0:
-        return None
-    if hasattr(os, "nice"):
-        os.nice(int(nice))
-        return f"nice +{int(nice)}"
-    if sys.platform != "win32" or worker:
-        return None
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    # 64-bit handles: without these the pseudo handle went in as a 32-bit int and the call failed (as earthd's did)
-    k32.GetCurrentProcess.restype = wintypes.HANDLE
-    k32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    k32.SetPriorityClass.restype = wintypes.BOOL
-    if not k32.SetPriorityClass(k32.GetCurrentProcess(), WIN_BELOW_NORMAL):
-        raise OSError("SetPriorityClass(below normal) failed")
-    return "below normal"
+    """Lower server priority. Windows workers keep the inherited class."""
+    import fast
+    return fast.allocator_api().worker_lower(sys.platform, nice, worker)
 
 
 # The server's event loop answers every message the game sends (a pose, a block request). In the "below normal" class
 # its thread waited for the interpreter lock like the ~20 busy others of the process: at 200 mph on a first visit (A13,
 # 2 server cores, Windows; 2026-11-04) it lagged 0.5-1 s in the median and up to 15 s (GitHub #725). One step above
 # them it is still inside the process's class, below the game's "normal".
-WIN_THREAD_ABOVE_NORMAL = 1     # THREAD_PRIORITY_ABOVE_NORMAL
-
-
 def raise_thread():
-    """The calling thread one step above the others of its process (Windows; the event loop's, earthd.LOOP_RAISE).
-    Returns the change made, for the log ("thread above normal", None: nothing to do elsewhere)."""
-    if sys.platform != "win32":
-        return None
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    # (64-bit handles, as lower_priority's)
-    k32.GetCurrentThread.restype = wintypes.HANDLE
-    k32.SetThreadPriority.argtypes = (wintypes.HANDLE, ctypes.c_int)
-    k32.SetThreadPriority.restype = wintypes.BOOL
-    if not k32.SetThreadPriority(k32.GetCurrentThread(), WIN_THREAD_ABOVE_NORMAL):
-        raise OSError("SetThreadPriority(above normal) failed")
-    return "thread above normal"
+    """Raise just the Windows event-loop thread within its process class."""
+    import fast
+    return fast.allocator_api().worker_raise(sys.platform)
 
 
 def road_processes(cpus=None, gb=None):

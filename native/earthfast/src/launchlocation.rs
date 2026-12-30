@@ -1,6 +1,6 @@
 //! Read-only host adapters for the launcher's game folder and Steam lookups.
 mod core;
-use pyo3::exceptions::{PyException, PyLookupError, PyOSError, PyUnicodeDecodeError};
+use pyo3::exceptions::{PyException, PyLookupError, PyUnicodeDecodeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString};
 type Obj<'py> = Bound<'py, PyAny>;
@@ -123,19 +123,102 @@ fn launch_game_location<'py>(
     Ok(None)
 }
 
-#[pyfunction]
-fn launch_steam_values<'py>(query: &Obj<'py>, key: &Obj<'py>) -> PyResult<(Obj<'py>, Obj<'py>)> {
-    let read = |name: &str| match query.call1((key, name)).and_then(|pair| pair.get_item(0)) {
-        Ok(value) => Ok(value),
-        Err(e) if e.is_instance_of::<PyOSError>(query.py()) => {
-            Ok(query.py().None().into_bound(query.py()))
+#[cfg(windows)]
+mod registry;
+
+#[cfg(windows)]
+fn text<'py>(py: Python<'py>, units: &[u16]) -> PyResult<Obj<'py>> {
+    if let Ok(s) = String::from_utf16(units) {
+        return Ok(PyString::new(py, &s).into_any());
+    }
+    // Paths can contain unpaired Windows surrogates. Preserve those code units.
+    let bytes: Vec<_> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+    PyBytes::new(py, &bytes).call_method1("decode", ("utf-16-le", "surrogatepass"))
+}
+
+#[cfg(windows)]
+fn to_python(py: Python<'_>, value: Option<registry::Value>) -> PyResult<Obj<'_>> {
+    use registry::Value;
+    match value {
+        Some(Value::Text(units)) => text(py, &units),
+        Some(Value::Strings(values)) => {
+            let out = pyo3::types::PyList::empty(py);
+            for units in values {
+                out.append(text(py, &units)?)?;
+            }
+            Ok(out.into_any())
         }
-        Err(e) => Err(e),
-    };
-    Ok((read("SteamExe")?, read("SteamPath")?))
+        Some(Value::Number(n)) => Ok(n.into_pyobject(py)?.into_any()),
+        Some(Value::Binary(data)) if !data.is_empty() => Ok(PyBytes::new(py, &data).into_any()),
+        _ => Ok(py.None().into_bound(py)),
+    }
 }
 
 #[pyfunction]
+fn launch_registry_values<'py>(
+    py: Python<'py>,
+    path: &Obj<'py>,
+) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+    let out = pyo3::types::PyList::empty(py);
+    #[cfg(windows)]
+    {
+        let mut key = Vec::new();
+        if !path.is_none() {
+            let raw = path
+                .cast::<PyString>()?
+                .call_method1("encode", ("utf-16-le", "surrogatepass"))?;
+            key.extend(
+                raw.cast::<PyBytes>()?
+                    .as_bytes()
+                    .chunks_exact(2)
+                    .map(|v| u16::from_le_bytes([v[0], v[1]])),
+            );
+            if key.contains(&0) {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "embedded null character",
+                ));
+            }
+        }
+        key.push(0);
+        for (name, value) in py.detach(|| registry::values(&key)) {
+            out.append((text(py, &name)?, to_python(py, Some(value))?))?;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(out)
+}
+
+#[pyfunction]
+fn launch_registry_steam(py: Python<'_>) -> PyResult<Option<Obj<'_>>> {
+    #[cfg(windows)]
+    return py
+        .detach(registry::steam_path)
+        .map(|v| text(py, &v))
+        .transpose();
+    #[cfg(not(windows))]
+    {
+        let _ = py;
+        Ok(None)
+    }
+}
+
+#[pyfunction]
+fn launch_registry_paths<'py>(path: &Obj<'py>) -> PyResult<(Option<Obj<'py>>, Option<Obj<'py>>)> {
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok((None, None))
+    }
+    #[cfg(windows)]
+    {
+        let py = path.py();
+        let (exe, root) = py.detach(registry::steam_values);
+        launch_steam_paths(&to_python(py, exe)?, &to_python(py, root)?, path)
+    }
+}
+
+#[cfg(windows)]
 fn launch_steam_paths<'py>(
     exe: &Obj<'py>,
     root: &Obj<'py>,
@@ -167,8 +250,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(launch_windows_installs, m)?)?;
     m.add_function(wrap_pyfunction!(launch_first_game, m)?)?;
     m.add_function(wrap_pyfunction!(launch_game_location, m)?)?;
-    m.add_function(wrap_pyfunction!(launch_steam_values, m)?)?;
-    m.add_function(wrap_pyfunction!(launch_steam_paths, m)?)?;
+    m.add("LAUNCH_REGISTRY_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(launch_registry_values, m)?)?;
+    m.add_function(wrap_pyfunction!(launch_registry_steam, m)?)?;
+    m.add_function(wrap_pyfunction!(launch_registry_paths, m)?)?;
     m.add_function(wrap_pyfunction!(launch_steam_running, m)?)?;
     Ok(())
 }

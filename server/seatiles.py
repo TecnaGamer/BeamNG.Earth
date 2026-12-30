@@ -129,48 +129,44 @@ def _grid(frame, corners, s, n):
 def road_points(frame, lines, step=LOW_ROAD_STEP_M):
     """(n, 2) frame xy every step m along road lines (lon/lat polylines), each line from its start, all lines in one
     pass (a cell set's 15,000 lines in lower Manhattan: ~1 s one line at a time)."""
-    ok = [np.asarray(ll, np.float64) for ll in lines]
-    ok = [ll for ll in ok if ll.ndim == 2 and len(ll) >= 2]
-    if not ok:
-        return np.zeros((0, 2))
-    n = np.array([len(ll) for ll in ok])
-    ll = np.concatenate(ok)
-    e, nn, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
-    q = np.c_[np.asarray(e, np.float64).reshape(-1), np.asarray(nn, np.float64).reshape(-1)]
-    first = np.r_[0, np.cumsum(n)[:-1]]
-    seg = np.r_[0.0, dnp.hypot(*np.diff(q, axis=0).T)]
-    seg[first] = 0.0                        # (a line starts afresh)
-    arc = np.cumsum(seg)
-    length = arc[first + n - 1] - arc[first]
-    # the lines laid end to end on one arc with a gap of 2 * step between them: one interpolation for them all
-    base = np.r_[0.0, np.cumsum(length + 2.0 * step)[:-1]]
-    g = arc - np.repeat(arc[first] - base, n)
-    k = np.floor(length / step).astype(np.int64) + 1          # (samples per line: 0, step, ... <= length)
-    off = np.r_[0, np.cumsum(k)[:-1]]
-    at = (np.arange(int(k.sum())) - np.repeat(off, k)) * step + np.repeat(base, k)
-    return np.c_[dnp.interp(at, g, q[:, 0]), dnp.interp(at, g, q[:, 1])]
+    return _road_native().low_road_samples(frame, lines, step)
 
 
-def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RADIUS_M, tunnel=None):
-    """The road points pts ((n, 2) frame xy: road_points) within radius of (x, y) whose ground (ground_at(lat, lon): as
-    graded, a cutting's road) lies more than LOW_ROAD_M under the sea and that have no sea within LOW_ROAD_SHORE_M
-    (sea_at(lat, lon) -> bool; a road on a pier the DEM has as water is sea). raw ((n,): the raw DEM at pts, cheaper
-    than ground_at; optional): only the points under SEA_E + LOW_ROAD_RAW_M there are graded. tunnel ((n,) bool, with
-    raw): the points of a tunnel, taken where the ground over it is under SEA_E + LOW_TUNNEL_RAW_M (its road lies under
-    that, not on it), with points LOW_TUNNEL_HALF_M beside them."""
-    pts = np.asarray(pts, np.float64).reshape(-1, 2)
-    keep = dnp.hypot(pts[:, 0] - x, pts[:, 1] - y) <= radius
-    under = np.zeros(len(pts), bool)
-    if raw is not None:
-        raw = np.asarray(raw, np.float64).reshape(-1)
-        if tunnel is not None:
-            under = keep & np.asarray(tunnel, bool).reshape(-1) & (raw < SEA_E + LOW_TUNNEL_RAW_M)
-        keep &= (raw < SEA_E + LOW_ROAD_RAW_M) | under
-    q, under = pts[keep], under[keep]
+def _road_native():
+    import fast
+    fast.require(738, "sea tiles' low roads")
+    fast.require_abi("LOW_ROADS_ABI", 3, "sea tiles' low roads")
+    return fast._ef
+
+
+def _geodetic(frame, e, n):
+    """(lat, lon) of frame xy e, n, float64 (k,)."""
+    la, lo, _ = frame.enu_to_geodetic(e, n, np.zeros(len(e)))
+    return np.asarray(la, np.float64).reshape(-1), np.asarray(lo, np.float64).reshape(-1)
+
+
+def road_cell(frame, lines, raw_at, bores):
+    """The points and raw elevations for a cached cell, or None when the DEM has gaps."""
+    pts = road_points(frame, lines)
+    under = road_points(frame, bores)
+    tunnel = np.r_[np.zeros(len(pts), bool), np.ones(len(under), bool)]
+    pts = np.concatenate([pts, under])
+    raw = np.asarray(raw_at(*_geodetic(frame, pts[:, 0], pts[:, 1])), np.float64).reshape(-1)
+    return (pts, raw, tunnel) if np.isfinite(raw).all() else None
+
+
+def low_cells(frame, x, y, cells, ground_at, sea_at, radius=LOW_ROAD_RADIUS_M):
+    """Probe nearby low points directly from the cached cells in plan order. ground_at and sea_at are asked here, never
+    from the native call: the DEM can wait for a download (.agents/skills/port-module/SKILL.md, step 4)."""
+    chunks = [(np.require(pts, np.float64, "CA").reshape(-1, 2),
+               None if raw is None else np.require(raw, np.float64, "CA").reshape(-1),
+               None if not mask or mask[0] is None else np.require(mask[0], bool, "CA").reshape(-1))
+              for pts, raw, *mask in cells]
+    q, under = _road_native().low_road_shortlist(chunks, (x, y), (radius, SEA_E + LOW_ROAD_RAW_M,
+                                                                  SEA_E + LOW_TUNNEL_RAW_M))
     if not len(q):
         return q
-    la, lo, _ = frame.enu_to_geodetic(q[:, 0], q[:, 1], np.zeros(len(q)))
-    la, lo = np.asarray(la, np.float64).reshape(-1), np.asarray(lo, np.float64).reshape(-1)
+    la, lo = _geodetic(frame, q[:, 0], q[:, 1])
     low = under.copy()
     if not under.all():
         low[~under] = np.asarray(ground_at(la[~under], lo[~under]), np.float64).reshape(-1) < SEA_E - LOW_ROAD_M
@@ -180,14 +176,22 @@ def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RA
                    (.7 * d, -.7 * d), (-.7 * d, -.7 * d)):
         if not len(q):
             break
-        a, b, _ = frame.enu_to_geodetic(q[:, 0] + dx, q[:, 1] + dy, np.zeros(len(q)))
-        dry = ~np.asarray(sea_at(np.asarray(a, np.float64).reshape(-1), np.asarray(b, np.float64).reshape(-1)),
-                          bool).reshape(-1)
+        dry = ~np.asarray(sea_at(*_geodetic(frame, q[:, 0] + dx, q[:, 1] + dy)), bool).reshape(-1)
         q, under = q[dry], under[dry]
     if under.any():
         h = LOW_TUNNEL_HALF_M
         q = np.concatenate([q] + [q[under] + np.array(o) for o in ((h, 0.0), (-h, 0.0), (0.0, h), (0.0, -h))])
     return q
+
+
+def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RADIUS_M, tunnel=None):
+    """The road points pts ((n, 2) frame xy: road_points) within radius of (x, y) whose ground (ground_at(lat, lon): as
+    graded, a cutting's road) lies more than LOW_ROAD_M under the sea and that have no sea within LOW_ROAD_SHORE_M
+    (sea_at(lat, lon) -> bool; a road on a pier the DEM has as water is sea). raw ((n,): the raw DEM at pts, cheaper
+    than ground_at; optional): only the points under SEA_E + LOW_ROAD_RAW_M there are graded. tunnel ((n,) bool, with
+    raw): the points of a tunnel, taken where the ground over it is under SEA_E + LOW_TUNNEL_RAW_M (its road lies under
+    that, not on it), with points LOW_TUNNEL_HALF_M beside them."""
+    return low_cells(frame, x, y, [(pts, raw, tunnel)], ground_at, sea_at, radius)
 
 
 def low_roads(frame, x, y, lines, ground_at, sea_at, raw_at=None, radius=LOW_ROAD_RADIUS_M, step=LOW_ROAD_STEP_M):
@@ -196,8 +200,7 @@ def low_roads(frame, x, y, lines, ground_at, sea_at, raw_at=None, radius=LOW_ROA
     pts = road_points(frame, lines, step)
     raw = None
     if raw_at is not None and len(pts):
-        la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
-        raw = raw_at(np.asarray(la, np.float64).reshape(-1), np.asarray(lo, np.float64).reshape(-1))
+        raw = raw_at(*_geodetic(frame, pts[:, 0], pts[:, 1]))
     return low_points(frame, x, y, pts, ground_at, sea_at, raw, radius)
 
 

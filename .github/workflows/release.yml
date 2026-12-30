@@ -212,14 +212,16 @@ jobs:
         run: python tools/build_native.py
       - name: Live weather sounds' synth (native/weathersynth)
         run: python tools/build_weathersynth.py
+      - name: The small Windows programs (native/consent, native/gamequery, native/picker)
+        run: python tools/build_native.py --windows-helpers
       - name: Python packages
         run: python -m pip install pyinstaller==6.22.3 -r server/requirements.txt
       # PyInstaller's bootloader compiled here (MSVC) instead of the wheel's prebuilt one that antivirus heuristics
       # know (VirusTotal 2026-10-17: 2/60 on 1.4.35); build_app.py stops without it
       - name: Bootloader from source
         run: python tools/build_bootloader.py
-      # The synth is signed before it is bundled: the one-file app extracts it and starts it as a process of its own,
-      # which Smart App Control and antivirus judge by its own signature
+      # The synth and the small Windows programs are signed before they are bundled: the one-file app extracts them and
+      # starts each as a process of its own, which Smart App Control and antivirus judge by its own signature
       - name: Azure sign-in (OIDC, no secret)
         if: env.AZURE_SIGN == 'true'
         uses: Azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906   # v3.1.0
@@ -250,13 +252,36 @@ jobs:
           exclude-azure-powershell-credential: true
           exclude-azure-developer-cli-credential: true
           exclude-interactive-browser-credential: true
+      - name: Sign the small Windows programs (Azure Artifact Signing)
+        if: env.AZURE_SIGN == 'true'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82   # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\build\winhelpers
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-digest: SHA256
+          description: BeamNG.Earth helper program
+          description-url: https://github.com/TecnaGamer/BeamNG.Earth
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
       - name: The thunder grain bank (the grains job's one pack)
         uses: actions/download-artifact@v8
         with:
           name: thunder-grains
           path: build/weathersynth
       - name: Build the .exe
-        run: python tools/build_app.py --require-own-bootloader --require-weathersynth
+        run: python tools/build_app.py --require-own-bootloader --require-weathersynth --require-windows-helpers
       # Signed through Azure Artifact Signing: a Public Trust certificate from a CA in Microsoft's trusted roots (the
       # publisher is the verified individual), so SmartScreen / Smart App Control build reputation on it (GitHub #823;
       # replaces the self-signed CN=BeamNG.Earth certificate). Timestamped by the service. Before the smoke tests, so
@@ -288,7 +313,7 @@ jobs:
         if: env.AZURE_SIGN == 'true'
         shell: pwsh
         run: |
-          foreach ($f in @(Get-ChildItem dist\*.exe) + @(Get-Item build\weathersynth\weathersynth.exe)) {
+          foreach ($f in @(Get-ChildItem dist\*.exe) + @(Get-Item build\weathersynth\weathersynth.exe) + @(Get-ChildItem build\winhelpers\*.exe)) {
             $s = Get-AuthenticodeSignature $f.FullName
             if ($s.Status -ne 'Valid') { throw "$($f.Name): signature $($s.Status): $($s.StatusMessage)" }
             if (-not $s.TimeStamperCertificate) { throw "$($f.Name): no timestamp" }

@@ -56,6 +56,7 @@ import zipfile
 import numpy as np
 
 import bc7
+import fast
 import pacer
 import snowcover
 import staging
@@ -100,9 +101,7 @@ class Pack:
         return f"Pack({self.kind} {self.key} {self.px}px {self.what})"
 
 
-def key(sources):
-    """The cache file name (no .dds) of a packed texture of these four VFS paths (terraincache.xxh64)."""
-    return f"{terraincache.xxh64(''.join(sources).encode()):016x}"
+key = terraincache.pack_key
 
 
 def slot_packs(fields, slot, px, what=""):
@@ -508,11 +507,16 @@ def channels(data, px):
         return None
 
 
+def _prefill_kernel():
+    fast.require(703, "terrain prefill")
+    if getattr(fast._ef, "TERRAIN_PREFILL_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain prefill needs TERRAIN_PREFILL_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def pack_image(kind, imgs):
     """The RGBA uint8 image of a pack from its four sources' RGB arrays (R G B A order, Pack.sources)."""
-    if kind == "color":
-        return np.ascontiguousarray(np.concatenate([imgs[0], imgs[3][..., :1]], 2))
-    return np.ascontiguousarray(np.stack([imgs[0][..., 0], imgs[1][..., 0], imgs[2][..., 0], imgs[3][..., 1]], 2))
+    return _prefill_kernel().terrain_pack_rgba(kind == "color", imgs)
 
 
 def hold():
@@ -529,9 +533,9 @@ def hold():
 def box_mips(img):
     """The mip chain of a square power-of-two RGBA image down to 1x1: 2x2 means of the stored values, rounded."""
     chain = [np.asarray(img, np.uint8)]
+    kernel = _prefill_kernel()
     while chain[-1].shape[0] > 1:
-        a = chain[-1].astype(np.uint16)
-        chain.append(((a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2] + 2) >> 2).astype(np.uint8))
+        chain.append(kernel.terrain_box_mip(chain[-1]))
         pacer.pace()
         hold()                  # (a teleport's first block meanwhile: it waits, not the block)
     return chain
@@ -557,29 +561,19 @@ def dds_bytes(p, rgba):
     return bc7.header(p.px, p.px, len(chain), p.dxgi) + b"".join(encode_paced(m) for m in chain)
 
 
+def _fresh_kernel():
+    fast.require(738, "terrain cache freshness")
+    fast.require_abi("TERRAIN_FRESH_ABI", 1, "terrain cache freshness")
+    return fast._ef
+
+
 def expected_size(px):
-    n, total = px, 148
-    while True:
-        blocks = max(1, (n + 3) // 4)
-        total += blocks * blocks * 16
-        if n == 1:
-            return total
-        n //= 2
+    return _fresh_kernel().terrain_expected_size(px)
 
 
 def fresh(path, px, newest):
-    """True when the cache file at path is one the game uses as it is: there, newer than its sources (newest: their
-    latest time), px x px with its whole mip chain."""
-    try:
-        st = os.stat(path)
-        if st.st_mtime < newest or st.st_size != expected_size(px):
-            return False
-        with open(path, "rb") as f:
-            head = f.read(148)
-        return head[:4] == b"DDS " and int.from_bytes(head[12:16], "little") == px \
-            and int.from_bytes(head[16:20], "little") == px
-    except OSError:
-        return False
+    """Check DDS dimensions, complete mip chain size and source timestamps."""
+    return _fresh_kernel().terrain_fresh(path, px, newest)
 
 
 # A pack a prefill left in the game's cache: its size, its newest source's time, the files on disk those sources are in,

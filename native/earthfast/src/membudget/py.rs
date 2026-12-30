@@ -84,6 +84,7 @@ fn ram_tree_should_shed(mine: f64, total: f64, n: i64, budget: f64, floor: i64) 
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    super::host::py::register(m)?;
     m.add("RAM_PROFILE_ABI", 1)?;
     let defaults = PyDict::new(m.py());
     macro_rules! expose {
@@ -142,6 +143,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add("RAM_PROFILE_DEFAULTS", defaults)?;
     m.add_function(wrap_pyfunction!(ram_road_processes, m)?)?;
+    super::allocator::py::register(m)?;
     m.add_function(wrap_pyfunction!(ram_worker_ceilings, m)?)?;
     m.add_function(wrap_pyfunction!(ram_desktop_caches, m)?)?;
     m.add_function(wrap_pyfunction!(ram_small_caches, m)?)?;

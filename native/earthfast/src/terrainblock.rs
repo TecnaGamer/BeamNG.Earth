@@ -10,6 +10,30 @@ use std::{
     path::PathBuf,
 };
 
+/// Split both output grids at the same row boundaries. No interleaved
+/// coordinate array or serial pass to separate it is needed.
+pub(crate) fn paired_rows(
+    lat: &mut Array2<f64>,
+    lon: &mut Array2<f64>,
+    samples: usize,
+    write: impl Fn(usize, &mut [f64], &mut [f64]) + Sync,
+) {
+    if samples == 0 {
+        return;
+    }
+    let (h, w) = lat.dim();
+    let threads = crate::par::threads_for(samples, crate::par::MAP_ITEMS_PER_THREAD);
+    let rows = h.div_ceil(threads);
+    let bands = lat.as_slice_mut().unwrap().chunks_mut(rows * w)
+        .zip(lon.as_slice_mut().unwrap().chunks_mut(rows * w))
+        .enumerate().collect();
+    crate::par::run_parts(bands, threads, |(i, (a, b))| {
+        for (j, (la, lo)) in a.chunks_mut(w).zip(b.chunks_mut(w)).enumerate() {
+            write(i * rows + j, la, lo);
+        }
+    });
+}
+
 #[pyfunction]
 pub fn block_coordinates<'py>(
     py: Python<'py>,

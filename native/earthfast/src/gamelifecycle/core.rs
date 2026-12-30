@@ -119,7 +119,11 @@ pub fn tasklist<'a>(text: &'a str, exe: &str) -> impl Iterator<Item = &'a str> {
 }
 
 /// argv[0] can name Steam's container loader. Consult the executable link
-/// only if needed, and keep CEF helper arguments out of the result.
+/// only if needed, and keep CEF helpers out of the result: "--type=" begins
+/// one of their arguments, or follows a space where the whole command line is
+/// one string. In a path (a folder of that name) it says nothing. Known
+/// exception: a folder name with white space right before "--type=" is still
+/// taken for a helper.
 pub fn game_command<E>(
     cmd: &[u8],
     names: [&str; 2],
@@ -132,7 +136,10 @@ pub fn game_command<E>(
         .unwrap_or_default();
     let matched = names.iter().any(|n| n.as_bytes() == name)
         || names.contains(&link()?.rsplit('/').next().unwrap_or_default());
-    Ok(matched && !cmd.windows(7).any(|s| s == b"--type="))
+    let helper = cmd.windows(7).enumerate().any(|(i, s)| {
+        s == b"--type=" && (i == 0 || matches!(cmd[i - 1], 0 | b' ' | b'\t'..=b'\r'))
+    });
+    Ok(matched && !helper)
 }
 
 pub fn connected<E>(
@@ -223,6 +230,29 @@ mod tests {
             ))
             .unwrap()
         );
+    }
+
+    #[test]
+    fn a_helper_is_known_by_an_argument_not_by_a_path() {
+        let main = |cmd: &[u8]| {
+            game_command::<()>(cmd, ["native", "windows"], || Ok("/game/native".into())).unwrap()
+        };
+        for helper in [
+            &b"/game/native\0--type=renderer\0--lang=en\0"[..],
+            b"/game/native --type=renderer --lang=en",
+            b"/lib/ld.so\0/game/native --type=zygote\0\0",
+            b"C:\\game\\windows\0--type=gpu-process\0",
+            b"--type=utility\0",
+        ] {
+            assert!(!main(helper), "{}", String::from_utf8_lossy(helper));
+        }
+        for game in [
+            &b"/game/native\0-nosteam\0-userpath\0/home/player/beam--type=old\0"[..],
+            b"/home/player/beam--type=old/native\0-nosteam\0",
+            b"C:\\beam--type=old\\windows\0-x\0",
+        ] {
+            assert!(main(game), "{}", String::from_utf8_lossy(game));
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! memwatch.py samples the processes and pools and acts; the player's "too low" note and its timing stay there.
+//! memwatch.py samples the processes and pools and acts; the words of the player's "too low" note stay there.
 mod core;
 use core::{Gate, Policy, Report};
 use pyo3::prelude::*;
@@ -19,6 +19,7 @@ impl RamGate {
         relax_s: f64,
         floor_mb: f64,
         hard_hold_s: f64,
+        low_s: f64,
         shed_share: f64,
     ) -> Self {
         Self {
@@ -29,6 +30,7 @@ impl RamGate {
                 relax_s,
                 floor_mb,
                 hard_hold_s,
+                low_s,
                 shed_share,
             },
         }
@@ -71,6 +73,21 @@ impl RamGate {
         )
     }
 
+    fn note(
+        &self,
+        on: bool,
+        now: f64,
+        since: Option<f64>,
+        said: bool,
+        changed: bool,
+    ) -> (Option<f64>, bool, f64) {
+        core::note(on, now, since, said, changed)
+    }
+
+    fn warning(&self, said: bool, over_since: Option<f64>, elapsed: f64) -> bool {
+        self.policy.warning(said, over_since, elapsed)
+    }
+
     fn share(&self, effective: f64, processes: usize) -> f64 {
         self.policy.share(effective, processes)
     }
@@ -107,7 +124,7 @@ fn ram_pool_summary(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("RAM_WATCH_ABI", 1)?;
+    m.add("RAM_WATCH_ABI", 2)?;
     m.add_class::<RamGate>()?;
     m.add_function(wrap_pyfunction!(ram_pool_summary, m)?)?;
     Ok(())

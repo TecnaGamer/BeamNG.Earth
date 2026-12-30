@@ -4493,8 +4493,8 @@ class Server:
         try:
             deck_parts = list(bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
             deck_parts = buildingsmod.bridge_stub_parts(_bridge_fps, deck_parts)
-            guardrail_decks = [{"n": np.column_stack((xy, z)), "w": spec.width}
-                               for _fid, spec, xy, z, _lon in deck_parts]
+            guardrail_decks = guardrailsmod.deck_lines(deck_parts, roadsmod.deck_shift_fn(
+                anchor.frame, cells, urban, self.road_widths, self.left_hand(anchor)))
             guardrail_rows = guardrailsmod.forest_rows(anchor.frame, infra_fn, box, elev,
                                                        decks=guardrail_decks, parapets=parapets,
                                                        bridge_rails=roadmeshmod.BRIDGE_RAILS,
@@ -7583,8 +7583,9 @@ class Server:
     def evict_heightmaps(self, fresh=None):
         """Keep at most HM_CACHE entries (HM_CACHE_TIER's on a smaller machine; the least recently used go first), never
         deleting the current terrain, the
-        last two committed ones, the last two handed to the mod, or `fresh` (the terrain
-        just built: a request about to be answered, or the prefetch the mod asks for next)."""
+        last two committed ones, the last two handed to the mod, `fresh` (the terrain
+        just built: a request about to be answered, or the prefetch the mod asks for next), or
+        the blocks a player is about to ask for."""
         keep = set(self.hm_committed) | set(self.hm_sent) | set(getattr(self, "hm_repainting", ()))
         # (and a block being built again (a short seat's retry): its cached revision stays until the new one replaces it
         # in _hm_done, as a repaint's does; evicted, a request for it joined the rebuild, in the late pool for a short
@@ -7592,6 +7593,14 @@ class Server:
         keep |= set(getattr(self, "hm_inflight", ()))
         if fresh is not None:
             keep.add(fresh)
+        # (and the blocks a player is predicted to ask for next, maybe_prefetch: never handed out yet, they went before
+        # every block already used, so a full cache dropped one built ahead as soon as the next was built, and built it
+        # again when it was asked for)
+        now = time.monotonic()
+        for c in list(self.connections):
+            if c.active is not None:
+                keep |= {(c.active, *xy) for xy, t in list(getattr(c, "chain_wanted_at", {}).items())
+                         if now - t <= reachmod.UNWANTED_GRACE_S}
         # The first terrain of an anchor no connection has committed yet: anchor_ready
         # handed it out and the rebase may commit it only after more terrain-follow requests
         # in the old frame. (Once committed it is in hm_committed while it matters; keeping
@@ -9931,11 +9940,16 @@ class Server:
                 self.retex_stats["sent"] += 1
             c.credits.poke(c)               # the new texture's sources (the corrected one names S2 too)
 
+    @staticmethod
+    def _retirement():
+        fast.require(738, "anchor retirement")
+        fast.require_abi("ANCHOR_RETIRE_ABI", 2, "anchor retirement")
+        return fast._ef
+
     def schedule_prune(self, keep_from):
         """prune(keep_from) after prune_delay seconds (once per keep_from), then whenever no held anchor is older
         (_prune_pass)."""
-        if keep_from in self._prune_scheduled or keep_from in self._prune_ready or \
-                not any(a < keep_from for a in self._known_anchor_ids()):
+        if not self._retirement().anchor_schedule(self, keep_from):
             return
         self._prune_scheduled.add(keep_from)
 
@@ -9968,47 +9982,23 @@ class Server:
         if self._prune_timer is not None:
             self._prune_timer.cancel()
             self._prune_timer = None
-        held = set(self.held_anchors())
-        floor = min(held) if held else None
-        runnable = [k for k in self._prune_ready if floor is None or k <= floor]
-        if runnable:
-            self._prune_ready.difference_update(runnable)
-            self.prune(max(runnable))       # (a busy anchor: _prune_again adds it back)
-        # (of two blocked values with no anchor and no held anchor between them, the larger one does all the smaller
-        # one would, as soon as it may: the set stays as small as the distinct anchors behind the held ones)
-        known = self._known_anchor_ids()
-        points = sorted(known | held)
-        keep = []
-        for k in sorted(self._prune_ready):
-            if not any(a < k for a in known):
-                continue                    # (nothing older left to forget, nor being prepared)
-            if keep and not any(keep[-1] <= a < k for a in points):
-                keep.pop()
-            keep.append(k)
-        self._prune_ready = set(keep)
+        # Run the largest unblocked cutoff, then compact the set including any busy-anchor retries.
+        # (prune() lists folders and queues deletes: two native calls with it between them, none round it)
+        kernel, held = self._retirement(), set(self.held_anchors())
+        cutoff, left = kernel.anchor_cutoff(self._prune_ready, held)
+        if cutoff is not None:
+            self._prune_ready = left
+            self.prune(cutoff)              # (a busy anchor: _prune_again adds it back)
+        if self._prune_ready:
+            self._prune_ready = kernel.anchor_compact(self._prune_ready, held, self._known_anchor_ids())
         if self._prune_ready and self._prune_timer is None:
             self._prune_timer = asyncio.get_running_loop().call_later(self.prune_recheck, self._prune_pass)
 
     def prune(self, keep_from):
         """Forget anchors older than keep_from and delete their files."""
-        # (farowner O5: a lease, a dispatched delete or a waiting request of a local slot holds its anchor; global
-        # slots' anchor id GLOBAL_AID is never an anchor's)
-        busy = {k[0] for k in self.far_owner} | {k[0] for k in self.far_deleting} | {k[0] for k in self.far_waiters}
-        busy.update(k[0] for k in self.hm_inflight)
-        busy.update(k[0] for k in self.prov_info)
-        busy.update(aid for aid, anchor in self.anchors.items() if getattr(anchor, "swap_gate", None) is not None)
-        # every connection's active anchor and the ones its prepare requests pin (Codex r259b #5, r259c S4): keep_from
-        # is one connection's far field done, and the mod's held report leaves out its own current anchor, so B's done
-        # pruned A's active anchor (A's stream then stopped serving its queue and its pose code met a missing anchor);
-        # and A's view anchor between its anchor_ready and the commit (the commit was then ignored as unknown)
-        for c in list(self.connections):
-            a = getattr(c, "active", None)
-            if a is not None:
-                busy.add(a)
-            busy.update(getattr(c, "anchor_pins", ()))
-        # (an older anchor still being prepared, pinned but not in s.anchors yet: this keep_from comes back for it once
-        # it can go, Codex r259h S5)
-        retry = any(a < keep_from for a in self._known_anchor_ids() - set(self.anchors))
+        # Retain every connection's active and preparing anchors, including pins before publication.
+        # File writers, slot owners, pending deletes, terrain jobs and swaps can all defer retirement.
+        batches, retry = self._retirement().anchor_retire(self, keep_from)
         # (the session folders listed once: a glob per anchor and file kind, ~10 each, scanned folders of thousands of
         # files on the event loop, 2 s stalls when the 3D map's view moved the origin often, 2026-11-07)
         # (and indexed once by "<kind>_<anchor id>_": a scan of every name for each anchor and kind was ~10 x anchors x
@@ -10034,27 +10024,22 @@ class Server:
 
         def listed(p):
             return os.path.basename(p) in names(os.path.dirname(p))[0]
-        for aid in [a for a in self.anchors if a < keep_from]:
-            if aid in busy:
-                # A running worker still owns its files and pooled shape slot.
-                # Its asyncio Future must not be cancelled to hurry pruning.
-                retry = True
-                continue
+        for aid, tile_keys, error_keys, texture_keys in batches:
             del self.anchors[aid]
             self.horizon_grids.pop(aid, None)
             self.horizon_failed.pop(aid, None)
             self.pvs_fields.pop(aid, None)      # (its rings and viewpoints: ~15 MB)
             self.pvs_failed.pop(aid, None)
-            for ck in [k for k in self.tiles if k[0] == aid]:
+            for ck in tile_keys:
                 del self.tiles[ck]
-            for k in [k for k in self.lod_errs if k[0] == aid]:
+            for k in error_keys:
                 del self.lod_errs[k]
             self.lod_errs_gen = getattr(self, "lod_errs_gen", 0) + 1
             for ck in [k for k in self.matslots.holders() if k[0] == aid]:
                 self.matslots.release(ck)
             for ck in [ck for ck in list(self.degraded) if ck[0] == aid]:     # list(): workers add meanwhile
                 self.degraded.discard(ck)
-            for ck in [k for k in self.tex_rev if k[0] == aid]:
+            for ck in texture_keys:
                 del self.tex_rev[ck]
             self.retex_todo = {ck for ck in self.retex_todo if ck[0] != aid}
             refused = self.__dict__.get("renew_refused", {})
@@ -12449,40 +12434,26 @@ class Connection:
         aid, cx, cy = key[0], float(key[1]), float(key[2])
         half = heightmap.half_extent(self.s.layout.block)
         bx0, by0, bx1, by1 = cx - half, cy - half, cx + half, cy + half
-        e = 0.01
         cands = []
-        for k, t in self.sent.items():
-            if not isinstance(t, farfield.Tile):
-                continue
-            x0, y0, x1, y1 = t.bbox
-            if not (x0 < bx1 - e and bx0 + e < x1 and y0 < by1 - e and by0 + e < y1):
-                continue        # (not over the block)
-            if x0 >= bx0 - e and y0 >= by0 - e and x1 <= bx1 + e and y1 <= by1 + e:
-                continue        # (inside it: hidden or under its floor, the mod's own rule)
+        for k, bb in farfield.cover_partials(self.sent, (bx0, by0, bx1, by1)):
             ti = self.s.tiles.get(self.s.far_ck(aid, k))
             if ti is not None and ti.grid is not None:
-                cands.append((k, t.bbox, ti.grid))
+                cands.append((k, bb, ti.grid))
         if not cands:
             return {}
         n = self.s.layout.block
-        hm = None
         try:
             ter = info.get("ter")
             if ter:
                 q = np.memmap(os.path.join(self.s.out_dir, ter), dtype="<u2", mode="r", offset=5, shape=(n, n))
             else:
                 with Image.open(os.path.join(self.s.out_dir, info["heightmap"])) as im:
-                    q = np.asarray(im).astype(np.uint16)[::-1]
-            hm = float(info["zBase"]) + q * (float(info["maxHeight"]) / 65536)
+                    q = np.asarray(im, dtype="<u2")[::-1]
+            zbase, scale = float(info["zBase"]), float(info["maxHeight"]) / 65536
         except (OSError, KeyError, ValueError) as ex:
             log.warning("far cover of block %s: no heights (%s)", key, ex)
             return {}
-        out = {}
-        for k, bb, grid in cands:
-            s = farfield.cover_sink(grid, bb, hm, bx0, by0, heightmap.SQUARE)
-            if s is not None:
-                out[k] = math.ceil(s * 100) / 100
-        return out
+        return farfield.cover_block(cands, q, (bx0, by0), heightmap.SQUARE, zbase, scale)
 
     def terrain_msg(self, key, info):
         fast.require(578, "terrain message")
@@ -14335,6 +14306,10 @@ class Connection:
                         if memo is None or memo[0] != aid:
                             memo = self._sea_low_cells = (aid, {})
                         cells = memo[1]
+
+                        def raw_at(la, lo):
+                            return dem.sample(la, lo, seatilesmod.LAKE_DEM_ZOOM)
+
                         for key in keys:
                             if key in cells:
                                 continue
@@ -14346,22 +14321,12 @@ class Connection:
                                     continue
                                 lines += roadsmod.ground_parts(f, i)
                                 bores += roadsmod.tunnel_parts(f, i)
-                            pts = seatilesmod.road_points(frame, lines)
-                            under = seatilesmod.road_points(frame, bores)
-                            bore = np.r_[np.zeros(len(pts), bool), np.ones(len(under), bool)]
-                            pts = np.concatenate([pts, under])
-                            la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
-                            raw = np.asarray(dem.sample(np.asarray(la, np.float64).reshape(-1),
-                                                        np.asarray(lo, np.float64).reshape(-1),
-                                                        seatilesmod.LAKE_DEM_ZOOM), np.float64).reshape(-1)
-                            if np.isfinite(raw).all():      # (a DEM tile missing: read again next time)
-                                cells[key] = (pts, raw, bore)
+                            cell = seatilesmod.road_cell(frame, lines, raw_at, bores)
+                            if cell is not None:       # a DEM tile missing is read again next time
+                                cells[key] = cell
                         for key in [k for k in cells if k not in keys][:max(0, len(cells) - LOW_ROAD_CELLS)]:
                             del cells[key]
                         got = [cells[key] for key in keys if key in cells]
-                        pts = np.concatenate([c[0] for c in got]) if got else np.zeros((0, 2))
-                        raw = np.concatenate([c[1] for c in got]) if got else np.zeros(0)
-                        bore = np.concatenate([c[2] for c in got]) if got else np.zeros(0, bool)
 
                         def sea_at(la, lo):
                             return sea.sea_at(dem, la, lo, seatilesmod.SEA_TILE_FLOOR, False)
@@ -14372,7 +14337,12 @@ class Connection:
                             # planned for it, held it 46 s on a first visit)
                             z = dem.sample(la, lo, seatilesmod.LAKE_DEM_ZOOM)
                             return grader.apply(la, lo, z, planned_only=True) if grader is not None else z
-                        return seatilesmod.low_points(frame, x, y, pts, low_ground, sea_at, raw, tunnel=bore)
+                        return seatilesmod.low_cells(frame, x, y, got, low_ground, sea_at)
+                    except fast.NativeMissing as e:     # (raised, the water would go too, as quietly: run()'s except)
+                        if not getattr(self, "_low_roads_warned", False):
+                            self._low_roads_warned = True
+                            log.warning("sea tiles' low roads left out: %s", e)
+                        return None
                     except Exception as e:      # none: the tiles as before
                         log.debug("sea tiles' low roads: %s", e)
                         return None

@@ -15,7 +15,6 @@ import contextlib
 import json
 import logging
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -31,16 +30,7 @@ STATE = "installed.json"
 LOG = "run.log"
 LOG_MAX = 4 << 20           # a run's log is cut back to its last part past this many bytes (at the next start)
 STOP_WAIT_S = 3.0           # Stop: this long after terminate() before the process is killed
-_SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,120}\.py")
-
-# Top folders of lua/ge/extensions/ that are the game's own (a mod's file there replaces the game's: it is not
-# unloaded live, the page asks for a restart). Used when the game's own folder is not known (BNGEARTH_GAME_DIR).
-STOCK_TOP = {"core", "ui", "gameplay", "career", "editor", "util", "freeroam", "scenario", "campaign", "flowgraph",
-             "render", "trackbuilder", "spawn", "test", "tech", "physicsBenchmark", "dynamicDecals", "map", "mp",
-             "simTimeAuthority", "ge_utils", "extensions", "commands", "settings", "screenshot", "photoMode",
-             "quickrace", "bigMap", "missions", "hints", "levels", "multiplayer"}
-CODE_MAX = 6000             # names sent at most (the Trucking mod has ~910)
-
+MANIFEST_MAX = 64 * 1024    # a mod's own declaration (addons.MANIFEST): a larger one is not read
 
 # What reading a zip someone else made can raise (tq273, Codex r273, r273b): a bad or truncated archive (BadZipFile,
 # EOFError, OSError), damaged compressed data (zlib.error, lzma.LZMAError, compression.zstd.ZstdError on Python 3.14),
@@ -66,46 +56,58 @@ def _zip_errors():
 ZIP_ERRORS = _zip_errors()
 
 
+def _kernel(abi, what):
+    import fast
+    fast.require(738, what)
+    fast.require_abi(abi, 1, what)
+    return fast._ef
+
+
+def archive_kernel():
+    return _kernel("ADDON_ARCHIVE_ABI", "add-on archives")
+
+
+def _companion_kernel():
+    return _kernel("COMPANION_PROCESS_ABI", "companion processes")
+
+
+def _store_kernel():
+    return _kernel("ADDON_STORE_ABI", "companion records")
+
+
 def mod_code(path, game_dir=None):
     """What a mod zip's GE Lua is, for loading it live: {extensions: [names of its own extensions: lua/ge/extensions/a/b.lua
     -> a_b], modules: [their require names: a/b], overrides: n (the game's own files it replaces: a restart applies
     those), ui: has ui/ files, vehicle: has vehicle Lua or vehicles}. BeamNG.Earth's own names are never listed."""
+    kernel = archive_kernel()
     manifest = None
     try:
         with zipfile.ZipFile(path) as z:
-            names = [n.replace("\\", "/") for n in z.namelist()]
+            names = z.namelist()
             if "beamngEarth_addon.json" in names:      # (the author's own declaration: its options; addons.py)
                 try:
-                    raw = z.read("beamngEarth_addon.json")
-                    manifest = json.loads(raw.decode("utf-8")) if len(raw) <= 64 * 1024 else None
+                    with z.open("beamngEarth_addon.json") as f:
+                        raw = f.read(MANIFEST_MAX + 1)      # (a stored or deflated one is never unpacked whole)
+                    manifest = json.loads(raw.decode("utf-8")) if len(raw) <= MANIFEST_MAX else None
                 except Exception:       # (a damaged manifest alone, whatever it raises: the code is still listed)
                     manifest = None
     except ZIP_ERRORS:
-        return {"extensions": [], "modules": [], "overrides": 0, "ui": False, "vehicle": False, "manifest": None}
-    ext, mods, over = [], [], 0
-    pre = "lua/ge/extensions/"
-    for n in names:
-        if not (n.startswith(pre) and n.endswith(".lua")) or ".." in n.split("/"):
-            continue
-        rel = n[len(pre):-4]
-        top = rel.split("/")[0]
-        stock = os.path.isfile(os.path.join(game_dir, *n.split("/"))) if game_dir else top in STOCK_TOP
-        if stock or rel.lower().startswith("beamngearth"):
-            over += 1 if stock else 0
-            continue
-        ext.append(rel.replace("/", "_"))
-        mods.append(rel)
-    return {"extensions": ext[:CODE_MAX], "modules": mods[:CODE_MAX], "overrides": over,
-            "ui": any(n.startswith("ui/") for n in names),
-            "vehicle": any(n.startswith(("lua/vehicle/", "vehicles/")) for n in names),
-            "manifest": manifest if isinstance(manifest, dict) else None}
+        names, manifest = [], None
+    game = None                 # (the game's folder is not known: its stock top folders decide)
+    if game_dir:
+        game = {n for n in kernel.addon_code_files(names) if os.path.isfile(os.path.join(game_dir, *n.split("/")))}
+    return kernel.addon_mod_code(names, game, manifest if isinstance(manifest, dict) else None)
 
 
 def command(script, args=()):
     """The command that runs a companion's file with this app's own Python."""
-    if getattr(sys, "frozen", False):
-        return [sys.executable, "--run-addon", script, *args]
-    return [sys.executable, LAUNCHER, "--run-addon", script, *args]
+    return _companion_kernel().companion_command(bool(getattr(sys, "frozen", False)), sys.executable, LAUNCHER,
+                                                 script, args)
+
+
+def safe_file(name):
+    """Whether a companion's file may have this name: a plain .py name, no folder."""
+    return _store_kernel().store_safe_file(name)
 
 
 class Runner:
@@ -133,7 +135,7 @@ class Runner:
         try:
             with open(os.path.join(self.dir(aid), STATE), encoding="utf-8") as f:
                 d = json.load(f)
-            return d if isinstance(d, dict) and _SAFE.fullmatch(str(d.get("file", ""))) else None
+            return d if isinstance(d, dict) and safe_file(str(d.get("file", ""))) else None
         except (OSError, ValueError, RecursionError):
             return None
 
@@ -219,21 +221,8 @@ class Runner:
         except OSError:
             pass
         import childenv
-        env = childenv.canonical(os.environ)
-        childenv.put(env, "PYTHONUNBUFFERED", "1")
-        if self.feed_url:
-            childenv.put(env, "BNE_FEED", self.feed_url)
-        for k, v in (extra_env or {}).items():
-            childenv.put(env, k, v)
-        # the runner's parent guard after the add-on's variables, in any case variant (Windows keeps the last-inserted
-        # of a case-folded name): an option cannot empty it (tq259 round 7, Codex r259f #1)
-        childenv.put(env, "BNGEARTH_PARENT", str(os.getpid()))
-        childenv.drop_worker_only(env)      # (a companion is no worker: never the ledger's key, tq334)
-        kw = {}
-        if os.name == "nt":
-            kw["creationflags"] = 0x08000000 | 0x00000200     # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-        else:
-            kw["start_new_session"] = True
+        env, kw = _companion_kernel().companion_launch(dict(os.environ), self.feed_url, extra_env or {}, os.getpid(),
+                                                       childenv.WIN, os.name == "nt")
         out = open(logp, "ab")
         out.write(f"\n--- started {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
         out.flush()
@@ -276,19 +265,8 @@ class Runner:
     def info(self, aid):
         """{installed, version, sha256, running, autostart, exit, log} for the page."""
         st = self.installed(aid)
-        if st is None:
-            return {"installed": False, "running": False, "autostart": False}
-        run = self.running(aid)
-        return {"installed": True, "version": str(st.get("tag", "")), "sha256": str(st.get("sha256", "")),
-                "running": run, "autostart": st.get("autostart") is True,
-                "exit": None if run else self.exits.get(aid), "log": os.path.join(self.dir(aid), LOG)}
+        run = st is not None and self.running(aid)
+        return _companion_kernel().companion_info(st, run, self.exits.get(aid), os.path.join(self.dir(aid), LOG))
 
     def log_tail(self, aid, n=20):
-        try:
-            with open(os.path.join(self.dir(aid), LOG), "rb") as f:
-                f.seek(0, os.SEEK_END)
-                f.seek(max(0, f.tell() - 16384))
-                text = f.read().decode("utf-8", "replace").replace("\r", "\n")
-        except OSError:
-            return []
-        return [ln for ln in text.split("\n") if ln.strip()][-n:]
+        return _store_kernel().store_log_tail(os.path.join(self.dir(aid), LOG), n)
