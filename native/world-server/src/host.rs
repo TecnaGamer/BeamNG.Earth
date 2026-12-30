@@ -10,4 +10,6 @@ pub mod queue;
 pub mod requests;
 pub mod stream;
 pub mod sweep;
+#[path = "../../earthfast/src/host/farcover.rs"]
+pub mod far_cover;
 pub mod worldhello;

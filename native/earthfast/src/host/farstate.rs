@@ -177,9 +177,9 @@ fn square(b: [f64; 4]) -> Vec<f64> {
     vec![b[0], b[1], b[2], b[1], b[2], b[3], b[0], b[3]]
 }
 
-fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
-    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
-}
+#[path = "farcover.rs"]
+mod farcover;
+use farcover::overlaps;
 
 // --- swap groups (farfield.swap_groups) ------------------------------------------------------------------------------
 
@@ -911,11 +911,13 @@ impl FarState {
         };
         // (the scan without the state's lock nor the GIL: thousands of a previous anchor's tiles against every pending
         // one at each pass of a rebase; the server's other threads go on meanwhile, Codex r2)
-        let keep: Vec<bool> = py.detach(|| cands.iter().map(|(_, c)| {
-            !pending.iter().any(|u| c[0] < u[2] && u[0] < c[2] && c[1] < u[3] && u[1] < c[3])
-        }).collect());
-        let gone: Vec<Ck> = cands.into_iter().zip(keep).filter(|(_, k)| *k).map(|((c, _), _)| c).collect();
-        for ck in gone {
+        let gone = py.detach(move || {
+            let mut gone = cands;
+            let mut pending = pending;
+            farcover::removable(&mut gone, &mut pending);
+            gone
+        });
+        for (ck, _) in gone {
             let now = self.now(py)?;
             {
                 let mut st = self.lock(py)?;
