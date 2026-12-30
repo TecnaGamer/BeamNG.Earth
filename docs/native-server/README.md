@@ -15,13 +15,13 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-30, 20:10 UTC. `dev` is at `6a371c6d` with native 739. No release contains the native server.
+As of 2026-12-30, 20:55 UTC. `dev` is at `6a371c6d` with native 739. No release contains the native server.
 
 - **In `dev`:** #2120, #2224, #2227, #2379, #2396 and #2397. #2396 brought in #2229, #2231, #2234, #2237, #2253, #2267, #2270 and #2271, which are closed.
 - **Drafts:**
-  - #2423 removes 23 copied files; the native crates use the originals instead. About 5,000 lines less. It contains native 739 and goes in next. GitHub's checks are running again.
+  - #2423 removes 23 copied files; the native crates use the originals instead. About 5,000 lines less. It contains native 739 and goes in next. GitHub's checks are green on Linux and Windows.
   - #2300, #2302 and #2315 build on each other: waiting blocks, messages about progress, quick ground. Still on native 738, where GitHub's checks were green. They follow after the tunnel work, one at a time.
-- **Draft #2439:** two repairs of the elevation download, needed before anybody turns it on. It contains native 739; GitHub's checks are running again.
+- **Draft #2439:** two repairs of the elevation download, needed before anybody turns it on. It contains native 739; GitHub's checks are green on Linux and Windows.
 - **Draft #2453,** on top of #2423: the first three of about ten pieces of the shared road rules: road widths, the US gravel rule, lane counts with ramp widths. GitHub's checks are still running.
 - **Local only:** a small repair of the rule for waiting blocks in #2300.
 - **Not tried by anyone:** a real game with the native server.
@@ -41,4 +41,4 @@ The rows below describe each part as it was tested by itself, before it went int
 | W1, fourth part: waiting for a slow host | #2271 (in `dev`) also gives up a host that sends almost nothing. Draft #2300, CI green on Linux and Windows: a block that waits for a download gives its worker back. On a computer with one block worker, a player who does not need the slow host waits 2 to 8 seconds, before it was one to two minutes. About 1,000 changed lines with tests |
 | Messages about progress | Draft #2302, CI green on Linux and Windows. The server tells the game every 2 seconds that it is still working, how much is loaded, and the climate of the place. The loading line after a teleport ends after 3 seconds, before it stayed for ten minutes. Six older tests of the native server were changed for this, with the owner's agreement. About 500 changed lines with tests |
 | Quick ground | Draft #2315, CI green on Linux and Windows. With the developer option for the Python worker, the native server sends raw ground when the worker is late or has failed, and the finished ground later. With a worker stuck for 10 seconds the first ground comes after 6 seconds, before it was 13. **The ground can drop under the car at the swap, by 0.95 m at one test place, and nobody has tried it in the game.** One line in the setup of the older worker tests was added with the owner's agreement. About 2,300 changed lines with tests |
-| One copy of shared code | Draft #2423, CI running again on native 739. The shared Rust version of the road rules has begun with draft #2453 |
+| One copy of shared code | Draft #2423, CI green on Linux and Windows. The shared Rust version of the road rules has begun with draft #2453 |
