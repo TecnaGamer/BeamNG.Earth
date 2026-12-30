@@ -246,6 +246,7 @@ mod mpwire;
 mod finished_tile;
 mod farglobal;
 mod farowner;
+mod skirtuv;
 mod farlocal;
 mod farcover;
 mod farpvs;
@@ -7439,6 +7440,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ruralbank::register(m)?;
     followprof::register(m)?;
     raildeck::register(m)?;
+    skirtuv::register(m)?;
     farlocal::register(m)?;
     farcover::register(m)?;
     terrainready::register(m)?;

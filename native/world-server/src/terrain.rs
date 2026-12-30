@@ -11,6 +11,8 @@ pub mod relief;
 pub mod resident;
 pub mod roads;
 pub mod slope;
+#[path = "../../earthfast/src/skirtuv/core.rs"]
+pub mod skirtuv;
 pub mod surface;
 pub mod zoom;
 

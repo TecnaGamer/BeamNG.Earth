@@ -1032,69 +1032,22 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
 
 
 def _skirt_uvs(built, uv, detail):
-    """Fold the edge photo down the stitching strip at its original metre scale.
-
-    Each strip retains the top edge of the ground. Move only its lowered
-    copies, towards the tile interior. A cut through a tile may create new
-    edges in any direction, with several heights at the same horizontal point.
-    """
-    if built.skirt <= 0 or built.grid is None or built.size <= 0:
+    """Apply the native strip updates, preserving the original planar coordinates."""
+    if built.grid is None:
         return uv, detail
-    # far_local_mesh emits the skirts last. Only a polygon cut can interleave
-    # them with real surface triangles.
-    t = built.tris if built.clipped else built.tris[-8*(len(built.grid)-1):]
-    p = built.positions
-    a, b, c = t.T
-    x, y = p[:, 0], p[:, 1]
-    area = (x[b]-x[a])*(y[c]-y[a]) - (x[c]-x[a])*(y[b]-y[a])
-    sides = t[np.abs(area) < 1.e-10]
-    if not len(sides):
-        return uv, detail
-    if built.clipped or len(sides) % 2:
-        ids, delta = _cut_skirt_offsets(p, sides)
-    else:
-        # The regular mesh ends with quads (A a B, B a b). Lowercase
-        # vertices belong to one run only. Adjacent quads agree exactly.
-        a, low, b = sides[::2].T
-        end = sides[1::2, 2]
-        start = np.r_[True, low[1:] != end[:-1]]
-        ids = np.concatenate((low[start], end))
-        direction = np.sign(p[b, :2] - p[a, :2])
-        inward = np.column_stack((-direction[:, 1], direction[:, 0]))
-        delta = np.vstack((inward[start], inward)) * built.skirt
-    # Derive the gutter scale from the existing affine UV transform.
-    # Keep only the photo inside its bounds. The detail map repeats.
-    xy = built.planar[ids]
-    span = np.max(np.abs(2*xy-1), initial=0.)
-    if span > 0:
-        scale = np.max(np.abs(2*uv[ids]-1)) / span
+    fast.require(742, "terrain skirt UVs")
+    fast.require_abi("SKIRT_UV_ABI", 1, "terrain skirt UVs")
+    writes = fast._ef.skirt_uvs(
+        np.require(built.positions, np.float64, "CA"), np.require(built.tris, np.int64, "CA"),
+        np.require(built.planar, np.float64, "CA"), np.require(uv, np.float64, "CA"),
+        np.require(detail, np.float64, "CA"), len(built.grid), built.clipped, built.skirt, built.size, DETAIL_M)
+    if writes is not None:
+        ids, photo, repeat = writes
         if np.shares_memory(uv, built.planar):
             uv = uv.copy()
-        uv[ids] = .5 + scale * (np.clip(xy + delta / built.size, 0., 1.) - .5)
-        detail[ids] += delta / DETAIL_M
+        uv[ids] = photo
+        detail[ids] = repeat
     return uv, detail
-
-
-def _cut_skirt_offsets(p, sides):
-    # Include fragments along an original side as well as fresh cut edges.
-    # Accumulate the inward normals at a shared corner instead of giving it
-    # two incompatible UVs. Top vertices never move.
-    a, b, c = p[sides].transpose(1, 0, 2)
-    inward = np.cross(c-a, b-a)[:, :2]
-    ids, inv = np.unique(sides.ravel(), return_inverse=True)
-    dirs = np.column_stack([np.bincount(inv, np.repeat(v, 3)) for v in inward.T])
-    x, y, z = p[ids].T
-    order = np.lexsort((-z, y, x))
-    first = np.r_[True, (np.diff(x[order]) != 0) | (np.diff(y[order]) != 0)]
-    tops = np.empty_like(z)
-    # The first height in each (x, y) group is its top, including cuts
-    # where a vertex can lie halfway down the original strip.
-    tops[order] = z[order[first]][np.cumsum(first) - 1]
-    length = np.sqrt((dirs*dirs).sum(axis=1))
-    move = (tops > z) & (length > 0)
-    ids = ids[move]
-    delta = dirs[move] * ((tops[move]-z[move]) / length[move])[:, None]
-    return ids, delta
 
 
 def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=None, cliff_texture=None,
