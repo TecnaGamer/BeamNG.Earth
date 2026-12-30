@@ -264,6 +264,8 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
     # and the recorded rain / wind texture bank (`weathersynth texbank-pack`, the same job)
     if IS_WIN and os.path.isfile(TEX_BANK):
         cmd += ["--add-data", f"{TEX_BANK}{SEP}."]
+    if IS_WIN:
+        cmd += ["--add-binary", f"{CONSENT}{SEP}."]
     cmd.append(os.path.join(ROOT, "launcher.py"))
     subprocess.run(cmd, check=True, cwd=ROOT)
     return os.path.join(work, "dist")
@@ -323,6 +325,19 @@ def appimage(dist, png, out, tool):
                    [tool, appdir, out], check=True, env=env)
 
 
+CONSENT = os.path.join(ROOT, "build", "consent", "earth-consent.exe")
+
+
+def verify_consent(executable):
+    """The extracted client must match the standalone file, including its signature."""
+    from PyInstaller.archive.readers import CArchiveReader
+    archive = CArchiveReader(executable)
+    name = os.path.basename(CONSENT)
+    with open(CONSENT, "rb") as f:
+        if name not in archive.toc or archive.extract(name) != f.read():
+            sys.exit(f"Missing or changed packaged Windows consent client: {name}")
+
+
 def verify_server_modules(executable):
     """Check the module archive inside each executable before signing or AppImage assembly."""
     from PyInstaller.archive.readers import CArchiveReader
@@ -378,6 +393,7 @@ def main():
         dist = pyinstaller(work, ico, onefile=True, ver=ver, boot=boot)
         out = os.path.join(a.out, f"{NAME}-{ver}.exe")
         verify_server_modules(os.path.join(dist, NAME + ".exe"))
+        verify_consent(os.path.join(dist, NAME + ".exe"))
         shutil.copyfile(os.path.join(dist, NAME + ".exe"), out)
     else:
         dist = pyinstaller(work, ico, onefile=False)

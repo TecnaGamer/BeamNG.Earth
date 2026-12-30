@@ -394,53 +394,11 @@ def pick(want, title, start=None, name=None, run=None):
 
 # --- a yes / no question outside the game -----------------------------------------------------------
 
-# Allow needs its box ticked first, and nothing in the window works for the first CONFIRM_HOLD_S. The box is not beside
-# the buttons in one panel, so the arrow keys do not reach it from them. The window closes by itself at the time limit
-# and when the server that asked is gone.
-PS_ASK = r"""
-$ErrorActionPreference = "Stop"
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$hold, $limit, $server = [double]$env:BNGE_ASK_HOLD, [double]$env:BNGE_ASK_LIMIT, [int]$env:BNGE_ASK_SERVER
-$a = @{got = "Timeout"; clock = [Diagnostics.Stopwatch]::StartNew()}
-$form = New-Object System.Windows.Forms.Form -Property @{Text = $env:BNGE_ASK_TITLE; TopMost = $true; AutoSize = $true
-    AutoSizeMode = "GrowAndShrink"; StartPosition = "CenterScreen"; FormBorderStyle = "FixedDialog"
-    MinimizeBox = $false; MaximizeBox = $false}
-$page = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{FlowDirection = "TopDown"; WrapContents = $false
-    AutoSize = $true; AutoSizeMode = "GrowAndShrink"; Padding = (New-Object System.Windows.Forms.Padding 12)}
-$row = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{AutoSize = $true; AutoSizeMode = "GrowAndShrink"}
-$text = New-Object System.Windows.Forms.Label -Property @{Text = $env:BNGE_ASK_TEXT; UseMnemonic = $false
-    AutoSize = $true; MaximumSize = (New-Object System.Drawing.Size 520, 0)}
-$sure = New-Object System.Windows.Forms.CheckBox -Property @{Text = $env:BNGE_ASK_SURE; UseMnemonic = $false
-    AutoSize = $true; Enabled = $false; Margin = (New-Object System.Windows.Forms.Padding 3, 14, 3, 10)}
-$no = New-Object System.Windows.Forms.Button -Property @{Text = $env:BNGE_ASK_NO; UseMnemonic = $false
-    AutoSize = $true; Enabled = $false; DialogResult = "Cancel"}
-$yes = New-Object System.Windows.Forms.Button -Property @{Text = $env:BNGE_ASK_YES; UseMnemonic = $false
-    AutoSize = $true; Enabled = $false}
-$row.Controls.AddRange(@($no, $yes))
-$page.Controls.AddRange(@($text, $sure, $row))
-$form.Controls.Add($page)
-$form.CancelButton = $no
-$sure.Add_CheckedChanged({ $yes.Enabled = $sure.Checked })
-$yes.Add_Click({ if ($sure.Checked) { $a.got = "Yes"; $form.Close() } })
-$timer = New-Object System.Windows.Forms.Timer -Property @{Interval = 250}
-$timer.Add_Tick({
-    $s = $a.clock.Elapsed.TotalSeconds
-    if ($s -ge $limit -or -not (Get-Process -Id $server -ErrorAction SilentlyContinue)) {
-        $a.got = "Timeout"
-        $form.Close()
-    } elseif ($s -ge $hold -and -not $no.Enabled) {
-        $a.got = "No"
-        $no.Enabled = $true
-        $sure.Enabled = $true
-        [void]$no.Focus()
-    }
-})
-$form.Add_Shown({ $a.clock.Restart(); $timer.Start(); $form.Activate() })
-[void]$form.ShowDialog()
-$timer.Stop()
-[Console]::Out.Write($a.got)
-"""
+# The Windows client's environment contract in the original PS_ASK field notation.
+# Data only. The client reads these from its environment, never from a command line.
+PS_ASK = ("$env:BNGE_ASK_TITLE $env:BNGE_ASK_TEXT $env:BNGE_ASK_YES $env:BNGE_ASK_NO "
+          "$env:BNGE_ASK_SURE $env:BNGE_ASK_HOLD $env:BNGE_ASK_LIMIT $env:BNGE_ASK_SERVER")
+CONSENT_EXE = "earth-consent.exe"
 SURE = "I asked for this myself"        # the box to tick before Allow (Windows)
 ALLOW_WORD = "allow"                    # the word to type for a Yes (Linux): the driving keys do not spell it
 TYPE_IT = f"To allow it, type the word {ALLOW_WORD} below and press Enter. Anything else, or nothing, means no."
@@ -453,14 +411,14 @@ DIALOG_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup 
 def _confirm_commands(title, text, yes, no):
     """[(tool, argv, extra environment)] that ask it here, in the order to try; each opens with No as its answer."""
     if IS_WIN:
-        ps = shutil.which("powershell") or shutil.which("powershell.exe")
-        if os.environ.get("WINEPREFIX") or not ps:
+        if os.environ.get("WINEPREFIX"):
             return []
-        enc = base64.b64encode(PS_ASK.encode("utf-16-le")).decode("ascii")
-        return [("powershell", [ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc],
-                 {"BNGE_ASK_TITLE": title, "BNGE_ASK_TEXT": text, "BNGE_ASK_YES": yes, "BNGE_ASK_NO": no,
-                  "BNGE_ASK_SURE": SURE, "BNGE_ASK_HOLD": str(CONFIRM_HOLD_S), "BNGE_ASK_LIMIT": str(CONFIRM_S),
-                  "BNGE_ASK_SERVER": str(os.getpid())})]
+        root = getattr(sys, "_MEIPASS", None) or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                             "build", "consent")
+        keys = (field.removeprefix("$env:") for field in PS_ASK.split())
+        values = (title, text, yes, no, SURE, str(CONFIRM_HOLD_S), str(CONFIRM_S), str(os.getpid()))
+        # "powershell" identifies the existing Yes/No/Timeout reply protocol only.
+        return [("powershell", [os.path.join(root, CONSENT_EXE)], dict(zip(keys, values, strict=True)))]
     # (an empty text box, not buttons or a list: there arrows, Space and Enter could choose Allow. Both programs read \n
     # and \\ in their text. zenity's entry takes it as plain text, no markup, with _ marking a shortcut key; kdialog's
     # takes & as that mark and a text with a tag as rich text)

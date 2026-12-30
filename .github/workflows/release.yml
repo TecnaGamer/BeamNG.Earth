@@ -255,6 +255,35 @@ jobs:
         with:
           name: thunder-grains
           path: build/weathersynth
+      - name: Sign the permission client (Azure Artifact Signing)
+        if: env.AZURE_SIGN == 'true'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82   # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\build\consent
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-digest: SHA256
+          description: BeamNG.Earth permission client
+          description-url: https://github.com/TecnaGamer/BeamNG.Earth
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Check the signed permission client before bundling
+        if: env.AZURE_SIGN == 'true'
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature build\consent\earth-consent.exe
+          if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate) { throw "Invalid permission client signature" }
       - name: Build the .exe
         run: python tools/build_app.py --require-own-bootloader --require-weathersynth
       # Signed through Azure Artifact Signing: a Public Trust certificate from a CA in Microsoft's trusted roots (the

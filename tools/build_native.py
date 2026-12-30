@@ -60,6 +60,20 @@ def ispc_gnu_env():
     return env
 
 
+def build_consent(cross):
+    """Build the Windows permission prompt without any Python or .NET dependencies."""
+    crate = os.path.join(ROOT, "native", "consent")
+    out = os.path.join(ROOT, "build", "consent")
+    target = os.path.join(ROOT, "build", "consent-target")
+    cmd = ["cargo", "zigbuild" if cross else "build", "--locked", "--release", "--target-dir", target]
+    if cross:
+        cmd += ["--target", WIN_TARGET]
+    subprocess.run(cmd, cwd=crate, check=True)
+    os.makedirs(out, exist_ok=True)
+    exe = "earth-consent.exe"
+    install(os.path.join(target, WIN_TARGET if cross else "", "release", exe), os.path.join(out, exe))
+
+
 def windows():
     """Cross-build the Windows module. pyo3 makes python3.dll's import library as python3.dll.a; zig's linker
     looks for libpython3.a, so the first build fails at the link, gets a copy and builds again."""
@@ -164,3 +178,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    cross_windows = "--windows" in sys.argv[1:] and "--fast" not in sys.argv[1:]
+    if cross_windows or sys.platform == "win32":
+        build_consent(cross_windows)

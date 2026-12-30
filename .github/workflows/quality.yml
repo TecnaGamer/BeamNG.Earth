@@ -81,6 +81,8 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libasound2-dev
+      - name: Permission client (including hidden controls and pipe reply on Windows)
+        run: cargo test --locked --manifest-path native/consent/Cargo.toml --target ${{ matrix.target }}
       - name: Test the radio crate (every feature)
         shell: bash
         run: |
