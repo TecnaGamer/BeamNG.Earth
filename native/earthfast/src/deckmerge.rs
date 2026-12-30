@@ -2,7 +2,10 @@
 //! related pair of deck parts toward each other (a numpy (len(A), len(B)) projection per pair and round, 0.75 s of a
 //! cold Manhattan road tile, 2026-11-08) and _ground_pins' joints a ground road goes on from. The numpy versions'
 //! operations in their order, so the heights come out bit for bit the same (server/tests/deckmerge_reference.py).
+pub mod overlap;
+
 use crate::dm::Dm;
+use numpy::ndarray::{ArrayView1, ArrayView2};
 
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
@@ -71,7 +74,7 @@ const PRUNE_M: f64 = 1e-6;          // m a box must lie past the best distance t
 /// Each part's segments in boxes of BLOCK, so the nearest segment of a long part is found without measuring the far
 /// ones: a box farther than the best distance so far (+ PRUNE_M) holds no segment as near, nor one tying it (every
 /// projection lies within its segment's box, to rounding). A part with a non-finite coordinate is scanned whole.
-struct Blocks {
+pub(crate) struct Blocks {
     first: Vec<usize>,              // part k's boxes: boxes[first[k]..first[k + 1]]
     boxes: Vec<[f64; 4]>,           // x0 y0 x1 y1
     finite: Vec<bool>,
@@ -79,7 +82,7 @@ struct Blocks {
 }
 
 impl Blocks {
-    fn of(xy: &numpy::ndarray::ArrayView2<f64>, off: &numpy::ndarray::ArrayView1<i64>) -> Blocks {
+    pub(crate) fn of(xy: &numpy::ndarray::ArrayView2<f64>, off: &numpy::ndarray::ArrayView1<i64>) -> Blocks {
         let n = off.len().saturating_sub(1);
         let (mut first, mut boxes, mut finite) = (Vec::with_capacity(n + 1), Vec::new(), Vec::with_capacity(n));
         for k in 0..n {
@@ -107,7 +110,7 @@ impl Blocks {
 
     /// (segment, distance, t) of part j nearest (ax, ay): numpy's argmin of the distances (the first least; the first
     /// NaN, scanning whole). hint: a segment to measure first (the last point's nearest).
-    fn nearest(&self, xy: &numpy::ndarray::ArrayView2<f64>, j: usize, ax: f64, ay: f64, hint: usize)
+    pub(crate) fn nearest(&self, xy: &numpy::ndarray::ArrayView2<f64>, j: usize, ax: f64, ay: f64, hint: usize)
                -> (usize, f64, f64) {
         let b0 = self.off[j];
         let ns = self.off[j + 1] - b0 - 1;
@@ -174,72 +177,80 @@ pub fn deck_merge_round<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, of
                              -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let (xy, off, zs, zoff, widths, pairs, dual) = (xy.as_array(), off.as_array(), zs.as_array(), zoff.as_array(),
                                                     widths.as_array(), pairs.as_array(), dual.as_array());
-    let nz = zs.len();
-    let got = py.detach(|| -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
-        let mut acc = vec![0.0f64; nz];
-        let mut cnt = vec![0.0f64; nz];
-        let mut up = vec![0.0f64; nz];
+    let got = py.detach(|| {
         let blocks = Blocks::of(&xy, &off);
-        for p in 0..pairs.nrows() {
-            let (i, j) = (pairs[[p, 0]] as usize, pairs[[p, 1]] as usize);
-            let (a0, a1) = (off[i] as usize, off[i + 1] as usize);
-            let (b0, b1) = (off[j] as usize, off[j + 1] as usize);
-            let (zi0, zi1) = (zoff[i] as usize, zoff[i + 1] as usize);
-            let (zj0, zj1) = (zoff[j] as usize, zoff[j + 1] as usize);
-            let (na, nb) = (a1 - a0, b1 - b0);
-            if nb < 2 {
-                return Err("attempt to get argmin of an empty sequence".into());
-            }
-            if na < 2 {
-                return Err("Shape of array too small to calculate a numerical gradient".into());
-            }
-            if zi1 - zi0 != na || zj1 - zj0 != nb {
-                return Err("operands could not be broadcast together".into());
-            }
-            let nzj = zj1 - zj0;
-            let c = (widths[i] + widths[j]) / 2.0 + touch;
-            let mut hint = 0usize;
-            for a in 0..na {
-                let (ax, ay) = (xy[[a0 + a, 0]], xy[[a0 + a, 1]]);
-                let (m, dmin, tj) = blocks.nearest(&xy, j, ax, ay, hint);
-                hint = m;
-                let zm = zs[zj0 + m];
-                let zj = zm + tj * (zs[zj0 + (m + 1).min(nzj - 1)] - zm);
-                // np.gradient(A, axis=0): one-sided at the ends, central between
-                let (tax, tay) = if a == 0 {
-                    ((xy[[a0 + 1, 0]] - xy[[a0, 0]]) / 1.0, (xy[[a0 + 1, 1]] - xy[[a0, 1]]) / 1.0)
-                } else if a == na - 1 {
-                    ((xy[[a1 - 1, 0]] - xy[[a1 - 2, 0]]) / 1.0, (xy[[a1 - 1, 1]] - xy[[a1 - 2, 1]]) / 1.0)
-                } else {
-                    ((xy[[a0 + a + 1, 0]] - xy[[a0 + a - 1, 0]]) / 2.0,
-                     (xy[[a0 + a + 1, 1]] - xy[[a0 + a - 1, 1]]) / 2.0)
-                };
-                let (px, py_) = (xy[[b0 + m, 0]], xy[[b0 + m, 1]]);
-                let (tbx, tby) = (xy[[b0 + m + 1, 0]] - px, xy[[b0 + m + 1, 1]] - py_);
-                let cos = (tax * tbx + tay * tby).abs() / (tax.dhypot(tay) * tbx.dhypot(tby) + 1e-12);
-                // soft: full weight 2 m into the overlap and when parallel, none at its edge (a hard mask made 4 m
-                // steps mid-viaduct where a neighbour's footprint started)
-                let depth = np_clip((c - dmin) / 2.0, 0.0, 1.0);
-                let par = np_clip((cos - 0.85) / 0.1, 0.0, 1.0);
-                let fin = if zj.is_finite() { 1.0 } else { 0.0 };
-                let w = depth * par * fin;
-                let r = zi0 + a;
-                acc[r] += w * nan_to_num(zj);
-                cnt[r] += w;
-                if dual[p] != 0 {
-                    // one level's carriageways side by side are one deck (the Tsing Ma Bridge's two directions stood
-                    // 15 m apart in height, the one over the lower deck lifted by the stacking, 2026-10-18): the lower
-                    // lifted to the higher, fading out from dual_m apart
-                    let w2 = np_clip((dual_m - dmin) / 10.0, 0.0, 1.0) * par;
-                    let lift = if zj.is_finite() { w2 * np_maximum(nan_to_num(zj) - zs[r], 0.0) } else { 0.0 };
-                    up[r] = np_maximum(up[r], lift);
-                }
-            }
-        }
-        Ok((acc, cnt, up))
+        pulls(&blocks, xy, off, zs, zoff, widths, pairs, dual, touch, dual_m)
     });
     let (acc, cnt, up) = got.map_err(PyValueError::new_err)?;
     Ok((acc.into_pyarray(py), cnt.into_pyarray(py), up.into_pyarray(py)))
+}
+
+// The whole-chain solver builds one segment index and reuses it across all its rounds.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn pulls(blocks: &Blocks, xy: ArrayView2<f64>, off: ArrayView1<i64>, zs: ArrayView1<f64>,
+         zoff: ArrayView1<i64>, widths: ArrayView1<f64>, pairs: ArrayView2<i64>, dual: ArrayView1<u8>,
+         touch: f64, dual_m: f64) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), String> {
+    let nz = zs.len();
+    let mut acc = vec![0.0f64; nz];
+    let mut cnt = vec![0.0f64; nz];
+    let mut up = vec![0.0f64; nz];
+    for p in 0..pairs.nrows() {
+        let (i, j) = (pairs[[p, 0]] as usize, pairs[[p, 1]] as usize);
+        let (a0, a1) = (off[i] as usize, off[i + 1] as usize);
+        let (b0, b1) = (off[j] as usize, off[j + 1] as usize);
+        let (zi0, zi1) = (zoff[i] as usize, zoff[i + 1] as usize);
+        let (zj0, zj1) = (zoff[j] as usize, zoff[j + 1] as usize);
+        let (na, nb) = (a1 - a0, b1 - b0);
+        if nb < 2 {
+            return Err("attempt to get argmin of an empty sequence".into());
+        }
+        if na < 2 {
+            return Err("Shape of array too small to calculate a numerical gradient".into());
+        }
+        if zi1 - zi0 != na || zj1 - zj0 != nb {
+            return Err("operands could not be broadcast together".into());
+        }
+        let nzj = zj1 - zj0;
+        let c = (widths[i] + widths[j]) / 2.0 + touch;
+        let mut hint = 0usize;
+        for a in 0..na {
+            let (ax, ay) = (xy[[a0 + a, 0]], xy[[a0 + a, 1]]);
+            let (m, dmin, tj) = blocks.nearest(&xy, j, ax, ay, hint);
+            hint = m;
+            let zm = zs[zj0 + m];
+            let zj = zm + tj * (zs[zj0 + (m + 1).min(nzj - 1)] - zm);
+            // np.gradient(A, axis=0): one-sided at the ends, central between
+            let (tax, tay) = if a == 0 {
+                ((xy[[a0 + 1, 0]] - xy[[a0, 0]]) / 1.0, (xy[[a0 + 1, 1]] - xy[[a0, 1]]) / 1.0)
+            } else if a == na - 1 {
+                ((xy[[a1 - 1, 0]] - xy[[a1 - 2, 0]]) / 1.0, (xy[[a1 - 1, 1]] - xy[[a1 - 2, 1]]) / 1.0)
+            } else {
+                ((xy[[a0 + a + 1, 0]] - xy[[a0 + a - 1, 0]]) / 2.0,
+                 (xy[[a0 + a + 1, 1]] - xy[[a0 + a - 1, 1]]) / 2.0)
+            };
+            let (px, py_) = (xy[[b0 + m, 0]], xy[[b0 + m, 1]]);
+            let (tbx, tby) = (xy[[b0 + m + 1, 0]] - px, xy[[b0 + m + 1, 1]] - py_);
+            let cos = (tax * tbx + tay * tby).abs() / (tax.dhypot(tay) * tbx.dhypot(tby) + 1e-12);
+            // soft: full weight 2 m into the overlap and when parallel, none at its edge (a hard mask made 4 m
+            // steps mid-viaduct where a neighbour's footprint started)
+            let depth = np_clip((c - dmin) / 2.0, 0.0, 1.0);
+            let par = np_clip((cos - 0.85) / 0.1, 0.0, 1.0);
+            let fin = if zj.is_finite() { 1.0 } else { 0.0 };
+            let w = depth * par * fin;
+            let r = zi0 + a;
+            acc[r] += w * nan_to_num(zj);
+            cnt[r] += w;
+            if dual[p] != 0 {
+                // one level's carriageways side by side are one deck (the Tsing Ma Bridge's two directions stood
+                // 15 m apart in height, the one over the lower deck lifted by the stacking, 2026-10-18): the lower
+                // lifted to the higher, fading out from dual_m apart
+                let w2 = np_clip((dual_m - dmin) / 10.0, 0.0, 1.0) * par;
+                let lift = if zj.is_finite() { w2 * np_maximum(nan_to_num(zj) - zs[r], 0.0) } else { 0.0 };
+                up[r] = np_maximum(up[r], lift);
+            }
+        }
+    }
+    Ok((acc, cnt, up))
 }
 
 /// roads._ground_pins: of the deck ends (e, 2) those another end lies within 0.5 m of (shared joints), each one within
