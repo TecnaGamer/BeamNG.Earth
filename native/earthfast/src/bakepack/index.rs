@@ -1,74 +1,46 @@
-//! The packs' index file as downloaded (bakepack._get). The host owns streams and JSON.
-use pyo3::{
-    exceptions::{PyOSError, PyUnboundLocalError, PyValueError},
-    intern,
-    prelude::*,
-    types::PyDict,
-};
+//! Wire layout shared by the archive reader and writer. Offsets in the
+//! directory are relative to the end of the JSON, not the start of the file.
+pub(super) const COPY_CHUNK: usize = 1 << 20;
+pub(super) const LENGTH_BYTES: usize = size_of::<u64>();
 
-type Obj<'py> = Bound<'py, PyAny>;
-type Ctx<'py> = Bound<'py, PyModule>;
-
-fn open<'py>(cx: &Ctx<'py>) -> PyResult<Obj<'py>> {
-    let py = cx.py();
-    match cx.dict().get_item(intern!(py, "open"))? {
-        Some(f) => Ok(f),
-        None => py
-            .import(intern!(py, "builtins"))?
-            .getattr(intern!(py, "open")),
-    }
+pub(super) fn prefix(magic: &[u8], index_len: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(magic.len() + LENGTH_BYTES);
+    out.extend_from_slice(magic);
+    out.extend_from_slice(&index_len.to_le_bytes());
+    out
 }
 
-// The host's __exit__ sees the active exception and may suppress it.
-fn managed<'py, T>(
-    cx: &Ctx<'py>,
-    owner: Obj<'py>,
-    body: impl FnOnce(&Obj<'py>) -> PyResult<T>,
-) -> PyResult<Option<T>> {
-    let py = cx.py();
-    let exit = owner.getattr(intern!(py, "__exit__"))?;
-    let resource = owner.call_method0(intern!(py, "__enter__"))?;
-    match body(&resource) {
-        Ok(v) => {
-            exit.call1((py.None(), py.None(), py.None()))?;
-            Ok(Some(v))
-        }
-        Err(e) => {
-            if cx
-                .call_method1(intern!(py, "_bp_exit_error"), (exit, e.value(py)))?
-                .is_truthy()?
-            {
-                Ok(None)
-            } else {
-                Err(e)
-            }
-        }
-    }
+// The JSON directory can declare a length greater than the file itself.
+// Preserve the declared offset. Short reads are rejected at item lookup.
+pub(super) fn payload_start(magic_len: usize, index_len: u64) -> u128 {
+    magic_len as u128 + LENGTH_BYTES as u128 + index_len as u128
 }
 
-#[pyfunction]
-pub(super) fn bp_read_index<'py>(cx: &Ctx<'py>, ip: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
-    let py = cx.py();
-    let read = || {
-        let opts = PyDict::new(py);
-        opts.set_item(intern!(py, "encoding"), intern!(py, "utf-8"))?;
-        let owner = open(cx)?.call((ip,), Some(&opts))?;
-        let value = managed(cx, owner, |file| {
-            cx.getattr(intern!(py, "json"))?
-                .call_method1(intern!(py, "load"), (file,))
-        })?
-        .ok_or_else(|| {
-            PyUnboundLocalError::new_err(
-                "cannot access local variable 'got' where it is not associated with a value",
-            )
-        })?;
-        Ok(value.is_instance_of::<PyDict>().then_some(value))
-    };
-    let result: PyResult<_> = read();
-    match result {
-        Err(e) if e.is_instance_of::<PyOSError>(py) || e.is_instance_of::<PyValueError>(py) => {
-            Ok(None)
-        }
-        other => other,
+pub(super) fn is_public_field(key: &str) -> bool {
+    !matches!(key, "bbox" | "made")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_length_is_little_endian() {
+        let bytes = prefix(b"BNGEBAKE1\n", 0x123456);
+        assert_eq!(bytes, b"BNGEBAKE1\n\x56\x34\x12\0\0\0\0\0");
+        assert_eq!(payload_start(10, 0x123456), bytes.len() as u128 + 0x123456);
+    }
+
+    #[test]
+    fn oversized_index_does_not_wrap() {
+        assert_eq!(payload_start(10, u64::MAX), u64::MAX as u128 + 18);
+    }
+
+    #[test]
+    fn public_metadata_preserves_unknown_keys() {
+        assert!(!is_public_field("made"));
+        assert!(!is_public_field("bbox"));
+        assert!(is_public_field("BBOX"));
+        assert!(is_public_field("new_key"));
     }
 }

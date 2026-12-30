@@ -197,10 +197,116 @@ pub fn plan_bridge_chain<'py>(bridges: Vec<PyReadonlyArray2<'py, f64>>, line: Py
     out
 }
 
+fn length(l: &[[f64; 2]]) -> f64 {
+    l.windows(2).map(|s| (s[1][0] - s[0][0]).dhypot(s[1][1] - s[0][1])).sum()
+}
+
+/// The ends of the lines at least `stub` m long: (point, its line).
+fn ends_of(lines: &[Vec<[f64; 2]>], stub: f64) -> Vec<([f64; 2], usize)> {
+    lines.iter().enumerate().filter(|(_, l)| l.len() >= 2 && length(l) >= stub)
+        .flat_map(|(i, l)| [(l[0], i), (l[l.len() - 1], i)]).collect()
+}
+
+fn near(p: [f64; 2], q: [f64; 2], tol: f64) -> bool {
+    (p[0] - q[0]).dhypot(p[1] - q[1]) < tol
+}
+
+/// Whether three or more ends of these lines (their first and last points) meet within tol of one of them: a bridge that
+/// forks between its abutments. Not lines under `stub` m: the short ends of a deck that stops on its road's own fork.
+pub fn forks(lines: &[Vec<[f64; 2]>], tol: f64, stub: f64) -> bool {
+    let ends = ends_of(lines, stub);
+    ends.iter().any(|(p, _)| ends.iter().filter(|(q, _)| near(*p, *q, tol)).count() >= 3)
+}
+
+/// Whether a single span stands within `beside` m of the bridge of lines `parts`: another bridge of `lines` (those joined
+/// end to end, within tol) at most `most` m long that does not fork, with one of its lines `major` (a motorway's or
+/// trunk's own: the road under is dug out for it).
+pub fn span_beside(parts: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], major: &[bool], tol: f64, stub: f64, most: f64,
+                   beside: f64) -> bool {
+    let ends = ends_of(lines, 0.0);
+    let own = ends_of(parts, 0.0);
+    let mut group: Vec<usize> = (0..lines.len()).collect();
+    fn root(g: &[usize], mut i: usize) -> usize {
+        while g[i] != i { i = g[i]; }
+        i
+    }
+    for (k, (p, i)) in ends.iter().enumerate() {
+        for (q, j) in &ends[k + 1..] {
+            if near(*p, *q, tol) {
+                let (a, b) = (root(&group, *i), root(&group, *j));
+                group[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    (0..lines.len()).filter(|&g| root(&group, g) == g).any(|g| {
+        let of: Vec<usize> = (0..lines.len()).filter(|&i| root(&group, i) == g && lines[i].len() >= 2).collect();
+        let bridge: Vec<Vec<[f64; 2]>> = of.iter().map(|&i| lines[i].clone()).collect();
+        let total: f64 = bridge.iter().map(|l| length(l)).sum();
+        if !of.iter().any(|&i| major[i]) || total < stub || total > most || forks(&bridge, tol, stub)
+            || ends_of(&bridge, 0.0).iter().any(|(p, _)| own.iter().any(|(q, _)| near(*p, *q, tol)))
+        {
+            return false;           // (none that is dug under, or the bridge itself)
+        }
+        bridge.iter().any(|l| l.windows(2).any(|s| parts.iter().any(|p| p.windows(2).any(|t| {
+            crate::bridgepiers::seg_seg(s[0], s[1], t[0], t[1]).0 < beside
+        }))))
+    })
+}
+
+/// forks for Python (grading._forks).
+#[pyfunction]
+pub fn bridge_forks(bridges: Vec<PyReadonlyArray2<'_, f64>>, tol: f64, stub: f64) -> bool {
+    forks(&bridges.iter().map(|b| pts2(&b.as_array())).collect::<Vec<_>>(), tol, stub)
+}
+
+/// span_beside for Python (grading._none_dips).
+#[pyfunction]
+pub fn bridge_span_beside(parts: Vec<PyReadonlyArray2<'_, f64>>, lines: Vec<PyReadonlyArray2<'_, f64>>,
+                          major: Vec<bool>, tol: f64, stub: f64, most: f64, beside: f64) -> PyResult<bool> {
+    if major.len() != lines.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("bridge_span_beside: mismatched lengths"));
+    }
+    let of = |v: &[PyReadonlyArray2<'_, f64>]| v.iter().map(|b| pts2(&b.as_array())).collect::<Vec<_>>();
+    Ok(span_beside(&of(&parts), &of(&lines), &major, tol, stub, most, beside))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use numpy::ndarray::arr2;
+
+    #[test]
+    fn a_bridge_forks_where_three_of_its_parts_meet() {
+        let (a, b) = (vec![[0.0, 0.0], [40.0, 0.0]], vec![[40.0, 0.3], [80.0, 0.0]]);
+        let slip = vec![[80.0, 12.0], [60.0, 5.0], [40.0, 0.0]];
+        assert!(forks(&[a.clone(), b.clone(), slip.clone()], 0.75, 12.0));
+        // (two parts in a row, a part that passes the joint without ending there, one that ends a metre off)
+        assert!(!forks(&[a.clone(), b.clone()], 0.75, 12.0));
+        assert!(!forks(&[a.clone(), b.clone(), vec![[40.0, -20.0], [40.0, 0.0], [40.0, 20.0]]], 0.75, 12.0));
+        assert!(!forks(&[a.clone(), b, vec![[41.0, 0.0], [80.0, 12.0]], vec![]], 0.75, 12.0));
+        // (a deck that ends on its carriageways' fork, two stubs of 3.6 m: GitHub #960)
+        let stubs = [vec![[40.0, 0.0], [43.0, 2.0]], vec![[40.0, 0.0], [43.0, -2.0]]];
+        assert!(!forks(&[a, stubs[0].clone(), stubs[1].clone()], 0.75, 12.0));
+    }
+
+    #[test]
+    fn the_other_carriageway_is_a_single_span() {
+        let row = |y: f64, x: [f64; 2]| vec![[x[0], y], [x[1], y]];
+        let own = vec![row(0.0, [0.0, 40.0]), row(0.0, [40.0, 80.0]), vec![[40.0, 0.0], [70.0, 12.0]]];
+        let beside = |more: &[Vec<[f64; 2]>], major: bool| {
+            let lines: Vec<_> = own.iter().chain(more).cloned().collect();
+            let flags: Vec<bool> = (0..lines.len()).map(|i| i < 2 || major).collect();
+            span_beside(&own, &lines, &flags, 0.75, 12.0, 120.0, 40.0)
+        };
+        assert!(!beside(&[], true), "the bridge itself is none");
+        assert!(beside(&[row(-18.0, [0.0, 80.0])], true));
+        assert!(beside(&[row(-18.0, [0.0, 40.0]), row(-18.0, [40.0, 80.0])], true), "in two parts, the same");
+        assert!(!beside(&[row(-18.0, [0.0, 80.0])], false), "a street's or a slip road's");
+        assert!(!beside(&[row(-60.0, [0.0, 80.0])], true), "far off");
+        assert!(!beside(&[row(-18.0, [0.0, 200.0])], true), "a viaduct: no road dips under it");
+        let fork = [row(-18.0, [0.0, 40.0]), row(-18.0, [40.0, 80.0]), vec![[40.0, -18.0], [70.0, -30.0]]];
+        assert!(!beside(&fork, true), "it forks too");
+    }
 
     /// (GitHub #2156: 44.94881, -92.95299)
     #[test]

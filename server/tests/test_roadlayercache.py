@@ -115,6 +115,40 @@ class RoadLayerCacheTest(unittest.TestCase):
         self.assertIs(type(g.attrs["osm_gauge"][0]), np.int64)
         self.assertEqual(got[("a", 1)], [])
 
+    def test_blob_has_its_own_bytes_and_uses_logical_c_order(self):
+        points = np.arange(30, dtype=np.float64).reshape(15, 2)
+        columns = {"points": points[::-2], "east": np.asfortranarray(points),
+                   "scalar": np.array(-0.), "empty": np.empty((0, 3), dtype=np.float32),
+                   "ids": np.array([1, 4, 6], dtype=">i4")}
+        expected = {k: (a.shape, a.dtype, a.tobytes()) for k, a in columns.items()}
+        table, raw = rc._blob(columns)
+        self.assertIs(type(raw), bytes)
+        self.assertEqual(raw, b"".join(row[2] for row in expected.values()))
+        for a in columns.values():
+            a[...] = 17
+        restored = rc._unblob(table, raw)
+        self.assertEqual(list(restored), list(columns))
+        for name, a in restored.items():
+            self.assertEqual((a.shape, a.dtype, a.tobytes()), expected[name])
+
+    def test_directory_truncation_is_rejected_before_restoring_columns(self):
+        with self.assertRaisesRegex(ValueError, "r.width.start past the end"):
+            rc._unblob([["r.width.start", "<f4", [2, 3], 1]], bytes(24))
+        with self.assertRaises(ValueError):
+            rc._unblob([["f.lonlat", "<f8", [1 << 62, 4], 0]], bytes(16))
+
+    def test_sparse_values_keep_zero_false_and_marker_like_keys(self):
+        f = layer()
+        f.attrs["sparse"] = np.full(3, None, object)
+        f.attrs["sparse"][0] = False
+        f.attrs["sparse"][2] = {"\x00t": (0, 2)}
+        arrays, meta = rc.encode(f)
+        self.assertEqual(meta["objs"]["sparse"]["at"], [0, 2])
+        got = rc.decode(arrays, meta)
+        self.assertIs(got.attrs["sparse"][0], False)
+        self.assertIsNone(got.attrs["sparse"][1])
+        self.assertEqual(got.attrs["sparse"][2], {"\x00t": (0, 2)})
+
 
 if __name__ == "__main__":
     unittest.main()

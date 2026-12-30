@@ -279,6 +279,11 @@ impl Copies {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Is there a copy that is not known to be wrong?
+    fn valid(&self) -> bool {
+        self.state().trust.iter().any(|&t| t != Trust::Wrong)
+    }
+
     /// Bytes of one copy, fewer at the end of the file. Python gives a request
     /// 30 s to connect and for each read, the launcher's transport 20 s.
     fn part(&self, mirror: &Mirror, bytes: Range<u64>) -> Result<Vec<u8>, Fault> {
@@ -401,7 +406,7 @@ impl Source for Reader {
 
     /// Without a right copy the directories in memory count no longer, either.
     fn valid(&self) -> bool {
-        self.0.state().trust.iter().any(|&t| t != Trust::Wrong)
+        self.0.valid()
     }
 }
 
@@ -442,6 +447,11 @@ impl Region {
             }),
             archive: Mutex::new(None),
         }
+    }
+
+    /// False once every copy is another file than archives.json says.
+    pub fn valid(&self) -> bool {
+        self.copies.valid()
     }
 
     /// Forget the directories. The start and which copies are wrong stay. False

@@ -337,6 +337,28 @@ class ModUpdateTimes(unittest.TestCase):
 
             self.assertFalse(os.path.exists(os.path.join(dest, "obsolete")))
 
+    def test_recheck_when_content_changed_at_same_size_and_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dest = os.path.join(tmp, "src"), os.path.join(tmp, "dest")
+            for folder in (dest, src):
+                os.makedirs(folder)
+                with open(os.path.join(folder, "map"), "wb") as f:
+                    f.write(b"x" * 131073)
+            old_ns = (1_600_000_000_123_456_000, 1_600_000_000_456_789_000)
+            os.utime(os.path.join(dest, "map"), ns=old_ns)
+            install._sync_tree_in_place(src, dest)
+            st = os.stat(os.path.join(dest, "map"))
+            self.assertEqual((st.st_atime_ns, st.st_mtime_ns), old_ns)          # unchanged: kept
+            changed = os.path.join(src, "map")
+            stamp = os.stat(os.path.join(dest, "map"))
+            with open(changed, "wb") as f:
+                f.write(b"x" * 131072 + b"y")
+            os.utime(changed, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            install._sync_tree_in_place(src, dest)
+            with open(os.path.join(dest, "map"), "rb") as f:
+                self.assertEqual(f.read(), b"x" * 131072 + b"y")
+            self.assertNotEqual(os.stat(os.path.join(dest, "map")).st_mtime_ns, stamp.st_mtime_ns)
+
     def test_sync_tree_in_place_direct_preserves_atime_and_mtime_ns(self):
         with tempfile.TemporaryDirectory() as tmp:
             src, dest = os.path.join(tmp, "src"), os.path.join(tmp, "dest")

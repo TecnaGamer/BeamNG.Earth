@@ -3,7 +3,9 @@ frame may be on that thread then. fast.py's exit hook waits up to EXIT_WAIT_S fo
 kernel, and a request that ended just after that wait was unwound through the kernel's frames: with the requests made
 from Rust, the packaged app's Python 3.12 left 3 s late, and crashed (SIGABRT, SIGSEGV) when the answer came at 3.31 s
 (PRs 2160 and 2145, 2026-12-27). The map cells, elevations and manifests that other ports asked their callers' functions
-for wait the same way (PRs 2147, 2167, 2171, 2207, 2209, 2210, 2123, 2124, 2125 and 2133: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
+for wait the same way (PRs 2147, 2167, 2171, 2207, 2209, 2210, 2123, 2124, 2125 and 2133: CALLBACKS), and so do the
+datasets' manifests and session pins (PR 2430: PINS) and the locks of the baked packs' list and of the turbine index
+(PRs 2431 and 2433: LOCKS). Each case is a child process whose request is still open when its main thread ends.
 Python 3.14 registers no hook, so the child runs it itself there: the wait shows the frames on every version."""
 import os
 import subprocess
@@ -207,7 +209,77 @@ CHILD = textwrap.dedent("""
         half = farfield.level_size(farfield.HORIZON_MAX_LEVEL)
         return lambda: farfield.horizon_grid(FRAME, types.SimpleNamespace(tiles=ask, sample=ask), half)
 
+    def manifest_first():       # (a first run: the process waits for its own request)
+        m = pagesdata.Manifest(cache, net, "a", base="https://pages.example/a", wait_s=60.0)
+        return m.current
+
+    def manifest_second():      # (another thread's request is open: this one waits for its event)
+        m = pagesdata.Manifest(cache, net, "a", base="https://pages.example/a", wait_s=60.0)
+        threading.Thread(target=m.current, daemon=True).start()
+        if not asked.wait(30):
+            sys.exit("no first request")
+        asked.clear()
+        real = m.fetching
+
+        class Event:            # (says when the second caller has come to its wait)
+            set, is_set = real.set, real.is_set
+
+            def wait(self, s=None):
+                asked.set()
+                return real.wait(s)
+
+        with m.lock:
+            m.fetching = Event()
+        return m.current
+
+    def manifest_refresh():     # (a pin past its time: asked again in the background)
+        m = pagesdata.Manifest(cache, net, "a", base="https://pages.example/a", ttl=1.0)
+        os.makedirs(m.dir)
+        path = os.path.join(m.dir, "manifest.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{{"built": "b1"}}')
+        os.utime(path, (time.time() - 3600.0,) * 2)
+        return m.current
+
+    def pin_wait():             # (another process's record is half written: the wait for it, its first short sleep
+        import types            # made as long as a request, as the real 100 end before the exit's own wait)
+        ident = "a|https://pages.example/a"
+        with open(pagesdata._entry(pagesdata.start_session(cache), ident), "w", encoding="utf-8") as fh:
+            fh.write('{{"ident":')
+
+        def sleep(s):
+            asked.set()
+            time.sleep(wait)
+
+        pagesdata.time = types.SimpleNamespace(**dict(vars(time), sleep=sleep))
+        return lambda: pagesdata.session_put(cache, ident, "mine")
+
+    class Held:                 # (a lock another thread holds as long as a request)
+        def __enter__(self):
+            asked.set()
+            time.sleep(wait)
+
+        def __exit__(self, *error):
+            pass
+
+    def pack_lock():            # (another thread reads the packs' indexes)
+        import bakepack
+        os.makedirs(os.path.join(cache, bakepack.SUBDIR))
+        bakepack._lock = Held()
+        return lambda: bakepack.find(cache, "k", {{}})
+
+    def turbine_lock():         # (another thread unpacks the turbine index)
+        import windturbines
+        windturbines._index_lock = Held()
+        return lambda: windturbines.near(41.0, -106.0, 42.0, -104.0)
+
     callbacks = {{
+        "pack_lock": pack_lock,
+        "turbine_lock": turbine_lock,
+        "manifest_first": manifest_first,
+        "manifest_second": manifest_second,
+        "manifest_refresh": manifest_refresh,
+        "pin_wait": pin_wait,
         "cog_sample": cog_sample,
         "horizon": horizon,
         "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
@@ -273,6 +345,8 @@ CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "
              "far_writer", "share_tick", "parking_cells", "parking_spots", "parking_lines",
              "place_labels", "place_rows", "ground_ahead", "route_done", "route_plan", "route_avoid",
              "warm_next", "session_files", "map_pick", "cog_sample", "horizon")
+PINS = ("manifest_first", "manifest_second", "manifest_refresh", "pin_wait")
+LOCKS = ("pack_lock", "turbine_lock")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")
@@ -293,6 +367,27 @@ class ExitDuringARequestTest(unittest.TestCase):
         for case in CASES + CALLBACKS:
             with self.subTest(case=case):
                 self.assertLess(self.run_child(case, 30.0), fast.EXIT_WAIT_S - 0.5)
+
+    @unittest.skipUnless(getattr(fast._ef, "MANIFEST_ABI", None) == getattr(fast._ef, "SESSION_PINS_ABI", None) == 2,
+                         "needs an earthfast with MANIFEST_ABI 2 and SESSION_PINS_ABI 2 (742)")
+    def test_the_exit_does_not_wait_for_a_manifest_or_a_pin(self):
+        """With the wait for another process's record made in Rust, pin_wait's child left 3 s late (module 739)."""
+        for case in PINS:
+            with self.subTest(case=case):
+                self.assertLess(self.run_child(case, 30.0), fast.EXIT_WAIT_S - 0.5)
+        for case in ("manifest_first", "pin_wait"):
+            with self.subTest(case=case, ends="just after the exit's wait"):
+                self.run_child(case, 3.31)
+
+    @unittest.skipUnless(getattr(fast._ef, "BAKE_PACK_ABI", None) == getattr(fast._ef, "WIND_TURBINE_ABI", None) == 3,
+                         "needs an earthfast with BAKE_PACK_ABI 3 and WIND_TURBINE_ABI 3 (742)")
+    def test_the_exit_does_not_wait_for_a_lock(self):
+        """With the locks taken in Rust, both children left 3 s late (module 739)."""
+        for case in LOCKS:
+            with self.subTest(case=case):
+                self.assertLess(self.run_child(case, 30.0), fast.EXIT_WAIT_S - 0.5)
+            with self.subTest(case=case, ends="just after the exit's wait"):
+                self.run_child(case, 3.31)
 
     def test_a_request_ending_just_after_the_exit_wait(self):
         """The answer 3.31 s after the question: the first two were found crashing on 3.12."""

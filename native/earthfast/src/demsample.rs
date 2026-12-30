@@ -1,4 +1,4 @@
-//! dem.Dem.sample after its zoom check, in one call: the points' Web-Mercator pixel coordinates, the polar caps handed
+//! dem.Dem.sample after its zoom check, in resumable steps: the points' Web-Mercator pixel coordinates, the polar caps handed
 //! to polardem, the box of tiles they fall in (split into groups of nearby tiles when it is too large or the points are
 //! sparse in it), the tiles whose pixels the bilinear reads (only those are asked for: a failed download of a box tile
 //! no point reads makes no build short), and the bilinear itself on the tiles in place.
@@ -18,7 +18,7 @@ use numpy::ndarray::{Array1, ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRecursionError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyTuple};
+use pyo3::types::PyList;
 
 /// Pixels at or past this are refused: floats there are all integers, a tile's offset is not exact.
 const PIXEL_LIMIT: f64 = 9007199254740992.0; // 2^53
@@ -160,15 +160,6 @@ fn coords(obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     Ok(r.as_array().to_vec())
 }
 
-/// polar(lat, lon) of the points outside `valid` (the polar caps: the Copernicus DEM, polardem.py), called; its result
-/// (None: sea level) is put in by `put` once the caller has read what it reads after the call.
-fn polar_call<'py>(polar: &Bound<'py, PyAny>, la: &[f64], lo: &[f64], valid: &[bool]) -> PyResult<Bound<'py, PyAny>> {
-    let py = polar.py();
-    let pla: Vec<f64> = la.iter().zip(valid).filter(|p| !*p.1).map(|p| *p.0).collect();
-    let plo: Vec<f64> = lo.iter().zip(valid).filter(|p| !*p.1).map(|p| *p.0).collect();
-    polar.call1((PyArray1::from_vec(py, pla), PyArray1::from_vec(py, plo)))
-}
-
 fn polar_put(r: &Bound<'_, PyAny>, valid: &[bool], out: &mut [f64]) -> PyResult<()> {
     if r.is_none() {
         return Ok(());
@@ -187,43 +178,9 @@ fn polar_put(r: &Bound<'_, PyAny>, valid: &[bool], out: &mut [f64]) -> PyResult<
     Ok(())
 }
 
-/// out's points in `valid` set from the box sample of those points of la / lo.
-#[allow(clippy::too_many_arguments)]
-fn put_valid(cfg: &Cfg, la: &[f64], lo: &[f64], valid: &[bool], out: &mut [f64], fetch: &Bound<'_, PyAny>,
-             polar: &Bound<'_, PyAny>, depth: u32) -> PyResult<()> {
-    let vla: Vec<f64> = la.iter().zip(valid).filter(|p| *p.1).map(|p| *p.0).collect();
-    let vlo: Vec<f64> = lo.iter().zip(valid).filter(|p| *p.1).map(|p| *p.0).collect();
-    let sub = sample_box(cfg, vla, vlo, fetch, polar, depth)?;
-    let mut j = 0;
-    for (o, &v) in out.iter_mut().zip(valid) {
-        if v {
-            *o = sub[j];
-            j += 1;
-        }
-    }
-    Ok(())
-}
-
-/// The Python's whole sample of Rust-owned points (a split group's: the polar caps looked at again, as its recursive
-/// call did).
-fn sample_points(cfg: &Cfg, la: Vec<f64>, lo: Vec<f64>, fetch: &Bound<'_, PyAny>, polar: &Bound<'_, PyAny>, depth: u32)
-    -> PyResult<Vec<f64>> {
-    let np = la.len();
-    let valid: Vec<bool> = gil_free(fetch.py(), np, || la.iter().map(|&a| a.abs() < cfg.from_lat).collect());
-    let nvalid = valid.iter().filter(|&&v| v).count();
-    if nvalid == np {
-        return sample_box(cfg, la, lo, fetch, polar, depth);
-    }
-    let mut out = vec![0.0f64; np];
-    let r = polar_call(polar, &la, &lo, &valid)?;
-    polar_put(&r, &valid, &mut out)?;
-    if nvalid > 0 {
-        put_valid(cfg, &la, &lo, &valid, &mut out, fetch, polar, depth)?;
-    }
-    Ok(out)
-}
-
+#[derive(Debug)]
 enum PlanErr {
+    Depth,
     NotFinite,
     Range,
     Group,
@@ -233,6 +190,7 @@ enum PlanErr {
 impl From<PlanErr> for PyErr {
     fn from(e: PlanErr) -> PyErr {
         PyValueError::new_err(match e {
+            PlanErr::Depth => return PyRecursionError::new_err("dem.sample: maximum recursion depth exceeded"),
             PlanErr::NotFinite => "cannot convert float NaN to integer",
             PlanErr::Range => "dem.sample: a longitude too far out for the tile arithmetic",
             PlanErr::Group => "dem_sample: sparse_group must be positive",
@@ -374,127 +332,220 @@ fn plan(cfg: &Cfg, lat: &[f64], lon: &[f64]) -> Result<Plan, PlanErr> {
     Ok(Plan::Box { fx, fy, tx0, ty0, nx, ny, read })
 }
 
-/// The heights of points that are all inside the caps (|lat| < from_lat), each call of the Python's sample on them.
-fn sample_box(cfg: &Cfg, lat: Vec<f64>, lon: Vec<f64>, fetch: &Bound<'_, PyAny>, polar: &Bound<'_, PyAny>, depth: u32)
-    -> PyResult<Vec<f64>> {
-    if lat.is_empty() {
-        return Ok(Vec::new());
-    }
-    let py = fetch.py();
-    let np = lat.len();
-    let (fx, fy, tx0, ty0, nx, ny, read) = match gil_free(py, np, || plan(cfg, &lat, &lon))? {
-        Plan::Split(groups) => {
-            if depth >= MAX_DEPTH {
-                return Err(PyRecursionError::new_err("dem.sample: maximum recursion depth exceeded"));
+mod driver;
+use driver::{Caps, Mosaic, Request, Traversal};
+
+enum Pending {
+    Tiles(Mosaic),
+    Polar(Caps),
+}
+
+type Reply<'py> = (&'static str, Bound<'py, PyAny>);
+
+#[pyclass]
+struct DemSample {
+    cfg: Cfg,
+    traversal: Traversal,
+    pending: Option<Pending>,
+}
+
+impl DemSample {
+    fn reply<'py>(&mut self, py: Python<'py>, request: Request) -> PyResult<Reply<'py>> {
+        match request {
+            Request::Done(values) => Ok(("done", values.into_pyarray(py).into_any())),
+            Request::Polar(caps, lat, lon) => {
+                self.pending = Some(Pending::Polar(caps));
+                Ok((
+                    "polar",
+                    (lat.into_pyarray(py), lon.into_pyarray(py))
+                        .into_pyobject(py)?
+                        .into_any(),
+                ))
             }
-            drop(lon);
-            let mut out = lat;
-            for (idx, sla, slo) in groups {
-                let sub = sample_points(cfg, sla, slo, fetch, polar, depth + 1)?;
-                for (&i, v) in idx.iter().zip(sub) {
-                    out[i] = v;
-                }
-            }
-            return Ok(out);
-        }
-        Plan::Box { fx, fy, tx0, ty0, nx, ny, read } => (fx, fy, tx0, ty0, nx, ny, read),
-    };
-    let n: i64 = 1i64 << cfg.zoom;
-    // plan owns every projected pixel. Release the longitude snapshot before
-    // the tile callback and reuse the latitude allocation for all the results.
-    drop(lon);
-    let mut out = lat;
-    let (nxu, tu) = (nx as usize, cfg.tile as usize);
-    let keys = PyList::empty(py);
-    for ty in ty0..ty0 + ny {
-        for tx in tx0..tx0 + nx {
-            if read[(ty - ty0) as usize * nxu + (tx - tx0) as usize] {
-                keys.append(PyTuple::new(py, [cfg.zoom as i64, tx.rem_euclid(n), ty])?)?;
+            Request::Tiles(mosaic, keys) => {
+                self.pending = Some(Pending::Tiles(mosaic));
+                Ok(("tiles", PyList::new(py, keys)?.into_any()))
             }
         }
     }
-    let nkeys = keys.len();
-    // Every Python step first: the callback, its whole result materialised, each tile type-checked and copied when not
-    // aligned. Only then the read-only borrows, with no Python run until they are released (a generator advanced, or a
-    // copy made, while a borrow was held could change a borrowed array under it).
-    let got = fetch.call1((keys,))?;
-    let items: Vec<Bound<'_, PyAny>> = got.try_iter()?.collect::<PyResult<_>>()?;
+}
+
+#[pymethods]
+impl DemSample {
+    fn polar<'py>(
+        &mut self,
+        value: &Bound<'py, PyAny>,
+        lat: &Bound<'py, PyAny>,
+        lon: &Bound<'py, PyAny>,
+    ) -> PyResult<Reply<'py>> {
+        let Some(Pending::Polar(Caps { valid, group })) = self.pending.take() else {
+            return Err(PyValueError::new_err("dem_sample: unexpected polar answer"));
+        };
+        let py = value.py();
+        let np = valid.len();
+        let inner = if valid.contains(&true) {
+            let (la, lo) = match group {
+                Some(points) => points,
+                None => (coords(lat)?, coords(lon)?),
+            };
+            if la.len() != np || lo.len() != np {
+                return Err(PyValueError::new_err(
+                    "dem_sample: lat / lon changed length",
+                ));
+            }
+            Some((la, lo))
+        } else {
+            None
+        };
+        let mut out = vec![0.; np];
+        polar_put(value, &valid, &mut out)?;
+        let n = np.max(self.traversal.next_points());
+        let next = gil_free(py, n, || match inner {
+            Some((la, lo)) => self.traversal.mixed(&self.cfg, valid, out, la, lo),
+            None => self.traversal.complete(&self.cfg, out),
+        })?;
+        self.reply(py, next)
+    }
+
+    fn tiles<'py>(&mut self, items: &Bound<'py, PyList>) -> PyResult<Reply<'py>> {
+        let Some(Pending::Tiles(mosaic)) = self.pending.take() else {
+            return Err(PyValueError::new_err("dem_sample: unexpected tile answer"));
+        };
+        let py = items.py();
+        let out = interpolate(mosaic, self.cfg.tile as usize, items)?;
+        // (by the points of the work that follows, the next group's plan: a small group can come before a large one)
+        let n = out.len().max(self.traversal.next_points());
+        let next = gil_free(py, n, || self.traversal.complete(&self.cfg, out))?;
+        self.reply(py, next)
+    }
+}
+
+fn interpolate(mosaic: Mosaic, tu: usize, items: &Bound<'_, PyList>) -> PyResult<Vec<f64>> {
+    let Mosaic {
+        fx,
+        fy,
+        nx: nxu,
+        read,
+        mut out,
+        count: nkeys,
+    } = mosaic;
+    let py = items.py();
+    let np = out.len();
     if items.len() != nkeys {
-        return Err(PyValueError::new_err("dem_sample: fetch returned another number of tiles than asked"));
+        return Err(PyValueError::new_err(
+            "dem_sample: fetch returned another number of tiles than asked",
+        ));
     }
-    let arrs: Vec<Bound<'_, numpy::PyArray2<f32>>> =
-        items.into_iter().map(normalised::<f32, numpy::Ix2>).collect::<PyResult<_>>()?;
+    let arrs: Vec<Bound<'_, numpy::PyArray2<f32>>> = items
+        .iter()
+        .map(normalised::<f32, numpy::Ix2>)
+        .collect::<PyResult<_>>()?;
     if arrs.iter().any(|a| a.shape() != [tu, tu]) {
-        return Err(PyValueError::new_err("bilinear_tiles: every tile must be tile x tile"));
+        return Err(PyValueError::new_err(
+            "bilinear_tiles: every tile must be tile x tile",
+        ));
     }
-    let guards: Vec<PyReadonlyArray2<'_, f32>> = arrs.iter().map(borrowed).collect::<PyResult<_>>()?;
+    let guards: Vec<PyReadonlyArray2<'_, f32>> =
+        arrs.iter().map(borrowed).collect::<PyResult<_>>()?;
     let bad = |_| PyValueError::new_err("dem_sample: a pixel outside the tiles read");
     if snapshot(np, nkeys, tu) {
         // (copies of the tiles: read with the GIL released, no Python thread can write them meanwhile)
-        let owned: Vec<numpy::ndarray::Array2<f32>> = guards.iter().map(|g| g.as_array().to_owned()).collect();
+        let owned: Vec<numpy::ndarray::Array2<f32>> =
+            guards.iter().map(|g| g.as_array().to_owned()).collect();
         drop(guards);
         py.detach(|| {
             let mut it = owned.iter();
-            let ts: Vec<Option<ArrayView2<'_, f32>>> =
-                read.iter().map(|&r| if r { it.next().map(|a| a.view()) } else { None }).collect();
-            bilinear_into(&ts, nxu, tu, ArrayView1::from(&fx[..]), ArrayView1::from(&fy[..]), &mut out)
-        }).map_err(bad)?
+            let ts: Vec<Option<ArrayView2<'_, f32>>> = read
+                .iter()
+                .map(|&r| if r { it.next().map(|a| a.view()) } else { None })
+                .collect();
+            bilinear_into(
+                &ts,
+                nxu,
+                tu,
+                ArrayView1::from(&fx[..]),
+                ArrayView1::from(&fy[..]),
+                &mut out,
+            )
+        })
+        .map_err(bad)?
     } else {
         // (in place, with the GIL held: no Python thread can write a tile while it is read)
         let mut it = guards.iter();
-        let ts: Vec<Option<ArrayView2<'_, f32>>> =
-            read.iter().map(|&r| if r { it.next().map(|a| a.as_array()) } else { None }).collect();
-        bilinear_into(&ts, nxu, tu, ArrayView1::from(&fx[..]), ArrayView1::from(&fy[..]), &mut out).map_err(bad)?
+        let ts: Vec<Option<ArrayView2<'_, f32>>> = read
+            .iter()
+            .map(|&r| {
+                if r {
+                    it.next().map(|a| a.as_array())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        bilinear_into(
+            &ts,
+            nxu,
+            tu,
+            ArrayView1::from(&fx[..]),
+            ArrayView1::from(&fy[..]),
+            &mut out,
+        )
+        .map_err(bad)?
     };
     Ok(out)
 }
 
-/// dem.Dem.sample's heights (m, float64) at lat / lon (1-D float64, one length) from zoom-level tiles of tile x tile
-/// pixels: fetch(keys) -> the tiles' float32 heights in the keys' order, polar(lat, lon) -> float64 heights of the points
-/// with |lat| >= from_lat (or None: 0). The box limits: dem.MAX_TILES_PER_SAMPLE, SPARSE_MIN_TILES, SPARSE_RATIO,
-/// SPARSE_GROUP. The module docs give the rest.
+/// Begin a sample and return its first request without entering the tile store.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature = (lat, lon, zoom, tile, from_lat, max_tiles, sparse_min, sparse_ratio, sparse_group, fetch, polar))]
-pub fn dem_sample<'py>(py: Python<'py>, lat: Bound<'py, PyAny>, lon: Bound<'py, PyAny>, zoom: u32,
-                       tile: i64, from_lat: f64, max_tiles: i64, sparse_min: i64, sparse_ratio: i64, sparse_group: i64,
-                       fetch: Bound<'py, PyAny>, polar: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+fn dem_begin<'py>(
+    py: Python<'py>,
+    lat: Bound<'py, PyAny>,
+    lon: Bound<'py, PyAny>,
+    zoom: u32,
+    tile: i64,
+    from_lat: f64,
+    max_tiles: i64,
+    sparse_min: i64,
+    sparse_ratio: i64,
+    sparse_group: i64,
+) -> PyResult<(DemSample, Reply<'py>)> {
     if zoom > 30 || !(2..=1 << 20).contains(&tile) || !(1..=1 << 20).contains(&max_tiles) {
-        return Err(PyValueError::new_err("dem_sample: zoom up to 30, tiles of 2 to 2^20 pixels, up to 2^20 a box"));
+        return Err(PyValueError::new_err(
+            "dem_sample: zoom up to 30, tiles of 2 to 2^20 pixels, up to 2^20 a box",
+        ));
     }
     // (the coordinates copied out: no borrow of the caller's arrays is held while Python runs a callback)
     borrow_api_ready(py)?;
-    let (mut la, mut lo) = (coords(&lat)?, coords(&lon)?);
+    let (la, lo) = (coords(&lat)?, coords(&lon)?);
     if la.len() != lo.len() {
-        return Err(PyValueError::new_err("dem_sample: lat and lon differ in length"));
+        return Err(PyValueError::new_err(
+            "dem_sample: lat and lon differ in length",
+        ));
     }
-    let cfg = Cfg { zoom, from_lat, tile, max_tiles, sparse_min, sparse_ratio, sparse_group };
+    let cfg = Cfg {
+        zoom,
+        from_lat,
+        tile,
+        max_tiles,
+        sparse_min,
+        sparse_ratio,
+        sparse_group,
+    };
     let np = la.len();
-    // Most blocks are wholly within Web Mercator. Only construct a mask
-    // if a polar callback will actually need it. NaN is outside as before.
-    if gil_free(py, np, || la.iter().all(|a| a.abs() < from_lat)) {
-        return Ok(sample_box(&cfg, la, lo, &fetch, &polar, 0)?.into_pyarray(py));
-    }
-    let valid: Vec<bool> = gil_free(py, np, || la.iter().map(|&a| a.abs() < from_lat).collect());
-    let nvalid = valid.iter().filter(|&&v| v).count();
-    let mut out = vec![0.0f64; np];
-    let r = polar_call(&polar, &la, &lo, &valid)?;
-    if nvalid > 0 {
-        // (the other points read again, as the Python took them after the polar DEM: by the first mask)
-        (la, lo) = (coords(&lat)?, coords(&lon)?);
-        if la.len() != np || lo.len() != np {
-            return Err(PyValueError::new_err("dem_sample: lat / lon changed length"));
-        }
-    }
-    polar_put(&r, &valid, &mut out)?;
-    if nvalid > 0 {
-        put_valid(&cfg, &la, &lo, &valid, &mut out, &fetch, &polar, 0)?;
-    }
-    Ok(out.into_pyarray(py))
+    let mut state = DemSample {
+        cfg,
+        traversal: Traversal::default(),
+        pending: None,
+    };
+    let request = gil_free(py, np, || state.traversal.sample(&state.cfg, la, lo))?;
+    let reply = state.reply(py, request)?;
+    Ok((state, reply))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(dem_sample, m)?)?;
+    m.add("DEM_SAMPLE_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(dem_begin, m)?)?;
     Ok(())
 }
 

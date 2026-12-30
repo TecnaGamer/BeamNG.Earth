@@ -143,10 +143,14 @@ struct Board {
 
 impl Board {
     /// A far pack that has to wait stays in the queue. The threads that hold
-    /// the others up look here again.
+    /// the others up look here again. What somebody waits for goes first: after
+    /// a teleport the packs of the old place must not hold up the new one.
     fn next(&mut self) -> Option<Want> {
         let ready = |want: &Want| !want.far() || self.far < FAR;
-        let want = self.queue.remove(self.queue.iter().position(ready)?)?;
+        let wanted = |want: &Want| ready(want) && self.waits.contains(want);
+        let first = self.queue.iter().position(wanted);
+        let first = first.or_else(|| self.queue.iter().position(ready))?;
+        let want = self.queue.remove(first)?;
         self.far += usize::from(want.far());
         Some(want)
     }
@@ -798,6 +802,39 @@ mod tests {
         let board = s.packs.0.board();
         let ended = |want| matches!(board.flights.get(want), Some(Some(_)));
         assert!(far.iter().all(ended) && board.far == 0 && board.queue.is_empty());
+    }
+
+    #[test]
+    fn the_packs_of_a_place_that_was_left_come_after_the_others() {
+        let door = Arc::default();
+        let s = &behind(&door);
+        assert_eq!(s.get(&[], true), Ok(()));
+        let left = AtomicBool::new(false);
+        let queue = || s.packs.0.board().queue.clone();
+        let want = |key| Want::Pack(Pack::of(key));
+        thread::scope(|scope| {
+            // All threads hang, and the old place still wants one pack more.
+            let old = (0..THREADS as i64)
+                .map(|i| (10, 8 * i, 0))
+                .collect::<Vec<_>>();
+            old.iter()
+                .for_each(|&key| Inner::start(&s.packs.0, want(key)));
+            until(|| s.web.at_once.load(Ordering::SeqCst) == THREADS);
+            let cancel = || left.load(Ordering::SeqCst);
+            let wait = scope.spawn(move || s.packs.bring(&[want(WEST)], f64::INFINITY, &cancel));
+            until(|| queue() == [want(WEST)]);
+            left.store(true, Ordering::SeqCst);
+            assert_eq!(wait.join().unwrap(), Err(Refused::Cancelled));
+            // The new place asks later and is served first.
+            let new = scope.spawn(|| s.packs.bring(&[want(EAST)], f64::INFINITY, &|| false));
+            until(|| queue() == [want(WEST), want(EAST)] && s.packs.0.board().waits.len() == 1);
+            assert!(s.packs.0.board().next() == Some(want(EAST)));
+            s.packs.0.board().queue.push_back(want(EAST));
+            door.store(true, Ordering::SeqCst);
+            assert_eq!(new.join().unwrap(), Ok(()));
+        });
+        s.quiet();
+        assert!(s.packs.0.store.settled(WEST), "nothing is lost");
     }
 
     #[test]

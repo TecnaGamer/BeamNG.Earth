@@ -2,11 +2,13 @@
 //! records only explicit values. The host supplies settings and defaults.
 
 mod convert;
+#[path = "../../earthfast/src/server_flags/core.rs"]
 pub mod core;
 pub mod formatting;
 pub mod help;
 pub mod lexical;
 pub mod paths;
+#[path = "../../earthfast/src/server_flags/schema.rs"]
 pub mod schema;
 
 pub use convert::{imagery, IMAGERY_RETIRED, IMAGERY_SOURCES, MAX_CAP_GB};
