@@ -9,6 +9,7 @@ pub mod membudget;
 pub mod placement;
 pub mod rebase;
 pub mod server_flags;
+pub mod sign_geometry;
 pub mod staging;
 pub mod startup;
 pub mod terrain;

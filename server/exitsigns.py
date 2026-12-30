@@ -209,16 +209,27 @@ def _xy(frame, lonlat):
     return np.c_[e, n]
 
 
+def _geometry():
+    # The weekly index builder imports this file without the game runtime.
+    import fast
+    fast.require(735, 'sign geometry')
+    if getattr(fast._ef, 'SIGN_GEOMETRY_ABI', None) != 1:
+        raise fast.NativeMissing(f'sign geometry needs SIGN_GEOMETRY_ABI 1: {fast.REBUILD}')
+    return fast._ef
+
+
+def _xy_bytes(line):
+    """Freeze two coordinates per row before releasing the GIL."""
+    return np.asarray(line, np.float64)[:, :2].tobytes()
+
+
 def _station(path, distance):
-    ab = np.diff(path[:, :2], axis=0)
-    lengths = dnp.norm(ab, axis=1)
-    arc = np.r_[0., np.cumsum(lengths)]
-    if len(arc) < 2 or arc[-1] < 1e-3:
+    path = np.asarray(path, np.float64)
+    sample = _geometry().sign_station(path.tobytes(), path.shape[1], distance)
+    if sample is None:
         return None
-    s = float(np.clip(distance, 0., arc[-1]))
-    k = min(len(ab)-1, int(np.searchsorted(arc, s, side='right')-1))
-    t = (s-arc[k])/max(lengths[k], 1e-9)
-    return path[k]+t*(path[k+1]-path[k]), ab[k]/max(lengths[k], 1e-9), float(arc[-1])
+    point, axis, length = sample
+    return np.asarray(point), np.asarray(axis), length
 
 
 def _way_id(fid):
@@ -246,44 +257,29 @@ def source_pavements(frame, obj, context, left_hand=False):
     return context.pavements(frame, np.vstack([extra['approach'], extra['ramp']]), left_hand), {}
 
 
+def _bounds(outlines, q, limit):
+    return _geometry().sign_near_rows(tuple(q[:2]), limit, _xy_bytes(outlines.lo), _xy_bytes(outlines.hi))
+
+
 def _near_rows(pavements, q, limit):
-    """Indices of the pavement rows whose outline's box lies within limit of q (the rest cannot be nearer)."""
-    o = _outlines(pavements)
-    if not len(o):
-        return np.zeros(0, np.int64)
-    q = np.asarray(q, float)[:2]
-    return np.flatnonzero(np.all(q+limit >= o.lo, axis=1) & np.all(q-limit <= o.hi, axis=1))
+    """Indices of pavement boxes within limit of q, in source order."""
+    outlines = _outlines(pavements)
+    return np.asarray(_bounds(outlines, q, limit) if len(outlines) else [], np.int64)
 
 
 def _clear(centre, radius, polygons):
     """A conservative disc keeps the entire panel and both posts clear of pavement."""
-    lo = getattr(polygons, 'lo', None)
-    if lo is not None:              # (signroads.Outlines: only the polygons whose box the disc touches)
-        near = np.flatnonzero(np.all(centre+radius >= lo, axis=1) & np.all(centre-radius <= polygons.hi, axis=1))
-        polygons = [polygons[i] for i in near]
-    for poly in polygons:
-        if np.any(centre+radius < poly.min(0)) or np.any(centre-radius > poly.max(0)):
-            continue
-        a, b = poly[:-1]-centre, poly[1:]-centre
-        ab = b-a
-        t = np.clip(-(a*ab).sum(1)/np.maximum((ab*ab).sum(1), 1e-12), 0., 1.)
-        if np.min(dnp.norm(a+t[:, None]*ab, axis=1)) < radius:
-            return False
-        crosses = (a[:, 1] > 0.) != (b[:, 1] > 0.)
-        hit = a[crosses, 0]-a[crosses, 1]*ab[crosses, 0]/ab[crosses, 1]
-        if np.count_nonzero(hit > 0.) % 2:
-            return False
-    return True
+    if getattr(polygons, 'lo', None) is not None:
+        indices = _bounds(polygons, centre, radius)
+        polygons = map(polygons.__getitem__, indices)
+    clear = _geometry().sign_clear
+    return all(clear(tuple(centre), radius, _xy_bytes(poly)) for poly in polygons)
 
 
 def _spans(poly, at, travel, outward):
-    """Paved intervals along a highway cross-section, including curved/looping ribbons."""
-    a, b = poly[:-1]-at, poly[1:]-at
-    da, db = dnp.matmul(a, travel), dnp.matmul(b, travel)
-    cuts = (da > 0.) != (db > 0.)
-    hit = a[cuts]+(b-a)[cuts]*(-da[cuts]/(db-da)[cuts])[:, None]
-    lateral = np.sort(dnp.matmul(hit, outward))
-    return list(zip(lateral[::2], lateral[1::2]))
+    """Paved intervals along the cross-section, including looping ribbons."""
+    pairs = _geometry().sign_spans(_xy_bytes(poly), tuple(at), tuple(travel), tuple(outward))
+    return [(np.float64(a), np.float64(b)) for a, b in pairs]
 
 
 def _gore(extra, approach, ramp, pavements, ramp_mains, width_panel):
@@ -367,21 +363,13 @@ def _compute_gore(extra, approach, ramp, pavements, ramp_mains, width_panel, max
 
 def _nearest(q, roads):
     """Project q onto the closest generated road centreline."""
-    best = None
-    for fid, spec, line, lon in roads:
-        line = np.asarray(line, float)
-        if len(line) < 2:
-            continue
-        ab = np.diff(line[:, :2], axis=0)
-        l2 = np.maximum((ab * ab).sum(1), 1e-12)
-        t = np.clip(((q - line[:-1, :2]) * ab).sum(1) / l2, 0., 1.)
-        at = line[:-1, :2] + t[:, None] * ab
-        dist = dnp.norm(at - q, axis=1)
-        k = int(dist.argmin())
-        candidate = (float(dist[k]), fid, spec, line, k, float(t[k]), at[k], ab[k] / math.sqrt(l2[k]))
-        if best is None or candidate[0] < best[0]:
-            best = candidate
-    return best
+    rows = [(fid, spec, np.asarray(line, float)) for fid, spec, line, _ in roads if len(line) >= 2]
+    hit = _geometry().sign_nearest(tuple(q), [_xy_bytes(line) for _, _, line in rows])
+    if hit is None:
+        return None
+    i, distance, k, t, point, axis = hit
+    fid, spec, line = rows[i]
+    return distance, fid, spec, line, k, t, np.asarray(point), np.asarray(axis)
 
 
 def _travel(near, direction):
@@ -399,12 +387,7 @@ def _on_deck(point, chunks, radius):
     for chunk in chunks:
         if not chunk.get('deck') or len(chunk.get('n', ())) < 2:
             continue
-        line = np.asarray(chunk['n'], float)
-        ab = np.diff(line[:, :2], axis=0)
-        l2 = np.maximum((ab * ab).sum(1), 1e-12)
-        t = np.clip(((point - line[:-1, :2]) * ab).sum(1) / l2, 0., 1.)
-        d = dnp.norm(line[:-1, :2] + t[:, None] * ab - point, axis=1)
-        if float(d.min()) < float(chunk.get('w', 0.)) / 2 + radius:
+        if _geometry().sign_on_deck(tuple(point), _xy_bytes(chunk['n']), float(chunk.get('w', 0.)), radius):
             return True
     return False
 
