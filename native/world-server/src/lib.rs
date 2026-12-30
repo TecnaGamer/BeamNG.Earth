@@ -7,6 +7,7 @@ pub mod gravity;
 pub mod host;
 pub mod membudget;
 pub mod placement;
+pub mod route_marker;
 pub mod rebase;
 pub mod server_flags;
 pub mod staging;

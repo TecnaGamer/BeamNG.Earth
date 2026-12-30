@@ -360,6 +360,7 @@ mod modelfit;
 mod tilepacks;
 mod bnwt;
 mod cip;
+mod routemarker;
 mod quality;
 
 // Source and packaged launcher, add-ons, radio and graphics settings.
@@ -8313,6 +8314,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // decks were read (roadsys.ceil_of_cell's box)
     // 635 (633 and 634 kept for the tunnel and winter W3 branches): tpacks_* (terrainpacks.rs: the ledger, prune, cap
     // and one-time wipe of our photo packs in the game's terrain texture cache, server/terrainpacks.py)
+    routemarker::register(m)?;
     terrainpacks::register(m)?;
     // foot_landing_points, foot_landing (footlanding.rs, #1605: footbridges.add calls them)
     footlanding::register(m)?;
