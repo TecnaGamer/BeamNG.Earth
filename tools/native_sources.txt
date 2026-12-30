@@ -130,6 +130,7 @@ native/world-server/src/host/late.rs server/latework.py:LateWork._one unchecked
 native/world-server/src/host/late.rs server/latework.py:LateWork._pick dee7ba41ff64
 native/world-server/src/host/late.rs server/latework.py:LateWork.ready 10b00e29f7d5
 native/world-server/src/membudget.rs server/memwatch.py:HARD_HOLD_S f62cdde039e3
+native/world-server/src/membudget/profile.rs native/earthfast/src/membudget/profile.rs:* 02e9f7b07550
 native/world-server/src/server_flags/convert.rs server/earthargs.py:IMAGERY_RETIRED abeb409319d1
 native/world-server/src/server_flags/convert.rs server/earthargs.py:IMAGERY_SOURCES 64abf36a16dc
 native/world-server/src/server_flags/convert.rs server/earthargs.py:MAX_CAP_GB c92f0d213373
