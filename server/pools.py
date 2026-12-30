@@ -11,10 +11,12 @@ import budget
 import functools
 import jobtrace
 import logging
+import math
 import os
 import signal
 import stat
 import sys
+import tempfile
 import runtimeprofiler
 import threading
 import time
@@ -50,6 +52,10 @@ def tasks_per_child_kw(n, keep_mb=0):
     return {"tasks_per_child": int(n), **({"tasks_keep_mb": float(keep_mb)} if keep_mb and keep_mb > 0 else {})}
 
 
+class NeverRan(BrokenProcessPool):
+    """A job its broken pool ended before any process took it (BrokenProcessPool: one that may have run): not its fault."""
+
+
 class Abandoned(Exception):
     """A queued job its caller no longer wants (result_running's abandon: a teleport left its place), cancelled."""
 
@@ -67,55 +73,24 @@ CPU_SAMPLE_S = 5.0
 HUNG_CEILING_X = 3.0
 
 
-def _clk_tck():
-    try:
-        return float(os.sysconf("SC_CLK_TCK"))
-    except (AttributeError, ValueError, OSError):
-        return 100.0
-
-
-_CLK_TCK = _clk_tck()
-_K32 = []
-
-
-def _win_cpu_s(pid):
-    """A Windows process's CPU seconds (kernel + user: GetProcessTimes), or None."""
-    import ctypes
-    from ctypes import wintypes
-    if not _K32:
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.OpenProcess.restype = wintypes.HANDLE      # (64-bit handles)
-        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-        k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-        k32.GetProcessTimes.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        _K32.append(k32)
-    k32 = _K32[0]
-    h = k32.OpenProcess(0x1000, False, int(pid))       # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return None
-    try:
-        t = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
-        if not k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
-            return None
-        return sum((x.dwHighDateTime << 32 | x.dwLowDateTime) for x in t[2:]) / 1e7     # (100 ns units)
-    finally:
-        k32.CloseHandle(h)
+def _kernel():
+    import fast
+    fast.require(737, "worker pool scheduling")   # (and POOL_WATCH_ABI below)
+    if getattr(fast._ef, "POOL_WATCH_ABI", None) != 2:
+        raise fast.NativeMissing(f"worker pool scheduling needs POOL_WATCH_ABI 2: {fast.REBUILD}")
+    return fast._ef
 
 
 def process_cpu_s(pid):
-    """Another process's CPU time in seconds (user + system), or None (gone, unreadable, or neither Linux nor
-    Windows). Linux: /proc/<pid>/stat; Windows: GetProcessTimes (no psutil in the server's requirements)."""
+    """User + system CPU seconds, or None for a missing or unreadable worker."""
+    native = _kernel()
     try:
-        if sys.platform == "win32":
-            return _win_cpu_s(pid)
-        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
-            f = fh.read().rsplit(b")", 1)[1].split()       # (after the name, which may hold spaces)
-        if f[0] == b"Z":
-            return None                 # (ended, not reaped yet)
-        return (int(f[11]) + int(f[12])) / _CLK_TCK      # utime + stime, clock ticks
-    except Exception:
+        return native.pool_cpu_seconds(int(pid))
+    except (ValueError, TypeError, OverflowError):
         return None
+
+
+_DEFAULT_READER = process_cpu_s     # (PoolCpu.sample reads with it itself, without a call back)
 
 
 class CpuWatch:
@@ -127,44 +102,22 @@ class CpuWatch:
         self.every, self.window = every, window
         self._lock = threading.Lock()
         self._last = -float("inf")
-        self._hist = {}                 # pid -> deque of (time, CPU s), the oldest at or before the window's start
+        self._watch = _kernel().PoolCpu()
 
     def sample(self, now, pids):
         """The processes pids read at now (time.monotonic()), unless read less than `every` ago. True when read."""
         with self._lock:
-            if now - self._last < self.every:
-                return False
-            self._last = now
-            seen = set()
-            for pid in pids:
-                c = self.read(pid)
-                if c is None:
-                    continue
-                seen.add(pid)
-                h = self._hist.setdefault(pid, collections.deque())
-                h.append((now, c))
-                while len(h) > 2 and h[1][0] <= now - self.window:
-                    h.popleft()
-            for pid in [p for p in self._hist if p not in seen]:
-                del self._hist[pid]         # (gone: a recycled pool's, an exited one's)
-            return True
+            return self._watch.sample(self, now, pids, _DEFAULT_READER)
 
     def progress(self):
         """(pid, CPU s, over s, its CPU s in all) of the process that used most of a core over the samples kept;
         "short" when none was read twice yet; None when none could be read."""
         with self._lock:
-            if not self._hist:
-                return None
-            best = None
-            for pid, h in self._hist.items():
-                if len(h) < 2:
-                    continue
-                (t0, c0), (t1, c1) = h[0], h[-1]
-                if t1 <= t0:
-                    continue
-                if best is None or (c1 - c0) / (t1 - t0) > best[1] / best[2]:
-                    best = (pid, max(0.0, c1 - c0), t1 - t0, c1)
-            return best if best is not None else "short"
+            return self._watch.progress()
+
+    def needs_second(self, pids):
+        with self._lock:
+            return self._watch.needs_second(pids)
 
 
 def result_running(fut, timeout, waited=None, abandon=None, pool=None, what=None):
@@ -279,17 +232,115 @@ def _named_init(name, init, *initargs):
 HUNG_DUMP_S = float(os.environ.get("BNGE_HUNG_DUMP_S", "") or 240.0)
 
 
+HUNG_DUMP_STUCK_S = 30.0    # s later: faulthandler's own timer (_arm_dump)
+
+
+def _dump_stacks(fd):
+    """Every thread's stack to fd in one piece, from a Python thread: the others hold still meanwhile (the GIL)."""
+    import faulthandler
+    try:
+        text = b"Timeout (%.0f s)!\n" % HUNG_DUMP_S
+        try:
+            with tempfile.TemporaryFile() as fh:
+                faulthandler.dump_traceback(file=fh, all_threads=True)
+                fh.seek(0)
+                stacks = fh.read()
+            if not stacks:      # (faulthandler tells of no failed write)
+                raise OSError("nothing written")
+            text += stacks
+        except Exception:       # (no file to be had: the disk full, no descriptor left)
+            os.write(fd, text)
+            faulthandler.dump_traceback(file=fd, all_threads=True)
+            return
+        while text:
+            text = text[os.write(fd, text):]
+    except Exception:           # (diagnostics only)
+        pass
+
+
+class _Armed:
+    """An armed stack dump (_arm_dump): at (monotonic s) its time, fd where it goes; off() ends it."""
+    __slots__ = ("at", "fd")
+
+    def __init__(self, at, fd):
+        self.at, self.fd = at, fd
+
+    def off(self):
+        _dumper.off(self)
+
+
+class _Dumper:
+    """The process's one thread that writes its jobs' stack dumps when their time comes, started with the first job and
+    kept (a threading.Timer a job was a thread a job). It sleeps until the earliest time it knew when it fell asleep:
+    a later job never wakes it, so short jobs one after another cost it one wake-up in HUNG_DUMP_S."""
+
+    def __init__(self):
+        self.cond = threading.Condition(threading.Lock())
+        self.jobs = []          # (the _Armed whose dump is not written and not called off)
+        self.wake = 0.0         # (monotonic s the thread sleeps until)
+        self.thread = None
+
+    def add(self, armed):
+        with self.cond:
+            self.jobs.append(armed)
+            if self.thread is None or not self.thread.is_alive():       # (dead: a forked child's)
+                self.thread = threading.Thread(target=self._run, name="hung-dump", daemon=True)
+                self.thread.start()
+            elif armed.at < self.wake:
+                self.cond.notify()
+
+    def off(self, armed):
+        import faulthandler
+        with self.cond:         # (its dump under way has cancelled faulthandler's: the next job's is left alone)
+            if armed in self.jobs:
+                self.jobs.remove(armed)
+                faulthandler.cancel_dump_traceback_later()
+
+    def _run(self):
+        import faulthandler
+        while True:
+            with self.cond:
+                while True:
+                    now = time.monotonic()
+                    first = min(self.jobs, key=lambda j: j.at, default=None)
+                    if first is not None and first.at <= now:
+                        break
+                    self.wake = math.inf if first is None else first.at
+                    self.cond.wait(None if first is None else first.at - now)
+                self.jobs.remove(first)
+                faulthandler.cancel_dump_traceback_later()
+            _dump_stacks(first.fd)
+
+
+_dumper = _Dumper()
+if hasattr(os, "register_at_fork"):     # (a forked child: the lock may be held and the parent's thread still wait in it)
+    os.register_at_fork(after_in_child=_dumper.__init__)
+
+
 def _arm_dump():
-    """faulthandler's stack dump after HUNG_DUMP_S, or False (off, or no stderr: pythonw)."""
+    """A stack dump after HUNG_DUMP_S (its _Armed), or None (off, or no stderr: pythonw). By a Python thread (_Dumper),
+    not faulthandler's dump_traceback_later: that one reads the threads' frames without the GIL, while they run, and a
+    road tile past 240 s crashed its process that way (2 of 8 runs at Yokohama; 3 of 3 with 20 busy threads in a test).
+    It is left for a process whose GIL a native call holds for good: no Python thread runs there, and no frame changes.
+    (A process stopped, or a machine asleep, across both times can still get that one while its threads run.)"""
     if HUNG_DUMP_S <= 0:
-        return False
+        return None
+    armed = None
     try:
         import faulthandler
-        sys.stderr.fileno()
-        faulthandler.dump_traceback_later(HUNG_DUMP_S, repeat=False, file=sys.stderr)
-        return True
+        armed = _Armed(time.monotonic() + HUNG_DUMP_S, sys.stderr.fileno())
+        # (one such timer a process: with two jobs at once in one process only the later one's stands; our pools run one)
+        faulthandler.dump_traceback_later(HUNG_DUMP_S + HUNG_DUMP_STUCK_S, repeat=False, file=sys.stderr)
+        _dumper.add(armed)
+        return armed
     except Exception:
-        return False
+        if armed is not None:       # (the job runs without: nobody would call it off, a dump long after its end)
+            _dumper.off(armed)
+            faulthandler.cancel_dump_traceback_later()
+        return None
+
+
+BEFORE_JOB = None       # () -> None, called in a worker before each job (blockworker.init: late_refresh)
 
 
 def _call(fn, args, kwargs):
@@ -301,14 +352,15 @@ def _call(fn, args, kwargs):
     try:
         with budget.job_lock():
             try:
+                if BEFORE_JOB is not None:
+                    BEFORE_JOB()
                 if not jobtrace.ON:
                     return fn(*args, **kwargs)
                 return jobtrace.job(fn, args, kwargs)       # (BNGE_JOBTRACE: the same call, its run recorded)
             finally:
                 if armed:
                     try:
-                        import faulthandler
-                        faulthandler.cancel_dump_traceback_later()
+                        armed.off()
                     except Exception:
                         pass
                 try:
@@ -723,6 +775,7 @@ class RespawningPool:
 
     def __init__(self, name, *args, hung_s=None, tasks_per_child=0, tasks_keep_mb=0.0, over_limit_gate=False,
                  burst=False, **kwargs):
+        self._native = _kernel()     # load and validate before making an executor or taking _L
         # (made outside _L, rule 7; burst: an ElasticPool's extras, _fixed once stopped)
         kwargs = dict(kwargs, initializer=functools.partial(_named_init, name, kwargs.get("initializer")),
                       initargs=tuple(kwargs.get("initargs", ())))         # (its processes named: proc_name)
@@ -954,7 +1007,7 @@ class RespawningPool:
                 if cell.unusable():
                     # (its submit would raise this; asked anyway from the executor's own thread breaking it, a done
                     # callback there, it would wait for good for the lock that thread holds: rule 8)
-                    raise BrokenProcessPool(f"{self.name} executor broken")
+                    raise NeverRan(f"{self.name} executor broken")
                 called = True
                 fut = runtimeprofiler.collector.submit(_shedding(cell.ex.submit), self.name, fn, args, kwargs)
                 if not _dispatching(cell.ex):
@@ -994,19 +1047,12 @@ class RespawningPool:
     def _cap(self):
         """The most jobs handed over at once now: None (no cap) unless this pool is gated and the server is over its
         memory limit; then 1, or half the processes once the gate is relaxed (budget.GATE_RELAXED)."""
-        if not self.over_limit_gate or not budget.OVER_LIMIT:
-            return None
-        return max(1, (self.workers + 1) // 2) if budget.GATE_RELAXED else 1
+        return self._native.pool_cap(self.over_limit_gate, budget.OVER_LIMIT, budget.GATE_RELAXED, self.workers)
 
     def _open(self, now):
         """(under _L) May one more job be let through the gate at now? Jobs let through GATE_SLOT_S ago or more are
         not counted (the bounded wait). Always once the pool is being shut down."""
-        if self._state != RUNNING:
-            return True
-        cap = self._cap()
-        if cap is None:
-            return True
-        return sum(1 for t in self._handed.values() if now - t < GATE_SLOT_S) < cap
+        return self._native.pool_open(self, now, GATE_SLOT_S)
 
     def _hand(self, now):
         """(under _L) A job counted as let through the gate at now: its token (_unhand)."""
@@ -1135,57 +1181,9 @@ class RespawningPool:
         and DRAINING -> SHUT once nothing is held, queued or on its way (rule 6)."""
         if self._busy:
             return None
-        while self._held and self._open(now):
-            job = self._held.popleft()
-            if self.tasks_per_child:            # (to the queue, still pending: counted at the gate from now)
-                job.token = self._hand(now)
-                self._gen.append(job)
-            elif job.outer.set_running_or_notify_cancel():
-                job.token = self._hand(now)
-                return self._take(job)
-            # (else cancelled while it waited: result_running's abandon)
-        limit = self.tasks_per_child * self.workers
-        # (not once SHUT: nothing is queued and no executor is made any more, _renew would refuse. A stopped burst has
-        # no such queue: ElasticPool makes its bursts without tasks_per_child)
-        while self.tasks_per_child and self._state != SHUT:
-            cell = self._cell
-            if cell is not self._gen_cell:      # (rotated, recycled or made again meanwhile: a new generation)
-                self._gen_cell, self._gen_jobs, self._gen_kept = cell, 0, None
-            full = self._gen_jobs >= limit and self._gen_kept is not cell
-            if cell.unusable() and self._gen_active == 0 \
-                    and (self._gen or (full and self._state == RUNNING)):
-                # A broken executor (its process died: the system short of memory, a native crash, a process that
-                # could not start) is made again here, at most every RESPAWN_S, the jobs kept in the queue meanwhile.
-                # Before 1.10.1 only a submit made it again: a generation that filled while broken asked rotate()
-                # (which refuses a broken pool) for good, and two deaths within RESPAWN_S failed the queued jobs one
-                # after the other until the generation was full; every later road, tree and far building job then
-                # waited in the queue for ever (the loading line stuck at a few %, 1.10.0-beta, low Max RAM: the
-                # compact layouts' road processes)
-                if now - self._last < RESPAWN_S:
-                    break                       # (too soon: looked at again within a second, _pump's wait)
-                if self._renew(cell, now, after) is None:
-                    return _STOCK               # (a spare executor first, made outside _L: rule 7)
-            elif full and self._gen_active == 0 and (self._gen or self._state == RUNNING):
-                # the generation has had its jobs and finished them: swapped at once, not at the next submit (an idle
-                # server gets the memory back; the fresh executor starts its processes with its first job). Its
-                # processes have nothing left to run: rule 5's exception. A pool being shut down swaps only for the
-                # jobs still queued (shutdown(wait=False): none stranded behind a full generation, Codex r248d P2)
-                if self._spare is None:
-                    return _STOCK
-                self._install(False, after)
-                self.rotations += 1
-                self._last_rotate = now
-            elif not full and self._gen and self._gen_active < self.workers:
-                job = self._gen.popleft()
-                if not job.outer.set_running_or_notify_cancel():
-                    self._unhand(job.token)     # (cancelled while it waited: result_running's abandon)
-                    continue
-                job.gen = True
-                self._gen_active += 1
-                self._gen_jobs += 1
-                return self._take(job)
-            else:
-                break
+        chosen = self._native.pool_choose(self, now, after, RESPAWN_S, _STOCK)
+        if chosen is not None:       # (job, cell), or _STOCK to prepare a spare outside _L (rule 7)
+            return chosen
         if self._state == DRAINING and not self._held and not self._gen and self._cell.handing == 0:
             self._state = SHUT
             self._close(self._cell, self._cancel, after)
@@ -1252,7 +1250,7 @@ class RespawningPool:
             self._cv.notify_all()
         outer = job.outer
         if inner.cancelled():               # (a recycle / a broken pool's shutdown cancelled it in the executor)
-            outer.set_exception(BrokenProcessPool(f"{self.name} job cancelled with its pool") if job.gen
+            outer.set_exception(NeverRan(f"{self.name} job cancelled with its pool") if job.gen
                                 else concurrent.futures.CancelledError())
         elif inner.exception() is not None:
             outer.set_exception(inner.exception())
@@ -1335,9 +1333,9 @@ class RespawningPool:
         if self._cell is not cell and self._state != SHUT:
             return self._cell
         if self._fixed():           # (SHUT: the executor in use is shut down, or about to be: rule 4)
-            raise BrokenProcessPool(f"{self.name} pool broken and stopped: not made again")
+            raise NeverRan(f"{self.name} pool broken and stopped: not made again")
         if now - self._last < RESPAWN_S:
-            raise BrokenProcessPool(f"{self.name} pool broken again within {RESPAWN_S:.0f} s")
+            raise NeverRan(f"{self.name} pool broken again within {RESPAWN_S:.0f} s")
         if self._spare is None:
             return None
         self._last = now
@@ -1363,7 +1361,7 @@ class RespawningPool:
                 return got
             if not self._stock():
                 break
-        raise BrokenProcessPool(f"{self.name} pool broken: no new executor could be made")
+        raise NeverRan(f"{self.name} pool broken: no new executor could be made")
 
     WATCH_S = 5.0
 
@@ -1382,18 +1380,11 @@ class RespawningPool:
     def _watch_step(self, now):
         """One watchdog check at now (time.monotonic()): True when it recycled the pool (a job running for hung_s or
         more while the processes use no CPU, or for HUNG_CEILING_X times it: overdue)."""
-        oldest, oldest_fut = None, None
         with self._live_lock:
-            for fut, t in list(self._live.items()):
-                if fut.done():
-                    self._live.pop(fut, None)
-                elif t is None:
-                    if fut.running():
-                        self._live[fut] = now
-                elif oldest is None or t < oldest:
-                    oldest, oldest_fut = t, fut
-        if oldest is None:
+            running = self._native.pool_oldest(self._live, now)
+        if running is None:
             return False
+        oldest, oldest_fut = running
         self.cpu_sample(now)            # (only while a job runs)
         why = self.overdue(now - oldest, self.hung_s, now, oldest_fut)
         if not why:
@@ -1441,31 +1432,7 @@ class RespawningPool:
         recycle), or "" while it is waited for on: within its time, or past it while one of the pool's processes still
         uses CPU (CpuWatch; one WARNING per job, fut). Past HUNG_CEILING_X times limit_s given up on whatever the CPU;
         where no process's CPU can be read (neither Linux nor Windows), at limit_s as before."""
-        if ran_s < limit_s:
-            return ""
-        if ran_s >= limit_s * HUNG_CEILING_X:
-            return f"running for {ran_s:.0f} s, past {HUNG_CEILING_X:g}x its {limit_s:.0f} s"
-        got = self.cpu.progress()
-        if got is None:
-            return f"running for {ran_s:.0f} s, no answer from its process"
-        if got == "short":
-            return ""                   # (read once so far: decided at the next look, cpu.every s on)
-        pid, used, over, total = got
-        if used < CPU_BUSY_FRAC * over:
-            if self._ext_pids:
-                with self.cpu._lock:
-                    needs_second = any(len(self.cpu._hist.get(p, ())) == 1 for p in self._ext_pids)
-                if needs_second:
-                    return ""           # (an external lock holder was sampled once just now: decide at the next step)
-            return f"running for {ran_s:.0f} s, its processes idle ({used:.1f} s CPU at most in the last {over:.0f} s)"
-        if fut is None or fut not in self._warned:
-            if fut is not None:
-                self._warned.add(fut)
-            log.warning("%s: %s running for %.0f s, past its %.0f s, but its processes are busy, not hung (pid %s: "
-                        "%.1f s CPU in the last %.0f s, %.0f s in all): waited for, not restarted (given up at %.0f s "
-                        "or once they idle)", self.name, what or "a job", ran_s, limit_s, pid, used, over, total,
-                        limit_s * HUNG_CEILING_X)
-        return ""
+        return self._native.pool_overdue(self, ran_s, limit_s, (HUNG_CEILING_X, CPU_BUSY_FRAC), fut, what, log)
 
     def recycle(self, why, force=False, fut=None):
         """The pool's processes killed and the pool made again: for a worker that is alive but never answers (a

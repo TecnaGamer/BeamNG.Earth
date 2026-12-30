@@ -25,13 +25,18 @@ FILES = ["install.py", "modtextures.py", "cliffstock.py", "clifftextures.py", "s
          "docs/SKETCHFAB_ASSETS.md", "docs/RELAUNCH_TROUBLESHOOTING.md", "docs/STABILITY_VALIDATION.md",
          "docs/INITIAL_LOADING_VALIDATION.md",
          "docs/CLASS_GRID_CACHE.md",
-         "docs/SUBSEA_TUNNEL_VALIDATION.md", "docs/licenses/Clarabel-LICENSE.txt",
+         "docs/SUBSEA_TUNNEL_VALIDATION.md",
+         "docs/nvdb-tunnel-data.md",
          "docs/PLATFORM_STATUS.md", "docs/RELEASE_1_7_4.md", "docs/RELEASE_1_8_1.md",
          "docs/research/2026-11-02-range-cache.md", "docs/research/2026-11-02-world-bundle.md",
          "docs/research/2026-11-02-world-bundle.json", "docs/research/2026-11-02-release-1.8.1-world-bundle.json",
          "beammp/MODERNIZATION.md"]
 TREES = ["mod/beamng_earth", "mod/texture_sources", "server"]     # (the DDS made from texture_sources at install)
 TOOLS = ["tools/reports.py", "tools/sketchfab_assets.py"]  # no stored credentials
+# The licence texts of what a download holds (CREDITS.md names them): the whole folder, and those kept beside their source.
+LICENCES = "docs/licenses"
+LICENCE_FILES = ["tools/fonts/DejaVu-LICENSE.txt", "tools/fonts/Roadgeek-LICENSE.txt", "tools/fonts/D-DIN-OFL.txt",
+                 "tools/fonts/de_autobahn/SOURCE.md", "native/radio/src/unicode_data.LICENSE"]
 SKIP_DIRS = {"__pycache__", "tests", ".git", "backups", "probes", "research", ".venv", "dist"}
 SKIP_EXT = {".pyc", ".pyo", ".log", ".swp"}
 EXECUTABLE = {"run_server.sh", "install.py", "start.py"}
@@ -42,9 +47,15 @@ def version():
         return f.read().strip()
 
 
+def licence_texts():
+    """The licence texts and notices (relative to the repo) that go into every download, here and in the apps
+    (tools/build_app.py), besides those in the mod's and the server's folders."""
+    return sorted(f"{LICENCES}/{n}" for n in os.listdir(os.path.join(ROOT, LICENCES)) if not n.startswith(".")) + LICENCE_FILES
+
+
 def collect():
     out = []
-    for rel in FILES + TOOLS:
+    for rel in FILES + TOOLS + licence_texts():
         if not os.path.isfile(os.path.join(ROOT, rel)):
             sys.exit(f"missing: {rel}")
         out.append(rel)

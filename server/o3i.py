@@ -703,6 +703,9 @@ def finish(spec, rec):
     spec.o3i = rec
     spec.tank = spec.sign = spec.door = None
     spec.stoop = spec.porch = spec.steeple = False
+    # (no shop front, verandah or shop sign of ours either: their steps run later and would change its height and walls)
+    spec.verandah = spec.shopfront = spec.storefront = spec.mall_sign_parent = None
+    spec.signwritten = spec.modelled = spec.retail_front = False
     s = site()
     if s is not None and not spec.fr_house:
         def paint(mat, name):

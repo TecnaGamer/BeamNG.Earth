@@ -65,6 +65,8 @@ CELL_RING = 2               # cells round the box (roads, bridges and buildings 
 # The measured buildings that come per map cell, a step each (the MapData attribute is the step's kind): the label of
 # the area's note and the host (netfetch lane) their downloads count against.
 MEASURED = {"bdtopo": ("France's measured buildings", "data.geopf.fr#ign_wfs"),
+            "haie": ("France's mapped hedgerows", "data.geopf.fr#ign_wfs"),
+            "rpg": ("France's vineyards and orchards", "data.geopf.fr#ign_wfs"),
             "hkbuildings": ("Hong Kong's measured buildings", "portal.csdi.gov.hk")}
 DEM_ZOOMS_FAR = (12, 13, 14)    # the far rings' and the ground filter's zooms (dem.GLOBAL_ZOOM ..)
 DEM_RING = 1                # z12 tiles round the box (the ground filter's neighbours)
@@ -93,6 +95,8 @@ MAPDATA_DL_BYTES = 6e6      # downloaded per new cell, all its layers (Overture'
                             # share them)
 REQUEST_S = 0.35            # one request at a time
 FAST_THREADS = 24           # fast mode: a data phase's steps at once (each host still at its netfetch max_conc)
+LINZ_RENDERS = 2            # LINZ's aerial photos rendered at once (nzortho.py: many reads and some CPU a parent)
+LINZ_WAIT_S = 0.5           # ... a step waiting for its turn looks this often whether the area still goes on
 FAST_DEFER_S = 0.25         # ... a refused request (its host's slots or tokens taken) asked again after this
 FAST_DEFER_TRIES = 240      # ... this often (a minute), then skipped
 CELL_S = 3.0                # a cell's layers built from the downloads
@@ -107,6 +111,13 @@ WORLD_TILE_S = 2.0          # ... and its build in a road process (rough)
 MAX_WORLD_KM2 = 400.0       # (155 square miles, ~4,300 road geotiles, ~3.4 GB) a "world" area at most
 SIZES = {"dem": 110e3, "img": 25e3, "cell": 120e3}      # bytes on disk (a cell: one layer's file) when the cache
                                                         # knows no better
+
+
+NO_PHOTO = ""               # (prebuild_geo's answer for a tile short of its rock's photo alone: blockworker.NO_PHOTO)
+
+
+PHOTO_WHY = "the cliffs' colour photo: "        # (Short's reasons: the photo's own step,
+GREY_WHY = "a cliff without its colour photo"   # ... and each wall that waits for it)
 
 
 def unavailable_msg(n, why=""):
@@ -340,6 +351,7 @@ class Areas:
         self.areas = []                 # dicts (the store's fields + the runtime's)
         self.next_id = 1
         self.wake = threading.Event()
+        self.linz = threading.BoundedSemaphore(LINZ_RENDERS)
         self.closed = False
         self.current = None             # the area id the thread works on
         self.fast_id = None             # the area running fast (fast mode, above), or None
@@ -376,7 +388,8 @@ class Areas:
                                    "retry_at": 0.0, "mode": a.get("mode") if a.get("mode") in MODES else DEFAULT_MODE,
                                    "failedPasses": int(a.get("failedPasses", 0)),
                                    "unavailable": int(a.get("unavailable", 0)),
-                                   "valid": str(a.get("valid", "")), "why": str(a.get("why", ""))[:120]})
+                                   "valid": str(a.get("valid", "")), "why": str(a.get("why", ""))[:120],
+                                   "photos": [str(n) for n in a.get("photos") or ()]})
             except (KeyError, TypeError, ValueError):
                 continue
         self.next_id = max([int(doc.get("next", 1))] + [int(a["id"][1:]) + 1 for a in self.areas
@@ -391,7 +404,7 @@ class Areas:
         doc = {"v": STORE_VERSION, "next": self.next_id,
                "areas": [{k: a[k] for k in ("id", "name", "s", "w", "n", "e", "created", "paused", "complete", "total",
                                             "diskBytes", "mode", "route", "failedPasses", "unavailable", "valid",
-                                            "why")
+                                            "why", "photos")
                           if k in a and (k != "route" or a[k] is not None)}
                          for a in self.areas]}
         try:
@@ -441,6 +454,23 @@ class Areas:
             pass
 
     # --- a done area's validity -----------------------------------------------------------------------
+    @staticmethod
+    def _chain_at(im, box, without=()):
+        """The imagery chain's names that count for the box (imagery.place_chain), those of `without` left out."""
+        import imagery as imagerymod
+        s, w, n, e = box
+        wide = (e - w) % 360.0
+        return imagerymod.place_chain([src.name for src in im.chain if src.name not in without], (s + n) / 2,
+                                      w + wide / 2, max(n - s, wide) / 2)
+
+    @staticmethod
+    def _unasked(a):
+        """The photo sources that joined the chain after area a was saved ("photos": the ones its estimate had): never
+        downloaded for it, so an update starts no large download the player was not shown (New Zealand's photos,
+        2026-12-28). Saving the area anew takes them."""
+        import imagery as imagerymod
+        return tuple(n for n in imagerymod.PLACE_KEYED if n not in (a.get("photos") or ()))
+
     def validity(self, a):
         """The stamp of what decides whether area a's files, once done, are still the ones this server reads and
         fetches: the code's key (revisit.code_key: every update, the build switches), where the map data's cells live
@@ -487,8 +517,11 @@ class Areas:
             parts["dem_release"] = demmod.pinned_release()
             parts["dem"] = [hm(x, y) for x, y in tiles(6, 0)]
             im = self.s.imagery
-            parts["img"] = ([[s.name for s in im.chain], self._img_zoom(box)] if im is not None
+            parts["img"] = ([self._chain_at(im, box, self._unasked(a)), self._img_zoom(box)] if im is not None
                             and hasattr(im, "chain") else None)
+            rock = self._rock()
+            if rock is not None:        # (only with the rock on: the other areas' stamps stay)
+                parts["rock"] = [rock[0].name, rock[1]]
         except Exception as e:      # (an input that cannot be read now: not decided)
             log.debug("areas: %s stamp: %s: %s", a.get("id"), type(e).__name__, e)
             return None
@@ -550,6 +583,58 @@ class Areas:
             return max(demmod.GLOBAL_ZOOM, min(hm, cap))
         return zoom
 
+    def _rock(self):
+        """(source, zoom) of the photo the cliffs' rock takes its hue from (earthd.Server.rock_photo), None with the
+        rock off or no such source in the chain."""
+        rock, im = getattr(self.s, "rock_photo", ()), self.s.imagery
+        if not rock or im is None:
+            return None
+        import imagery as imagerymod
+        src = next((src for src in im.chain if imagerymod.store_of(src) == rock[0]), None)
+        return (src, rock[1]) if src is not None else None
+
+    def _rock_steps(self, tiles):
+        """("rock", z, x, y): the rock's photo tiles the walls in an area read, with the hue's margin round them
+        (cliffcolors.rock_tiles). Steps of their own: the imagery squares stop at the first source with photos, so under
+        aerial ground they never ask for this one."""
+        rock = self._rock()
+        if rock is None:
+            return []
+        import cliffcolors
+        import geotiles
+        n = 1 << rock[1]
+        return [("rock", rock[1], x, y) for x, y in dict.fromkeys(
+            (x % n, y) for cx, cy in tiles(CELL_Z, 0)
+            for x, y in cliffcolors.rock_tiles(*geotiles.info(cx, cy, CELL_Z)[2:]))]
+
+    def _fetch_rock(self, key):
+        """One tile of the rock's photo (its whole pack: one request). There is none there (404): remembered, the rock
+        stays neutral. It cannot be had: Short, the area goes on without it."""
+        im = self.s.imagery
+        try:
+            for _ in range(2):              # (a damaged one is asked for once more, then remembered as missing)
+                im.raw(*key, kind="predownload")
+                if im.photo_settled(key):
+                    return
+        except Exception as e:
+            err = e.__context__ if type(e).__name__ == "ImageryError" and e.__context__ is not None else e
+            if not isinstance(err, netfetch.PolicyDenied) and (getattr(e, "deferred", False) or isinstance(
+                    err, (netfetch.Deferred, netfetch.RateLimited, netfetch.Offline, netfetch.BudgetExceeded))):
+                raise
+            raise Short(f"{PHOTO_WHY}{reason(err)}") from e
+        raise Short(PHOTO_WHY + "not readable")
+
+    def _wall_waits(self, gx, gy):
+        """Is a photo tile that geotile (gx, gy)'s rock reads still to come?"""
+        rock = self._rock()
+        if rock is None:
+            return False
+        import cliffcolors
+        import geotiles
+        src, z = rock
+        return not all(self.s.imagery.on_disk_or_missing((src, z, x % (1 << z), y))
+                       for x, y in cliffcolors.rock_tiles(*geotiles.info(gx, gy)[2:]))
+
     def _img_zoom(self, box):
         import imagery as imagerymod
         return imagerymod.zoom_for((box[0] + box[2]) / 2, IMG_TEXEL_M)
@@ -564,7 +649,8 @@ class Areas:
                    if decisions.enabled() and self.s.mapdata is not None and getattr(self.s, "grading", False)
                    else [])
             return dec + plan_steps(tiles, self._hm_zooms(box), self._img_zoom(box),
-                                    area_layers() if self.s.mapdata is not None else ()) + self._optional_steps(tiles)
+                                    area_layers() if self.s.mapdata is not None else ()) \
+                + self._optional_steps(tiles) + self._rock_steps(tiles)
         if phase == "world":
             # the road heights' lidar first: a road build waits only seconds for it (roadz.gap_answers) and a cell it
             # had to give up on keeps no geotile for the rest of the server's run
@@ -644,6 +730,9 @@ class Areas:
                 return True
             import mapcells
             return cached(mapcells.CellKey(step[1], step[2], step[3])) is not None
+        if kind == "rock":
+            rock = self._rock()
+            return rock is None or self.s.imagery.photo_settled((rock[0], *step[1:4]))
         return done_imgs is not None and img_key(step) in done_imgs
 
     def plan(self, s, w, n, e, mode=DEFAULT_MODE):
@@ -679,8 +768,8 @@ class Areas:
         im = self.s.imagery
         sizes = self._sizes()
         req = {}
-        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, "bdtopo": 0, "hkbuildings": 0,
-                   "hklamps": 0, "osmtags": 0}
+        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, **{n: 0 for n in MEASURED},
+                   "hklamps": 0, "osmtags": 0, "rock": 0}
         dl = disk = 0.0
         for st in steps:
             if st[0] == "cell":
@@ -719,7 +808,12 @@ class Areas:
         disk = dl + missing["layer"] * sizes["cell"] + cells * RAW_PER_CELL
         dl += missing["layer"] * MAPDATA_DL_BYTES / n_layers
         excluded = set()
+        rock, packs = self._rock(), set()       # packs: the rock's photo packs the ground's squares fetch already
+
+        def pack_of(src, z, x, y):
+            return store_of(src), z, x >> src.pack, y >> src.pack
         if im is not None:
+            from imagery import store_of
             for st in steps:
                 if st[0] != "img":
                     continue
@@ -727,12 +821,36 @@ class Areas:
                                                         excluded=excluded):
                     host = netfetch.host_of(src.url)
                     todo = [k for k in keys if not im.on_disk_or_missing(k)]
-                    if todo:
+                    cost = im.predownload_cost(src, todo) if todo else None
+                    if cost is not None:
+                        n, asks, fetched, kept = cost
+                        if n:
+                            req[host] = req.get(host, 0) + asks
+                            missing["img"] += n
+                            dl += fetched
+                            disk += kept
+                        elif not any(im.on_disk(k) for k in keys):
+                            continue            # (none of its photos here: the next source's)
+                    elif todo:
                         req[host] = req.get(host, 0) + math.ceil(len(todo) / 4 ** src.export)
                         missing["img"] += len(todo)
                         dl += len(todo) * sizes.get(src.name, sizes["img"])
                         disk += len(todo) * sizes.get(src.name, sizes["img"])
+                        if rock is not None and store_of(src) == store_of(rock[0]):
+                            packs.update(pack_of(*k) for k in todo)
                     break
+            for st in steps:            # (the rock's photo: a request writes a whole pack)
+                if st[0] != "rock" or self._present(st):
+                    continue
+                src, p = rock[0], pack_of(rock[0], *st[1:4])
+                missing["rock"] += 1
+                if p not in packs:
+                    packs.add(p)
+                    host = netfetch.host_of(src.url)
+                    req[host] = req.get(host, 0) + 1
+                    size = 4 ** src.pack * sizes.get(store_of(src), sizes["img"])
+                    dl += size
+                    disk += size
         geo = [st for st in steps if st[0] == "geo"]
         geo_missing = sum(1 for st in geo if not self._present(st))
         disk += geo_missing * WORLD_TILE_BYTES
@@ -747,8 +865,8 @@ class Areas:
             hosts.append([host, int(r), round(d, 2)])
         seconds = n_req * REQUEST_S + cells * CELL_S + geo_missing * WORLD_TILE_S
         return {"ok": True, "km2": round(km2, 2), "items": len(steps),
-                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"] + missing["bdtopo"]
-                + missing["hkbuildings"] + missing["hklamps"] + missing["osmtags"],
+                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"]
+                + sum(missing[n] for n in MEASURED) + missing["hklamps"] + missing["osmtags"] + missing["rock"],
                 "downloadBytes": int(dl), "diskBytes": int(disk), "seconds": int(seconds), "days": round(days, 2),
                 "hosts": hosts, "excluded": sorted(excluded), "worldTiles": len(geo), "worldMissing": geo_missing}
 
@@ -821,12 +939,18 @@ class Areas:
                                "e": box[3],
                                "created": time.time(), "paused": False, "complete": False, "total": est.get("items", 0),
                                "diskBytes": est.get("diskBytes", 0), "done": 0, "state": "queued", "msg": "",
-                               "retry_at": 0.0, "mode": mode})
+                               "retry_at": 0.0, "mode": mode, "photos": self._photos_asked()})
             self._save()
         self.pin_at = -1e18
         self.wake.set()
         self._changed(force=True)
         return True, aid
+
+    def _photos_asked(self):
+        """What a new area's "photos" says (_unasked): the chain's sources of imagery.PLACE_KEYED."""
+        import imagery as imagerymod
+        chain = getattr(self.s.imagery, "chain", None) or ()
+        return [src.name for src in chain if src.name in imagerymod.PLACE_KEYED]
 
     def _disk_room(self, need):
         """None, or why an area needing `need` bytes is refused for the disk: with no cache cap ("0: no limit") nothing
@@ -1081,6 +1205,7 @@ class Areas:
         with self.lock:
             a["total"], a["done"], a["state"], a["msg"] = len(steps), 0, "checking", ""
             a["_why"] = {}
+            a["_damaged"] = set()
         self._changed(force=True)
         failed = short = 0
         todo = []
@@ -1144,6 +1269,9 @@ class Areas:
                 a["state"], a["msg"] = "queued", f"{what} ({why}): trying again in {_mins(wait)}"
                 a["retry_at"] = time.monotonic() + wait
             else:
+                if any(w.startswith(PHOTO_WHY) for w in a.get("_why") or {}):
+                    short -= a["_why"].pop(GREY_WHY, 0)     # (the photo is counted: not each wall it left grey too)
+                    why = self._why(a)
                 a["unavailable"], a["why"] = failed + short, why if failed or short else ""
                 a["complete"], a["state"], a["done"] = True, "done", a["total"]
                 a["valid"], a["_checked"] = stamp or "", True
@@ -1276,8 +1404,18 @@ class Areas:
             import decisions
             decisions.region_block(self.s.cache_dir, self.s.mapdata.versions(), st[2], st[3])
             return
+        if kind == "rock":
+            rock = self._rock()
+            if rock is not None:
+                self._fetch_rock((rock[0], *st[1:4]))
+            return
         if kind == "geo":
-            k = self.s.prebuild_geo(st[2], st[3])
+            # (a wall whose photo cannot come: grey in play, not kept; not built again before the photo is there)
+            grey = a.setdefault("_grey", set())
+            k = NO_PHOTO if st in grey and self._wall_waits(st[2], st[3]) else self.s.prebuild_geo(st[2], st[3])
+            if k == NO_PHOTO:
+                grey.add(st)
+                raise Short(GREY_WHY)
             if k is None:
                 raise RuntimeError("geotile content not complete")     # (a failed item: the next pass tries again)
             with self.world_lock:
@@ -1331,21 +1469,49 @@ class Areas:
         else:
             im = self.s.imagery
             if im is not None:
-                for src, keys in im.predownload_sources(st[1], st[2], st[3], st[4], fetch_probes=True):
-                    got = False
+                import nzortho
+                # (export parents with a damaged file: asked for once a pass, however often a step of it is tried)
+                damaged = a.setdefault("_damaged", set())
+                short = False
+                for src, keys in im.predownload_sources(st[1], st[2], st[3], st[4], fetch_probes=True,
+                                                        without=self._unasked(a)):
+                    got = hole = False
                     for k in keys:
                         if not self._alive(a):
                             raise netfetch.Deferred("area paused")
                         if im.on_disk_or_missing(k):
                             got = got or im.on_disk(k)
                             continue
-                        if not self._gate(a):
-                            raise netfetch.Deferred("area paused")
+                        e = getattr(src, "export", 0) or 0
+                        parent = (src.name, k[1] - e, k[2] >> e, k[3] >> e)
+                        if parent in damaged:
+                            hole = True         # (its good tiles are on disk)
+                            continue
+                        # (LINZ's: the turn is taken here, before imagery's lock of the parent: photos round the car
+                        # never wait behind a step that waits)
+                        turn = self.linz if getattr(src, "url", None) == nzortho.URL else None
+                        while True:
+                            if not self._gate(a):
+                                raise netfetch.Deferred("area paused")
+                            if turn is None or turn.acquire(timeout=LINZ_WAIT_S):
+                                break
                         t0 = time.monotonic()
-                        got = im.raw(*k, kind="predownload") is not None or got
+                        try:
+                            got = im.raw(*k, kind="predownload") is not None or got
+                        except Exception as err:
+                            if not getattr(err, "damaged", False):
+                                raise
+                            damaged.add(parent)
+                            hole = True
+                        finally:
+                            if turn is not None:
+                                turn.release()
                         self._pace(t0, a)
-                    if got:
+                    short = short or hole
+                    if got and not hole:        # (a hole: the next source's tiles stand in there)
                         break
+                if short:
+                    raise Short("a damaged aerial photo")       # (not marked done: the next pass asks again)
             self._mark_done(a["id"], img_key(st))
 
     def _fallback_why(self):

@@ -156,6 +156,24 @@ class FormatTest(unittest.TestCase):
         a = cdae.mesh_arrays(d["meshes"][0])
         np.testing.assert_array_equal(a["tverts2"], a["tverts"])
 
+    def test_plain_uv2_offsets_disambiguate_identical_vectors(self):
+        pos, uv, tri = dae.grid(2, 1.0)
+        part = dict(positions=pos, tris=tri, uvs=uv, uvs2=uv)
+        spans = []
+        raw = cdae.encode(**part, parts=[part], packed=False, uv2_spans=spans)
+        self.assertEqual(raw, cdae.encode(**part, parts=[part], packed=False))
+        self.assertEqual(len(spans), 2)
+        changed = bytearray(raw)
+        for at, count in spans:
+            self.assertEqual(count, len(pos) // 3)
+            changed[at:at+8*count] = bytes(8*count)
+        for mesh in cdae.decode(changed)["meshes"]:
+            arrays = cdae.mesh_arrays(mesh)
+            self.assertTrue(arrays["tverts"].any())
+            self.assertFalse(arrays["tverts2"].any())
+        with self.assertRaises(cdae.CdaeError):
+            cdae.encode(**part, packed=True, uv2_spans=[])
+
     def test_only_used_materials_listed(self):
         # the engine makes a material instance for every material a shape lists when it loads it: a shape lists the
         # ones its levels use, in the given order, each primitive pointing at its own (2026-10-20)
@@ -407,6 +425,30 @@ class PackedTest(unittest.TestCase):
         np.testing.assert_array_equal(cdae.mesh_arrays(a["meshes"][0])["verts"],
                                       cdae.mesh_arrays(b["meshes"][0])["verts"])
         self.assertEqual(cdae.plain(flat), flat)
+
+
+class PatchAndMetadataTest(unittest.TestCase):
+    def test_patch_keeps_an_unchanged_file_and_passes_on_the_callbacks_error(self):
+        def ignore(index, points):
+            points[:] = 123                                 # (its own copy: nothing without returning it)
+
+        def fail(index, points):
+            raise ValueError("callback failed")
+        for packed in (True, False):
+            with self.subTest(packed=packed):
+                data = cdae.encode(np.eye(3), np.array([[0, 1, 2]]), material="m", packed=packed)
+                self.assertIs(cdae.patch_verts(data, ignore), data)
+                with self.assertRaisesRegex(ValueError, "callback failed") as caught:
+                    cdae.patch_verts(data, fail)
+                self.assertIs(type(caught.exception), ValueError, "not as a damaged file")
+
+    def test_truncated_and_deeply_nested_metadata_are_refused(self):
+        for body, why in ((b"\xc6\xff\xff\xff\xff", ""), (b"\xca\x00", ""),
+                          (b"\x91" * 130 + b"\xc0", "nested too deeply")):
+            with self.subTest(body=body[:5]):
+                with self.assertRaisesRegex(cdae.CdaeError, why):
+                    cdae.unpack_one(body, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,12 @@ export const direction = computed(() => {
   return registry.value[shared.translator.active()]?.direction || "ltr"
 })
 
+// The language shown now ("de-DE")
+export const language = computed(() => {
+  revision.value
+  return shared.translator.active()
+})
+
 const ROOT = "/ui/ui-vue/mods/beamngEarth/locales/"
 const LOAD_TIMEOUT_MS = 1800
 const RETRY_DELAY_MS = 2500

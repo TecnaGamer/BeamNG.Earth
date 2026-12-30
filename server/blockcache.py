@@ -178,6 +178,7 @@ _ENV_IGNORED = frozenset({
     # builds a block reads are in the keys by name, MapData.versions, but for what _own_run and those after it name,
     # whose blocks stay their run's; the graphics card makes no part of a block)
     "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
+    "BNGE_SHADER_STAMP",    # (the launcher's only: whether the native game gets -noLoadShaderCache)
     # (tq408's opt-in short-retry climb, roads.SHORT_CLIMB: when a short road tile is built again, never what; through
     # BNGE_SERVER_ENV too, env_key)
     "BNGE_SHORT_CLIMB",
@@ -241,9 +242,12 @@ def env_key():
     # tracing on through the launcher's server-only variables keys as off, jobtrace.strip_server_env. Codex r366 P1 #2,
     # r384 P1 #1)
     import jobtrace
+    import spainhouses
     out = []
     for k, v in os.environ.items():
         if k.startswith("BNGE_") and k not in _ENV_IGNORED:
+            if k == spainhouses.BORDERS_ENV and not spainhouses.ON:     # (read with the Spanish look on only)
+                continue
             if k in _ENV_UNSET_AT and v.strip() == _ENV_UNSET_AT[k]:    # (revisit._ns_parse's reading of "off")
                 continue
             if k == "BNGE_SERVER_ENV":
@@ -345,32 +349,43 @@ class _Writer:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.written = 0            # bytes since the last prune
-        self.pruning = False
-        self.stats = {"chunksWritten": 0, "blocksWritten": 0, "bytesWritten": 0}
+        self._native = None
 
-    def write(self, cache_dir, chunk_keys, u, block):
-        d = folder(cache_dir)
-        if not os.path.isdir(cache_dir):       # (the cache folder removed under us: nothing made again)
-            return False
-        n = files = 0
-        if chunk_keys:
-            files, n = fast._ef.blockstore_put_heights(d, chunk_keys, u, HEIGHTS_LEVEL)
-        b = 0
-        if block is not None:
-            key, size, idx, holes, meta = block
-            b = fast._ef.blockstore_put_block(d, key, size, idx, holes, meta, BLOCK_LEVEL)
-        lim = max_mb() * 1e6
+    def _state(self):
+        # Create on first use. Importing with the block cache off still works.
         with self.lock:
-            self.stats["chunksWritten"] += files
-            self.stats["blocksWritten"] += int(b > 0)
-            self.stats["bytesWritten"] += n + b
-            self.written += n + b
-            prune_now = self.written > lim / 10 and not self.pruning
-            if prune_now:
-                self.written, self.pruning = 0, True
+            if self._native is None:
+                fast.require(737, "terrain block writer")
+                if getattr(fast._ef, "BLOCK_WRITER_ABI", None) != 1:
+                    raise fast.NativeMissing(f"block writer needs BLOCK_WRITER_ABI 1: {fast.REBUILD}")
+                self._native = fast._ef.BlockWriter()
+            return self._native
+
+    @property
+    def written(self):
+        return self._state().snapshot()[3]
+
+    @property
+    def pruning(self):
+        return self._state().snapshot()[4]
+
+    @property
+    def stats(self):
+        chunks, blocks, n, _, _ = self._state().snapshot()
+        return {"chunksWritten": chunks, "blocksWritten": blocks, "bytesWritten": n}
+
+    def write(self, cache_dir, chunk_keys, u, block, ter_hole=None):
+        d = folder(cache_dir)
+        result = self._state().write(d, chunk_keys, u, block, HEIGHTS_LEVEL, BLOCK_LEVEL, ter_hole, max_mb)
+        if result is None:
+            return False
+        prune_now, lim = result
         if prune_now:
-            threading.Thread(target=self._prune, args=(d, lim), daemon=True, name="block-cache-prune").start()
+            try:
+                threading.Thread(target=self._prune, args=(d, lim), daemon=True, name="block-cache-prune").start()
+            except Exception:
+                self._state().pruned()
+                raise
         return True
 
     def _prune(self, d, lim):
@@ -381,7 +396,7 @@ class _Writer:
         except Exception as e:
             log.warning("block cache: not cut back: %s: %s", type(e).__name__, e)
         finally:
-            self.pruning = False
+            self._state().pruned()
 
 
 _writer = _Writer()
@@ -422,13 +437,15 @@ class _AltDisk:
 class Build:
     """One graded block's cache handle: begin() makes it before the block is built."""
 
-    def __init__(self, cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks, seat=None, probe=False):
+    def __init__(self, cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks, seat=None, probe=False,
+                 scoped=True):
         self.cache_dir, self.dir = cache_dir, folder(cache_dir)
         self.frame, self.hm_zoom, self.cx, self.cy, self.size, self.q = frame, hm_zoom, cx, cy, size, q
         self.seat, self.probe = seat, probe
         self.setting, self.md, self.surface, self.chunks = setting, md, surface, chunks
         self.cells = heightmap.block_chunks(cx, cy, size)
-        self.scope = revisit.begin()        # (this block's own faults: revisit.scope; ended by finish)
+        self.scope = revisit.begin() if scoped else None    # (this block's own faults: revisit.scope; ended by finish)
+        self.kept = False                   # (finish wrote it: every input was there, and the same at the end)
         self.base, self.pads = self._keys()
         self.disk = ChunkDisk(self)
         self.hit_info = None
@@ -614,10 +631,10 @@ class Build:
     def _write(self, got, out_dir, name, ter_name, ground_at):
         idx, holes, meta, u = got
         import surface as surfacemod
-        q, z_base, max_height, qgrid = heightmap.write_png(os.path.join(out_dir, name), u, self.q)
+        q, z_base, max_height, qgrid, lo, hi = heightmap.write_png_with_range(os.path.join(out_dir, name), u, self.q)
         gz = heightmap.height_at(qgrid, z_base, max_height, self.cx, self.cy, *ground_at) if ground_at else None
         info = {"heightmap": name, "cx": self.cx, "cy": self.cy, "zBase": z_base, "maxHeight": max_height, "q": q,
-                "groundZ": None if gz is None else round(gz, 3), "minU": float(u.min()), "maxU": float(u.max())}
+                "groundZ": None if gz is None else round(gz, 3), "minU": lo, "maxU": hi}
         if idx is not None and meta.get("surface"):
             info["layers"] = surfacemod.write_masks(idx[::-1], out_dir, name[:-4])
             info["surfaceComplete"] = meta["surfaceComplete"]
@@ -647,24 +664,20 @@ class Build:
                 self.chunks.mark_dirty([k for k, _ in computed])
             log.debug("block cache: block (%s, %s) not kept: %s", self.cx, self.cy, why)
             return False
-        holes = None
-        if idx_ter is not None:
-            h = idx_ter == heightmap.TER_HOLE
-            if idx_pre is not None:
-                h &= idx_pre != heightmap.TER_HOLE
-            holes = h if h.any() else None
         meta = {"surface": idx_pre is not None, "surfaceComplete": info.get("surfaceComplete"),
                 "roadsComplete": info.get("roadsComplete")}
         own = bool((keep or {}).get("underpass"))
         block = (self._own_key() if own else self.block_key, int(self.size),
                  None if idx_pre is None else np.ascontiguousarray(idx_pre, np.uint8),
-                 None if holes is None else np.ascontiguousarray(holes), json.dumps(meta, sort_keys=True).encode())
+                 None if idx_ter is None else np.ascontiguousarray(idx_ter, np.uint8),
+                 json.dumps(meta, sort_keys=True).encode())
         keys = [self.chunk_keys[k] for k, _ in computed]
-        u = (np.ascontiguousarray(np.stack([c for _, c in computed]), np.float64) if computed
-             else np.zeros((0, heightmap.CHUNK, heightmap.CHUNK)))
-        kept = _writer.write(self.cache_dir, keys, u, block)
+        # blockgrid already took private snapshots. Borrow them until all writes finish.
+        snapshots = [np.asarray(c, np.float64) for _, c in computed]
+        kept = _writer.write(self.cache_dir, keys, snapshots, block, heightmap.TER_HOLE)
         if kept and not own:
             self.note_latest()
+        self.kept = bool(kept)
         return kept
 
     def _short(self, info, keep, g, ks):
@@ -694,6 +707,37 @@ class Build:
         return None
 
 
+def ground_guard(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, cell_fn=None):
+    """A hash of everything that can change a block's heights and its deck seat within one session: the chunks' keys'
+    inputs (code, plans' format, map data versions, settings, the bus yards and road surface verdicts round each) and,
+    as a bridge's far end can lie outside the block, every bus yard this process knows (they level the ground), and
+    the plan ground's optional inputs; cell_fn: the road layers' revisions of the map cells under the block
+    too (lane tags joined later make a layer another one; a cell beyond them is not asked for: a block does not wait for
+    its neighbour's, and one a bridge read short leaves no whole seat to keep). Fuel and frontage pads are left out:
+    they are paint. None: not to be had (the cache off, the block off the chunk grid, a map cell short), so nothing is
+    taken from an earlier build."""
+    if not _on() or cache_dir is None or heightmap.block_chunks(cx, cy, size) is None:
+        return None
+    try:
+        import mapcells
+        import roadsys
+        layers = ()
+        if cell_fn is not None:
+            half, seen = size * heightmap.SQUARE / 2, {}
+            with revisit.scope() as reads:
+                layers = tuple((str(k), roadsys._layer_id(cell_fn, k, seen)) for k in mapcells.cells_for_frame_box(
+                    frame, (cx - half, cy - half, cx + half, cy + half)))
+            if not reads.complete or any(v is None for _k, v in layers):
+                return None
+        b = Build(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, None, scoped=False)
+        yards = surface.pad_digest(-90.0, 90.0, -180.0, 180.0, bus_only=True) if surface is not None else b""
+        return _h("bnge-ground-guard", b.base, repr(float(cx)), repr(float(cy)), int(size), repr(float(q)), b.pads[0], yards,
+                  roadsys.GROUND_STATE, layers)
+    except Exception as e:
+        log.debug("block cache: block (%s, %s): no ground guard: %s: %s", cx, cy, type(e).__name__, e)
+        return None
+
+
 def _plans_format():
     import plancache
     return plancache.plans_format()
@@ -713,5 +757,4 @@ def begin(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chun
 
 
 def stats():
-    with _writer.lock:
-        return dict(_writer.stats)
+    return _writer.stats

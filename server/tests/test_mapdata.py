@@ -76,6 +76,22 @@ class SmallBlocks:
 
 # --- cells ---------------------------------------------------------------------------------------
 class CellKeyTest(unittest.TestCase):
+    def test_crossing_coverage_and_budget(self):
+        self.assertEqual(mapcells.cells_for_bbox(0, 179, 0, -179, z=2), [(2, 3, 2), (2, 0, 2)])
+        with self.assertRaisesRegex(mapcells.CellBudgetExceeded, "2 cells in the box"):
+            mapcells.cells_for_bbox(0, 179, 0, -179, z=2, max_cells=1)
+
+    def test_noncontiguous_coverage_and_poles(self):
+        a = np.array([[0., 1.], [86., 1.], [-89., 1.]])[:, ::2]
+        x = np.zeros_like(a)
+        x0, x1, y0, y1 = mapcells.bbox_ranges(a, x, a, x, z=2)
+        for v in (x0, x1, y0, y1):
+            self.assertEqual(v.shape, (3, 1))
+            self.assertEqual(v.dtype, np.int64)
+        self.assertEqual((y1 - y0).tolist(), [[0], [-1], [-1]])
+        with self.assertRaisesRegex(ValueError, "more than 4096 cells"):
+            mapcells.bbox_ranges([-90], [-180], [90], [180])
+
     def test_benchmark_cells(self):
         self.assertEqual(mapcells.cell_of(39.2834, -76.5934), mapcells.CellKey(14, 4706, 6244))
         self.assertEqual(mapcells.cell_of(36.7818, -110.1393), mapcells.CellKey(14, 3179, 6389))
@@ -596,6 +612,25 @@ class StacTest(Sources, SmallBlocks, unittest.TestCase):
     def test_intersects_inclusive(self):
         self.assertTrue(overture.intersects([0, 0, 1, 1], (1, 1, 2, 2)))
         self.assertFalse(overture.intersects([0, 0, 1, 1], (1.0001, 0, 2, 2)))
+
+
+class DuckdbVersionTest(unittest.TestCase):
+    def test_the_installed_duckdb_is_one_requirements_txt_allows(self):
+        """A machine with a newer DuckDB fails here by name, not with an SQL error somewhere (2026-12-30: a system
+        update brought 2.0.1, which refuses the arrow lambdas of overture.py; the app ships what the file allows)."""
+        try:
+            import duckdb
+        except ImportError:
+            self.skipTest("duckdb is not installed")
+        import re
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "requirements.txt"), encoding="utf-8") as f:
+            low, high = re.search(r"^duckdb>=([\d.]+),<([\d.]+)", f.read(), re.M).groups()
+
+        def key(v):
+            return tuple(int(n) for n in re.findall(r"\d+", v)[:2] + ["0"])[:2]
+        self.assertTrue(key(low) <= key(duckdb.__version__) < key(high),
+                        f"duckdb {duckdb.__version__} is installed, server/requirements.txt allows >={low},<{high}")
 
 
 @needs_duckdb
@@ -1213,6 +1248,13 @@ class ShedTest(unittest.TestCase):
                              rail_tags=spy("rail"), lane_tags=spy("lanes"), station_tags=spy("stations"))
         mapdata.MapData.clear_memory(md)
         self.assertEqual(sorted(cleared), ["lanes", "rail", "stations"])
+        # (and the archives' readers: CIP's decoded sections held on to the arrays of the layers just dropped)
+        md.cip, md.bnwt, md.pmtiles = spy("cip"), spy("bnwt"), spy("pmtiles")
+        cleared.clear()
+        mapdata.MapData.clear_memory(md)
+        self.assertEqual(sorted(cleared), ["bnwt", "cip", "lanes", "pmtiles", "rail", "stations"])
+        md.cip = md.bnwt = md.pmtiles = None                # (off)
+        mapdata.MapData.clear_memory(md)
 
 
 class BcCanopyTest(unittest.TestCase):

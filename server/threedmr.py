@@ -28,6 +28,7 @@ the caller passes one: iface).
 
 import contextlib
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -38,11 +39,11 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from collections import defaultdict
 
 import numpy as np
 import dmath
@@ -53,6 +54,7 @@ import cdae
 import fast
 import jobtrace
 import netfetch
+import polygon
 import staging
 
 log = logging.getLogger("earthd.threedmr")
@@ -61,18 +63,26 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 31  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 35  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
 # move a model that used to sit at its stale api point; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
 # turned bounding box, its deck traced along its own axis past its piers, laid onto its mapped bridge, the rail and
 # walkway bridges under it left out too; 30: a model placed by a building's outline stands on its box's centre, not its
-# corners' mean: box_centre; 31: a model's outside stairs keep off the carriageways under it, modelstairs)
+# corners' mean: box_centre; 31: a model's outside stairs keep off the carriageways under it, modelstairs; 32 to 34 are
+# left to other branches; 35: a building relation's outline read, a model turned by its overlap with its outline, every
+# building on the ground it covers left out, in the tiles next door too)
 # The settings page's "3D models from 3dmr.eu" switch (cpupin.apply_player_settings sets BNE_3DMR=off when it is off;
 # a BNE_ variable, so revisit.code_key keeps what was built with and without the models apart): off, search_ids
 # finds no model (the player's own local models stay)
 ENABLE_ENV = "BNE_3DMR"
+LOD_ENV = "BNE_3DMR_LOD"
+MODEL_LOD_ABI = 1       # native model_lod.rs' interface and weights (in lod_cache_parts: they decide the shapes)
+LOD_FAR_RULE = 1        # which footprints make a model's far version (buildings._far_version, LOD_ALIKE): one up with it
+_lod_lock = threading.Lock()
+_lod_checked = False
+_lod_kernel = None
 NO_YAW_ENV = "BNGE_3DMR_NO_YAW"  # set: skip osm_yaw's OSM lookup entirely, model placed as downloaded
 # (a fallback if OSM is unreachable from a session)
 NO_REPOSITION_ENV = "BNGE_3DMR_NO_REPOSITION"  # set: skip model_position's OSM-polygon level and buildings.
@@ -107,6 +117,10 @@ TRANSLUCENCY_KEYS = ("alphaTest", "alphaRef")
 # gltf_mesh - road_tile_items and buildings._custom_tile_entries fold its entries into the same custom list
 # a 3dmr.eu geo-search hit lands in, told apart there only by a "local" key (never a numeric 3dmr id).
 LOCAL_MODELS_FILE = "local_models.json"
+
+
+class StandinError(Exception):
+    """bridge_footprint, model_plan: the mesh was turned by a stand-in outline (standins), nothing to keep of it."""
 
 
 class UnsupportedModelError(Exception):
@@ -179,17 +193,23 @@ def _curl_fetch(url, iface, timeout):
     return proc.stdout
 
 
-def _fetch_retry(url, iface, timeout, complete=lambda data: True, what="request"):
+def _fetch_retry(url, iface, timeout, complete=lambda data: True, what="request", refused=None, down=None):
     """GET url through urllib, retried once through curl bound to iface (the caller's iface, if any) when
     the first try raised or its result fails `complete` (a restrictive network cuts a stream short, observed
-    ~16 KB then silence, for GLBs). b"" when both fail (or there is no interface to retry through)."""
+    ~16 KB then silence, for GLBs). b"" when both fail (or there is no interface to retry through). refused: a list an HTTP error's status is
+    added to; down: one the first try's error is added to, when both failed."""
+    error = None
     try:
         data = _urllib_fetch(url, timeout)
     except (urllib.error.URLError, OSError) as e:
         log.warning("3dmr %s: download failed (%s)", what, e)
-        data = b""
+        if refused is not None and isinstance(e, urllib.error.HTTPError):
+            refused.append(e.code)
+        data, error = b"", e
     if not complete(data) and iface:
         data = _curl_fetch(url, iface, timeout)
+    if down is not None and error is not None and not data:
+        down.append(error)
     return data
 
 
@@ -304,6 +324,33 @@ def _cached_json(path, url, iface, timeout, what):
 def enabled():
     """Are the 3dmr.eu models on (ENABLE_ENV not "off")?"""
     return os.environ.get(ENABLE_ENV, "on") != "off"
+
+
+def lod_enabled():
+    import revisit
+
+    return revisit.switch_on(LOD_ENV) and _model_lod_kernel() is not None
+
+
+def _model_lod_kernel():
+    """Resolve the optional export at most once per process, when requested."""
+    global _lod_checked, _lod_kernel
+    if not _lod_checked:
+        with _lod_lock:
+            if not _lod_checked:
+                try:
+                    fast.require(0, "model_lod_sizes")
+                    fast.require_abi("MODEL_LOD_ABI", MODEL_LOD_ABI, "model_lod_sizes")
+                    _lod_kernel = fast._ef.model_lod_sizes
+                except (fast.NativeMissing, AttributeError) as e:
+                    log.warning("%s: using the original 3dmr meshes (%s)", LOD_ENV, e)
+                _lod_checked = True
+    return _lod_kernel
+
+
+def lod_cache_parts():
+    """Only road tiles with working adaptive LOD get a separate cache key."""
+    return ("3dmr-lod", MODEL_LOD_ABI, LOD_FAR_RULE) if lod_enabled() else ()
 
 
 def search_ids(lat, lon, range_m, cache_dir, iface=None, timeout=30.0):
@@ -448,7 +495,8 @@ def prefetch_near(lat, lon, cache_dir, wanted=lambda: True):
             except IndexError:
                 return
             try:
-                model_position(mid, cache_dir)
+                with _undecided():      # (asked for here also where the server's tiles never wait for OSM: _live)
+                    model_position(mid, cache_dir)
             except Exception as e:
                 log.info("3dmr model %s: not on hand ahead: %s: %s", mid, type(e).__name__, e)
 
@@ -528,51 +576,40 @@ def local_signature(cache_dir):
             out.append((json.dumps(entry, sort_keys=True), st.st_size, st.st_mtime_ns))
         except (OSError, TypeError, ValueError):
             out.append((repr(entry), None, None))
+    if os.environ.get("BNE_STOREFRONTS") == "1":    # (the Experimental storefronts stand in the same list of models)
+        import storeidentity
+        out.append(storeidentity.signature())
     return tuple(out)
 
 
+# --- the native kernels (threedshape: a model's geometry; threedyaw: the directions of its and its outline's edges) ---
+def _no_kernel(*_a, **_k):
+    fast.model_shape_api()
+    fast.model_yaw_api()
+    raise fast.NativeMissing(f"3dmr models: {fast.REBUILD}")
+
+
+try:
+    _shape_api, _yaw_api = fast.model_shape_api(), fast.model_yaw_api()
+except fast.NativeMissing:          # (the build tools read this module's metadata before the extension exists)
+    _wedge_mask = _support_z = rotate_xz = _no_kernel
+    _knn_edge_histogram = _edge_histogram = _dominant_angle = _yaw_from_angles = _no_kernel
+else:
+    _shape_api._host = _yaw_api._host = sys.modules[__name__]      # (this module's constants, np, dnp, _angle_histogram)
+    _shape_api._norm = dnp.norm
+    _yaw_api._hypot, _yaw_api._arctan2 = dnp.hypot, dnp.arctan2
+    _wedge_mask, _support_z, rotate_xz = _shape_api._wedge_mask, _shape_api._support_z, _shape_api.rotate_xz
+    _knn_edge_histogram, _edge_histogram = _yaw_api._knn_edge_histogram, _yaw_api._edge_histogram
+    _dominant_angle, _yaw_from_angles = _yaw_api._dominant_angle, _yaw_api._yaw_from_angles
+
+
 def _load_stl(path, factor):
-    """(positions, uvs, tris, normals, textures, tri_materials) of a binary STL file (load_local_model's own
-    .stl branch). STL carries no vertex indexing at all (every triangle owns its own 3 vertices, never
-    shared with another's), so tris is simply arange(3 * n).reshape(-1, 3) over n = the file's own triangle
-    count. uvs are all zero (STL carries none). normals are computed from the geometry itself - a numpy
-    cross product per triangle, repeated over its own 3 vertices - rather than trusted from the file's own
-    per-facet normal field: several STL exporters write that field as all-zero, which would otherwise shade
-    the whole mesh black. textures is a single untextured slot, tinted by `factor` (load_local_model's own,
-    sRGB) when given, else left to the engine's own default (materials._material_stage's grey fallback).
-
-    An ASCII STL ("solid ... endsolid", free-form text, no fixed per-triangle byte layout) is not decoded:
-    raised as UnsupportedModelError with a clear message, rather than silently returning an empty/garbled
-    mesh - told apart from a binary STL by its header's own triangle count not matching the file's actual
-    size (84 + 50 bytes per triangle: 80-byte header, 4-byte count, 50 bytes - 12 normal + 36 vertex + 2
-    attribute - per triangle)."""
+    """(positions, uvs, tris, normals, textures, tri_materials) of a binary STL file (load_local_model's own .stl branch;
+    threedshape/stl.rs): every triangle owns its 3 vertices, its normal is computed from them (several exporters write the
+    file's own as zero), and the one untextured slot is tinted by factor (sRGB) when given. An ASCII STL raises
+    UnsupportedModelError: its size is not what a binary header's triangle count says."""
     with open(path, "rb") as f:
-        data = f.read()
-    if len(data) < 84:
-        raise UnsupportedModelError(
-            f"local model {path}: not a binary STL (file too small)"
-        )
-    ntris = struct.unpack_from("<I", data, 80)[0]
-    if len(data) != 84 + 50 * ntris:
-        raise UnsupportedModelError(
-            f"local model {path}: not a binary STL (ASCII STL is not supported)"
-        )
-    rec_dtype = np.dtype([("normal", "<f4", 3), ("verts", "<f4", 9), ("attr", "<u2")])
-    records = np.frombuffer(data, dtype=rec_dtype, count=ntris, offset=84)
-    positions = records["verts"].reshape(ntris * 3, 3).astype(np.float64)
-
-    e0 = positions[1::3] - positions[0::3]
-    e1 = positions[2::3] - positions[0::3]
-    face_normals = np.cross(e0, e1)
-    lengths = dnp.norm(face_normals, axis=1, keepdims=True)
-    lengths[lengths == 0] = 1.0
-    normals = np.repeat(face_normals / lengths, 3, axis=0)
-
-    tris = np.arange(ntris * 3, dtype=np.int64).reshape(-1, 3)
-    uvs = np.zeros((ntris * 3, 2), np.float64)
-    textures = [(None, None, tuple(factor) if factor else None, False, None, True)]
-    tri_materials = np.zeros(ntris, np.int64)
-    return positions, uvs, tris, normals, textures, tri_materials
+        return _shape_api.stl_mesh(path, f.read(), factor)
 
 
 def load_local_model(cache_dir, entry):
@@ -693,7 +730,7 @@ def _latlon_dist_m(lat1, lon1, lat2, lon2):
     return math.hypot(de, dn)
 
 
-def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False):
+def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False, near=None):
     """(lat, lon, corrected, source) of a model, in order: POSITION_OVERRIDES (source "override", level 1, no
     network - the model's own api AND desc data are both wrong, so neither is worth even fetching); else
     threedmr_position_fixes.json (source "fix", level 1.5, still no network - an offline backstop of a few
@@ -709,7 +746,11 @@ def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False)
     of the model's own two self-reported points, api or desc, not just the staler of the two. BNGE_3DMR_NO_
     REPOSITION skips level 2 only (osm_polygon_position checks it itself) - override/fix predate any network
     lookup and stay on; buildings._custom_tile_entries' own nearest-footprint level (level "3" in the owner's
-    own numbering, between osm and desc/api here) checks the same switch before it runs."""
+    own numbering, between osm and desc/api here) checks the same switch before it runs.
+
+    near: None, or near(lat, lon, slack) -> may a model at most slack m from there matter to the caller? One that
+    matters at none of its places (its api point with OSM_POLYGON_GATE_M, its desc's) is not looked up in OSM: its
+    answer here is then only good for being out of the caller's reach, as every answer would be."""
     override = position_override(model_id)
     if override is not None:
         olat, olon, _oyaw = override
@@ -720,7 +761,9 @@ def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False)
         return flat, flon, True, "fix"
     info = model_info(model_id, cache_dir, iface=iface, timeout=timeout)
     lat, lon = float(info["lat"]), float(info["lon"])
-    poly = osm_polygon_position(lat, lon, model_id, cache_dir, iface=iface, timeout=timeout, offline=offline)
+    poly = None
+    if near is None or near(lat, lon, OSM_POLYGON_GATE_M) or near(*(desc_position(info) or (lat, lon)), 0.0):
+        poly = osm_polygon_position(lat, lon, model_id, cache_dir, iface=iface, timeout=timeout, offline=offline)
     if poly is not None:
         plat, plon = poly
         log.info(
@@ -778,10 +821,8 @@ OSM_BBOX_DEG = (
 )
 YAW_BIN_DEG = 5.0
 YAW_BINS = int(round(90.0 / YAW_BIN_DEG))
-YAW_KNN_CUTOFF_M = 5.0  # a model's own lower-tier vertices farther than this from any other have no edge
-YAW_MAX_MODEL_POINTS = (
-    2000  # subsampled above this (a big model's bottom tier can be tens of thousands)
-)
+# (a model's own lower-tier vertices farther than 5 m from any other have no edge, and more than 2000 of them are thinned
+# evenly: _knn_edge_histogram's defaults, threedyaw/knn.rs)
 
 
 def _angle_histogram(angles_deg, weights):
@@ -801,79 +842,45 @@ def _angle_histogram(angles_deg, weights):
     return centers, hist
 
 
-def _edge_histogram(points_xy):
-    """(bin centres, weights) of a closed ring's own edges (points_xy (n, 2), already local metres; the last
-    point need not repeat the first - wraparound is implicit), each edge's angle mod 90 weighted by its
-    length: the longer, straighter runs of a building's own walls outweigh a few short jogs."""
-    p = np.asarray(points_xy, np.float64)
-    d = np.roll(p, -1, axis=0) - p
-    lengths = dnp.hypot(d[:, 0], d[:, 1])
-    angles = np.degrees(dnp.arctan2(d[:, 1], d[:, 0]))
-    return _angle_histogram(angles, lengths)
+OSM_REFUSED = (400, 404, 410)  # HTTP statuses of OSM's /map that are its answer for the box (400: too many nodes in it):
+# no outline, kept; any other error says nothing about the box
+OUTLINES_NEAR = 12  # untagged building outlines kept round a model's position (_osm_building_rings), nearest first
 
 
-def _knn_edge_histogram(
-    points_xy, cutoff=YAW_KNN_CUTOFF_M, max_points=YAW_MAX_MODEL_POINTS
-):
-    """(bin centres, weights) of a point cloud's own dominant edge direction: each point paired with its
-    nearest neighbour (within cutoff), weighted by that distance. A model's vertices carry no edge list of
-    their own at the footprint level (gltf_mesh's triangles mix roof and wall edges in) - kNN over just the
-    lowest tier approximates the straight runs of its base instead. Subsampled to max_points first (evenly,
-    not randomly: deterministic across calls)."""
-    p = np.asarray(points_xy, np.float64)
-    if len(p) > max_points:
-        idx = np.linspace(0, len(p) - 1, max_points).astype(np.int64)
-        p = p[idx]
-    if len(p) < 2:
-        return _angle_histogram([], [])
-    diff = p[:, None, :] - p[None, :, :]
-    dist = dnp.hypot(diff[:, :, 0], diff[:, :, 1])
-    np.fill_diagonal(dist, np.inf)
-    nearest = np.argmin(dist, axis=1)
-    nearest_dist = dist[np.arange(len(p)), nearest]
-    keep = nearest_dist <= cutoff
-    if not keep.any():
-        return _angle_histogram([], [])
-    d = p[nearest[keep]] - p[keep]
-    angles = np.degrees(dnp.arctan2(d[:, 1], d[:, 0]))
-    return _angle_histogram(angles, nearest_dist[keep])
-
-
-def _dominant_angle(centers, weights, near=None):
-    """The centre of the histogram's dominant bin. With `near` given (an already-known angle, e.g. the OSM
-    side's A_osm) and a second bin present, picks whichever of the two best bins lies closer to `near`
-    (circular, mod 90) instead of always the single heaviest one - a 90-degree-symmetric footprint's edges
-    split near-evenly between two adjacent (or wraparound-adjacent, 0/90) bins as often as they land cleanly
-    in one (observed on the Eiffel Tower's own base: bins 0 and 85 nearly tied), and either could be "the"
-    dominant one on weight alone. The second bin only counts as a real contender if it holds at least half
-    the top bin's weight - otherwise it's noise (a stray near-duplicate point or two) that would otherwise
-    override a clear single peak just for lying closer to `near`. None if every bin is empty (no ring, or no
-    point closer than the cutoff)."""
-    if not weights.any():
-        return None
-    order = np.argsort(weights, kind="stable")[::-1]
-    top = float(centers[order[0]])
-    if near is None or len(order) < 2 or weights[order[1]] < 0.5 * weights[order[0]]:
-        return top
-    second = float(centers[order[1]])
-
-    def circ(a):
-        dd = abs(a - near) % 90.0
-        return min(dd, 90.0 - dd)
-
-    return top if circ(top) <= circ(second) else second
-
-
-def _yaw_from_angles(a_osm, a_model):
-    """The yaw (-45..45 degrees) that rotates a_model (the model's own dominant edge angle, mod 90) onto
-    a_osm (the OSM polygon's): normalized into (-45, 45] so a square-symmetric footprint's two equally valid
-    90-degree-apart corrections land on the same value either way round."""
-    return ((a_osm - a_model + 45.0) % 90.0) - 45.0
+def _relation_outlines(root, ways, model_id):
+    """([(outer ring's node ids, tags)], way ids they are made of, cut): the outer rings of an OSM map response's
+    building relations (building=* or 3dmr=<model_id> on a multipolygon: a building with courtyards is mapped as one,
+    its ways carry no tag). ways: {way id: its node ids, None where a node is not in the response}. cut: the
+    relation tagged with the model reaches out of the response, so the model's own outline is known to be missing."""
+    out, used, cut = [], set(), False
+    for rel in root.findall("relation"):
+        tags = {t.get("k"): t.get("v") for t in rel.findall("tag")}
+        mine = tags.get(TAG_KEY) == str(model_id)
+        if tags.get("type") != "multipolygon" or not (mine or "building" in tags):
+            continue
+        refs = [m.get("ref") for m in rel.findall("member")
+                if m.get("type") == "way" and m.get("role") in ("outer", "")]
+        if not refs or any(ways.get(r) is None for r in refs):
+            cut = cut or mine
+            continue
+        fast.require(711, "osm_join_ways")
+        rings = fast._ef.osm_join_ways([ways[r] for r in refs])
+        if rings:
+            used.update(refs)
+            out += [(ring, tags) for ring in rings]
+    return out, used, cut
 
 
 def _osm_building_ring(lat, lon, model_id, iface, timeout):
-    """(ring, tagged) - the local-metre ring (n, 2), origin (lat, lon), of the OSM way nearest a 3dmr.eu
-    model's own mapped position, and whether it is the exact one: preferably the single way tagged
+    """_osm_building_rings' first: (ring or None, tagged)."""
+    rings, tagged = _osm_building_rings(lat, lon, model_id, iface, timeout)
+    return (rings[0] if rings else None), tagged
+
+
+def _osm_building_rings(lat, lon, model_id, iface, timeout, down=None):
+    """(rings, tagged) - the local-metre rings (n, 2), origin (lat, lon), of the OSM outlines (ways, and building
+    relations' outer rings: _relation_outlines) near a 3dmr.eu model's own mapped position, nearest first, and
+    whether the first is the exact one (then alone): preferably the single outline tagged
     3dmr=<model_id> (a mapper's own cross-reference - the only way to tell which of several nearby buildings
     is the model's, and why this goes straight to the OSM API rather than Overpass (no index on an arbitrary
     tag, and prone to timeouts over a VPN) or Nominatim (does not index 3dmr tags at all)), tagged True; else
@@ -882,12 +889,24 @@ def _osm_building_ring(lat, lon, model_id, iface, timeout):
     of THOSE instead, still untagged) inside a small bbox (OSM_BBOX_DEG) around it, tagged False - good
     enough for osm_yaw's own rotation (any nearby building is oriented about the same way as the real one),
     but never trusted for osm_polygon_position's placement (the wrong neighbour, tagged or not, would
-    silently relocate the model, not just mis-rotate it). (None, False) if the map call fails, or no such way
-    is found at all."""
+    silently relocate the model, not just mis-rotate it); up to OUTLINES_NEAR of them, and any other the
+    position is in: osm_yaw, which knows the model's size, takes its own. ([], False) if no
+    such outline is found at all (or OSM refuses the box: OSM_REFUSED), (None, False) if the map call fails; down: a list its
+    error is added to when OSM itself did not answer (_fetch_retry), not for a reply cut short or unreadable."""
     d = OSM_BBOX_DEG
     url = f"{OSM_MAP_URL}?bbox={lon - d:.6f},{lat - d:.6f},{lon + d:.6f},{lat + d:.6f}"
-    data = _fetch_retry(url, iface, timeout, what=f"osm map (model {model_id})")
+    refused, failed = [], []
+    try:
+        data = _fetch_retry(url, iface, timeout, what=f"osm map (model {model_id})", refused=refused,
+                            down=failed)
+    except http.client.HTTPException as e:      # (a reply cut short)
+        log.warning("3dmr osm map (model %s): download failed (%s: %s)", model_id, type(e).__name__, e)
+        data = b""
     if not data:
+        if refused and refused[0] in OSM_REFUSED:
+            return [], False
+        if down is not None:
+            down += failed
         return None, False
     try:
         root = ET.fromstring(data)
@@ -897,122 +916,346 @@ def _osm_building_ring(lat, lon, model_id, iface, timeout):
         n.get("id"): (float(n.get("lat")), float(n.get("lon")))
         for n in root.findall("node")
     }
-    tagged_candidates, nearest, nearest_d = [], None, None
+    ways = {w.get("id"): [nd.get("ref") for nd in w.findall("nd")] for w in root.findall("way")}
+    whole = {k: [int(r) for r in refs] if all(r in nodes for r in refs) else None for k, refs in ways.items()}
+    outlines, used, cut = _relation_outlines(root, whole, model_id)
+    found = [([nodes[str(r)] for r in ring], tags) for ring, tags in outlines]
     for w in root.findall("way"):
-        pts = [
-            nodes[r] for r in (nd.get("ref") for nd in w.findall("nd")) if r in nodes
-        ]
+        if w.get("id") in used:             # (a relation's outer way carrying its tags too: one building, not two)
+            continue
+        pts = [nodes[r] for r in ways[w.get("id")] if r in nodes]
+        found.append((pts, {t.get("k"): t.get("v") for t in w.findall("tag")}))
+    tagged_candidates, near = [], []
+    for pts, tags in found:
         if len(pts) < 4:
             continue
-        tags = {t.get("k"): t.get("v") for t in w.findall("tag")}
         is_tag_match = tags.get(TAG_KEY) == str(model_id)
-        if is_tag_match:
-            tagged_candidates.append(pts)
         if is_tag_match or "building" in tags:
             clat = sum(p[0] for p in pts) / len(pts)
             clon = sum(p[1] for p in pts) / len(pts)
-            dist = math.hypot(clat - lat, clon - lon)
-            if nearest_d is None or dist < nearest_d:
-                nearest, nearest_d = pts, dist
+            if len(pts) > 1 and pts[0] == pts[-1]:  # a closed way repeats its first node: drop the duplicate
+                pts = pts[:-1]
+            if len(pts) < 4:
+                continue
+            near.append((math.hypot(clat - lat, clon - lon), len(near), pts))
+            if is_tag_match:
+                tagged_candidates.append(pts)
     if len(tagged_candidates) > 1:
         log.info(
-            "3dmr model %s: %d ways tagged 3dmr=%s - ambiguous, not used for position",
+            "3dmr model %s: %d outlines tagged 3dmr=%s - ambiguous, not used for position",
             model_id, len(tagged_candidates), model_id,
         )
     is_tagged = len(tagged_candidates) == 1
-    ring = tagged_candidates[0] if is_tagged else nearest
-    if ring is None:
-        return None, False
-    if (
-        len(ring) > 1 and ring[0] == ring[-1]
-    ):  # a closed way repeats its first node: drop the duplicate
-        ring = ring[:-1]
-    if len(ring) < 4:
-        return None, False
+    if cut and not tagged_candidates:
+        log.info("3dmr model %s: its building relation reaches past the map asked for: no outline", model_id)
+        return [], False
     coslat = dmath.cos(math.radians(lat))
-    e = [(rlon - lon) * 111320.0 * coslat for _rlat, rlon in ring]
-    n = [(rlat - lat) * 111132.0 for rlat, _rlon in ring]
-    return np.array(list(zip(e, n)), np.float64), is_tagged
+
+    def local(ring):
+        e = [(rlon - lon) * 111320.0 * coslat for _rlat, rlon in ring]
+        n = [(rlat - lat) * 111132.0 for rlat, _rlon in ring]
+        return np.array(list(zip(e, n)), np.float64)
+
+    if is_tagged:
+        return [local(tagged_candidates[0])], True
+    near.sort(key=lambda t: t[:2])
+    rings = [local(pts) for _d, _i, pts in near]
+    return [ring for i, ring in enumerate(rings) if i < OUTLINES_NEAR
+            or polygon.contains_points(ring, np.zeros((1, 2)))[0]], False
 
 
-def _ring_cache_path(cache_dir, lat, lon):
+YAW_FORMAT = 2  # the cached outlines' and yaws' file name: 2: a file per model (yaw_<lat>_<lon>.json gave two models
+# in one place one answer), building relations' outlines, the yaw by overlap
+
+
+def _ring_cache_path(cache_dir, lat, lon, model_id):
     cache = os.path.join(cache_dir, "threedmr_cache")
     rlat, rlon = round(float(lat), 4), round(float(lon), 4)
-    return cache, os.path.join(cache, f"yaw_{rlat}_{rlon}.json")
+    return cache, os.path.join(cache, f"yaw{YAW_FORMAT}_{model_id}_{rlat}_{rlon}.json")
 
 
-_osm_down_until = 0.0      # time.time() before which a failed OSM /map fetch is not tried again (_osm_ring_cached)
-OSM_RETRY_S = 3600.0
+def _path_before(cache_dir, lat, lon):
+    return os.path.join(cache_dir, "threedmr_cache", f"yaw_{round(float(lat), 4)}_{round(float(lon), 4)}.json")
+
+
+def _outline_before(cache_dir, lat, lon):
+    """(rings, tagged) as a version before YAW_FORMAT 2 kept them for this place (yaw_<lat>_<lon>.json), ([], False)
+    without: what a lookup that fails now falls back on, or an update made while OpenStreetMap is out of reach would
+    turn a model that stood right."""
+    data = _read_ring(_path_before(cache_dir, lat, lon))
+    try:
+        ring = np.asarray(data["ring"], np.float64)
+        if ring.ndim == 2 and len(ring) >= 4 and ring.shape[1] == 2 and np.isfinite(ring).all():
+            return [ring], bool(data.get("tagged", False))
+    except (ValueError, KeyError, TypeError):
+        pass
+    return [], False
+
+
+def _yaw_before(cache_dir, lat, lon):
+    """The turn a version before YAW_FORMAT 2 kept for this place, 0.0 without (the first ones kept no outline)."""
+    try:
+        yaw = float(_read_ring(_path_before(cache_dir, lat, lon))["yaw"])
+        return yaw if math.isfinite(yaw) else 0.0
+    except (ValueError, KeyError, TypeError):
+        return 0.0
 
 
 class _NoRing(Exception):
-    """_osm_ring_cached: no ring from a request made beside another's."""
+    """_ask_osm: no outline from a request (its argument: [] for an answer without one, None for no answer)."""
 
 
-def _osm_ring_cached(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, offline=False):
-    """(ring_xy or None, tagged) for (lat, lon, model_id): _osm_building_ring's own OSM /map fetch, cached
-    forever (including a "no ring" miss) under its own "ring"/"tagged" fields in the SAME yaw_<lat>_<lon>.json
-    file osm_yaw keeps its "yaw" answer in and osm_polygon_position its "pos" - between all three, a model's
-    OSM lookup at a given (lat, lon) costs at most one network request, however many of them ask for it."""
-    _cache, path = _ring_cache_path(cache_dir, lat, lon)
+OSM_RETRY_S = 3600.0        # s OSM's /map is not asked after a request it did not answer (_osm_failed)
+OSM_CLOCK_BACK_S = 5.0      # s the clock may step back after such a request without ending that (_osm_held)
+_osm_down_until = 0.0       # the same (time.time()) for a process that cannot write it into the run's folder
+OSM_DOWN = "osm_down.json"  # ... the run's: {"until": time.time()}, read by all its processes before a request
+AHEAD = "ahead"             # this file in the run's folder: the server asks OSM ahead (Ahead), a live build never does
+_run_dirs = {}              # cache folder -> _run_dir's
+_standin_answers = {}       # _ring_cache_path -> the stand-in this server run goes by there (_osm_answer; final)
+_standin_shapes = {}        # standin_shapes' answers
+_asked = threading.local()  # .standins: standins()
 
-    def load():
+
+def standins():
+    """How many of this thread's outline lookups so far were answered by a stand-in (_osm_answer): a caller compares it
+    before and after, as revisit.thread_faults. What is made from a stand-in is not kept, and a tile it can show in says
+    revisit.fault() (osm_yaw does; a position's reader does where the model can reach its tile)."""
+    return getattr(_asked, "standins", 0)
+
+
+def _run_dir(cache_dir):
+    """The folder this server run's answers of OSM lookups are kept in (_osm_answer; xproc.run_dir: gone a day after
+    the run). The late pool's run is the server's here: its tiles stand beside the ones the session built."""
+    got = _run_dirs.get(cache_dir)
+    if got is None:
+        import xproc
+        got = xproc.run_dir(os.path.join(cache_dir, "threedmr_cache", "run"), late=False)
+        _run_dirs[cache_dir] = got
+    return got
+
+
+def _run_file(cache_dir, name):
+    """File name of _run_dir, None with a cache that cannot be written (each process then decides for itself)."""
+    try:
+        return os.path.join(_run_dir(cache_dir), name)
+    except OSError:
+        return None
+
+
+@contextlib.contextmanager
+def waits():
+    """This thread's outline lookups may ask OSM and wait for it although the server asks ahead (_live): a job that
+    makes nothing the player waits for (blockworker.prebuild_geo)."""
+    _asked.waits = getattr(_asked, "waits", 0) + 1
+    try:
+        yield
+    finally:
+        _asked.waits -= 1
+
+
+@contextlib.contextmanager
+def _undecided():
+    """waits, and a lookup of this thread that brings no answer decides nothing for the server run (prefetch_near: no
+    tile has gone by a stand-in yet, and the one that needs the model says so itself)."""
+    _asked.undecided = getattr(_asked, "undecided", 0) + 1
+    try:
+        with waits():
+            yield
+    finally:
+        _asked.undecided -= 1
+
+
+def _live(cache_dir):
+    """Is this thread building for the player in a server that asks OSM ahead (AHEAD, Ahead)? Then a lookup takes what
+    is there and never waits for a request: roads and ground come first."""
+    if getattr(_asked, "waits", 0):
+        return False
+    at = _run_file(cache_dir, AHEAD)
+    return at is not None and os.path.exists(at)
+
+
+def _osm_held(cache_dir):
+    """Is OSM not to be asked now: a request of this server run, in any of its processes, failed in the last
+    OSM_RETRY_S (_osm_failed)?"""
+    import xproc
+    now, until = time.time(), _osm_down_until
+    at = _run_file(cache_dir, OSM_DOWN)
+    ok, said = xproc.decided(at) if at else (False, None)
+    if ok:
         try:
-            with open(path) as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return {}
+            until = max(until, float(said["until"]))
+        except (KeyError, TypeError, ValueError):
+            pass
+    # (one further off: the clock was set back since; a small step, a time server's, is let by)
+    return now < until <= now + OSM_RETRY_S + OSM_CLOCK_BACK_S
+
+
+def _osm_failed(cache_dir, model_id, error):
+    """OSM did not answer (no connection, a timeout, a 5xx or any status but OSM_REFUSED): not asked again for
+    OSM_RETRY_S by any process of this server run. (A dead one cost every model of the region its whole timeout, one
+    after the other, in each server run.)"""
+    global _osm_down_until
+    until = time.time() + OSM_RETRY_S
+    log.info("3dmr model %s: OSM fetch failed (%s); none asked for %.0f min", model_id, error, OSM_RETRY_S / 60)
+    at = _run_file(cache_dir, OSM_DOWN)
+    try:
+        if at is None:
+            raise OSError("no run folder")
+        _write_cached(at, json.dumps({"until": until}).encode())
+    except OSError:
+        _osm_down_until = until
+
+
+def _ask_osm(lat, lon, model_id, cache_dir, iface, timeout):
+    """(rings, tagged) of _osm_building_rings, None when OSM is not to be asked now (_osm_held) or did not answer. One
+    request for all threads and processes that want this lookup together (_fetched_once: the others take its file). An
+    answer is kept before the others look for it, the run's word first and then the cache file: a process that sees the
+    file sees the word."""
+    if _osm_held(cache_dir):
+        return None
+    import xproc
+
+    path = _ring_cache_path(cache_dir, lat, lon, model_id)[1]
+    at = _run_file(cache_dir, os.path.basename(path))
+    down = []
 
     def kept():
-        data = load()
-        if "ring" not in data:
-            return None
-        ring = data["ring"]
-        return (np.asarray(ring, np.float64) if ring is not None else None), bool(data.get("tagged", False))
+        data = _read_ring(path)
+        return _rings_of(data) if "ring" in data else None
 
-    got = kept()
-    if got is not None:
-        return got
-    # offline: the cache only (credits.feature_ids asks from the server's event loop every second: a request there
-    # held every game message); and a failed fetch is not kept as "no ring" for good, only not asked again for a while
-    global _osm_down_until
-    if offline or time.time() < _osm_down_until:
-        return None, False
-
-    def keep(ring_xy, tagged):
-        if ring_xy is None:             # (never over another's ring: a failed request is "no ring" here too)
-            got = kept()
-            if got is not None:
-                return got
-        data = load()
-        data["ring"] = ring_xy.tolist() if ring_xy is not None else None
-        data["tagged"] = tagged
-        _write_cached(path, json.dumps(data).encode())
-        return ring_xy, tagged
+    def keep(rings, tagged):
+        said = _ring_record(rings, tagged)
+        run = xproc.decide(at, said) if at else said
+        _keep_ring(path, run if isinstance(run, dict) and "ring" in run and not run.get("failed") else said)
+        return rings, tagged
 
     def fetch(left, mine):
-        ring_xy, tagged = _osm_building_ring(lat, lon, model_id, iface, left)
-        if ring_xy is None and not mine:
-            raise _NoRing               # (kept only when the one asked beside has no better answer in time)
-        return keep(ring_xy, tagged)
+        if _osm_held(cache_dir):        # (the one waited for found it dead)
+            raise _NoRing(None)
+        try:
+            rings, tagged = _osm_building_rings(lat, lon, model_id, iface, left, down=down)
+        except OSError as e:            # (urllib's are; the retry's curl not there)
+            rings, tagged = None, False
+            down.append(e)
+        if rings or (mine and rings is not None):
+            return keep(rings, tagged)
+        if mine and down and kept() is None:
+            _osm_failed(cache_dir, model_id, down[0])       # (said before the next in line is let in)
+        raise _NoRing(rings)            # (asked beside another: its answer counts when it comes in time)
 
     try:
         return _fetched_once(path, kept, fetch, timeout)
-    except _NoRing:
-        return keep(None, False)
-    except (urllib.error.URLError, OSError) as e:
-        log.info("3dmr model %s: OSM fetch failed (%s); asked again in %.0f min", model_id, e, OSM_RETRY_S / 60)
-        _osm_down_until = time.time() + OSM_RETRY_S
-        return None, False
+    except _NoRing as e:
+        if e.args[0] is not None:
+            return keep(e.args[0], False)
+    if down and not _osm_held(cache_dir):       # (a reply cut short or unreadable is one box's: the next may do)
+        _osm_failed(cache_dir, model_id, down[0])
+    return None
 
 
-def _seed_ring_cache(cache_dir, lat, lon, ring_xy, tagged):
+def _read_ring(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _keep_ring(path, answer):
+    """An answer of OSM (_ring_record) into the cache file at path, unless one is there."""
+    data = _read_ring(path)
+    if "ring" in data:
+        return
+    data.update(answer)
+    _write_cached(path, json.dumps(data).encode())
+
+
+def _ring_record(rings, tagged):
+    data = {"ring": rings[0].tolist() if rings else None, "tagged": bool(tagged)}
+    if len(rings) > 1:
+        data["near"] = [ring.tolist() for ring in rings[1:]]
+    return data
+
+
+def _rings_of(data):
+    kept = [] if data["ring"] is None else [data["ring"], *data.get("near", ())]
+    return [np.asarray(ring, np.float64) for ring in kept], bool(data.get("tagged", False))
+
+
+def _osm_answer(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, offline=False):
+    """(rings, tagged, known) for (lat, lon, model_id): _osm_building_rings' own OSM /map fetch, cached forever
+    (including a "no ring" answer) under its own "ring"/"tagged" fields (and "near": the rings after the first) in the
+    SAME _ring_cache_path file osm_yaw keeps its "yaw" answer in - between it and osm_polygon_position, a model's OSM
+    lookup at a given (lat, lon) costs at most one network request, however many of them ask for it.
+
+    A lookup that fails is no answer and is never cached: known False, the outline an older version kept stands in
+    (_outline_before; none without). It stands in for the whole server run, in every process: a tile's builder asks for
+    a model several times (where it stands, which procedural bridge goes, how it is turned) and so do the tiles round
+    it, and a bridge taken away for a model turned one way, with that model baked turned another, leaves a hole. So the
+    first of a run to have an answer or a failure decides (xproc.decide, _run_dir), and the next run asks again. In a
+    server that asks ahead (Ahead) a live build does not ask: no answer yet is a stand-in too (_live)."""
+    import xproc
+
+    path = _ring_cache_path(cache_dir, lat, lon, model_id)[1]
+    said = None if offline else _standin_answers.get(path)
+    if said is None:
+        data = _read_ring(path)
+        # offline: the cache only (credits.feature_ids asks from the server's event loop every second: a request there
+        # held every game message)
+        if offline:
+            return (*_rings_of(data), True) if "ring" in data else ([], False, False)
+        # (the run's word before the kept answer, and looked at after it: Ahead keeps an answer that came after the run
+        # had gone by a stand-in, for the next run, and says the run's first)
+        at = _run_file(cache_dir, os.path.basename(path))
+        ok, run = xproc.decided(at) if at else (False, None)
+        if not (ok and "ring" in run):
+            run = None
+        if "ring" in data and not (run and run.get("failed")):
+            return (*_rings_of(data), True)
+        said = run or _decide_ring(at, path, lat, lon, model_id, cache_dir, iface, timeout)
+        if said is None:
+            return [], False, False
+        if not said.get("failed"):
+            _keep_ring(path, said)
+            return (*_rings_of(said), True)
+        _standin_answers[path] = said
+    _asked.standins = standins() + 1
+    return (*_rings_of(said), False)
+
+
+def _decide_ring(at, path, lat, lon, model_id, cache_dir, iface, timeout):
+    """What this server run goes by for the lookup of cache file path (_osm_answer), kept at `at` (None: this process's
+    own): _ring_record's, with "failed" for the stand-in of a lookup that failed or that a live build did not wait
+    for. None: no answer, and nothing decided (_undecided)."""
+    import xproc
+
+    got = None if _live(cache_dir) else _ask_osm(lat, lon, model_id, cache_dir, iface, timeout)
+    if got is None and getattr(_asked, "undecided", 0):
+        return None
+    if got is None:
+        said = dict(_ring_record(*_outline_before(cache_dir, lat, lon)), failed=True)
+        log.info("3dmr model %s: no answer of OSM: %s for this session", model_id,
+                 "its older outline stands in" if said["ring"] else "no outline")
+    else:
+        said = _ring_record(*got)
+    got = xproc.decide(at, said) if at else said
+    return got if isinstance(got, dict) and "ring" in got else said
+
+
+def _osm_ring_cached(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, offline=False):
+    """_osm_answer's first ring: (ring_xy or None, tagged)."""
+    rings, tagged, _known = _osm_answer(lat, lon, model_id, cache_dir, iface, timeout, offline)
+    return (rings[0] if rings else None), tagged
+
+
+def _seed_ring_cache(cache_dir, lat, lon, model_id, ring_xy, tagged):
     """Copies an already-fetched ring into the cache file for a SECOND (lat, lon) key - osm_polygon_position's
     own use, once it has turned a tagged ring into a corrected position: a later osm_yaw call for the same
     model, centred on that corrected position (not the api point the ring was originally fetched around),
     would otherwise round to a different cache file and re-fetch the same ring over the network. A no-op if
     that key already has a ring cached (e.g. the two points round to the same key)."""
-    _cache, path = _ring_cache_path(cache_dir, lat, lon)
+    _cache, path = _ring_cache_path(cache_dir, lat, lon, model_id)
     try:
         with open(path) as f:
             data = json.load(f)
@@ -1057,6 +1300,7 @@ def osm_polygon_position(lat, lon, model_id, cache_dir, iface=None, timeout=30.0
     cache), so a later osm_yaw call centred on THIS function's own (lat, lon) result also hits the cache."""
     if os.environ.get(NO_REPOSITION_ENV):
         return None
+    before = standins()
     ring_xy, tagged = _osm_ring_cached(lat, lon, model_id, cache_dir, iface, timeout, offline=offline)
     if ring_xy is None or not tagged or len(ring_xy) < 3:
         return None
@@ -1072,40 +1316,189 @@ def osm_polygon_position(lat, lon, model_id, cache_dir, iface=None, timeout=30.0
     coslat = dmath.cos(math.radians(lat))
     clat = lat + cn / 111132.0
     clon = lon + ce / (111320.0 * coslat)
-    _seed_ring_cache(cache_dir, clat, clon, ring_xy, tagged)
+    if standins() == before:        # (a stand-in is nobody's answer to keep)
+        _seed_ring_cache(cache_dir, clat, clon, model_id, ring_xy, tagged)
     return clat, clon
 
 
-def osm_yaw(lat, lon, model_id, points_xy, cache_dir, iface=None, timeout=30.0):
-    """The yaw (degrees, -45..45) to rotate a 3dmr.eu model so its own footprint's dominant edge direction
-    (mod 90; points_xy: the model's lower tier, local XY, e.g. buildings._custom_tile_entries' pos[z <= 10%
-    of its height range][:, :2]) matches its OSM building way's (_osm_building_ring, _edge_histogram). 0.0 -
-    no rotation, the model placed as downloaded - when BNGE_3DMR_NO_YAW is set (a fallback if OSM
-    is not reachable from a session), the OSM lookup fails or finds no way, or either side has fewer than 4
-    points to measure an edge direction from; logged, never raises (a tile must still build without this).
+AHEAD_FAR_M = 20000.0   # m from the player Ahead asks for models' outlines
+AHEAD_MOVE_M = 2000.0   # m the player moves before it looks again
+AHEAD_RETRY_S = 60.0    # s after a look that ended early (Ahead.ask) before the same place is looked round again ...
+AHEAD_RETRY_MAX_S = 600.0   # ... doubling to this while it goes on ending early
+AHEAD_READERS = 4       # 3dmr.eu records read at once (as many as the road processes reading them one by one)
 
-    Cached forever per rounded (lat, lon) under <cache_dir>/threedmr_cache/yaw_<lat>_<lon>.json's own "yaw"
-    field (_osm_ring_cached keeps the ring itself, shared with osm_polygon_position, in the same file), including
-    a 0.0 ("no footprint") result - an OSM building's own footprint does not change day to day, so a repeat
-    visit to the same model is not worth another network round trip either way. BNGE_3DMR_NO_YAW is checked
-    ahead of the cache: the override must not depend on what an earlier, network-reachable run wrote
-    there."""
-    if os.environ.get(NO_YAW_ENV):
+
+class Ahead:
+    """The server's own OSM lookups for the models round the player, nearest first, one at a time in a thread of its
+    own (look), so that the road tiles find the answers and never wait for one (_live, on for the whole server run once
+    this is made). An answer that comes after a tile has gone by a stand-in is kept for the next run. on: may it ask
+    now (earthd.models_asked)? While not it makes no request, and the tiles do not ask OSM themselves either."""
+
+    def __init__(self, cache_dir, on=lambda: True):
+        self.cache_dir = cache_dir
+        self.on = on
+        self.clock = time.monotonic
+        self.lock = threading.Lock()
+        self.at = self.want = None      # (lat, lon): looked round last; asked for and not begun
+        self.running = False
+        self.due = math.inf             # clock() from which the place looked round last is looked round again
+        self.pause = AHEAD_RETRY_S      # s to that after the next look that ends early
+        self.asked = {}                 # _ring_cache_path -> clock() of a request that brought nothing
+        at = _run_file(cache_dir, AHEAD)
+        if at is not None:
+            with contextlib.suppress(OSError), open(at, "w"):
+                pass
+
+    def look(self, lat, lon):
+        """The player is at (lat, lon) (said again every few seconds while there is one: a look that ended early is
+        repeated from here, by no timer). Returns at once."""
+        if not self.on():
+            return
+        with self.lock:
+            if self.at is not None and _latlon_dist_m(*self.at, lat, lon) < AHEAD_MOVE_M:
+                if self.running or self.clock() < self.due:
+                    return
+            else:
+                self.pause = AHEAD_RETRY_S
+            self.due = math.inf
+            self.at = self.want = (float(lat), float(lon))
+            if self.running:
+                return                  # (it leaves the old place at its next model)
+            self.running = True
+        threading.Thread(target=self._run, daemon=True, name="3dmr-ahead").start()
+
+    def _run(self):
+        import revisit
+        while True:
+            with self.lock:
+                at, self.want = self.want, None
+                if at is None:
+                    self.running = False
+                    return
+            whole = False
+            try:
+                with revisit.scope():   # (what it fails to read is no build's fault: the tiles say their own)
+                    whole = self.ask(*at)
+            except Exception as e:
+                log.info("3dmr: outlines ahead: %s: %s", type(e).__name__, e)
+            with self.lock:
+                if not whole and self.want is None:
+                    self.due = self.clock() + self.pause
+                    self.pause = min(2.0 * self.pause, AHEAD_RETRY_MAX_S)
+
+    def _infos(self, ids):
+        """{model id: model_info} of those that can be read, AHEAD_READERS at once."""
+        got, todo = {}, list(ids)[::-1]
+
+        def read():
+            while self.want is None:
+                try:
+                    mid = todo.pop()
+                except IndexError:
+                    return
+                try:
+                    got[mid] = model_info(mid, self.cache_dir)
+                except Exception:       # (its tile asks again and says so)
+                    pass
+        readers = [threading.Thread(target=read, daemon=True, name="3dmr-info") for _ in range(AHEAD_READERS)]
+        for t in readers:
+            t.start()
+        for t in readers:
+            t.join()
+        return got
+
+    def ask(self, lat, lon):
+        """Every outline a tile round (lat, lon) may ask for: where each model stands (osm_polygon_position), then
+        what turns it there (osm_yaw). Ends at a new place (look) and when OSM is not to be asked (_osm_held). False:
+        something was not answered (the region's search, a model's record, an outline), look has it asked again."""
+        import revisit
+        before = revisit.thread_faults()
+        ids = region_ids(lat, lon, self.cache_dir)
+        whole = revisit.thread_faults() == before       # (a first search that failed: [] and a fault)
+        fixed = {mid: position_override(mid) or position_fix(mid) for mid in ids}
+        infos = self._infos([mid for mid in ids if fixed[mid] is None])
+        whole = whole and all(mid in infos for mid in ids if fixed[mid] is None)
+        todo = []
+        for mid in ids:
+            try:
+                spot = fixed[mid] or (float(infos[mid]["lat"]), float(infos[mid]["lon"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            far = _latlon_dist_m(lat, lon, spot[0], spot[1])
+            if far <= AHEAD_FAR_M:
+                todo.append((far, mid, spot))
+        for _far, mid, spot in sorted(todo):
+            if self.want is not None or _osm_held(self.cache_dir):
+                return False
+            if fixed[mid] is None:
+                if not os.environ.get(NO_REPOSITION_ENV) and not self._outline(mid, spot[0], spot[1]):
+                    whole = False
+                    continue
+                spot = model_position(mid, self.cache_dir)
+            if not turn_kept(spot[0], spot[1], mid, self.cache_dir) and not self._outline(mid, spot[0], spot[1]):
+                whole = False
+        return whole
+
+    def _outline(self, model_id, lat, lon):
+        """Is OSM's answer for _osm_answer's lookup on disk, asked for now if need be (_ask_osm keeps it)?"""
+        path = _ring_cache_path(self.cache_dir, lat, lon, model_id)[1]
+        if "ring" in _read_ring(path):
+            return True
+        now = self.clock()
+        if now - self.asked.get(path, -math.inf) < OSM_RETRY_S:
+            return False
+        if _ask_osm(lat, lon, model_id, self.cache_dir, None, 30.0) is None:
+            self.asked[path] = now
+            return False
+        return True
+
+
+SQUARE_RING = 0.8  # an outline is right-angled with this share of its edges' length in one direction (mod 90) ...
+SQUARE_MODEL = 0.5  # ... and a model's base with this share of its vertices' edges (_knn_edge_histogram: noisier)
+FIT_TIE = 0.02  # overlaps this close say the same (the plan is a grid: an outline inside it whatever the turn)
+
+
+def _one_way_share(weights):
+    """The share of an edge histogram's weight in its heaviest bin and the two beside it (0 with none): 1 for a
+    right-angled plan, about 3 / YAW_BINS for a round one."""
+    total = math.fsum(weights)
+    k = int(np.argmax(weights))
+    return math.fsum(weights[(k + d) % len(weights)] for d in (-1, 0, 1)) / total if total > 0 else 0.0
+
+
+def _fit_yaw(rings, tagged, points_xy, mesh_xy, tris, model_id):
+    """osm_yaw's answer for a whole mesh: the turn that lays its plan on its own building's outline (one of rings:
+    _osm_building_rings'; earthfast model_own_outline, model_fit_yaw). As downloaded, unless another turn covers the
+    outline clearly better: the edge directions alone (_yaw_from_angles) know quarter turns only, so they turned
+    models of any other plan (a five-sided one by 15 degrees) that already stood right. Between a right-angled model
+    and its own right-angled outline they are the start instead, where they fit no worse than no turn."""
+    fast.require(711, "model_silhouette")
+    plan = fast._ef.model_silhouette(np.ascontiguousarray(np.asarray(mesh_xy, np.float64)[:, :2]),
+                                     np.ascontiguousarray(np.asarray(tris, np.int64).reshape(-1, 3)), True)
+    i, own = (0, True) if tagged else fast._ef.model_own_outline(plan, rings)
+    if i is None:
         return 0.0
-    _cache, path = _ring_cache_path(cache_dir, lat, lon)
-    try:
-        with open(path) as f:
-            cached = json.load(f)
-        if "yaw" in cached:
-            return float(cached["yaw"])
-    except (OSError, ValueError):
-        cached = {}
+    start = 0.0
+    centers, ring_w = _edge_histogram(rings[i])
+    _centers, model_w = _knn_edge_histogram(points_xy)
+    if own and _one_way_share(ring_w) >= SQUARE_RING and _one_way_share(model_w) >= SQUARE_MODEL:
+        a_osm = _dominant_angle(centers, ring_w)
+        turn = _yaw_from_angles(a_osm, _dominant_angle(centers, model_w, near=a_osm))
+        if fast._ef.model_fit_score(plan, rings[i], turn) >= fast._ef.model_fit_score(plan, rings[i], 0.0) - FIT_TIE:
+            start = turn
+    yaw, share = fast._ef.model_fit_yaw(plan, rings[i], start)
+    log.info("3dmr model %s: yaw %.1f covers its outline %.2f", model_id, yaw, share)
+    return yaw
 
-    ring_xy, _tagged = _osm_ring_cached(lat, lon, model_id, cache_dir, iface, timeout)
 
+def _turn(rings, tagged, points_xy, mesh, model_id):
+    """osm_yaw's answer from the outlines (_osm_answer's)."""
+    ring_xy = rings[0] if rings else None
     yaw = 0.0
     points_xy = np.asarray(points_xy, np.float64)
-    if ring_xy is not None and len(ring_xy) >= 4 and len(points_xy) >= 4:
+    if mesh is not None and rings:
+        yaw = _fit_yaw(rings, tagged, points_xy, *mesh, model_id)
+    elif ring_xy is not None and len(ring_xy) >= 4 and len(points_xy) >= 4:
         a_osm = _dominant_angle(*_edge_histogram(ring_xy))
         a_model = _dominant_angle(*_knn_edge_histogram(points_xy), near=a_osm)
         if a_osm is not None and a_model is not None:
@@ -1114,6 +1507,58 @@ def osm_yaw(lat, lon, model_id, points_xy, cache_dir, iface=None, timeout=30.0):
             log.info("3dmr model %s: no OSM footprint, yaw 0", model_id)
     else:
         log.info("3dmr model %s: no OSM footprint, yaw 0", model_id)
+    return yaw
+
+
+def turn_kept(lat, lon, model_id, cache_dir):
+    """Is the turn osm_yaw gives the model at (lat, lon) on disk already (or none asked for)? No request."""
+    forced = position_override(model_id)
+    if os.environ.get(NO_YAW_ENV) or (forced is not None and forced[2] is not None):
+        return True
+    return "yaw" in _read_ring(_ring_cache_path(cache_dir, lat, lon, model_id)[1])
+
+
+def turned_by_standin(lat, lon, model_id, cache_dir):
+    """Does this process know already that a stand-in turns the model at (lat, lon) in this server run? No request."""
+    return _ring_cache_path(cache_dir, lat, lon, model_id)[1] in _standin_answers
+
+
+def osm_yaw(lat, lon, model_id, points_xy, cache_dir, iface=None, timeout=30.0, mesh=None):
+    """The yaw (degrees, -45..45) to rotate a 3dmr.eu model so its own footprint's dominant edge direction
+    (mod 90; points_xy: the model's lower tier, local XY, e.g. buildings._custom_tile_entries' pos[z <= 10%
+    of its height range][:, :2]) matches its OSM building way's (_osm_building_ring, _edge_histogram). 0.0 -
+    no rotation, the model placed as downloaded - when BNGE_3DMR_NO_YAW is set (a fallback if OSM
+    is not reachable from a session), the OSM lookup finds no way, or either side has fewer than 4
+    points to measure an edge direction from; logged, never raises (a tile must still build without this). A lookup that
+    fails: the turn by the outline (else the turn itself) an older version kept, else 0.0; not cached, revisit.fault().
+    mesh: (its vertices' local XY, its triangles) - the whole model, as a tile build always has it: the turn is then
+    the one whose plan covers the outline (_fit_yaw, -175..180).
+
+    Cached forever per rounded (lat, lon) under _ring_cache_path's own "yaw"
+    field (_osm_answer keeps the ring itself, shared with osm_polygon_position, in the same file), including
+    a 0.0 ("no footprint") result - an OSM building's own footprint does not change day to day, so a repeat
+    visit to the same model is not worth another network round trip either way. BNGE_3DMR_NO_YAW is checked
+    ahead of the cache: the override must not depend on what an earlier, network-reachable run wrote
+    there."""
+    if os.environ.get(NO_YAW_ENV):
+        return 0.0
+    _cache, path = _ring_cache_path(cache_dir, lat, lon, model_id)
+    try:
+        with open(path) as f:
+            cached = json.load(f)
+        if "yaw" in cached:
+            return float(cached["yaw"])
+    except (OSError, ValueError):
+        cached = {}
+
+    rings, tagged, known = _osm_answer(lat, lon, model_id, cache_dir, iface, timeout)
+    if not known:       # (nothing to keep: this session's turn, asked for again in the next)
+        import revisit
+        revisit.fault()
+        if not rings:
+            return _yaw_before(cache_dir, lat, lon)
+        return _turn(rings, tagged, points_xy, mesh, model_id)
+    yaw = _turn(rings, tagged, points_xy, mesh, model_id)
 
     try:
         with open(path) as f:
@@ -1123,21 +1568,6 @@ def osm_yaw(lat, lon, model_id, points_xy, cache_dir, iface=None, timeout=30.0):
     cached["yaw"] = yaw
     _write_cached(path, json.dumps(cached).encode())
     return yaw
-
-
-def rotate_xz(positions, yaw_deg):
-    """positions (n, 3) rotated yaw_deg degrees about the vertical axis (column 2; BeamNG Z-up, gltf_mesh's
-    convention) - columns 0/1 only, before write_model centres and offsets them (rotating after centering
-    would leave the mesh off its anchor; rotating the already-ground-biased Z would tilt it)."""
-    if not yaw_deg:
-        return np.asarray(positions, np.float64)
-    rad = math.radians(yaw_deg)
-    c, s = dmath.cos(rad), dmath.sin(rad)
-    p = np.array(positions, np.float64, copy=True)
-    x, y = p[:, 0].copy(), p[:, 1].copy()
-    p[:, 0] = x * c - y * s
-    p[:, 1] = x * s + y * c
-    return p
 
 
 # --- GLB / glTF decoding -----------------------------------------------------------------
@@ -1407,67 +1837,6 @@ _WEDGE_MIN_AREA_M2 = 500.0
 _WEDGE_MAX_ISOLATED_USES = 4
 _WEDGE_BBOX_CORNER_TOL = 0.02
 _WEDGE_NEIGHBOR_AREA_M2 = 10.0
-
-
-def _wedge_mask(positions, tris):
-    """Boolean (m,) mask over tris, True = drop: a triangle this decoder judges to be an author's stray giant
-    flat "wedge" rather than real building geometry (observed on 3dmr.eu id 3, Petronas: two triangles,
-    23967 sq m, all 4 distinct vertices sitting exactly on the model's own bbox corners at its lowest Z - a
-    screenshot shows it as a white wedge slicing through the whole complex).
-
-    A triangle only qualifies when it is flat (its own Z range under _WEDGE_MAX_FLAT_M), large
-    (_WEDGE_MIN_AREA_M2) and isolated (none of its 3 vertex indices is reused more than
-    _WEDGE_MAX_ISOLATED_USES times across the whole mesh - real building geometry shares vertices far more
-    than that). Real ground-plate/mockup geometry (3dmr.eu id 6: a whole district mockup, hundreds of flat
-    isolated plates well over this area) is just as flat, large and isolated by that alone, so one of two
-    further signatures is required before actually dropping: either every one of the triangle's 3 vertices
-    sits within _WEDGE_BBOX_CORNER_TOL of the mesh's own bbox on every axis (id 3's own signature), or - short
-    of that - none of its vertices is shared with any other triangle of real size (_WEDGE_NEIGHBOR_AREA_M2): a
-    plate that is part of a mockup touches (or is touched by) the rest of that mockup's geometry, a stray
-    wedge touches nothing."""
-    tris = np.asarray(tris, np.int64)
-    if len(tris) == 0:
-        return np.zeros(0, bool)
-    positions = np.asarray(positions, np.float64)
-    tri_pos = positions[tris]  # (m, 3, 3)
-
-    flat = (tri_pos[:, :, 2].max(1) - tri_pos[:, :, 2].min(1)) < _WEDGE_MAX_FLAT_M
-    e0 = tri_pos[:, 1] - tri_pos[:, 0]
-    e1 = tri_pos[:, 2] - tri_pos[:, 0]
-    area = 0.5 * dnp.norm(np.cross(e0, e1), axis=1)
-    candidate = flat & (area > _WEDGE_MIN_AREA_M2)
-    if not candidate.any():
-        return candidate
-
-    counts = np.bincount(tris.reshape(-1), minlength=int(tris.max()) + 1)
-    candidate &= (counts[tris] <= _WEDGE_MAX_ISOLATED_USES).all(1)
-    if not candidate.any():
-        return candidate
-
-    bbox_min, bbox_max = positions.min(0), positions.max(0)
-    tol = _WEDGE_BBOX_CORNER_TOL * np.maximum(bbox_max - bbox_min, 1e-9)
-    near_bound = (
-        np.minimum(np.abs(tri_pos - bbox_min), np.abs(bbox_max - tri_pos)) <= tol
-    )
-    bbox_corners = near_bound.all(2).all(1)  # every vertex near the bbox on every axis
-
-    vert_to_tris = defaultdict(list)
-    for ti, tri in enumerate(tris):
-        for v in tri:
-            vert_to_tris[int(v)].append(ti)
-
-    mask = np.zeros(len(tris), bool)
-    for ti in np.nonzero(candidate)[0]:
-        if bbox_corners[ti]:
-            mask[ti] = True
-            continue
-        neighbors = set()
-        for v in tris[ti]:
-            neighbors.update(vert_to_tris[int(v)])
-        neighbors.discard(ti)
-        if not any(area[t] > _WEDGE_NEIGHBOR_AREA_M2 for t in neighbors):
-            mask[ti] = True
-    return mask
 
 
 def carve_bridge_deck_mask(
@@ -2004,14 +2373,18 @@ def bridge_footprint(model_id, cache_dir, mesh):
     {"bridge": False} for a model that is no bridge, else bridge_footprint_of's dict plus "bridge": True - in the
     frame of the mesh as baked (mesh(): (positions, tris) after the yaw, centred on their bbox like write_model,
     called only when not cached). Every tile near the model reads the same answer (no race with the tile that
-    bakes it, which is what the old bridge_boxes.json had: a neighbour built first kept its stub)."""
+    bakes it, which is what the old bridge_boxes.json had: a neighbour built first kept its stub). StandinError: see
+    standin_shapes."""
     path = os.path.join(cache_dir, "threedmr_cache", f"bridge_{model_id}_v{FEATURE_VERSION}.json")
     try:
         with open(path) as f:
             return json.load(f)
     except (OSError, ValueError):
         pass
+    before = standins()
     pos, tris, is_bridge = mesh()
+    if standins() != before:
+        raise StandinError(model_id)
     fp = {"bridge": False}
     if is_bridge:
         surf = bridge_deck_surface(pos, tris)
@@ -2019,6 +2392,101 @@ def bridge_footprint(model_id, cache_dir, mesh):
             fp = dict(bridge_footprint_of(surf), bridge=True)
     _write_cached(path, json.dumps(fp).encode())
     return fp
+
+
+def _plan_path(cache_dir, model_id):
+    return os.path.join(cache_dir, "threedmr_cache", f"plan_{model_id}_v{FEATURE_VERSION}.json")
+
+
+_plan_memo = {}  # _plan_path -> (its file's mtime ns and size, the record): read again only when the file changed
+
+
+def _plan_read(path):
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+        got = _plan_memo.get(path)
+        if got is None or got[0] != sig:
+            with open(path) as f:
+                rec = json.load(f)
+            if rec["plan"] is not None:
+                x0, y0, cell, rows = rec["plan"]
+                rec["plan"] = (x0, y0, cell, rows)      # (as earthfast gives and takes it)
+            got = (sig, rec)
+            _plan_memo[path] = got
+        return got[1]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _ground_plan(got):
+    if got is None:
+        return None
+    fast.require(711, "model_silhouette")
+    return fast._ef.model_silhouette(np.ascontiguousarray(np.asarray(got[0], np.float64)[:, :2]),
+                                     np.ascontiguousarray(np.asarray(got[1], np.int64).reshape(-1, 3)), False)
+
+
+def standin_shapes(model_id, cache_dir, at, mesh, placed):
+    """(bridge_footprint's, model_plan's "plan" or None for a bridge) of a model placed or turned by a stand-in outline
+    (standins): made from the mesh as this server run bakes it, nothing read from or written to the cache; kept in
+    this process. mesh, placed: bridge_footprint's and model_plan's."""
+    key = (cache_dir, str(model_id), float(at[0]), float(at[1]), bool(os.environ.get(NO_YAW_ENV)))
+    got = _standin_shapes.get(key)
+    if got is None:
+        pos, tris, is_bridge = mesh()
+        surf = bridge_deck_surface(pos, tris) if is_bridge else None
+        fp = dict(bridge_footprint_of(surf), bridge=True) if surf is not None else {"bridge": False}
+        got = _standin_shapes[key] = (fp, None if fp["bridge"] else _ground_plan(placed()))
+    return got
+
+
+def model_plan(model_id, cache_dir, at, mesh):
+    """Where a 3dmr model that is no bridge stands, for every tile near it: {"at": [lat, lon], "plan": the ground it
+    covers (earthfast model_silhouette, in the frame of the mesh as baked: turned, centred on its box) or None for one
+    too wide to be placed}, cached per model as bridge_footprint is. at: its position (model_position); a
+    record made for another is made again. mesh(): (positions, tris) or None (too wide), called only then.
+    StandinError: see standin_shapes."""
+    path = _plan_path(cache_dir, model_id)
+    at = [float(at[0]), float(at[1])]
+    rec = _plan_read(path)
+    if rec is not None and rec.get("at") == at:
+        return rec
+    before = standins()
+    got = mesh()
+    if standins() != before:
+        raise StandinError(model_id)
+    rec = {"at": at, "plan": _ground_plan(got)}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = staging.tmp_for(path)
+    with open(tmp, "w") as f:
+        json.dump(rec, f)
+    staging.replace(tmp, path)
+    return rec
+
+
+def plan_reaches(plan, centre, box):
+    """Does a model_plan's plan, its model at centre (x, y), reach into box (x0, y0, x1, y1) of the same frame?"""
+    if not plan or not plan[3]:
+        return False
+    x0, y0, cell, rows = plan
+    x0, y0 = x0 + centre[0], y0 + centre[1]
+    x1, y1 = x0 + cell * max((r[-1] for r in rows if r), default=0), y0 + cell * len(rows)
+    return x0 < box[2] and x1 > box[0] and y0 < box[3] and y1 > box[1]
+
+
+def plans_on_disk(lat, lon, cache_dir):
+    """[(model id, its model_plan record)] of (lat, lon)'s region (region_ids) as they are on disk: no request."""
+    if not enabled() or not cache_dir:
+        return []
+    i, j = math.floor(float(lat) / REGION_DEG), math.floor(float(lon) / REGION_DEG)
+    try:
+        with open(os.path.join(cache_dir, "threedmr_cache", f"region_{i}_{j}.json")) as f:
+            ids = sorted({int(v) for v in json.load(f)})
+    except (OSError, ValueError, TypeError):
+        return []
+    got = [(mid, _plan_read(_plan_path(cache_dir, mid))) for mid in ids]
+    return [(mid, rec) for mid, rec in got if rec is not None]
 
 
 def under_footprint(fp, centre, xy, margin=BRIDGE_FOOT_MARGIN_M):
@@ -2447,6 +2915,30 @@ def split_mesh(positions, tris, uvs, normals, tri_materials, limit=SPLIT_VERTEX_
     return sections
 
 
+def _model_lod(tris, tri_materials, png_bytes, procedural):
+    """Marshal the used geometry and unique decoded texture sizes to the native detail policy."""
+    kernel = _model_lod_kernel()
+    if kernel is None:
+        return cdae.LOD_TOP_SIZE, None
+    pngs = png_bytes if isinstance(png_bytes, (list, tuple)) else [png_bytes]
+    slots = np.unique(tri_materials) if tri_materials is not None else [0]
+    seen, texels = set(), 0
+    for slot in slots:
+        png = pngs[int(slot)]
+        if png:
+            digest = hashlib.sha256(png).digest()
+            if digest not in seen:
+                try:
+                    with Image.open(io.BytesIO(png)) as img:
+                        texels += img.width * img.height
+                except (OSError, Image.DecompressionBombError):
+                    return cdae.LOD_TOP_SIZE, None
+                seen.add(digest)
+    _, _, old_tris, old_materials, _, _ = procedural
+    minimum, switch = kernel(len(tris), len(slots), texels, len(old_tris), len(np.unique(old_materials)))
+    return minimum, (switch, procedural) if switch else None
+
+
 def _write_section(
     out_dir,
     name_id,
@@ -2460,6 +2952,8 @@ def _write_section(
     alpha_cutoff,
     force_multi=False,
     tex_cache_dir=None,
+    min_detail_px=cdae.LOD_TOP_SIZE,
+    lod=None,
 ):
     """One section's worth of write_model's own write: threedmr_<name_id>.cdae (+ its texture(s)), named
     exactly as write_model always has for an unsplit model (force_multi False, name_id the model_id itself -
@@ -2472,7 +2966,27 @@ def _write_section(
     _persistent_png_dir(tex_cache_dir) (write_persistent_png) instead of out_dir, under the same names as
     always; the .cdae always goes into out_dir either way (it is re-created by the revisit cache on a later
     visit, unlike a texture)."""
-    shape_name = f"threedmr_{name_id}.cdae"
+    def write_shape(materials, tri_mats):
+        name = f"threedmr_{name_id}.cdae"
+        opts = dict(normals=normals, uvs=uvs, material=materials, tri_materials=tri_mats,
+                    object_name=materials if isinstance(materials, str) else materials[0])
+        if lod is not None:
+            switch, (pos, uv, faces, ids, names, colors) = lod
+            near = [materials] if isinstance(materials, str) else list(materials)
+            all_materials = near + [m for m in names if m not in near]
+            remap = np.asarray([all_materials.index(m) for m in names], np.int64)
+            opts.update(material=all_materials, tri_materials=tri_mats if tri_mats is not None else np.zeros(len(tris), np.int64),
+                        lods=[(switch, dict(positions=pos, tris=faces, uvs=uv, tri_materials=remap[ids], colors=colors))])
+        if lod is not None or min_detail_px != cdae.LOD_TOP_SIZE:
+            data = cdae.encode(P, tris, min_detail_px=min_detail_px, **opts)
+            digest = hashlib.sha256(data).hexdigest()[:16]
+            name = f"threedmr_{name_id}_lod_{digest}.cdae"
+            with staging.staged_write(os.path.join(out_dir, name)) as tmp:
+                with open(tmp, "wb") as f:
+                    f.write(data)
+        else:
+            cdae.write(os.path.join(out_dir, name), P, tris, close=False, **opts)
+        return name
 
     def write_tex(tex_name, png):
         if tex_cache_dir is not None:
@@ -2483,16 +2997,7 @@ def _write_section(
     multi = force_multi or isinstance(png_bytes, (list, tuple))
     if not multi:
         material = f"threedmr_{name_id}"
-        cdae.write(
-            os.path.join(out_dir, shape_name),
-            P,
-            tris,
-            normals=normals,
-            uvs=uvs,
-            material=material,
-            object_name=material,
-            close=False,            # (a placed 3dmr model, as made: not Earth's geometry)
-        )
+        shape_name = write_shape(material, None)
         result = {"shape": shape_name, "texture": None, "material": material}
         if png_bytes:
             tex_name = f"threedmr_{name_id}.png"
@@ -2508,17 +3013,7 @@ def _write_section(
 
     pngs = png_bytes if isinstance(png_bytes, (list, tuple)) else [png_bytes]
     materials = [f"threedmr_{name_id}_{i}" for i in range(len(pngs))]
-    cdae.write(
-        os.path.join(out_dir, shape_name),
-        P,
-        tris,
-        normals=normals,
-        uvs=uvs,
-        material=materials,
-        tri_materials=tri_materials,
-        object_name=materials[0],
-        close=False,                # (a placed 3dmr model, as made)
-    )
+    shape_name = write_shape(materials, tri_materials)
     textures = [None] * len(pngs)
     written = {}  # sha256(png bytes) -> tex_name already written: several slots sharing the same source
     # image (observed on 3dmr.eu id 10: 234 materials, several byte-identical) write one
@@ -2563,37 +3058,6 @@ SUPPORT_SHARE = 0.05  # _support_z's threshold: a layer needs at least this shar
 # count to count as a real floor/plate rather than noise
 
 
-def _support_z(z):
-    """The Z height write_model beds a mesh on, in the mesh's own local Z (before any ground offset):
-    scanning upward from the mesh's own floor (z.min()) in SUPPORT_BIN_M layers, the first layer that holds
-    at least SUPPORT_SHARE of the mesh's own vertices - a real floor/plate/deck, as opposed to a handful of
-    stray low vertices (observed on several 3dmr.eu models: a mapper modeled a terrace/plaza plate around
-    their building, but left 1-2 leftover vertices tens of metres below it - georeferencing debris that used
-    to BE z.min() and get bedded on the ground itself, launching the whole building 16-20 m into the air;
-    on id 22, a dragon bridge, the same pattern comes from its own piers reaching down into the riverbed
-    below the actual deck, which left the bridge's ends floating over the water instead of resting on it).
-    Plain z.min() (the old behaviour, unchanged) when no layer anywhere reaches that share - an ordinary
-    building's own foundation/floor slab is normally dense enough on its own to win on the first layer, and a
-    shape with no flat floor at all (a dome, a cylinder's rounded cap) has no single layer to prefer over
-    z.min() either."""
-    zmin = float(z.min())
-    threshold = SUPPORT_SHARE * len(z)
-    bins = np.floor(z / SUPPORT_BIN_M).astype(np.int64)
-    order = np.argsort(bins, kind="stable")
-    sorted_bins = bins[order]
-    counts = np.bincount(sorted_bins - sorted_bins.min())
-    csum = np.cumsum(counts)
-    # the support plane sits at most SUPPORT_DZ_CAP above the bare minimum: enough to bury
-    # georeferencing debris (id 31's stray vertices 16 m below its terrace plate) without ever
-    # burying an openwork tower's own legs (id 4's mass - its first platform - sits ~60 m up,
-    # which is the tower standing on its legs, not debris)
-    k = int(np.searchsorted(csum, threshold))
-    if k >= len(counts):
-        return zmin
-    support = float((sorted_bins.min() + k) * SUPPORT_BIN_M)
-    return support if support - zmin <= SUPPORT_DZ_CAP else zmin
-
-
 def write_model(
     out_dir,
     model_id,
@@ -2610,6 +3074,8 @@ def write_model(
     tex_cache_dir=None,
     tilt=None,
     support_z=None,
+    authored_floor=False,
+    procedural_lod=None,
 ):
     """Write threedmr_<id>.cdae (and its texture(s)) into out_dir, atomically. positions are centered on the
     mesh's own bbox center first (glTFs are not origin-centered: some carry their original georeferenced
@@ -2667,14 +3133,16 @@ def write_model(
     P[:, 0] += offset_xy[0]
     P[:, 1] += offset_xy[1]
     zmin = float(P[:, 2].min())
-    if support_z is None:
-        support_z = _support_z(P[:, 2])
+    if support_z is None:   # (authored_floor: a storefront, drawn with its floor at z 0)
+        support_z = 0.0 if authored_floor else _support_z(P[:, 2])
     support_dz = support_z - zmin
     P[:, 2] += (ground_z - 0.2) - support_z
     if tilt is not None:    # (a model bridge leaned onto its ground roads: bridge_tilt, in the centred frame)
         P[:, 2] += tilt_dz(tilt, P[:, :2] - np.asarray(offset_xy, np.float64))
 
     if len(P) <= SPLIT_VERTEX_TRIGGER:
+        minimum, lod = (_model_lod(tris, tri_materials, png_bytes, procedural_lod) if procedural_lod is not None
+                        else (cdae.LOD_TOP_SIZE, None))
         result = _write_section(
             out_dir,
             model_id,
@@ -2687,6 +3155,8 @@ def write_model(
             has_alpha,
             alpha_cutoff,
             tex_cache_dir=tex_cache_dir,
+            min_detail_px=minimum,
+            lod=lod,
         )
         result["support_dz"] = support_dz
         return result

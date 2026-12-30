@@ -15,13 +15,16 @@ player, kind "prefetch"); the blocks built after it arrives have the right surfa
 pure function of the cached land cover and the heights, so a block rebuilt from a complete cache is
 the same every time.
 """
+import concurrent.futures
+import contextlib
 import hashlib
+import io
 from runtimeprofiler import step as profile_step
+import json
 import logging
 import math
 from collections import OrderedDict
 import os
-import struct
 import threading
 import time
 import weakref
@@ -83,10 +86,18 @@ MATERIALS = (
     # New Zealand's bush floor (2026-11-27): no grass under its trees; ferns and jungle plants grow on it
     # (groundcover.lua)
     ("bngEarthGroundBush", "DIRT"),
+    # Herbaceous wetland (WorldCover 90: marsh, fen, reed beds; 2026-11-19, the grass overhaul): it had the water beds'
+    # mud layer and no 3D plants. Its own layer carries the stock cattails and reeds (groundcover.lua); the tyres' MUD
+    # as before. Mangroves (95) and the water beds (80) keep the mud layer.
+    ("bngEarthGroundWet", "MUD"),
+    # Lavender fields: farmland whose OSM tags say crop=lavender (Provence's
+    # Valensole, Norfolk's, Tasmania's) its own layer, the crop soil's look, for the mod's lavender ground cover; the
+    # tyres' DIRT as crop soil's. Painted only there: no block elsewhere lists it.
+    ("bngEarthGroundLavender", "DIRT"),
 )
 ASPHALT, GRASS, DUSTY, LOOSE, ROCK, SNOW, MUD, COBBLE, LAWN, \
     GOLF_ROUGH, GOLF_FAIRWAY, GOLF_GREEN, GOLF_BUNKER, PAVERS, BRICK, DIRT, \
-    FOREST, DRYGRASS, CROP, SAND, BUSH = range(len(MATERIALS))
+    FOREST, DRYGRASS, CROP, SAND, BUSH, WET, LAVENDER = range(len(MATERIALS))
 NZ_BOX = (-47.6, 166.0, -34.0, 179.0)      # south, west, north, east: where tree cover is BUSH (vegetation.NZ_BOX)
 # New Zealand's bush grows on far steeper ground than ROCK_SLOPE_DEG: tree cover there stays bush up to this (2026-12-13:
 # in a Northland bush, 79 % of the "rock" within 200 m stood at 35-50 deg, bare patches with no undergrowth)
@@ -97,7 +108,7 @@ NZ_BUSH_ROCK_DEG = 50.0
 # (paint_roads), and the photo's own colours now show through. Tree cover is the forest floor, cropland crop soil
 # (2026-11-16: both had the grass and the dirt layers); grassland in an arid climate dry grass (classify).
 CLASS_MATERIAL = {0: DIRT, 10: FOREST, 20: DUSTY, 30: GRASS, 40: CROP, 50: DIRT, 60: LOOSE, 70: SNOW,
-                  80: MUD, 90: MUD, 95: MUD, 100: GRASS}
+                  80: MUD, 90: WET, 95: MUD, 100: GRASS}
 DRY_KOPPEN = (4, 5, 6, 7)   # Koppen B (arid: BWh BWk BSh BSk; climate.py): grassland there is dry grass
 # Lawns (2026-10-14, street photos of Ocean City, Lancaster, Frederick, Moab): built-up land between the
 # buildings is mostly mown grass, which the dirt layer drew pale and bare. A share of it is LAWN, in patches
@@ -110,6 +121,7 @@ LAWN_PATCH_M = 30.0
 # Arctic Ocean's year-round sea ice (the user, 2026-10-22: "add polar support"), WorldCover's "snow and ice".
 POLAR_CLASS = 70
 TREE_CLASS = 10             # WorldCover's tree cover
+BUILT_CLASS = 50            # WorldCover's built-up land
 SHRUB_CLASS = 20
 ROCK_SLOPE_DEG = 35.0       # steeper ground is rock (cliffs, scree), except snow
 # Organic borders (user 2026-10-11: rectangular grass in Monument Valley). WorldCover's 10 m square
@@ -142,48 +154,64 @@ def lawns(lat, lon):
     return out.reshape(lat.shape) if lat.ndim else out[0]
 
 
+def _classify_kernel():
+    fast.require(703, "terrain surface classification")
+    if getattr(fast._ef, "SURFACE_CLASS_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain surface classification needs SURFACE_CLASS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _in_nz(lat, lon):
+    """Per point, including the boundary of NZ_BOX."""
+    return _classify_kernel().landcover_in_box(lat, lon, NZ_BOX)
+
+
 def classify(classes, u, square, lat=None, lon=None):
     """WorldCover materials, including lawns, dry grass, sandy shores and steep rock."""
     import climate
-    fast.require(564, "terrain surface classification")
+    kernel = _classify_kernel()
     classes = np.asarray(classes, np.uint8)
-    grid = woody = None
+    grid = None
     if lat is not None and lon is not None:
         lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
         # (a block whose latitudes all lie north or south of the New Zealand box skips the per-sample test: most of the
         # world, at two reductions; NaN takes the per-sample path)
         if lat.size and not (np.min(lat) > NZ_BOX[2] or np.max(lat) < NZ_BOX[0]):
-            nz = _in_nz(*np.broadcast_arrays(lat, lon))
-            woody = nz & ((classes == TREE_CLASS) | (classes == SHRUB_CLASS))
-            # (New Zealand's scrub, gorse and manuka, is green and thick: drawn as its bush, by that class's rules; the
-            # shrubland's dusty layer was tan, and its stock shrubs are not New Zealand's)
-            classes = np.where(nz & (classes == SHRUB_CLASS), np.uint8(TREE_CLASS), classes)
-        if (classes == 30).any():
+            # (New Zealand's scrub, gorse and manuka, is green and thick: drawn as its bush, by that class's rules (the
+            # kernel's: up to NZ_BUSH_ROCK_DEG, no grass); the shrubland's dusty layer was tan, and its stock shrubs are
+            # not New Zealand's)
+            scrub = _in_nz(*np.broadcast_arrays(lat, lon)) & (classes == SHRUB_CLASS)
+            classes = np.where(scrub, np.uint8(TREE_CLASS), classes)
+        if kernel.landcover_needs_climate(classes):
             grid = climate._load()
     else:
         lat = lon = None
-    u = np.asarray(u, np.float64)
+    out = kernel.landcover_classify(
+        classes, np.asarray(u, np.float64), square, lat, lon, grid, climate.RES, _LUT,
+        (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN, dmath.tan(math.radians(ROCK_SLOPE_DEG)),
+        (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances(),
+        (NZ_BOX, TREE_CLASS, FOREST, BUSH, dmath.tan(math.radians(NZ_BUSH_ROCK_DEG))))
+    return spain_paving(out, classes, lat, lon)
 
-    def materials(rock_deg):
-        return fast._ef.landcover_classify(classes, u, square, lat, lon, grid, climate.RES, _LUT,
-                                           (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN,
-                                           dmath.tan(math.radians(rock_deg)),
-                                           (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
-    out = materials(ROCK_SLOPE_DEG)
-    # (New Zealand's forest floor: its bush and scrub hold on up to NZ_BUSH_ROCK_DEG, and the bush has no grass)
-    if woody is not None:
-        steep = woody & (out == ROCK)
-        if steep.any():
-            out = np.where(steep, materials(NZ_BUSH_ROCK_DEG), out)
-        bush = (out == FOREST) & nz
-        if bush.any():
-            out = np.where(bush, np.uint8(BUSH), out)
+
+def spain_paving(out, classes, lat, lon):
+    """Spain's built-up land (spainhouses.in_spain, BNE_ES_HOUSES on) paved, a few lawns left
+    (spainhouses.URBAN_LAWN_SHARE): its lawn and dirt samples, not the rock, sand or snow classify gave them. Elsewhere,
+    or off, out as it is."""
+    import spainhouses
+    if not spainhouses.ON or lat is None or lon is None:
+        return out
+    lat, lon, _ = np.broadcast_arrays(lat, lon, out)
+    urban = (classes == BUILT_CLASS) & np.isin(out, (DIRT, LAWN))
+    if not urban.any():
+        return out
+    es = np.zeros(urban.shape, bool)
+    es[urban] = spainhouses.in_spain(lat[urban], lon[urban])
+    if not es.any():
+        return out
+    out = np.array(out, np.uint8, copy=True)
+    out[es] = np.where(spainhouses.urban_lawns(lat[es], lon[es]), np.uint8(LAWN), np.uint8(PAVERS))
     return out
-
-
-def _in_nz(lat, lon):
-    """Per point: inside NZ_BOX."""
-    return (lat >= NZ_BOX[0]) & (lat <= NZ_BOX[2]) & (lon >= NZ_BOX[1]) & (lon <= NZ_BOX[3])
 
 
 def warp(lat, lon):
@@ -196,7 +224,10 @@ def warp(lat, lon):
 
 # road surface kind (roads.py) -> material; drawn in this order (paved last: it wins at junctions)
 ROAD_MATERIAL = {"dirt": DIRT, "gravel": LOOSE, "cobble": COBBLE, "paved": ASPHALT,
-                 "rock": ROCK, "grass": GRASS}     # rock and grass roads: the ground's own materials (roads.terrain_surface)
+                 "rock": ROCK, "grass": LAWN}      # rock and grass roads: the ground's own materials (roads.terrain_surface);
+# (2026-11-24) a grass road (OSM surface=grass, grass_paver: a vineyard's or a field's track) the mown lawn's layer, not
+# the meadow's: the meadow's long grass and seeded heads grew knee-high on a vineyard's track; a track's
+# grass is kept short by the wheels and the mower (the lawn's short grass only, groundcover.lua; the same tyres' GRASS)
 ROAD_ORDER = ("dirt", "gravel", "rock", "grass", "cobble", "paved")
 
 
@@ -474,7 +505,7 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
         # Material layers drive BeamNG's stock GroundCover. Keep the strip green
         # even on WorldCover's built-up village pixels, while roads and footways
         # still win below.
-        out[mask(grass_verge) & np.isin(out, (GRASS, LAWN, DIRT, FOREST, DRYGRASS, CROP, BUSH))] = GRASS
+        out[mask(grass_verge) & np.isin(out, (GRASS, LAWN, DIRT, FOREST, DRYGRASS, CROP, BUSH, WET))] = GRASS
     if footpaths[0]:
         out[mask(footpaths)] = ROAD_MATERIAL["paved"]
     for k in ROAD_ORDER:
@@ -724,7 +755,7 @@ def _roundabout_footprints(roads_list):
     """Metre polygons (k, 2) of each roundabout's full footprint (centreline loop outset by ISLAND_OUTSET_M)."""
     import islands as islandsmod
     out = []
-    for f in islandsmod.find(roads_list):
+    for f in islandsmod.find(roads_list, rings=False):
         if not f.get("round"):
             continue
         # centreline loop (covers island + half the ring); outset reaches the outer verge so the ortho scar under
@@ -847,8 +878,7 @@ def corner_pads(frame, x0, y0, size, feats_list, urban_fn=None, widths=None):
     if not feats_list:
         return []
     bounds = (x0 - 4.0, y0 - 4.0, x0 + size + 4.0, y0 + size + 4.0)
-    return (roadcorners.pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M)
-            + roadcorners.curb_pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M))
+    return roadcorners.pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M, curbs=True)
 
 
 PHOTO_ROADS_PENDING = ("surface_roads",)
@@ -921,62 +951,53 @@ GOLF_PHOTO = (
 )
 
 
-def _text_col(feats, name):
-    """Attribute `name` as lower-case strings, or None when the column is absent."""
-    a = feats.attrs.get(name)
-    if a is None:
-        return None
-    return np.array([str(v or "").strip().lower() for v in a], dtype=object)
+def _polygon_kernel():
+    fast.require(703, "mapped surface polygons")
+    if getattr(fast._ef, "SURFACE_POLYGON_ABI", None) != 1:
+        raise fast.NativeMissing(f"mapped surface polygons need SURFACE_POLYGON_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _selection(feats, rule, groups, detail=None, qualifiers=()):
+    """The native selector returns one-based layer numbers. A single layer is a boolean mask."""
+    def column(name):
+        values = feats.attrs.get(name)
+        if values is None:
+            return None
+        a = np.asarray(values)
+        if rule == "plaza" or (name == "class" and rule in ("class", "parking")):
+            a = a.astype(str, copy=False)
+        if a.dtype.kind == "U" and a.dtype.isnative and a.flags.c_contiguous:
+            return a.view(np.uint32).reshape(len(a), a.itemsize // 4)
+        return a.tolist()
+
+    levels = _polygon_kernel().surface_selection(rule, column("class"), column(detail) if detail else None,
+                                                  groups, tuple(qualifiers))
+    return levels.view(np.bool_) if levels is not None and len(groups) == 1 else levels
 
 
 def _golf_mask(feats, classes):
     """True for polygons of these land-use classes whose subtype is golf (or unset)."""
-    cls = _text_col(feats, "class")
-    if cls is None:
-        return None
-    sub = _text_col(feats, "subtype")
-    if sub is None:
-        sub = np.full(len(cls), "", dtype=object)
-    return np.isin(cls, classes) & np.isin(sub, GOLF_SUBTYPES)
+    return _selection(feats, "golf", (classes,), "subtype", GOLF_SUBTYPES)
 
 
 def _golf_rings(feats_list, classes):
     """Outer rings (lon, lat) of the golf polygons of these classes."""
-    rings = []
-    for feats in feats_list or ():
-        if feats is None or len(feats) == 0:
-            continue
-        sel = _golf_mask(feats, classes)
-        if sel is None:
-            continue
-        for i in np.flatnonzero(sel & (np.asarray(feats.kind) == 3)):
-            for part in feats.parts(int(i)):
-                if not part or len(part[0]) < 3:
-                    continue
-                rings.append(np.asarray(part[0], np.float64))
-    return rings
+    return _polygon_kernel().surface_outer_rings(feats_list or (), lambda f: _golf_mask(f, classes))
 
 
 def paint_golf(idx, lat, lon, feats_list):
-    """idx with rough, then fairway (tees and the driving range too), then greens, then bunkers.
-    A later layer covers an earlier one. Pure."""
-    cols = {}                           # (each Features' class / subtype read once, not per layer: every block)
+    """Rough, then fairway (including tees and ranges), greens and bunkers, all on a single grid."""
+    groups, materials = zip(*GOLF_LAYERS)
 
-    def mask(feats, classes):
-        k = id(feats)
-        if k not in cols:
-            cls = _text_col(feats, "class")
-            sub = _text_col(feats, "subtype") if cls is not None else None
-            golf = None if cls is None else np.isin(cls, sum((c for c, _ in GOLF_LAYERS), ())) & (
-                np.isin(sub, GOLF_SUBTYPES) if sub is not None else True)
-            cols[k] = (cls, golf)
-        cls, golf = cols[k]
-        if cls is None or not golf.any():
-            return None
-        return golf & np.isin(cls, classes)
+    def select(feats):
+        return _selection(feats, "golf", groups, "subtype", GOLF_SUBTYPES)
 
-    for classes, material in GOLF_LAYERS:
-        idx = _paint(idx, lat, lon, feats_list, lambda feats, c=classes: mask(feats, c), material)
+    idx = _paint(idx, lat, lon, feats_list, select, materials)
+    # the sports pitches: turf as a fairway (mown, no 3D grass through the lines), the marked courts as asphalt
+    import pitches
+    for ground, material in ((pitches.TURF, GOLF_FAIRWAY), (pitches.HARD, ASPHALT)):
+        idx = _paint(idx, lat, lon, feats_list, lambda feats, g=ground: pitches.ground_mask(feats, g), material)
     return idx
 
 
@@ -1009,6 +1030,19 @@ def far_photo_roads(size, px):
     """Whether the road paint can change this far tile's guttered texture."""
     import imagery
     return roadsmod.ROADS_IN_GROUND and imagery.gutter_square(0, 0, size, px)[2] / px <= PHOTO_ROADS_MAX_TEXEL
+
+
+def mask_texels(size, px):
+    """Are the texels of a square of size m over px (its gutter included) fine enough for a road mask: the one rule of
+    road_mask, the snow's (snowroad.photo_mask) and what asks for a texture's (far_snow_roads)."""
+    return size / max(px, 1) <= ROAD_MASK_MAX_TEXEL
+
+
+def far_snow_roads(size, px):
+    """Whether the snow of this far tile's guttered texture has a road mask (snowcover.masks), so its road shares are
+    drawn: finer texels than the paint's (far_photo_roads)."""
+    import imagery
+    return roadsmod.ROADS_IN_GROUND and mask_texels(imagery.gutter_square(0, 0, size, px)[2], px)
 
 
 def paint_square(rgb, frame, x0, y0, size, surface, widths=None, simple=False, pending=None, pads=None):
@@ -1147,7 +1181,7 @@ def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=
     a city block's mask time; the generated ground's regions go without them, genground.py). pads: the gas station
     pads [(lat, lon)] drawn (a far tile's snapshot, earthd.Server.tile_pads, the one its texture and keys have);
     None: the surface's own (_square_pads)."""
-    if surface is None or size / max(px, 1) > ROAD_MASK_MAX_TEXEL:
+    if surface is None or not mask_texels(size, px):
         return None
     pads = pads_mask(frame, x0, y0, size, px, _square_pads(frame, x0, y0, size, surface) if pads is None else pads)
     lots = lots_mask(frame, x0, y0, size, px, _square_lots(frame, x0, y0, size, surface))
@@ -1172,7 +1206,7 @@ def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=
 # the ground cover goes by the layer samples (2 m then, 1 m since 2026-11-01), and tufts stood on the asphalt along its
 # edges in many places (the user, 2026-10-20: "grass on the road")
 VERGE_M = 1.0 + 0.5 * heightmap.SQUARE     # (1.5 m at 1 m squares, 2 m at 2 m)
-VERGE_FROM = (GRASS, LAWN, DUSTY, FOREST, DRYGRASS, BUSH)
+VERGE_FROM = (GRASS, LAWN, DUSTY, FOREST, DRYGRASS, BUSH, WET)
 VERGE = DIRT
 AISLE_STALLS_M = 5.5        # a parking aisle's stall rows (parking.LOT_SPOT_D_M), painted with it
 PARKING_CLASSES = {"parking"}     # Overture infrastructure (transit) polygons drawn as asphalt: no grass on a lot
@@ -1193,8 +1227,9 @@ FARM_ROAD_CLEAR_M = 4.0     # furrows stop this far short of a dirt road's edge
 
 
 def paint_fields(idx, lat, lon, feats_list):
-    """idx with farmland polygons drawn as crop soil (the whole field: the furrows are only in the photo). Pure."""
-    return _paint(idx, lat, lon, feats_list, _farmland, CROP)
+    """idx with farmland polygons drawn as crop soil (the whole field: the furrows are only in the photo), the lavender
+    fields (_lavender) as the lavender layer. Pure."""
+    return _paint(_paint(idx, lat, lon, feats_list, _farmland, CROP), lat, lon, feats_list, _lavender, LAVENDER)
 
 
 def paint_grass(idx, lat, lon, feats_list):
@@ -1206,10 +1241,8 @@ def paint_grass(idx, lat, lon, feats_list):
         return idx
 
     def select(feats):
-        cls = feats.attrs.get("class")
-        mat = feats.attrs.get("surface")
-        grass = np.isin(cls, ("grass", "grassland", "meadow", "village_green", "lawn")) if cls is not None else False
-        return grass | np.isin(mat, ("grass", "grass_paver")) if mat is not None else grass
+        return _selection(feats, "grass", (("grass", "grassland", "meadow", "village_green", "lawn"),),
+                          "surface", ("grass", "grass_paver"))
 
     grass = _paint(idx, lat, lon, feats_list, select, GRASS)
     if grass is not idx:
@@ -1237,15 +1270,16 @@ PLAZA_LAYER = {"road_asphalt_2lane": ASPHALT, "italy_cobblestone": COBBLE, "ital
 def paint_plazas(idx, lat, lon, feats_list, us_looks=None):
     """idx with the squares and pedestrian areas of feats_list painted by their mapped surface (plazas.paving,
     PLAZA_LAYER; a square's own paving material / colour tags first: plazas.tag_look), their holes (a fountain, a
-    lawn) left as they were, a smaller square over a larger one; unpaved
-    ones (sand, gravel, grass) left to the land cover. A US square mapped paving_stones or nothing: us_looks(outer
+    lawn) left as they were, the lawns mapped as their own polygons in them (plazas.lawn_holes) lawn, a smaller square
+    over a larger one; unpaved ones (sand, gravel, grass) left to the land cover. A US square mapped paving_stones or nothing: us_looks(outer
     rings lon/lat) -> looks (plazas.us_looks: red brick where the photo shows it), None: plazas.US_UNREAD_BRICK's.
     Pure given us_looks."""
     import plazas
     import streetfront
     h, w = idx.shape
     to_px = grid_affine(lat, lon)
-    items = []                          # (area px, outer ring lon/lat, holes, look)
+    items = []                          # (area px, outer ring lon/lat, holes, look, lawns in it)
+    lawns = plazas.lawns(feats_list)
     for feats in feats_list:
         if feats is None or len(feats) == 0:
             continue
@@ -1268,7 +1302,7 @@ def paint_plazas(idx, lat, lon, feats_list, us_looks=None):
                 if look == plazas.US_AMBIGUOUS or sv in ("paving_stones", ""):    # (its own tags first: tag_look)
                     look = plazas.tag_look(streetfront.tags_of(feats, i)) or look
                 area = 0.5 * abs(float(dnp.dot(c, np.roll(r, 1)) - dnp.dot(r, np.roll(c, 1))))
-                items.append((area, ring, part[1:], look))
+                items.append((area, ring, part[1:], look, plazas.lawn_holes(ring, lawns)))
     if not items:
         return idx
     amb = [k for k, it in enumerate(items) if it[3] == plazas.US_AMBIGUOUS]
@@ -1276,17 +1310,17 @@ def paint_plazas(idx, lat, lon, feats_list, us_looks=None):
         looks = us_looks([items[k][1] for k in amb]) if us_looks is not None else None
         for j, k in enumerate(amb):
             look = looks[j] if looks is not None and j < len(looks) else plazas.us_looks([None], None)[0]
-            items[k] = items[k][:3] + (look,)
+            items[k] = items[k][:3] + (look,) + items[k][4:]
     im = Image.new("L", (w, h), 255)    # (255: not a square)
     draw = ImageDraw.Draw(im)
-    for _, ring, holes, look in sorted(items, key=lambda it: -it[0]):     # (the larger first: a smaller one over it)
+    for _, ring, holes, look, green in sorted(items, key=lambda it: -it[0]):  # (the larger first: a smaller one over it)
         c, r = to_px(ring[:, 0], ring[:, 1])
         draw.polygon(list(zip(c.tolist(), r.tolist())), fill=int(PLAZA_LAYER.get(look[0], ASPHALT)))
-        for hole in holes:
+        for hole, fill in [(x, 255) for x in holes] + [(x, int(LAWN)) for x in green]:
             hole = np.asarray(hole, np.float64)
             if len(hole) >= 3:
                 hc, hr = to_px(hole[:, 0], hole[:, 1])
-                draw.polygon(list(zip(hc.tolist(), hr.tolist())), fill=255)
+                draw.polygon(list(zip(hc.tolist(), hr.tolist())), fill=fill)
     lay = np.asarray(im)
     if (lay == 255).all():
         return idx
@@ -1341,7 +1375,7 @@ def paint_frontage_pads(idx, lat, lon, pads, material=ASPHALT):
         hit = polygon.contains_points(xy, np.c_[x.ravel(), y.ravel()])
         y, x = y.ravel()[hit], x.ravel()[hit]
         if material == GRASS:
-            keep = np.isin(out[y, x], (DIRT, LAWN, DUSTY, FOREST, DRYGRASS, CROP, BUSH))
+            keep = np.isin(out[y, x], (DIRT, LAWN, DUSTY, FOREST, DRYGRASS, CROP, BUSH, WET))
             y, x = y[keep], x[keep]
         out[y, x] = material
     return out
@@ -1502,8 +1536,32 @@ def _field_phase(fid, xy):
 
 
 def _farmland(feats):
-    cls = feats.attrs.get("class")
-    return None if cls is None else np.isin(np.asarray(cls).astype(str), list(FARM_CLASSES))
+    return _selection(feats, "class", (tuple(FARM_CLASSES),))
+
+
+LAVENDER_CLASSES = {"farmland", "orchard", "plant_nursery", "meadow", "farmyard"}
+
+
+def _lavender(feats):
+    """The land use polygons whose OSM tags name a lavender (or lavandin) crop: crop=lavender, produce=lavender."""
+    cls, tags = feats.attrs.get("class"), feats.attrs.get("tags")
+    if cls is None or tags is None:
+        return None
+    out = np.zeros(len(cls), bool)
+    for i, t in enumerate(tags):
+        if not t or "lavand" not in str(t).lower() and "lavend" not in str(t).lower():
+            continue
+        if str(cls[i]) not in LAVENDER_CLASSES:
+            continue
+        try:
+            d = json.loads(t) if isinstance(t, str) else dict(t)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(d, dict):         # (odd tags: a list or a bare string)
+            continue
+        val = " ".join(str(d.get(k, "")) for k in ("crop", "produce", "trees")).lower()
+        out[i] = "lavend" in val or "lavand" in val
+    return out
 
 
 def lots_mask(frame, x0, y0, size, px, feats_list):
@@ -1512,28 +1570,20 @@ def lots_mask(frame, x0, y0, size, px, feats_list):
 
 
 def _parking(feats):
-    cls = feats.attrs.get("class")
-    if cls is None:
-        return None
-    sel = np.isin(cls.astype(str), list(PARKING_CLASSES))
-    surf = feats.attrs.get("surface")
-    if surf is not None:
-        import parking
-        bare = np.array([str(v or "").strip().lower() in parking.LOT_UNPAVED for v in surf], bool)
-        sel = sel & ~bare
+    import parking
+    sel = _selection(feats, "parking", (tuple(PARKING_CLASSES),), "surface", parking.LOT_UNPAVED)
+    under = parking.buried(feats) if sel is not None else None
+    if under is not None:           # (a car park under a square or a park: what lies on it is not its asphalt)
+        sel = sel & ~under
     return sel
 
 
 def _yards(feats):
-    cls = feats.attrs.get("class")
-    return None if cls is None else np.isin(cls.astype(str), list(YARD_CLASSES))
+    return _selection(feats, "class", (tuple(YARD_CLASSES),))
 
 
 def _plazas(feats):
-    cls, sub = feats.attrs.get("class"), feats.attrs.get("subtype")
-    if cls is None or sub is None:
-        return None
-    return (sub.astype(str) == "pedestrian") & np.isin(cls.astype(str), list(PLAZA_CLASSES))
+    return _selection(feats, "plaza", (tuple(PLAZA_CLASSES),), "subtype", ("pedestrian",))
 
 
 def paint_natural(idx, lat, lon, land):
@@ -1549,32 +1599,9 @@ def paint_natural(idx, lat, lon, land):
 
 
 def _paint(idx, lat, lon, feats_list, select, material):
-    h, w = idx.shape
-    to_px = grid_affine(lat, lon)
-    im = Image.new("L", (w, h), 0)
-    draw = ImageDraw.Draw(im)
-    n = 0
-    for feats in feats_list:
-        if feats is None or len(feats) == 0:
-            continue
-        sel = select(feats)
-        if sel is None:
-            continue
-        for i in np.flatnonzero(sel & (feats.kind == 3)):
-            for part in feats.parts(i):
-                if not part:
-                    continue
-                ring = np.asarray(part[0], np.float64)
-                c, r = to_px(ring[:, 0], ring[:, 1])
-                if c.max() < 0 or c.min() > w or r.max() < 0 or r.min() > h:
-                    continue
-                draw.polygon(list(zip(c.tolist(), r.tolist())), fill=255)
-                n += 1
-    if n == 0:
-        return idx
-    out = idx.copy()
-    out[np.asarray(im) > 0] = material
-    return out
+    layers = material if isinstance(material, tuple) else (material,)
+    out = _polygon_kernel().surface_polygons(idx, grid_affine_coef(lat, lon), feats_list, select, layers)
+    return idx if out is None else out
 
 
 def mask_names(stem):
@@ -1582,27 +1609,40 @@ def mask_names(stem):
 
 
 def message_materials(layers):
-    """MATERIALS as far as a block's masks go (write_masks: no bush mask without bush), for the terrain message: its
+    """MATERIALS as far as a block's masks go (write_masks: none past the last layer used), for the terrain message: its
     fallback without the .ter's own list names every material given (earthd.Connection.terrain_msg)."""
     return MATERIALS[:len(layers)] if layers else MATERIALS
 
 
 def write_masks(idx, out_dir, stem, south_first=False):
     """One 0/255 greyscale PNG per material (rows as the heightmap's: row 0 = north), written
-    atomically. Returns the file names (in out_dir), in MATERIALS order: without the bush layer's (the last) where no
-    sample is bush (every block outside New Zealand: the 20 masks it had before, no empty one to encode and write; the
-    rewriters, photo_lawns and snow_layers, never make bush, and the message lists only these: message_materials)."""
+    atomically. Returns the file names (in out_dir), in MATERIALS order: the first 20 always, then up to the last layer
+    a sample uses (BUSH, WET, LAVENDER: most blocks have none, no empty masks to encode and write; the rewriters,
+    photo_lawns and snow_layers, only make layers of the first 20, and the message lists only these:
+    message_materials). Every index the .ter lists (write_ter's "mats") has its mask."""
     fast.require(564, "terrain layer masks")
     idx = np.asarray(idx, np.uint8)
     if south_first:
         idx = idx[::-1]
     names = mask_names(stem)
-    if not (idx == BUSH).any():
-        names = names[:BUSH]
+    while len(names) > BUSH and not (idx == len(names) - 1).any():
+        names.pop()
+    empty = None            # (the file of a material the block has none of, ~12 of its 20: encoded once)
     for i, name in enumerate(names):
         path = os.path.join(out_dir, name)
+        m = fast._ef.block_mask(idx, i)
+        blank = not m.any()
+        if empty is None or not blank:
+            buf = io.BytesIO()
+            Image.fromarray(m, "L").save(buf, format="PNG", compress_level=1)
+            data = buf.getvalue()
+            if blank:
+                empty = data
+        else:
+            data = empty
         with staging.staged_write(path) as tmp:
-            Image.fromarray(fast._ef.block_mask(idx, i), "L").save(tmp, format="PNG", compress_level=1)
+            with open(tmp, "wb") as f:
+                f.write(data)
     return names
 
 
@@ -1619,103 +1659,65 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     where the photo is not snow-white turns LOOSE scree (the Stelvio Pass's summit in late summer: the snow layer's
     white blur where the orthophoto has grey-brown gravel, the user's reports #40 / #44, 2026-10-17)."""
     path = os.path.join(out_dir, ter_name)
-    with open(path, "rb") as f:
-        data = bytearray(f.read())
-    n = struct.unpack_from("<I", data, 1)[0]
-    off = 5 + 2 * n * n
-    lay = np.frombuffer(bytes(data[off:off + n * n]), np.uint8).reshape(n, n)       # row 0 = south
-    # the .ter's layer indices are into its own material list (write_ter: only the used ones): back to MATERIALS
-    o = off + n * n + 4
-    names = []
-    for _ in range(struct.unpack_from("<I", data, off + n * n)[0]):
-        names.append(bytes(data[o + 1:o + 1 + data[o]]).decode())
-        o += 1 + data[o]
-    order = [m for m, _ in MATERIALS]
-    glob = [order.index(m) if m in order else DIRT for m in names]
-    to_glob = np.full(256, heightmap.TER_HOLE, np.uint8)
-    to_glob[:len(glob)] = glob
-    to_local = np.full(256, heightmap.TER_HOLE, np.uint8)
-    for li, gi in enumerate(glob):
-        to_local[gi] = li
-    lay = to_glob[lay]
-    lawn = lay == LAWN
-    snow = lay == SNOW
-    if not lawn.any() and not snow.any():
+    data, _, off, lay, to_local = _read_ter(path)
+    changes = _surface_kernel().surface_photo(lay, to_local, rgb, (LAWN, DIRT, SNOW, LOOSE), heightmap.TER_HOLE,
+                                              (LAWN_GREEN, SNOW_BRIGHT, SNOW_GREY))
+    return _write_changes(out_dir, path, mask_names_, data, off, lay, changes)
+
+
+def _surface_kernel():
+    fast.require(703, "terrain photo and snow layers")
+    if getattr(fast._ef, "SURFACE_PHOTO_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain photo and snow layers need SURFACE_PHOTO_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _write_changes(out_dir, path, mask_names_, data, off, lay, changes):
+    """Publish the terrain first, then only the requested masks in the kernel's order."""
+    if changes is None:
         return 0
-    px = rgb.shape[0]
-    rows = np.clip(((n - 1 - np.arange(n)) + 0.5) * px / n, 0, px - 1).astype(np.int64)
-    cols = np.clip((np.arange(n) + 0.5) * px / n, 0, px - 1).astype(np.int64)
-    c = rgb.astype(np.int32)[rows[:, None], cols[None, :]]
-    exg = 2 * c[:, :, 1] - c[:, :, 0] - c[:, :, 2]
-    green = exg > LAWN_GREEN
-    white = (c.mean(2) >= SNOW_BRIGHT) & (c.max(2) - c.min(2) <= SNOW_GREY)
-    bare = lawn & ~green
-    scree = snow & ~white
-    if to_local[DIRT] == heightmap.TER_HOLE:
-        bare[:] = False
-    if to_local[LOOSE] == heightmap.TER_HOLE:
-        scree[:] = False
-    k = int(bare.sum() + scree.sum())
-    if not k:
-        return 0
-    lay = lay.copy()
-    lay[bare] = DIRT
-    lay[scree] = LOOSE
-    data[off:off + n * n] = to_local[lay].tobytes()
+    count, local, masks = changes
+    data[off:off + lay.size] = local
     tmp = staging.tmp_for(path)
     with open(tmp, "wb") as f:
         f.write(data)
     staging.replace(tmp, path)
     north = lay[::-1]
-    for i in (LAWN, DIRT, SNOW, LOOSE):
+    for i in masks:
         p = os.path.join(out_dir, mask_names_[i])
         tmp = staging.tmp_for(p)
-        Image.fromarray(np.where(north == i, 255, 0).astype(np.uint8), "L").save(tmp, format="PNG", compress_level=1)
+        Image.fromarray(fast._ef.block_mask(north, i), "L").save(tmp, format="PNG", compress_level=1)
         staging.replace(tmp, p)
-    return k
+    return count
 
 
 # Winter (snowcover.py, BNE_WINTER): a block's samples under deep snow (depth bin D3, 5 cm, and up; full cover) take
 # the snow layer (the plan's 3.1 "better" half): its detail texture and ground model, no 3D grass. Land layers only:
-# roads, paving and squares stay theirs (plowed or not is W3's), as do the wetlands' mud and the snow itself.
+# roads, paving and squares stay theirs (plowed or not is W3's), as do the mud (sea bed, mangroves) and the snow itself.
+# A herbaceous wetland (WET) is snowed over like the grass around it: no green reeds standing in it.
 SNOW_FROM = (GRASS, DUSTY, LOOSE, ROCK, LAWN, GOLF_ROUGH, GOLF_FAIRWAY, GOLF_GREEN, GOLF_BUNKER, DIRT, FOREST, DRYGRASS,
-             CROP, SAND, BUSH)
+             CROP, SAND, BUSH, WET)
 SNOW_DEPTH_BIN = 3
 SNOW_COVER = 230            # of 255
 SNOW_STEP = 4               # samples between the cover's evaluations (nearest in between: 4 m at 1 m squares)
 
 
+def _terrain_reader():
+    fast.require(718, "terrain readback")
+    if getattr(fast._ef, "TERRAIN_READ_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain readback needs TERRAIN_READ_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _read_ter(path):
     """(the file's bytes, n, offset of its layer map, its layer map in MATERIALS indices (row 0 = south), to_local)."""
-    with open(path, "rb") as f:
-        data = bytearray(f.read())
-    n = struct.unpack_from("<I", data, 1)[0]
-    off = 5 + 2 * n * n
-    lay = np.frombuffer(bytes(data[off:off + n * n]), np.uint8).reshape(n, n)
-    o = off + n * n + 4
-    names = []
-    for _ in range(struct.unpack_from("<I", data, off + n * n)[0]):
-        names.append(bytes(data[o + 1:o + 1 + data[o]]).decode())
-        o += 1 + data[o]
-    order = [m for m, _ in MATERIALS]
-    glob = [order.index(m) if m in order else DIRT for m in names]
-    to_glob = np.full(256, heightmap.TER_HOLE, np.uint8)
-    to_glob[:len(glob)] = glob
-    to_local = np.full(256, heightmap.TER_HOLE, np.uint8)
-    for li, gi in enumerate(glob):
-        to_local[gi] = li
-    return data, n, off, to_glob[lay], to_local
+    return _terrain_reader().ter_layers(path, [m for m, _ in MATERIALS], DIRT, heightmap.TER_HOLE)
 
 
 def ter_heights(out_dir, ter_name, z_base, max_height, step=16):
     """The block's heights (frame z) from its .ter, every step-th sample from the south-west one: (U [j north, i east],
     n, the sample indices)."""
-    with open(os.path.join(out_dir, ter_name), "rb") as f:
-        data = f.read()
-    n = struct.unpack_from("<I", data, 1)[0]
-    q = np.frombuffer(data[5:5 + 2 * n * n], "<u2").reshape(n, n)
-    idx = np.arange(0, n, step)
-    return heightmap.heights(q[np.ix_(idx, idx)], z_base, max_height), n, idx
+    return _terrain_reader().ter_heights(os.path.join(out_dir, ter_name), z_base, max_height, step)
 
 
 def snow_layers(out_dir, ter_name, mask_names_, look, x0, y0, square):
@@ -1724,38 +1726,10 @@ def snow_layers(out_dir, ter_name, mask_names_, look, x0, y0, square):
     it (write_ter's winter listing). Patches the .ter and the masks in place, atomically, as photo_lawns. Returns the
     number of samples changed."""
     path = os.path.join(out_dir, ter_name)
-    data, n, off, lay, to_local = _read_ter(path)
-    if to_local[SNOW] == heightmap.TER_HOLE:
-        return 0
-    land = np.isin(lay, SNOW_FROM)
-    if not land.any():
-        return 0
-    k = np.arange(0, n, SNOW_STEP)
-    cx, cy = np.meshgrid(x0 + (k + 0.5) * square, y0 + (k + 0.5) * square)
-    cov, dep = look.sample(np.ascontiguousarray(cx.ravel()), np.ascontiguousarray(cy.ravel()))
-    deep = ((np.asarray(dep) >= SNOW_DEPTH_BIN) & (np.asarray(cov) >= SNOW_COVER)).reshape(len(k), len(k))
-    if not deep.any():
-        return 0
-    deep = np.repeat(np.repeat(deep, SNOW_STEP, 0), SNOW_STEP, 1)[:n, :n]
-    change = deep & land
-    m = int(change.sum())
-    if not m:
-        return 0
-    before = set(np.unique(lay[change]).tolist())
-    lay = lay.copy()
-    lay[change] = SNOW
-    data[off:off + n * n] = to_local[lay].tobytes()
-    tmp = staging.tmp_for(path)
-    with open(tmp, "wb") as f:
-        f.write(data)
-    staging.replace(tmp, path)
-    north = lay[::-1]
-    for i in sorted(before | {SNOW}):
-        p = os.path.join(out_dir, mask_names_[i])
-        tmp = staging.tmp_for(p)
-        Image.fromarray(np.where(north == i, 255, 0).astype(np.uint8), "L").save(tmp, format="PNG", compress_level=1)
-        staging.replace(tmp, p)
-    return m
+    data, _, off, lay, to_local = _read_ter(path)
+    changes = _surface_kernel().surface_snow(lay, to_local, look, (x0, y0, square), SNOW_STEP,
+                                             (SNOW, heightmap.TER_HOLE), SNOW_FROM, (SNOW_COVER, SNOW_DEPTH_BIN))
+    return _write_changes(out_dir, path, mask_names_, data, off, lay, changes)
 
 
 def used_materials(idx):
@@ -1785,7 +1759,7 @@ def used_materials(idx):
 # pair one ground model), then folds its least used land-cover layers whatever their size: a visible but rare loss,
 # against a 250-560 ms swap with ten materials (in-game probes 2026-10-18). BNE_LAYER_FOLD=off: every layer kept.
 FOLD_ON = os.environ.get("BNE_LAYER_FOLD", "on").lower() not in ("off", "0", "false", "no")
-FOLD_FROM = (GRASS, LAWN, DUSTY, ROCK, SNOW, FOREST, DRYGRASS, CROP, SAND, BUSH)
+FOLD_FROM = (GRASS, LAWN, DUSTY, ROCK, SNOW, FOREST, DRYGRASS, CROP, SAND, BUSH, WET)
 FOLD_SHARE = 0.01
 FOLD_CORE_R_M = 2.0
 FOLD_CORE_M2 = 256.0
@@ -1793,7 +1767,7 @@ LAYER_CAP = 9
 # (dropped, kept): golf greens and fairways are the same grass at another grain, fairways mown lawns, a rough long
 # grass; brick and setts both stone paving; pavers the asphalt's ground model
 LOOKALIKE = ((GOLF_GREEN, GOLF_FAIRWAY), (BRICK, COBBLE), (GOLF_FAIRWAY, LAWN), (GOLF_ROUGH, GRASS), (PAVERS, ASPHALT),
-             (DRYGRASS, GRASS), (CROP, DIRT), (FOREST, GRASS))
+             (DRYGRASS, GRASS), (CROP, DIRT), (FOREST, GRASS), (WET, MUD), (LAVENDER, CROP))
 
 
 def core_radius(square):
@@ -1849,8 +1823,13 @@ def write_ter(out_dir, name, qgrid, idx):
     return name, used
 
 
+COVER_WAIT_S = 3.0          # s a road tile waits at most for the land cover its roads lie on (Surface.covered) ...
+COVER_REST_S = 60.0         # ... and after a fetch that failed, or a whole wait in vain, none waits for this long
+COVER_THREADS = 4
+
+
 class Surface:
-    """Land cover for the blocks, from the map-data cache, never waiting for the network."""
+    """Land cover for the blocks, from the map-data cache, never waiting for the network (but in covered)."""
 
     def __init__(self, mapdata):
         self.md = mapdata
@@ -1859,6 +1838,11 @@ class Surface:
         self._pending = set()
         self._pending_layers = set()    # (key, layers) queued
         self._last = None           # (lat, lon) of the last prefetch
+        self._wait = threading.local()  # .left: s this thread's reads may still wait for missing land cover (covered),
+        #                                 .whole: what it started with
+        self._cover = {}                # cell -> the Future of its fetch while someone waits (_await_cover)
+        self._cover_pool = None         # ... made at the first one
+        self._cover_rest = 0.0          # no wait before this (monotonic): the last one was in vain
         self.bus_pads = False       # bus station yards painted (busyard.tile_pads: the road tiles' pads, kept as the gas stations')
         self.gas_pads = False       # gas station forecourts painted asphalt (earthd --gas-stations on: fuel_pads)
         self.extra_pads = None      # (lat, lon) -> more pads painted the same (airportgrade's runway_pads)
@@ -1867,6 +1851,58 @@ class Surface:
 
     def close(self):
         self.pool.shutdown(wait=False)
+        if self._cover_pool is not None:
+            self._cover_pool.shutdown(wait=False)
+
+    @contextlib.contextmanager
+    def covered(self, timeout_s=None):
+        """While this is open, this thread's land-cover reads (classes, urban) fetch the cells they miss and wait for
+        them, timeout_s (COVER_WAIT_S) in all: a road tile, built once and drawn while the player stands there. The
+        first tile of a first visit was built before its land cover was here, and its town streets came out as country
+        roads: narrow, without sidewalks, a step at the next tile (Chestnut Street, New Britain). Only the waiting itself
+        counts: the tile's own map downloads, seconds on a first visit, come before its first read. Worker threads only.
+        What still misses afterwards reads as before (urban), and nothing built from it is kept."""
+        before = getattr(self._wait, "left", None)
+        if before is None:
+            self._wait.left = self._wait.whole = COVER_WAIT_S if timeout_s is None else float(timeout_s)
+        try:
+            yield self
+        finally:
+            if before is None:          # (one inside another spends the outer one's time)
+                self._wait.left = None
+
+    def _await_cover(self, keys):
+        """covered's wait for the land cover of cells keys; at once without one open, or COVER_REST_S after a fetch that
+        failed or a whole wait that ended without its cells (a dead host must not hold up every tile; the short rest of
+        a wait mostly spent on other cells says nothing about the host)."""
+        left = getattr(self._wait, "left", None)
+        if left is None or left <= 0.0 or time.monotonic() < self._cover_rest:
+            return
+        missing = [k for k in keys if not self.md.has(k, "landcover")]
+        if not missing:
+            return
+        with self._lock:
+            if self._cover_pool is None:
+                self._cover_pool = ThreadPoolExecutor(COVER_THREADS, thread_name_prefix="surface-cover")
+            for k in missing:
+                if k not in self._cover:
+                    self._cover[k] = self._cover_pool.submit(self._fetch_cover, k)
+            waits = [self._cover[k] for k in missing]
+        t0 = time.monotonic()
+        concurrent.futures.wait(waits, timeout=left)
+        self._wait.left = left - (time.monotonic() - t0)
+        failed = any(w.done() and not self.md.has(k, "landcover") for k, w in zip(missing, waits))
+        if failed or (self._wait.left <= 0.0 and left >= self._wait.whole and not all(w.done() for w in waits)):
+            self._cover_rest = time.monotonic() + COVER_REST_S
+
+    def _fetch_cover(self, key):
+        try:
+            self.md.layer_arrays(key, "landcover", "demand")
+        except Exception as e:      # (network trouble: the read after it queues the cell and marks what it builds)
+            log.debug("surface: land cover of %s: %s: %s", key, type(e).__name__, e)
+        finally:
+            with self._lock:
+                self._cover.pop(key, None)
 
     def _cached(self, key, *, fetch=True):
         """The cell's land-cover Raster from the cache, None if absent (queued only with fetch=True) or no
@@ -2139,13 +2175,16 @@ class Surface:
         use fetch=False to read available cover without expanding the download area."""
         lat, lon = warp(lat, lon)
         fast.require(564, "land-cover raster samples")
-        if snapshot:
+        if fetch and getattr(self.__dict__.get("_wait"), "left", None) is not None:
+            self._await_cover(mapcells.cells_for_points(lat, lon))
+        if snapshot or fetch:
+            # (each cell's completeness from the read itself: asked afterwards whether its fetch was still queued, a
+            # fetch that had just ended, or failed, passed for land without data, and what was built from it was kept)
             source = self._landcover if fetch else lambda key: self._landcover(key, fetch=False)
-            out, complete = fast._ef.landcover_samples(lat.ravel(), lon.ravel(), mapcells.cells_for_points(lat, lon),
-                                                       source, None, revisit.fault, mapcells.MAX_LAT, POLAR_CLASS)
-            return out.reshape(lat.shape), complete
-        source = self._cached if fetch else lambda key: self._cached(key, fetch=False)
-        missing = self._is_queued if fetch else lambda key: not self.md.has(key, "landcover")
+            missing = None
+        else:
+            source = lambda key: self._cached(key, fetch=False)
+            missing = lambda key: not self.md.has(key, "landcover")
         out, complete = fast._ef.landcover_samples(lat.ravel(), lon.ravel(), mapcells.cells_for_points(lat, lon),
                                                    source, missing, revisit.fault,
                                                    mapcells.MAX_LAT, POLAR_CLASS)

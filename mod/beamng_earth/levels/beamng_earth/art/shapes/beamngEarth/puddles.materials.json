@@ -19,6 +19,7 @@
         ],
         "roughnessFactor": 0.06,
         "metallicFactor": 0,
+        "opacityFactor": 0.5,
         "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_puddle_o.data.dds"
       },
       {},

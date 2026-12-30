@@ -124,6 +124,7 @@ AGGLO_CHUNK = 1 << 19
 CLOSE_M = 60.0                  # m the built-up land is grown and shrunk back by: gaps up to ~2x closed
 OPEN_M = 20.0                   # m the closed area is shrunk and grown back by: strips up to ~3 cells wide out
 MIN_AGGLO_M2 = 50000.0          # m2: a smaller piece of built-up land is no agglomeration (5 ha)
+BG_SATELLITE_SHARE = 0.25       # drop isolated industrial/warehouse pockets smaller than 25% of a Bulgarian town's main body
 # m the area reaches past its last built-up land: a road along a town's last houses is in it (Val-Cenis' street along
 # the Arc, 30-60 m from Lanslebourg's houses, went in and out of the area in 100-200 m stretches: 10 signs, 2026-10-28),
 # and the entry sign stands a little before the first houses, as on the real roads
@@ -461,14 +462,15 @@ def _cells(w):
     return (w[1] - w[0]) * (w[3] - w[2])
 
 
-def agglomeration(lonlat_parts, urban_fn, box=None):
+def agglomeration(lonlat_parts, urban_fn, box=None, anchor=None, main_share=0.0):
     """The Agglo of a commune (lonlat_parts: its parts in lon/lat, as inside's), or None when the land cover has no
     built-up land in or near it (the whole commune is then its agglomeration) or its grid would be larger than
     AGGLO_MAX_CELLS (urban_fn never called). urban_fn(lat, lon) -> bool array: the land cover's built-up class
     (roads.road_specs'), a function of each point alone (read AGGLO_CHUNK points at a time). box: (lon0, lat0, lon1,
     lat1) of the commune's part the grid covers (a village's, commune_agglomeration), the commune's own box when
     None. A commune whose box is over AGGLO_MAX_CELLS has a grid of each group of its parts instead
-    (agglomeration_parts: an AggloParts)."""
+    (agglomeration_parts: an AggloParts). anchor: optional (lon, lat) point identifying the main piece when main_share >
+    0 drops satellite pockets smaller than main_share of its size (a grid of its own parts keeps them all)."""
     lattice = _lattice(lonlat_parts)
     if lattice is None:
         return None
@@ -478,7 +480,7 @@ def agglomeration(lonlat_parts, urban_fn, box=None):
         pts = np.concatenate([r for rings in lonlat_parts for r in rings[:1] if len(r)])
     w = _window(pts, lattice)
     if _cells(w) <= AGGLO_MAX_CELLS:
-        return _agglo_grid(w, lattice, urban_fn)
+        return _agglo_grid(w, lattice, urban_fn, anchor, main_share)
     return agglomeration_parts(lonlat_parts, urban_fn) if box is None else None
 
 
@@ -513,8 +515,9 @@ def agglomeration_parts(lonlat_parts, urban_fn):
     return AggloParts(grids) if grids else None
 
 
-def _agglo_grid(w, lattice, urban_fn):
-    """The Agglo of the grid cells w (i0, i1, j0, j1) of lattice (_lattice's), or None without built-up land."""
+def _agglo_grid(w, lattice, urban_fn, anchor=None, main_share=0.0):
+    """The Agglo of the grid cells w (i0, i1, j0, j1) of lattice (_lattice's), or None without built-up land. anchor,
+    main_share: agglomeration's."""
     i0, i1, j0, j1 = w
     dlat, dlon = lattice[:2]
     lat = (np.arange(i0, i1) + 0.5) * dlat
@@ -541,6 +544,19 @@ def _agglo_grid(w, lattice, urban_fn):
     keep[0] = False
     if not keep.any():
         keep[int(np.argmax(sizes[1:])) + 1] = True  # (no piece that large: the largest, the village's bourg)
+    if main_share > 0.0 and int(keep.sum()) > 1:
+        main_id = 0
+        if anchor is not None:
+            ai = int(math.floor((float(anchor[1]) - i0 * dlat) / dlat))
+            aj = int(math.floor((float(anchor[0]) - j0 * dlon) / dlon))
+            if 0 <= ai < lab.shape[0] and 0 <= aj < lab.shape[1]:
+                cid = int(lab[ai, aj])
+                if cid > 0 and keep[cid]:
+                    main_id = cid
+        if main_id == 0:
+            main_id = int(np.argmax(np.where(keep, sizes, 0)))
+        keep &= sizes >= main_share * sizes[main_id]
+        keep[main_id] = True
     area = keep[lab]
     # the land it encloses is in it too (a field or a park inside the town: no exit sign at its edge on every street
     # around it, Boisset-et-Gaujac 2026-10-28): the outside's pieces that do not reach the grid's edge
@@ -637,6 +653,9 @@ def latin_name(names, name, country):
         v = str(names.get(col, "") or "")
         if v and _LATIN.match(v):
             return v
+    if country == "BG":
+        import bgsigns
+        return bgsigns.translit(name) if bgsigns.cyrillic(name) else ""
     return ""
 
 
@@ -1175,7 +1194,7 @@ def commune_agglomeration(c, urban_fn):
     if c.sites is None:
         if _km2(c.lonlat) > WHOLE_MAX_KM2:          # (too large for one grid: no town of it)
             return None
-        return agglomeration(c.lonlat, urban_fn)
+        return agglomeration(c.lonlat, urban_fn, main_share=BG_SATELLITE_SHARE if c.country == "BG" else 0.0)
     pts = np.concatenate([r for rings in c.lonlat for r in rings[:1]])
     lon0, lat0 = pts.min(axis=0)
     lon1, lat1 = pts.max(axis=0)
@@ -1208,8 +1227,13 @@ def commune_agglomeration(c, urban_fn):
             return None
         box = (max(box[0], lo[built].min() - 2 * dlon), max(box[1], la[built].min() - 2 * dlat),
                min(box[2], lo[built].max() + 2 * dlon), min(box[3], la[built].max() + 2 * dlat))
-    return agglomeration(c.lonlat, lambda lat, lon: np.asarray(urban_fn(lat, lon), bool)
-                         & (nearest_site(c.sites, lat, lon) == c.site), box=box)
+    return agglomeration(
+        c.lonlat,
+        lambda lat, lon: np.asarray(urban_fn(lat, lon), bool) & (nearest_site(c.sites, lat, lon) == c.site),
+        box=box,
+        anchor=p if c.country == "BG" else None,
+        main_share=BG_SATELLITE_SHARE if c.country == "BG" else 0.0,
+    )
 
 
 # the countries whose villages grown into their commune's centre are named after the commune: Italy's frazioni in a
@@ -1830,6 +1854,31 @@ def _font(size, text=""):
             except OSError:
                 continue
     return ImageFont.load_default(size=size)
+
+
+@functools.lru_cache(maxsize=64)
+def _bg_font(size):
+    """Fira Sans Condensed Medium at size px for Bulgarian signs; _font fallback without the file."""
+    from PIL import ImageFont
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "fonts", "FiraSansCondensed-Medium.ttf")
+    try:
+        return ImageFont.truetype(path, size)
+    except OSError:
+        return _font(size, "А")
+
+
+@functools.lru_cache(maxsize=64)
+def _sk_font(size):
+    """Overpass Bold at size px for Slovak town signs, else Fira Sans Condensed: both have every accented Latin letter
+    of Slovakia's names. None without either file (the sign is then drawn as any other country's)."""
+    from PIL import ImageFont
+    fonts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "fonts")
+    for name in ("Overpass-Bold.ttf", "FiraSansCondensed-Medium.ttf"):
+        try:
+            return ImageFont.truetype(os.path.join(fonts_dir, name), size)
+        except OSError:
+            continue
+    return None
 
 
 # (and Icelandic's ð and þ and Maltese's ħ, that no accent makes either: Ólafsfjörður drew a box, 2026-10-30;
@@ -2764,7 +2813,7 @@ BLACK, YELLOW = (0, 0, 0), (255, 221, 0)
 NA_GREEN = (0, 107, 63)             # (MUTCD's guide sign green)
 PLAINS = {
     "CZ": Plain(FACE_WHITE, BLACK, BLACK, 0.05, 0.08, True),                 # IS12a / IS12b
-    "SK": Plain(FACE_WHITE, BLACK, BLACK, 0.03, 0.04),                       # 301 / 302
+    "SK": Plain(FACE_WHITE, BLACK, BLACK, 0.03, 0.04, True),                 # 305 / 306 (legacy IS36a / IS36b)
     "HU": Plain(FACE_WHITE, BLACK, FACE_RED, 0.06, 0.05),                    # E-020 / E-021
     "SI": Plain(YELLOW, BLACK, BLACK, 0.05, 0.08),                           # III-14 / III-15
     "DK": Plain(FACE_WHITE, BLACK, BLACK, 0.035, 0.06, layout="name_silhouette"),    # E55 / E56
@@ -2897,9 +2946,15 @@ def _face_plain(name, group, local="", country="", style=None, **_):
 
     def text(lines, x0, y0, x1, y1, ink, paper, size):
         """lines centred in the box, one size, as large as size and the box allow."""
-        lines = [mark_text(t) for t in lines]
+        # (Slovakia's font has the accented letters themselves, Ľ in its own shape and not an L under a caron: drawn as
+        # they are; a Cyrillic name, a Rusyn village's, as in any other country)
+        own = [country == "SK" and not NONLATIN.search(t) and _sk_font(size) is not None for t in lines]
+        lines = [(t, {}) if o else mark_text(t) for t, o in zip(lines, own)]
         while size > 8:
-            fonts = [_font(size, t) for t, _ in lines]          # (each line's: a Cyrillic one the system's)
+            if country == "BG":
+                fonts = [_bg_font(size) for _ in lines]
+            else:
+                fonts = [_sk_font(size) if o else _font(size, t) for (t, _), o in zip(lines, own)]
             boxes = [_marks_box(d, t, mk, f, size) for (t, mk), f in zip(lines, fonts)]
             gap = 0.15 * size
             th = sum(bx[3] - bx[1] for bx in boxes) + gap * (len(boxes) - 1)
@@ -2972,9 +3027,15 @@ def _face_plain(name, group, local="", country="", style=None, **_):
         sw = min(inner[2] - inner[0], (inner[3] - inner[1]) * 2.4)
         _silhouette(d, (w - sw) / 2, inner[1] + 0.05 * h, (w + sw) / 2, inner[3], st.ink)
     if group == G_EXIT and st.exit_bar:
-        d.line([(m + b, bottom - b), (w - 1 - m - b, top + b)], fill=FACE_RED, width=round(0.09 * h))
+        bars = [((m + b, top + b, w - 1 - m - b, bottom - b), round(0.09 * h))]
         if st.layout == "name_panel":       # (the name panel's own: E-18a)
-            d.line([(m + b, split - 2 - b), (w - 1 - m - b, m + b)], fill=FACE_RED, width=round(0.05 * h))
+            bars.append(((m + b, m + b, w - 1 - m - b, split - 2 - b), round(0.05 * h)))
+        for (x0, y0, x1, y1), bw in bars:
+            layer = img.copy()
+            ImageDraw.Draw(layer).line([(x0, y1), (x1, y0)], fill=FACE_RED, width=bw)
+            mask = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(mask).rounded_rectangle([x0, y0, x1, y1], radius=max(1, r - b), fill=255)
+            img = Image.composite(layer, img, mask)
     return img
 
 

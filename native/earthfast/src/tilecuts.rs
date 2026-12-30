@@ -3,6 +3,8 @@
 //!   list is a mask of them with its own half widths. Built per road as Python lists of every other road (8 lists a
 //!   road, a numpy view each) and packed again per list (_blocker_segments), they were O(roads^2) a tile, ~3 % of a
 //!   16-tile I-83 Baltimore probe's CPU, 2026-11-12. The test is inside_blockers' (the same box, the same distances).
+//! * road_ends_beside / inside_open_cuts: a street that ends on another one cuts nothing past that end (the far
+//!   sidewalk of a T junction), where inside_road_cuts gives every street a round end.
 //! * deck_floor: roads._deck_floor, its numpy round per deck chunk (~1.5 % of the same probe), the same numbers
 //!   (operation order, numpy's first minimum).
 use crate::dm::Dm;
@@ -85,6 +87,106 @@ pub fn inside_road_cuts<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, s
         }
     }
     Ok(out.into_pyarray(py))
+}
+
+/// Which ends of the blockers (segs, starts: road_cut_boxes') lie on `line` (k, 2), within `reach` m of it, without
+/// being the street going on from its end: (B, 2) bool, a blocker's first and last end. A street that goes on turns by
+/// less than acos(turn_cos) from the line's own end; its sidewalk and the line's are joined across the cut between them.
+#[pyfunction]
+pub fn road_ends_beside<'py>(py: Python<'py>, line: PyReadonlyArray2<'py, f64>, segs: PyReadonlyArray2<'py, f64>,
+                             starts: PyReadonlyArray1<'py, i64>, reach: f64, turn_cos: f64)
+                             -> PyResult<Bound<'py, PyArray2<bool>>> {
+    let (ln, sg, st) = (line.as_array(), segs.as_array(), starts.as_array());
+    if ln.ncols() < 2 || sg.ncols() < 4 || st.is_empty() || st[st.len() - 1] as usize > sg.nrows() {
+        return Err(pyo3::exceptions::PyValueError::new_err("road_ends_beside: mismatched arrays"));
+    }
+    let own: Vec<[f64; 2]> = ln.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+    let mut out = Array2::from_elem((st.len() - 1, 2), false);
+    for b in 0..st.len() - 1 {
+        let (s0, s1) = (st[b] as usize, st[b + 1] as usize);
+        if s1 <= s0 {
+            continue;
+        }
+        let row = |k: usize| [sg[[k, 0]], sg[[k, 1]], sg[[k, 2]], sg[[k, 3]]];
+        let (f, l) = (row(s0), row(s1 - 1));
+        out[[b, 0]] = ends_beside(&own, [f[0], f[1]], [f[2], f[3]], reach, turn_cos);
+        out[[b, 1]] = ends_beside(&own, [l[2], l[3]], [l[0], l[1]], reach, turn_cos);
+    }
+    Ok(out.into_pyarray(py))
+}
+
+/// Whether a street's end (its next point `next`) lies on `own` and the street is not the one going on from own's end.
+fn ends_beside(own: &[[f64; 2]], end: [f64; 2], next: [f64; 2], reach: f64, turn_cos: f64) -> bool {
+    let n = own.len();
+    if n < 2 {
+        return false;
+    }
+    for (e, before) in [(own[0], own[1]), (own[n - 1], own[n - 2])] {
+        if (end[0] - e[0]).dhypot(end[1] - e[1]) <= reach {
+            let (a, b) = ([e[0] - before[0], e[1] - before[1]], [next[0] - end[0], next[1] - end[1]]);
+            let m = a[0].dhypot(a[1]) * b[0].dhypot(b[1]);
+            return !(m > 1e-12 && (a[0] * b[0] + a[1] * b[1]) / m > turn_cos);
+        }
+    }
+    own.windows(2).any(|w| {
+        let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+        let t = (((end[0] - w[0][0]) * dx + (end[1] - w[0][1]) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+        (end[0] - w[0][0] - t * dx).dhypot(end[1] - w[0][1] - t * dy) <= reach
+    })
+}
+
+/// inside_road_cuts with open ends (B, 2) (road_ends_beside): a point whose nearest point of a street is an open end it
+/// lies past is not in that street.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn inside_open_cuts<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, segs: PyReadonlyArray2<'py, f64>,
+                             starts: PyReadonlyArray1<'py, i64>, boxes: PyReadonlyArray2<'py, f64>,
+                             keep: PyReadonlyArray1<'py, bool>, hw: PyReadonlyArray1<'py, f64>,
+                             open: PyReadonlyArray2<'py, bool>) -> PyResult<Bound<'py, PyArray1<bool>>> {
+    let (p, sg, st, bx) = (pts.as_array(), segs.as_array(), starts.as_array(), boxes.as_array());
+    let (kp, h, op) = (keep.as_array(), hw.as_array(), open.as_array());
+    let nb = h.len();
+    if kp.len() != nb || st.len() != nb + 1 || bx.nrows() != nb || bx.ncols() < 4 || p.ncols() < 2 || op.nrows() != nb
+        || op.ncols() < 2 || (nb > 0 && st[nb] as usize > sg.nrows()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("inside_open_cuts: mismatched arrays"));
+    }
+    let inside = |x: f64, y: f64| (0..nb).any(|b| {
+        if !kp[b] || x < bx[[b, 0]] - h[b] || x > bx[[b, 2]] + h[b] || y < bx[[b, 1]] - h[b] || y > bx[[b, 3]] + h[b] {
+            return false;
+        }
+        let (s0, s1) = (st[b] as usize, st[b + 1] as usize);
+        let (mut best, mut past) = (f64::INFINITY, false);
+        for k in s0..s1 {
+            let (ax, ay) = (sg[[k, 0]], sg[[k, 1]]);
+            let (dx, dy) = (sg[[k, 2]] - ax, sg[[k, 3]] - ay);
+            let u = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(1e-12);
+            let t = u.clamp(0.0, 1.0);
+            let d = (x - (ax + t * dx)).dhypot(y - (ay + t * dy));
+            if d < best {
+                best = d;
+                past = (u < 0.0 && k == s0 && op[[b, 0]]) || (u > 1.0 && k + 1 == s1 && op[[b, 1]]);
+            }
+        }
+        best < h[b] && !past
+    });
+    let out: Vec<bool> = p.rows().into_iter().map(|q| inside(q[0], q[1])).collect();
+    Ok(out.into_pyarray(py))
+}
+
+#[cfg(test)]
+mod open_end_tests {
+    use super::ends_beside;
+
+    #[test]
+    fn a_side_street_ends_beside_and_the_street_going_on_does_not() {
+        let own = [[0.0, 0.0], [20.0, 0.0], [40.0, 0.0]];
+        let t = |end, next| ends_beside(&own, end, next, 1.0, 0.342);
+        assert!(t([20.0, 0.3], [20.0, 30.0]));          // a T junction on its line
+        assert!(t([40.0, 0.0], [40.0, -11.0]));         // ... at its end, square to it
+        assert!(!t([40.0, 0.0], [60.0, 5.0]));          // the street going on
+        assert!(!t([0.0, 0.0], [-20.0, 5.0]));
+        assert!(!t([20.0, 8.0], [20.0, 30.0]));         // one that ends short of it
+    }
 }
 
 /// numpy's clip(v, 0, 1): NaN stays NaN.
@@ -283,30 +385,111 @@ pub fn nearest_segments<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, a
     let mut dd = vec![0.0f64; n];
     let mut q = Array2::<f64>::zeros((n, 2));
     for i in 0..n {
-        let (x, y) = (p[[i, 0]], p[[i, 1]]);
-        let (mut best, mut bd, mut bq) = (usize::MAX, 0.0, (0.0, 0.0));
-        for j in 0..s {
-            let t = clip(((x - a[[j, 0]]) * d[[j, 0]] + (y - a[[j, 1]]) * d[[j, 1]]) / l2[j], 0.0, 1.0);
-            let (qx, qy) = (a[[j, 0]] + t * d[[j, 0]], a[[j, 1]] + t * d[[j, 1]]);
-            let dist = (qx - x).dhypot(qy - y);
-            if dist.is_nan() {
-                best = j;
-                bd = dist;
-                bq = (qx, qy);
-                break;
-            }
-            if best == usize::MAX || dist < bd {
-                best = j;
-                bd = dist;
-                bq = (qx, qy);
-            }
-        }
-        kk[i] = best as i64;
-        dd[i] = bd;
-        q[[i, 0]] = bq.0;
-        q[[i, 1]] = bq.1;
+        let segments = (0..s).map(|j| Segment {
+            x: a[[j, 0]], y: a[[j, 1]], dx: d[[j, 0]], dy: d[[j, 1]], l2: l2[j],
+        });
+        let best = nearest(p[[i, 0]], p[[i, 1]], segments);
+        kk[i] = best.k as i64;
+        dd[i] = best.distance;
+        q[[i, 0]] = best.foot[0];
+        q[[i, 1]] = best.foot[1];
     }
     Ok((kk.into_pyarray(py), dd.into_pyarray(py), q.into_pyarray(py)))
+}
+
+/// A segment's origin, direction and squared length. Callers choose their own floor for l2.
+#[derive(Clone, Copy)]
+struct Segment {
+    x: f64,
+    y: f64,
+    dx: f64,
+    dy: f64,
+    l2: f64,
+}
+
+struct Projection {
+    k: usize,
+    distance: f64,
+    foot: [f64; 2],
+    t: f64,
+}
+
+/// Match numpy argmin(hypot(foot - p)): first tie, first NaN. Comparing squared distances
+/// instead can resolve a rounded tie to a different segment and change the interpolated height.
+/// The product starts at 0., as numpy's sum(): never -0.
+fn nearest(x: f64, y: f64, segments: impl Iterator<Item = Segment>) -> Projection {
+    let mut best = Projection { k: 0, distance: f64::INFINITY, foot: [0.0; 2], t: 0.0 };
+    for (k, s) in segments.enumerate() {
+        let t = clip((0.0 + (x - s.x) * s.dx + (y - s.y) * s.dy) / s.l2, 0.0, 1.0);
+        let foot = [s.x + t * s.dx, s.y + t * s.dy];
+        let distance = (foot[0] - x).dhypot(foot[1] - y);
+        if k == 0 || distance < best.distance || distance.is_nan() {
+            best = Projection { k, distance, foot, t };
+            if distance.is_nan() {
+                break;
+            }
+        }
+    }
+    best
+}
+
+/// Fence panels against one road or bridge. Keep the winning fraction as well as the foot:
+/// projecting the rounded foot back onto the segment would not reproduce the same height.
+/// Storage is linear in the two input lengths, including for the three wall clearance probes.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn fence_projection<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, line: PyReadonlyArray2<'py, f64>)
+    -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let (p, line) = (pts.as_array(), line.as_array());
+    if p.ncols() != 2 || line.ncols() < 2 || line.nrows() < 2 {
+        return Err(pyo3::exceptions::PyValueError::new_err("fence_projection: expected XY points and at least two line vertices"));
+    }
+    let segments: Vec<_> = (0..line.nrows() - 1).map(|i| {
+        let (x, y) = (line[[i, 0]], line[[i, 1]]);
+        let (dx, dy) = (line[[i + 1, 0]] - x, line[[i + 1, 1]] - y);
+        let sq = dx * dx + dy * dy;
+        Segment { x, y, dx, dy, l2: if sq < 1e-12 { 1e-12 } else { sq } }
+    }).collect();
+    let n = p.nrows();
+    let mut indices = Vec::with_capacity(n);
+    let mut distances = Vec::with_capacity(n);
+    let mut feet = Array2::<f64>::zeros((n, 2));
+    let mut fractions = Vec::with_capacity(n);
+    for i in 0..n {
+        let best = nearest(p[[i, 0]], p[[i, 1]], segments.iter().copied());
+        indices.push(best.k as i64);
+        distances.push(best.distance);
+        feet[[i, 0]] = best.foot[0];
+        feet[[i, 1]] = best.foot[1];
+        fractions.push(best.t);
+    }
+    Ok((indices.into_pyarray(py), distances.into_pyarray(py), feet.into_pyarray(py), fractions.into_pyarray(py)))
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    #[test]
+    fn earliest_foot_and_clamped_fraction() {
+        let a = Segment { x: 0., y: 0., dx: 4., dy: 0., l2: 16. };
+        let b = Segment { x: 4., y: 0., dx: 0., dy: 4., l2: 16. };
+        let hit = nearest(3., 1., [a, b].into_iter());
+        assert_eq!((hit.k, hit.foot, hit.distance, hit.t), (0, [3., 0.], 1., 0.75));
+        assert_eq!(nearest(-2., 0., [a].into_iter()).t, 0.);
+        assert_eq!(nearest(8., 0., [a].into_iter()).t, 1.);
+    }
+
+    #[test]
+    fn degenerate_and_first_nan() {
+        let a = Segment { x: 1., y: 2., dx: 0., dy: 0., l2: 1e-12 };
+        let b = Segment { x: f64::NAN, ..a };
+        let hit = nearest(1., 2., [a].into_iter());
+        assert_eq!((hit.foot, hit.t), ([1., 2.], 0.));
+        let hit = nearest(1., 2., [a, b, b].into_iter());
+        assert_eq!(hit.k, 1);
+        assert!(hit.distance.is_nan());
+    }
 }
 
 /// numpy's clip(v, lo, hi): NaN stays NaN.

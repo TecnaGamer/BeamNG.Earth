@@ -566,6 +566,7 @@ class WriteBaseTest(unittest.TestCase):
 
         def spy(im, frame, x0, y0, size, px, *a, **k):
             got = real(im, frame, x0, y0, size, px, *a, **k)
+            self.assertIsNone(k.get("dem", a[5] if len(a) > 5 else None), "keep the same mountain light as the tiles")
             calls.append(got[0].shape)
             return got
         with mock.patch.object(earthd.genground, "render", spy):

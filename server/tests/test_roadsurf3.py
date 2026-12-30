@@ -223,7 +223,7 @@ class BuildFaults(unittest.TestCase):
                "lines": [("exit", np.array([[0., 0.], [50., 0.]]), 0., 0)], "kept": [], "outlines": [],
                "mesh": {"v": np.zeros((0, 2)), "tri": np.zeros((0, 3), np.int64), "uv": np.zeros((0, 2)),
                         "owner": np.zeros(0, np.int64), "kind": np.zeros(0)}}
-        for country, dash, width in (("BE", (1., 1.5), .30), ("DE", (6., 6.), .20), ("FR", (3., 3.), .20)):
+        for country, dash, width in (("BE", (1., 1.5), .30), ("ES", (1., 1.), .40), ("DE", (6., 6.), .20), ("FR", (3., 3.), .20)):
             with self.subTest(country=country):
                 chunks = roadsurf3.surface_chunks(got, (-10, -10, 60, 10), country, 4.5)
                 self.assertEqual({(tuple(c["dash"]), c["w"]) for c in chunks}, {(dash, width)})
@@ -258,7 +258,7 @@ class BuildFaults(unittest.TestCase):
     def test_surface_cache_generation(self):
         import revisit
         self.assertEqual(revisit.keyed_value("BNE_ROADSURF_V3", "off"), "BNE_ROADSURF_V3=off")
-        self.assertEqual(revisit.keyed_value("BNE_ROADSURF_V3", "surface"), "BNE_ROADSURF_V3=surface@v8")
+        self.assertEqual(revisit.keyed_value("BNE_ROADSURF_V3", "surface"), "BNE_ROADSURF_V3=surface@v14")
 
     def test_old_generations_cannot_supply_closed_slabs(self):
         from unittest.mock import patch
@@ -582,6 +582,26 @@ class SurfacePartition(unittest.TestCase):
         self.assertEqual(xy.tobytes(), mesh["v"].tobytes())
         self.assertEqual(tris.tobytes(), mesh["tri"].tobytes())
         self.assertFalse(concrete.any())
+
+    def test_an_entry_ends_at_the_edge_of_a_roundabout(self):
+        # GitHub #1562 (Portici, Malaga): the drawn mesh of a trunk road onto a tertiary ring; the paint keeps the road
+        from test_roads import FRAME, LAT, LON, features
+        import mapcells
+        import roads
+        a = np.linspace(0.0, 2 * np.pi, 41)
+        ring = [(15.0 * np.cos(t), 15.0 * np.sin(t)) for t in a]
+        feats = features([ring, [(90.0, 0.0), (15.0, 0.0)]], ["tertiary", "trunk"])
+        feats.attrs["osm_junction"] = np.array(["roundabout", ""], object)
+        home = mapcells.cell_of(LAT, LON)
+        cell = lambda key: feats if key == home else None       # noqa: E731
+        box = (-40.0, -40.0, 60.0, 40.0)
+        edge = 15.0 + roads.road_specs(feats)[0].width / 2.0
+        whole = roadsurf3.tile_surface(FRAME, box, cell)["mesh"]["v"]
+        drawn = roadsurf3.tile_surface(FRAME, box, cell, ring_ends=True)["mesh"]["v"]
+        self.assertLess(float(whole[:, 0].min()), 15.5)
+        self.assertGreater(float(np.hypot(*drawn.T).min()), edge - 0.05)
+        self.assertLess(float(drawn[:, 0].min()), edge + 1.5)
+        self.assertAlmostEqual(float(whole[:, 0].max()), float(drawn[:, 0].max()), places=6)
 
     def test_terrain_painters_replace_the_previous_outline(self):
         from unittest.mock import patch

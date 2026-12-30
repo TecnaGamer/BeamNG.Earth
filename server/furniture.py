@@ -264,7 +264,9 @@ _SE_RANK = {"trunk": 4, "primary": 3, "secondary": 2, "tertiary": 1, "unclassifi
 # Belgium the same: priority to the right (koninklijk besluit of 1 December 1975, art. 12.3.1), B1 where drivers must
 # give way, and B5 (stop) "may only be placed" where the view is so limited that they could not without stopping
 # (ministerieel besluit of 11 October 1976, art. 8.1 and 8.3)
-GIVE_WAY_COUNTRIES = {"SE", "NO", "FI", "DK", "IS", "AX", "FO", "BE"}
+# Spain the same: priority to the right where no sign says otherwise (Reglamento General de Circulacion, Real Decreto
+# 1428/2003, art. 57.1), a give-way sign (R-1) on the lower road, a stop sign (R-2) only where the map has one
+GIVE_WAY_COUNTRIES = {"SE", "NO", "FI", "DK", "IS", "AX", "FO", "BE", "ES"}
 YELLOW_B1_COUNTRIES = {"SE", "FI", "AX"}       # (their give-way triangle is yellow inside: G_B1; Norway's white)
 # The United States' junctions: OpenStreetMap's own stop and give-way nodes stand on their approaches (mapped_priority_arms,
 # the priority rows secrossings.nodes reads), as the map's signs are the country's rule there (MUTCD). Additive: only a
@@ -843,7 +845,8 @@ def _vertex_half(half, k):
 
 
 def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=None, country=None, priority=None,
-                   ground=None, clearance=None, sign_obstacles=None, de_on=False, de_ctx=None, de_ctl=None):
+                   ground=None, clearance=None, sign_obstacles=None, de_on=False, de_ctx=None, de_ctl=None,
+                   driveways=(), turning_circles=()):
     """Signals at the junctions with a mapped traffic signal (signals: mapped_signals'; None: at urban junctions of
     two or more major roads), stop signs at urban junctions
     of minor roads (the minor arms meeting a major road; the stem of a T; half the four-way ones, hashed).
@@ -861,7 +864,9 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
     sweden = str(country or "").upper() in GIVE_WAY_COUNTRIES      # (the rules of Sweden and the others there)
     yellow_b1 = str(country or "").upper() in YELLOW_B1_COUNTRIES   # (Sweden's and Finland's yellow give-way sign)
     rows = []
-    junctions = _arms(roads)
+    junctions = _arms([row for row in roads if row[0] not in driveways]) if driveways else _arms(roads)
+    if driveways and signals is not None and len(signals):
+        junctions.update((key, arms) for key, arms in _arms(roads).items() if _is_signalled(arms, signals))
     link_ok = _link_check(junctions, signals)
     stop_link = _stop_link_check(junctions)
     toward = _toward_check(junctions)
@@ -878,6 +883,10 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
         import designs
         exits = designs.ring_exits(junctions, ring) if ring else {}
 
+    def in_circle(point):
+        return any(dnp.hypot(point[0] - xy[0], point[1] - xy[1]) <= radius
+                   for xy, radius in turning_circles)
+
     def spot(arm, group, side, yaw, back=0.0, wide=0.0):
         """(x, y, z) of a sign of group on arm at the junction's edge (signal_spot; wide: half the junction's widest
         arm, back: m farther out), its foot on the ground there; None where nothing is clear."""
@@ -885,13 +894,19 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
         # Relocation along a slope uses that spot's height, not the junction node's (PR #629)
         own_line = min(own_lines[fid], key=lambda pts: _seg_dist_min(c[:2], pts[:, :2]))
 
+        last = []                   # ((x, y), its height): the spot taken is the last one asked
+
         def support(x, y):
             if ground is not None:
-                return float(np.asarray(ground(np.asarray([x]), np.asarray([y]))).reshape(-1)[0]) + curb_h
+                if not last or last[0] != (x, y):
+                    last[:] = [(x, y), float(np.asarray(ground(np.asarray([x]), np.asarray([y]))).reshape(-1)[0]) + curb_h]
+                return last[1]
             at = _project(own_line, np.array([[x, y]]))
             return float(_at(own_line, at)[0][0, 2]) + curb_h
         q = signal_spot(c, u, side, wide + back, spec.width / 2, lines, group, float(c[2] + curb_h), support,
                         clearance, yaw)
+        if q is not None and group.startswith(("de_z205", "de_z206")) and in_circle(q):
+            return None
         return None if q is None else (round(float(q[0]), 2), round(float(q[1]), 2), round(support(q[0], q[1]), 2))
 
     def decided(k, arms, p):
@@ -955,6 +970,8 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
             else:
                 at = spot(arm, group, side, yaw, wide=wide)
             if at is None or not (x0 - 20 <= at[0] < x1 + 20 and y0 - 20 <= at[1] < y1 + 20):
+                continue
+            if what in (G_STOP, G_YIELD) and in_circle(at):
                 continue
             rows.append([group, *at, yaw, 1.0, B1_TOP if b1 else 9.4 if what == G_SIGNAL else 3.0, 0.0])
     return rows
@@ -1119,6 +1136,10 @@ COLLISION_BOXES.update(citylamps.COLLISION_BOXES)
 COLLISION_BOXES.update(poleprofiles.COLLISION_BOXES)     # (the regional poles: every group a pole style names)
 COLLISION_BOXES.update(designsigns.BOXES)
 COLLISION_BOXES.update(localpoi.COLLISION_BOXES)    # (the forest tables, picnic huts and fire rings)
+# The stock fence panels (s_chainlink_old: origin at its forward end, body along local -x; s_concrete_noiseblocker: along
+# local +y), for the panels kept out of a tunnel's lanes (areaprops.clear_of_tubes).
+COLLISION_BOXES.update({"chainlink": (1.76, ((-2.02, -0.05, -0.16, 0.02, 0.05, 1.60),)),
+                        "noisewall": (2.4, ((0.0, 0.0, 0.0, 2.5, 4.0, 2.4),))})
 ROAD_PROP_GAP_M = 0.15
 
 
@@ -1531,7 +1552,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
           signals=None, buried=0.0, region=None, lighting=None, country=None, priority=None, ground=None,
           clearance=None, development=None, pole_profile=None, pole_frame=None,
           sign_obstacles=None, defer_gore=False, obstacles=(), mapped_poles=None, de_on=False, de_ctx=None,
-          de_ctl=None, mapped_lamps=None, bands=None):
+          de_ctl=None, mapped_lamps=None, bands=None, driveways=(), turning_circles=()):
     """Rows [group, x, y, z, yaw, scale, height, rank] (trees.lua's tile rows) of the lamps and poles of a
     tile box (x0, y0, x1, y1). roads: build_tile's (fid, spec, centreline (k, 3), lon); walks: its sidewalk
     runs (dicts with fid, pts, side, w); decks: the bridge decks over the tile [(centreline (k, 3), half
@@ -1566,9 +1587,12 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
     def mapped_along(fid):      # are there mapped poles along this road (mappedpoles.py draws those instead)?
         return fid in poles_along
 
-    def overhead(fid):          # does this road's line run on poles (not buried)?
+    def overhead(fid):          # may this road get guessed utility poles?
         import franceroads
+        import mappedpoles
         sp = by_fid.get(fid, (None, None))[0]
+        if mappedpoles.mapped_only(country, sp is not None and sp.urban):
+            return False
         if sp is not None and franceroads.enabled(sp) and not sp.urban:
             return False
         if mapped_along(fid):
@@ -1589,6 +1613,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             continue
         if wk.get("median"):        # a divided road's median: no lamps, poles, benches or bins on it (Boston
             continue                # Street's is a bare curb, Mapillary 2026-10-17)
+        if wk.get("kerb_only"):     # a bare kerb, no footpath behind it (PR #1595): nothing stands on it, and the road
+            continue                # is not lit by it: its lamps and poles come from its edge, below
         spec, line = by_fid[fid]
         run = np.asarray(wk["pts"], np.float64)
         if len(run) < 2:
@@ -1710,7 +1736,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             put(G_BIN, BIN_SPACING, _h01(fid, side, "bin") * BIN_SPACING, 0.7, 1.1,
                 lambda out: _yaw(-out[0], -out[1]), optional=True)
     rows.extend(junction_props(roads, box, curb_h, left_hand, decks, signals, country, priority, ground, clearance,
-                                sign_obstacles=sign_obstacles, de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl))
+                                sign_obstacles=sign_obstacles, de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl,
+                                driveways=driveways, turning_circles=turning_circles))
     for fid, spec, line, _ in roads:
         if fid in lit or len(line) < 2:
             continue

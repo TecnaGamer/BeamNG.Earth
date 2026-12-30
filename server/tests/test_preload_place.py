@@ -4,6 +4,7 @@ the reviews of bc332f34 driven step by step (a manual executor: each blocking pa
 import asyncio
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -193,6 +194,61 @@ class PreloaderTest(unittest.TestCase):
         self.assertEqual(self.s.calls[5][2:], (None, "demand"))
         self.assertEqual(self.s.models, [NYC[0]])
 
+    def test_the_cells_files_first_in_batches(self):
+        self.s.prefetch_place = lambda spot, x, y, radius=None, rings=False, wanted=None: (
+            self.s.calls.append(("files", radius, rings)) or 9)
+        self.on_loop(self.pl.request, *NYC, "hover")
+        self.run_all()
+        self.assertEqual([c[0] for c in self.s.calls], ["decisions", "dem", "files", "cells"])
+        self.assertEqual(self.s.calls[2], ("files", preload.HOVER_M, False))
+        self.on_loop(self.pl.request, *NYC, "pick")
+        self.run_all()
+        self.assertEqual([c[0] for c in self.s.calls[4:]],
+                         ["decisions", "dem", "files", "files", "cells", "photo", "photo"])
+        self.assertEqual(self.s.calls[6:8], [("files", None, False), ("files", None, True)])
+
+    def test_another_place_asked_for_does_not_wait_for_the_rings(self):
+        self.s.prefetch_place = lambda spot, x, y, radius=None, rings=False, wanted=None: (
+            self.s.calls.append(("files", rings)) or 1)
+        self.on_loop(self.pl.request, *NYC, "pick")
+        while ("files", False) not in self.s.calls:
+            self.spin()
+            self.ex.step()
+        self.on_loop(self.pl.request, *FELLS, "pick")
+        self.run_all()
+        self.assertEqual([c for c in self.s.calls if c[0] == "files"],
+                         [("files", False), ("files", False), ("files", True)])
+
+    def test_back_to_a_place_whose_preload_was_stopped(self):
+        """The pointer on A, on B, on A again before A's batch ends: A is done after all, not B."""
+        got = []
+
+        def files(spot, x, y, radius=None, rings=False, wanted=None):
+            if not got:                     # (between two batches)
+                self.on_loop(self.pl.request, *FELLS, "hover")
+                self.on_loop(self.pl.request, *NYC, "hover")
+            got.append((round(spot.frame.lat0, 3), wanted()))
+            return 1
+        self.s.prefetch_place = files
+        self.on_loop(self.pl.request, *NYC, "hover")
+        self.run_all()
+        self.assertEqual(got, [(round(NYC[0], 3), False), (round(NYC[0], 3), True)])
+        self.assertEqual([c[0] for c in self.s.calls].count("cells"), 1)
+
+    def test_a_part_under_way_hears_that_its_place_is_no_longer_wanted(self):
+        asked = []
+
+        def files(spot, x, y, radius=None, rings=False, wanted=None):
+            asked.append(wanted())
+            self.on_loop(self.pl.teleport, *FELLS)      # (between two batches)
+            asked.append(wanted())
+            return 1
+        self.s.prefetch_place = files
+        self.on_loop(self.pl.request, *NYC, "pick")
+        self.run_all()
+        self.assertEqual(asked, [True, False], "asked once: the rings were not begun")
+        self.assertNotIn("cells", [c[0] for c in self.s.calls])
+
     def test_start_plans_recorded_and_handed_out_on_the_loop(self):
         self.on_loop(self.pl.request, *FELLS, "start")
         self.spin()
@@ -280,6 +336,16 @@ class PreloaderTest(unittest.TestCase):
                 self.assertIsNone(got, late)
                 self.assertEqual(ex.jobs, [], late)
                 self.assertEqual(s.calls, [], late)
+
+    def test_a_first_start_preloads_the_mods_default_place(self):
+        import startplace
+        with tempfile.TemporaryDirectory() as d:        # (nothing saved: the default reader)
+            task = self.loop.create_task(self.pl.start_place(d))
+            self.spin()
+            self.assertEqual(self.ex.step(), "preload_point")
+            self.assertEqual(self.loop.run_until_complete(task)[:2], startplace.DEFAULT)
+        self.run_all()
+        self.assertIn(("decisions", startplace.DEFAULT[0]), self.s.calls)
 
     def test_closed_takes_nothing(self):
         self.pl.close()
@@ -538,6 +604,37 @@ class ModelsPrefetchTest(unittest.TestCase):
                 self.assertFalse(s._models_busy)
                 self.assertEqual(near.call_count, int(enabled))
 
+    def test_the_look_ahead_asks_nothing_offline_or_without_buildings(self):
+        import threedmr
+        any_use = AssertionError("a request")
+        for offline, buildings, asks in ((True, True, 0), (False, False, 0), (True, False, 0), (False, True, 1)):
+            with self.subTest(offline=offline, buildings=buildings), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(threedmr, "_run_dirs", {}), mock.patch.object(threedmr, "_region_backoff", {}), \
+                    mock.patch("threedmr.enabled", return_value=True), \
+                    mock.patch("threedmr._curl_fetch", side_effect=any_use) as curl, \
+                    mock.patch("threedmr._urllib_fetch", side_effect=OSError("x") if asks else any_use) as asked:
+                s = SimpleNamespace(root=d, out_dir=d + "/x", buildings=buildings,
+                                    net=SimpleNamespace(offline_flag=offline))
+                a = earthd.make_models_ahead(s)
+                a.look(48.1, 2.1)
+                a.look(10.1, 2.1)
+                if not asks:
+                    earthd.Server.models_prefetch(s, 48.1, 2.1)
+                    self.assertNotIn("_models_busy", s.__dict__)
+                    self.assertFalse(a.running)
+                    self.assertIsNone(a.at)
+                for t in threading.enumerate():
+                    if t.name == "3dmr-ahead":
+                        t.join(30)
+                (self.assertGreater if asks else self.assertEqual)(asked.call_count, 0)
+                curl.assert_not_called()
+                self.assertTrue(threedmr._live(d), "the road tiles do not ask OpenStreetMap themselves")
+
+    def test_no_look_ahead_with_the_models_off(self):
+        with mock.patch("threedmr.enabled", return_value=False), mock.patch("threedmr.Ahead") as made:
+            self.assertIsNone(earthd.make_models_ahead(SimpleNamespace(root="/nowhere")))
+            made.assert_not_called()
+
 
 class AnchorIdTest(unittest.TestCase):
     def test_ids_are_never_shared(self):
@@ -589,6 +686,34 @@ class StartPlaceTest(unittest.TestCase):
             with open(os.path.join(d, "settings", "beamngEarth_lastpos.json"), "w") as f:
                 f.write('{"lat": 4' + "0" * 400 + ', "lon": -73.993}')     # (past float's range: no OverflowError)
             self.assertEqual(startplace.start_point(d)[:2], (36.6, -118.17), "a lat past float: the next one")
+
+    def test_the_mods_default_start_when_nothing_is_saved(self):
+        import startplace
+        want = startplace.DEFAULT + ("the mod's default start",)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(startplace.preload_point(d), want)
+            self.assertIsNone(startplace.preload_point(None))
+            self.assertIsNone(startplace.preload_point(os.path.join(d, "no such folder")))
+            os.makedirs(os.path.join(d, "settings", "cloud"))
+            gs = os.path.join(d, "settings", "cloud", "game-state.json")
+            with open(gs, "w") as f:
+                json.dump({"levels": {"beamng_earth": {"defaultSpawnPointName": "bne_random"}}}, f)
+            self.assertIsNone(startplace.preload_point(d), "a random start: unknown here")
+            with open(gs, "w") as f:
+                json.dump({"levels": {"beamng_earth": {"defaultSpawnPointName": "spawn_default"}}}, f)
+            self.assertEqual(startplace.preload_point(d), want)
+            self.assertIsNone(startplace.start_point(d), "the elevation session's choice: no place")
+            with open(os.path.join(d, "settings", "beamngEarth_lastpos.json"), "w") as f:
+                json.dump({"lat": 40.7426, "lon": -73.993}, f)
+            self.assertEqual(startplace.preload_point(d), startplace.start_point(d))
+
+    def test_the_default_start_is_the_mods(self):
+        import startplace
+        core = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "mod", "beamng_earth", "lua", "ge",
+                            "extensions", "beamngEarth", "core.lua")
+        with open(core, encoding="utf-8") as f:
+            m = re.search(r"^local DEFAULT_LAT, DEFAULT_LON = (\S+), (\S+)", f.read(), re.M)
+        self.assertEqual((float(m[1]), float(m[2])), startplace.DEFAULT)
 
 
 if __name__ == "__main__":

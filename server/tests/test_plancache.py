@@ -1,5 +1,6 @@
 """plancache: a cell's road plans shared between the server's processes: the same heights from the cache, one
 process plans a cell while the others wait (not behind a less favoured one), stale locks, old runs pruned."""
+import json
 import os
 import shutil
 import sys
@@ -35,6 +36,107 @@ class PlanCacheTest(unittest.TestCase):
         if shared:
             g.shared = plancache.for_grader(self.dir, g, None, None)
         return g
+
+    def _plan(self, i, **fields):
+        xy = np.array([[0.0, 0.0], [10.0, 1.0 + i], [20.0, -0.0]])
+        p = grading.Plan(xy, np.array([1.0, -0.0, 3.5 + i]), 3.25, (True, False), fields.pop("cut", None), 3.0 + i)
+        widen = fields.pop("widen", None)
+        for k, v in fields.items():
+            setattr(p, k, v)
+        if widen is not None:
+            grading.set_widen(p, widen)
+        return (100 + i, p)
+
+    def _plans(self):
+        cut = np.arange(6.0).reshape(3, 2)
+        return [self._plan(0), self._plan(1, tunnel_ramp=True, rid=7, rank=3, cut=cut),
+                self._plan(2, tunnel_mouth=True, open_tunnel=True, bank=np.array([0.1, -0.0, 0.2])),
+                self._plan(3, steep=True, surface_width=True, max_wall=2.5, widen=np.array([0.0, 1.5, 0.0])),
+                self._plan(4, cut=cut + 9.0, bank=np.zeros(3), widen=np.ones(3))]
+
+    def _same_plan(self, a, b):
+        for name in grading.Plan.__slots__:         # (every field: a later one cannot be lost unnoticed)
+            # (mouth has no value but while a road stage is made: grading.Plan)
+            x, y = (getattr(p, name, None) if name == "mouth" else getattr(p, name) for p in (a, b))
+            if isinstance(x, np.ndarray):
+                self.assertEqual((x.dtype, x.shape, x.tobytes()), (y.dtype, y.shape, y.tobytes()), name)
+            else:
+                self.assertEqual(x, y, name)
+
+    def test_every_plan_field_comes_back(self):
+        """Through the JSON fields and an npz as store writes them, under a prefix too."""
+        plans = self._plans()
+        flags = {n for n in grading.Plan.__slots__ if isinstance(getattr(plans[0][1], n, None), bool)}
+        for n in flags:                 # (a new flag must be set in _plans, so that its loss shows)
+            self.assertTrue(any(getattr(p, n) for _f, p in plans), n)
+        for pre in ("", "s"):
+            arrays = {}
+            plancache._pack_plans(arrays, plans, pre)
+            path = os.path.join(self.dir, "plans.npz")
+            np.savez(path, **arrays)
+            meta = json.loads(json.dumps(plancache._plans_meta(plans)))
+            with np.load(path, allow_pickle=False) as f:
+                got = plancache._plans_from(meta, f, pre)
+            self.assertEqual([f for f, _p in got], [f for f, _p in plans])
+            for (_f, a), (_g, b) in zip(plans, got):
+                self._same_plan(a, b)
+
+    def test_road_stage_fields(self):
+        """Every plan field comes back from a road stage too, the tunnel flags with them (tunnel_ramp is set while the
+        stage is made: a process that adopted one planned the cell without it), through the stage's file as well."""
+        plans = self._plans()
+        arrays = {}
+        plancache._pack_plans(arrays, plans)
+        meta = json.loads(json.dumps(plancache._plans_meta(plans)))
+        cache = plancache.PlanCache(self.dir, "s")
+        self.assertEqual(cache.stage_claim(KEY), (None, True))
+        self.assertTrue(cache.stage_store(KEY, plans, [], False))
+        cache.stage_release(KEY)
+        for got in (plancache._plans_from(meta, arrays, stage=True), cache.stage_load(KEY)[0]):
+            self.assertEqual([f for f, _p in got], [f for f, _p in plans])
+            for (_f, a), (_g, b) in zip(plans, got):
+                self._same_plan(a, b)
+
+    def test_pack_refuses_mixed_arrays(self):
+        with self.assertRaises(ValueError):
+            plancache._pack({}, "p", [np.zeros(2), np.zeros(2, np.float32)])
+        arrays = {}
+        plancache._pack(arrays, "p", [])
+        self.assertEqual((list(arrays), arrays["p_n"].dtype, len(arrays["p_n"])), (["p_n"], np.dtype(np.int64), 0))
+
+    def test_split_gives_views_and_mixed_shapes_are_refused(self):
+        nan = np.array([0x7ff8000000000017], np.uint64).view(np.float64)[0]
+        x = np.array([[0.0, nan], [-0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])
+        items = [x[::-2], x[:0], x[::2]]
+        column = {}
+        plancache._pack(column, "x", items)
+        column["x"].flags.writeable = False
+        parts = plancache._split(column, "x")
+        self.assertEqual(len(parts), len(items))
+        for part, item in zip(parts, items):
+            self.assertEqual((part.shape, part.tobytes()), (item.shape, item.tobytes()))
+            self.assertFalse(part.flags.writeable)
+            if len(part):
+                self.assertTrue(np.shares_memory(part, column["x"]))
+        a = np.arange(6, dtype=np.float64).reshape(3, 2)
+        arrays = {}
+        with self.assertRaisesRegex(ValueError, "plancache: mixed arrays in xy"):
+            plancache._pack(arrays, "xy", [a, a[:, :1]])
+        self.assertEqual(list(arrays), ["xy_n"], "no payload")
+
+    def test_road_ends_without_the_land_cover_have_their_own_plans(self):
+        """A store without the built-up land cover (tools) grades other turning circles: not under the server's key."""
+        import drivefeat
+        f = features([[(-300, 20), (300, 20)]], ["residential"])
+
+        def signature(urban):
+            store = grading.PlanStore(FakeMD(f), lambda la, lo: la * 0, roadend_urban=urban)
+            g = grading.Grader(FRAME, store.md, store.elev, store=store)
+            return plancache.for_grader(self.dir, g, None, None).signature
+        with mock.patch.object(drivefeat, "ENDS", True):
+            self.assertNotEqual(signature(None), signature(lambda la, lo: la > 0))
+        with mock.patch.object(drivefeat, "ENDS", False):
+            self.assertEqual(signature(None), signature(lambda la, lo: la > 0))
 
     def test_delegated_cell_is_read_not_planned_here(self):
         """grading.PlanStore.delegate (the server's own process): the cell another process planned is read from the
@@ -478,6 +580,53 @@ class RoadStageTest(unittest.TestCase):
                              (y.half, y.abut, y.road_half, y.rid, y.rank, y.max_wall, y.steep, y.bbox))
         self.assertEqual(len(rk), len(keeps))
 
+    def test_a_stage_keeps_every_mark_of_a_plan(self):
+        """All a whole plan keeps, the tunnels' marks too: a stage kept its own shorter list without them."""
+        xy, z = np.array([[0.0, 0.0], [10.0, 0.0]]), np.array([1.0, 2.0])
+        marks = ("steep", "open_tunnel", "tunnel_ramp", "tunnel_mouth", "surface_width")
+        plans = [("none", grading.Plan(xy, z, 3.0))]
+        for name in marks:
+            plans.append((name, grading.Plan(xy, z, 3.0)))
+            setattr(plans[-1][1], name, True)
+        c = plancache.PlanCache(self.dir, "s")
+        self.assertEqual(c.stage_claim(KEY), (None, True))
+        self.assertTrue(c.stage_store(KEY, plans, [], False))
+        got = c.stage_load(KEY)[0]
+        c.stage_release(KEY)
+        self.assertEqual([(fid, [m for m in marks if getattr(p, m)]) for fid, p in got],
+                         [("none", [])] + [(m, [m]) for m in marks])
+
+    def test_a_tunnels_approach_planned_from_an_adopted_stage_is_clear(self):
+        """The approach is marked while the stage is made (_approach_plans: Plan.tunnel_ramp). A process that took the
+        stage planned the cell without the mark: a small street 7 m over the approach's lanes kept its ground in them."""
+        import roads
+        f = features([[(-300, 0), (300, 0)], [(-300, 4), (300, 4)]], ["motorway", "residential"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.repeat(np.linspace(-200, 200, 41), 7), np.tile(np.linspace(-3, 3, 7), 41), 0.0)
+        real = grading._Planner._make_cell_roads
+
+        def planned(mark, share=True):
+            def make(planner, key):
+                got = real(planner, key)
+                for _fid, p in got[1]:
+                    if p.rank == grading.grade_rank(roads.Spec(14.0, "paved", False, "motorway")):
+                        p.z, p.tunnel_ramp = np.asarray(p.z) - 7.0, mark
+                return got
+            self.dir = tempfile.mkdtemp()               # (a cache of its own: finished plans outlive a run)
+            self.addCleanup(shutil.rmtree, self.dir, True)
+            with mock.patch.object(grading._Planner, "_make_cell_roads", make), \
+                    mock.patch.object(plancache, "STAGE_ON", share):
+                g = self.grader(FakeMD(f))
+                if share:
+                    for key in self.cells(g, la, lo):
+                        g.store.planner_of_cell(key)._road_stage(key)
+                    g = self.grader(FakeMD(f))          # (another process: it takes the stages)
+                z = g.apply(la, lo, np.zeros(len(la)))
+            self.assertEqual(g.shared.stats.get("stage_read", 0) > 0, share)
+            return z
+        alone = planned(True, share=False)
+        self.assertGreater(float(np.abs(alone - planned(False, share=False)).max()), 1.0, "the mark matters here")
+        self.assertEqual(planned(True).tobytes(), alone.tobytes(), "the same heights as planned alone")
+
     def test_other_process_reads_the_stage_and_plans_the_same(self):
         f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
         la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
@@ -647,7 +796,8 @@ class RoadStageTest(unittest.TestCase):
         path = a._stage_path(KEY)
         with open(path + ".claim") as fh:
             f = fh.read().split()
-        f[5] = "0"                                      # (taken long ago on the uptime clock)
+        up = self.uptime_ms()       # (taken long ago on the uptime clock; a machine up for less than the lease, 300 s:
+        f[5] = "0" if up > 300_000 else str(up + 600_000)       # before its restart, past the lease as well)
         with open(path + ".claim", "w") as fh:
             fh.write(" ".join(f))
         self.assertEqual(b.stage_claim(KEY), (None, True), "past its lease: taken over")
@@ -752,8 +902,13 @@ class RoadStageTest(unittest.TestCase):
         return g, self.cells(g, la, lo), la, lo, state
 
     def late_state(self, md):
-        """A process of the late pool (blockworker._State, _LATE): what late_plan and the late geotile builds run in."""
+        """A process of the late pool (blockworker._State, _LATE): what late_plan and the late geotile builds run in.
+        Late ground is on here (off by default): late_plan then compares, and answers with the changed boxes."""
         import blockworker
+        import lateground
+        on = mock.patch.object(lateground, "ON", True)
+        on.start()
+        self.addCleanup(on.stop)
 
         class Dem:
             def sample(self, lat, lon, zoom, progress=None):
@@ -789,11 +944,11 @@ class RoadStageTest(unittest.TestCase):
         tried = st.late_resets
         state["fail"] = False                       # (the elevation is there now)
         for key in keys:
-            self.assertIs(blockworker.late_plan(*key), True, "kept after the late retry")
+            self.assertEqual(blockworker.late_plan(*key), [], "kept after the late retry, the same ground")
         self.assertEqual(st.late_resets, tried, "nothing short: the state is kept and used again")
         self.assertTrue(st.plan_store.shared.fresh)
         self.assertFalse(g.shared.fresh)
-        self.assertIs(blockworker.late_plan(*keys[0]), True, "kept before: answered at once")
+        self.assertEqual(blockworker.late_plan(*keys[0]), [], "kept before: answered at once")
         os.environ[plancache.RUN_ENV] = "next"      # (a later run reads the kept plans)
         z2 = self.grader(FakeMD(features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]],
                                          ["residential", "secondary"]))).apply(la, lo, np.zeros(50))
@@ -837,7 +992,7 @@ class RoadStageTest(unittest.TestCase):
             return got
         with mock.patch.object(plancache.PlanCache, "load", load):
             for key in keys:
-                self.assertIs(blockworker.late_plan(*key), True)
+                self.assertIsInstance(blockworker.late_plan(*key), list)
             # (a late geotile's build: its frame's grader, the process's store)
             seen = []
 
@@ -1792,6 +1947,44 @@ class RoadStageTest(unittest.TestCase):
         self.assertEqual(grading.log.name, "earthd.grading")
         self.assertEqual(set(grading._COMPUTED), {ZeroDivisionError, FloatingPointError, OverflowError})
 
+    def test_near_points_never_share_an_answer(self):
+        """A kept answer is the asked point's own, to the bit, whichever of two points near each other was asked first:
+        kept per half metre, a road end got the lift worked out for its neighbour, if this process had asked for that one
+        before (0.28 mm in a ramp in Washington DC, planned after other cells or alone)."""
+        f = features([[(-300, 20), (300, 20)]], ["residential"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        a, b = np.array([5.0, 7.0]), np.array([5.0 + 1e-9, 7.1])
+
+        def own(planner, xy, *_a):
+            return (float(xy[0]), float(xy[1]))
+
+        def lift(planner, xy):          # (_end_lift_raw_calc's mark of a deck over a freeway, by the point)
+            if xy[1] > 7.05:
+                planner.__dict__.setdefault("_jr_ok", set()).add(grading._point_key(xy))
+            return own(planner, xy)
+        with mock.patch.object(grading._Planner, "_end_lift_calc", lift), \
+                mock.patch.object(grading._Planner, "_grade_match_calc", own), \
+                mock.patch.object(grading._Planner, "_xsolve_calc", lambda pl, ln: ln.tobytes()):
+            runs = []
+            for order in ((a, b), (b, a)):
+                g = self.grader(FakeMD(f))
+                pl = g.store.planner_of_cell(self.cells(g, la, lo)[0])
+                got = {}
+                for p in order:
+                    line = np.array([p, p + (3.0, 0.02), p + (20.0, 0.0)])
+                    got[tuple(p)] = (pl._end_lift(p), pl._jr_at(p), pl._grade_match(p), pl._xsolve(line))
+                bent = np.array([a, a + (3.0, 0.03), a + (20.0, 0.0)])     # (the same ends, another line between)
+                self.assertEqual(pl._xsolve(bent), bent.tobytes())
+                for p in order:
+                    self.assertEqual(got[tuple(p)][0], tuple(p))
+                    self.assertEqual(got[tuple(p)][2], tuple(p))
+                runs.append(got)
+            self.assertEqual(*runs)
+            self.assertEqual([runs[0][tuple(p)][1] for p in (a, b)], [False, True])
+        k = grading._Planner._junction_key
+        self.assertNotEqual(k(a, b), k(b, b))
+        self.assertNotEqual(k(a, a), k(a, b))
+
     def test_the_marks_said_are_those_of_the_entry_returned(self):
         """A reader takes a kept answer made short of something; before it has said so, the entry is put out and a
         complete one put in its place (the memory emptied at its size, the cell made again): the reader is still short
@@ -1808,7 +2001,7 @@ class RoadStageTest(unittest.TestCase):
                 revisit.fault()
             return ("lift", state["fail"])
         xy = np.array([5.0, 7.0])
-        k = (10, 14)
+        k = (5.0, 7.0)
         with mock.patch.object(grading._Planner, "_end_lift_calc", calc):
             with revisit.scope() as b0:
                 first = pl._end_lift(xy)
@@ -1975,6 +2168,23 @@ class LockTest(unittest.TestCase):
             if time.monotonic() > end:
                 return False
             time.sleep(0.02)
+
+    def test_a_full_disk_leaves_no_empty_lock(self):
+        """The lock's file could be made and its holder not written: left there it named no one, so every process that
+        wanted the work waited its whole time for it."""
+        real = os.write
+
+        def write(fd, data):
+            if data.startswith(b"0 ") or b" %d " % os.getpid() in data:
+                raise OSError(28, "No space left on device")
+            return real(fd, data)
+        with mock.patch.object(xproc.os, "write", write):
+            self.assertTrue(self.take(self.lock), "the work is done unlocked")
+        self.assertFalse(os.path.exists(self.lock))
+        self.assertNotIn(self.lock, xproc._HELD)
+        self.assertTrue(self.take(self.lock))
+        self.assertTrue(os.path.exists(self.lock))
+        xproc.release(self.lock)
 
     def test_release_tries_again_while_the_file_is_open_elsewhere(self):
         # Windows: a lock another process has open cannot be removed (WinError 32); a release that gave up at once left
@@ -2458,7 +2668,7 @@ class AirportTagTest(unittest.TestCase):
     earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
     so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
     too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
-    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 114 and FACTS_FORMAT 35 stay."""
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 189 and FACTS_FORMAT 67."""
 
     def setUp(self):
         import airportgrade
@@ -2507,12 +2717,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 114 and FACTS_FORMAT 35 stay, and cells keep the very key dev gave them (literals made on dev
+        """PLANS_FORMAT 189 and FACTS_FORMAT 67 (the outside contributors' batch), and cells keep the very key dev gave them (literals made on dev
         d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
         formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (114, 35))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (189, 67))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))
@@ -2768,6 +2978,69 @@ class AirportPlanGuardTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             blockworker._s = SimpleNamespace(airports=Boom(), lids=None, sea=None)
             blockworker.ground(None, la, lo, z, yards=False)        # (the guard is discriminating)
+
+
+class PortalDecksStoreTest(unittest.TestCase):
+    """A cell's corrected decks for the tunnel portals' ground in the revisit cache (portal_load / portal_store)."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = d.name
+
+    def cache(self, versions=("a",), signature="s"):
+        pc = plancache.PlanCache(os.path.join(self.dir, "run"), signature, versions=versions)
+        pc.persist = (self.dir, (plancache.FRAMES, pc.signature, versions))
+        return pc
+
+    def test_round_trip_and_what_it_is_kept_by(self):
+        rng = np.random.default_rng(3)
+        lines = [rng.normal(0, 900, (k, 2)) for k in (2, 7)]
+        decks = [(grading.deck_key(ln, 4.25), ln, 4.25, rng.normal(0, 50, (m, 6))) for ln, m in zip(lines, (3, 11))]
+        decks.sort()
+        region = (3, -4)
+        pc = self.cache()
+        item, got = pc.portal_load(KEY, region)
+        self.assertIsNotNone(item)
+        self.assertIsNone(got)
+        self.assertTrue(pc.portal_store(item, KEY, region, decks))
+        back = self.cache().portal_load(KEY, region)[1]
+        self.assertEqual([(k, h) for k, _l, h, _r in back], [(k, h) for k, _l, h, _r in decks])
+        for (_k, ln, _h, r), (_k2, ln2, _h2, r2) in zip(back, decks):
+            self.assertEqual((ln.dtype, ln.shape, ln.tobytes()), (ln2.dtype, ln2.shape, ln2.tobytes()))
+            self.assertEqual((r.dtype, r.shape, r.tobytes()), (r2.dtype, r2.shape, r2.tobytes()))
+        # another region's frame, map data or settings: none
+        self.assertIsNone(pc.portal_load(KEY, (3, -5))[1])
+        self.assertIsNone(self.cache(versions=("b",)).portal_load(KEY, region)[1])
+        self.assertIsNone(self.cache(signature="t").portal_load(KEY, region)[1])
+        # no decks near a cell is an answer too
+        item, _ = pc.portal_load(KEY, (9, 9))
+        self.assertTrue(pc.portal_store(item, KEY, (9, 9), []))
+        self.assertEqual(self.cache().portal_load(KEY, (9, 9))[1], [])
+
+    def test_not_kept(self):
+        pc = self.cache()
+        item, _ = pc.portal_load(KEY, (1, 1))
+        # (the map data changed while they were made: neither the old key nor the new one gets them)
+        pc.persist = (self.dir, (plancache.FRAMES, pc.signature, ("b",)))
+        self.assertFalse(pc.portal_store(item, KEY, (1, 1), []))
+        self.assertIsNone(self.cache().portal_load(KEY, (1, 1))[1])
+        self.assertIsNone(self.cache(versions=("b",)).portal_load(KEY, (1, 1))[1])
+        # without a revisit cache, or a planner without a region
+        self.assertEqual(plancache.PlanCache(self.dir, "s").portal_load(KEY, (1, 1)), (None, None))
+        self.assertEqual(pc.portal_load(KEY, None), (None, None))
+        self.assertFalse(pc.portal_store(None, KEY, None, []))
+        # rows that are not one table: made again, never an error in the reader's job
+        item, _ = pc.portal_load(KEY, (1, 1))
+        ln = np.zeros((2, 2))
+        self.assertFalse(pc.portal_store(item, KEY, (1, 1), [((1,), ln, 1.0, np.zeros((2, 6))), ((2,), ln, 1.0, np.zeros((2, 5)))]))
+
+    def test_an_unreadable_one_is_made_again(self):
+        import revisit
+        pc = self.cache()
+        item, _ = pc.portal_load(KEY, (1, 1))
+        self.assertTrue(revisit.store(self.dir, "portaldecks", item, {"decks.npz": b"not one"}))
+        self.assertEqual(pc.portal_load(KEY, (1, 1)), (item, None))
 
 
 if __name__ == "__main__":

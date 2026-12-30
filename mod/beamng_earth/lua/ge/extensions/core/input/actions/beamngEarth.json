@@ -1,4 +1,12 @@
 {
+"beamngEarth_trafficStylesWindow": {
+"cat": "gameplay",
+"order": 92,
+"ctx": "tlua",
+"onDown": "if beamngEarth_trafficstyles then beamngEarth_trafficstyles.toggleWindow() elseif beamngEarth_settings then beamngEarth_settings.trafficStylesOff() end",
+"title": "beamngEarth.controls.trafficStylesWindow.title",
+"desc": "beamngEarth.controls.trafficStylesWindow.desc"
+},
 "beamngEarth_devToggle": {
 "cat": "debug",
 "order": 90,
@@ -47,6 +55,22 @@
 "title": "beamngEarth.controls.nearestStation.title",
 "desc": "beamngEarth.controls.nearestStation.desc"
 },
+"beamngEarth_minimapZoomIn": {
+"cat": "gameplay",
+"order": 101,
+"ctx": "tlua",
+"onDown": "if beamngEarth_settings then beamngEarth_settings.minimapZoom(-1) end",
+"title": "beamngEarth.controls.minimapZoomIn.title",
+"desc": "beamngEarth.controls.minimapZoomIn.desc"
+},
+"beamngEarth_minimapZoomOut": {
+"cat": "gameplay",
+"order": 101,
+"ctx": "tlua",
+"onDown": "if beamngEarth_settings then beamngEarth_settings.minimapZoom(1) end",
+"title": "beamngEarth.controls.minimapZoomOut.title",
+"desc": "beamngEarth.controls.minimapZoomOut.desc"
+},
 "beamngEarth_mapToggle": {
 "cat": "gameplay",
 "order": 99,
@@ -59,7 +83,7 @@
 "cat": "gameplay",
 "order": 100,
 "ctx": "tlua",
-"onDown": "if beamngEarth_map3d then beamngEarth_map3d.toggle() end",
+"onDown": "if beamngEarth_settings then beamngEarth_settings.toggleMap3d() end",
 "title": "beamngEarth.controls.map3dToggle.title",
 "desc": "beamngEarth.controls.map3dToggle.desc"
 },
@@ -110,5 +134,21 @@
 "onDown": "if beamngEarth_airtraffic then beamngEarth_airtraffic.toggleFollow() end",
 "title": "beamngEarth.controls.airTrafficFollow.title",
 "desc": "beamngEarth.controls.airTrafficFollow.desc"
+},
+"beamngEarth_railSwitch": {
+"cat": "gameplay",
+"order": 101,
+"ctx": "tlua",
+"onDown": "if beamngEarth_core then beamngEarth_core.throwRailSwitch() end",
+"title": "beamngEarth.controls.railSwitch.title",
+"desc": "beamngEarth.controls.railSwitch.desc"
+},
+"beamngEarth_railPlace": {
+"cat": "gameplay",
+"order": 102,
+"ctx": "tlua",
+"onDown": "if beamngEarth_core then beamngEarth_core.putOnRails() end",
+"title": "beamngEarth.controls.railPlace.title",
+"desc": "beamngEarth.controls.railPlace.desc"
 }
 }

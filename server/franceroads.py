@@ -72,13 +72,27 @@ def french_feature(feats, i):
                for lon, lat in np.vstack([ll, (ll[:-1] + ll[1:]) / 2]))
 
 
+def _maybe_french(feats):
+    """[bool] per feature: does its first point lie in the box round France (french_feature asks it of every point)?
+    None of a city's elsewhere does, and each of its roads was looked into for that."""
+    n, ll = len(feats), np.asarray(feats.lonlat)
+    if not n or not len(ll):
+        return [False] * n
+    first = np.asarray(feats.coord_off)[np.asarray(feats.ring_off)[np.asarray(feats.part_off)[:n]]]
+    p = ll[np.minimum(first, len(ll) - 1)]
+    return ((p[:, 0] > -5.3) & (p[:, 0] < 9.8) & (p[:, 1] > 41.3) & (p[:, 1] < 51.2)).tolist()
+
+
 def adjust_specs(feats, specs):
     import roads
     if not ON:
         return specs
     out = list(specs)
+    maybe = _maybe_french(feats)
+    if not any(maybe):
+        return out
     for i, sp in enumerate(out):
-        if sp is None or sp.kind != "paved" or not french_feature(feats, i):
+        if sp is None or sp.kind != "paved" or not maybe[i] or not french_feature(feats, i):
             continue
         sp = sp._replace(france=True)
         mapped = roads.mapped_rule_width(feats, i)

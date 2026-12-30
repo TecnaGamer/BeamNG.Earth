@@ -53,6 +53,11 @@
           <polyline v-for="(p, i) in stateLines" :key="'s' + i" class="layer-state" :points="p" />
           <polyline v-for="(p, i) in borderLines" :key="'b' + i" class="layer-border" :points="p" />
         </g>
+        <!-- the border of the city at the view's middle (Layers; mapshops.js) -->
+        <g v-if="cityLines.length" :transform="lineTransform">
+          <polyline v-for="(p, i) in cityLines" :key="'cbc' + i" class="city-border-casing" :points="p" />
+          <polyline v-for="(p, i) in cityLines" :key="'cb' + i" class="city-border" :points="p" />
+        </g>
         <!-- the Highways layer: US routes, then the Interstates over them; under the GPS route -->
         <g v-if="hwShown" :transform="lineTransform" :class="{ 'hw-far': hwFar }">
           <polyline v-for="(p, i) in usRouteLines" :key="'u' + i" class="hw-us" :points="p" />
@@ -97,6 +102,12 @@
       >
         <div class="pin"></div>
         <div class="marker-label">{{ p.name }}</div>
+      </div>
+      <!-- shops and other places (Layers; mapshops.js, server mapextras.py): click to set the GPS -->
+      <div v-for="m in shopMarkers" :key="'h' + m.name + m.lat + ',' + m.lon" class="marker station shop"
+           :style="{ left: m.sx + 'px', top: m.sy + 'px' }" :title="m.name" @mousedown.stop @click.stop="setGps(m.lat, m.lon, m.name)">
+        <span class="shop-icon" :style="{ background: POI_COLOURS[m.group] || '#888' }"><svg viewBox="0 0 12 12" v-html="POI_ICONS[m.group] || ''"></svg></span>
+        <div v-if="m.showLabel" class="marker-label">{{ m.name }}</div>
       </div>
       <!-- gas stations and EV chargers (Layers; finder.lua / server stationindex.py): click to set the GPS -->
       <div
@@ -290,6 +301,11 @@
             <input type="checkbox" v-model="fuelOn" /> {{ t('map.gasStations') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
           <label class="layer-opt" :title="t('map.eVChargersWhereTheMap')">
             <input type="checkbox" v-model="evOn" /> {{ t('map.eVChargers') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt" :title="t('map.shopsHelp')">
+            <input type="checkbox" v-model="shopsOn" /> {{ t('map.shops') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt" :title="t('map.cityBorderHelp')">
+            <input type="checkbox" v-model="cityOn" /> {{ t('map.cityBorder') }}
+            <span v-if="cityName" class="layer-hint">({{ cityName }})</span></label>
           <label class="layer-opt" :title="t('map.powerPlants.help')">
             <input type="checkbox" v-model="plantsOn" /> {{ t('settings.item.powerPlants.name') }}</label>
           <label v-if="airFeature" class="layer-opt" :title="t('map.aircraft.help')">
@@ -306,6 +322,9 @@
           <BngSelect v-if="debugOn" class="cache-select" :value="debugMode" :options="debugOptions"
                      :config="cacheSelectConfig" @valueChanged="v => (debugMode = v)" />
           </template>
+          <!-- the world's own data can be older than the map's pictures and the GPS routes (GitHub #1689, #1690) -->
+          <div v-if="state.mapDate" class="map-date">{{ t('map.worldDate', { date: date(state.mapDate) }) }}
+            <div class="layer-hint">{{ t('map.worldDateHelp') }}</div></div>
         </div>
       </div>
       <button v-if="!embedded" class="map-btn" @click="open3d" :title="t('map.the3DMapExperimentalFly')">{{ t('map.3DMap') }}</button>
@@ -361,6 +380,7 @@
         <span v-if="state.gps.planning && !routePts.length" class="gps-dist">{{ t('map.planningRoute') }}</span>
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
           v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
+          v-if="state.gps.arrival">, {{ t('map.arrival', { time: state.gps.arrival }) }}</template><template
           v-if="state.gps.queue"> {{ t('map.stops.next') }}</template></span>
         <span v-if="state.gps.routeRetryAt" class="gps-warn" :title="state.gps.routeError">{{ t('map.dailyRoutingLimit') }}</span>
         <span v-else-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
@@ -379,10 +399,11 @@
         <button class="map-btn small" :disabled="!!state.cannotGo" @click="teleportNow(state.gps.lat, state.gps.lon, state.gps.name)">{{ criticalText("map.teleport", "Teleport") }}</button>
         <button class="map-btn small" :class="{ primary: state.gps.autodrive }" @click="setAutodrive(!state.gps.autodrive)"
                 :title="state.gps.autodrive ? t('map.autodriveStop') : t('map.autodriveHelp')">
-          {{ state.gps.autodrive ? t('map.autodriveOn') : t('welcome.autodrive') }}
+          {{ state.gps.autodrive ? (state.gps.autodriveWaiting ? t('map.autodriveWaiting') : t('map.autodriveOn')) : t('welcome.autodrive') }}
         </button>
         <button class="map-btn small" @click="clearGps">{{ t('map.clear') }}</button>
       </div>
+      <GpsGuide :gps="state.gps" :fmt="fmtMiles" @show="showOnMap" />
       <!-- the stops on the way (right-click "Add stop here", a search result's "+ Stop"): in the order driven, each
            with its leg; a stop passed leaves the list -->
       <div v-if="stops.length" class="gps-stops">
@@ -578,15 +599,18 @@
 </template>
 
 <script setup>
-import { t, criticalText, direction, notice as translatedNotice, messageText, number } from "./i18n.js"
+import { t, criticalText, direction, notice as translatedNotice, messageText, number, date } from "./i18n.js"
 import AutodriveSpeed from "./AutodriveSpeed.vue"
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
+import GpsGuide from "./GpsGuide.vue"
 import { vBngOnUiNav } from "@/common/directives"
 import { paintDebugFeatures } from "./debugoverlay.js"
 import * as mm from "./mapmath.js"
 import * as ms from "./mapstations.js"
 import * as mp from "./mapplants.js"
+import * as mh from "./mapshops.js"
+import { POI_COLOURS, POI_ICONS } from "./map3dLabels.js"
 import * as ma from "./mapaircraft.js"
 import * as sm from "./mapsearch.js"
 import { mapMessage } from "./mapMessages.js"
@@ -1651,6 +1675,77 @@ onUnmounted(() => {
   mapSlot.seq++; nearSlot.seq++; nearSearchState.gen++
   clearTimeout(stationTimer); clearTimeout(mapSlot.timer); clearTimeout(nearSlot.timer); clearTimeout(nearSearchState.retry)
 })
+// ---- shops and places, and the border of the city at the view's middle (mapshops.js; server mapextras.py): asked
+// EXTRA_ASK_MS after the view stops moving (or keeps moving for EXTRA_MOVING_MS: a player followed), again while map data is on its way (at most EXTRA_RETRIES times a view). The
+// border is off at first: a new area's outlines can take a large download.
+const shopsOn = ref(stored("beamngEarth.map.shops", "1") === "1")
+const cityOn = ref(stored("beamngEarth.map.cityBorder", "0") === "1")
+watch(shopsOn, on => store("beamngEarth.map.shops", on ? "1" : "0"), { flush: "sync" })
+watch(cityOn, on => store("beamngEarth.map.cityBorder", on ? "1" : "0"), { flush: "sync" })
+const shopItems = shallowRef([]), city = shallowRef(null)
+const EXTRA_ASK_MS = 500, EXTRA_MOVING_MS = 3000, EXTRA_PARTIAL_MS = 2500, EXTRA_RETRIES = 40
+const extraSlot = () => ({ seq: 0, timer: null, tries: 0, at: null, since: 0 })
+const shopSlot = extraSlot(), citySlot = extraSlot()
+function askExtra(slot, what, cb) {
+  const seq = ++slot.seq, v = view.value
+  slot.at = { lat: v.lat, lon: v.lon, z: v.z, r: mh.radiusKm(v, w.value, h.value) }
+  slot.since = 0
+  clearTimeout(slot.timer)
+  const failed = () => { if (seq === slot.seq) slot.at = null }      // (the next move of the view asks again)
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapExtras and beamngEarth_settings.uiMapExtras(${luaStr(what)}, ${luaNum(v.lat)}, ${luaNum(v.lon)}, ${luaNum(v.z)}, ${luaNum(mh.radiusKm(v, w.value, h.value))}) or nil`, r => {
+    if (seq !== slot.seq) return
+    if (!r || !r.id) return failed()
+    let tries = 0
+    const poll = () => {
+      engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapExtrasResult(${r.id}) or nil`, res => {
+        if (seq !== slot.seq) return
+        if (res) {
+          if (!res.error) cb(res)
+          if (!res.partial && !res.error) return
+          if (slot.tries++ < EXTRA_RETRIES) slot.timer = setTimeout(() => askExtra(slot, what, cb), EXTRA_PARTIAL_MS)
+          else failed()
+        } else if (++tries < STATION_POLL_TRIES) slot.timer = setTimeout(poll, STATION_POLL_MS)
+        else failed()
+      })
+    }
+    slot.timer = setTimeout(poll, STATION_POLL_MS)
+  })
+}
+function stopExtra(slot) { slot.seq++; slot.tries = 0; slot.at = null; slot.since = 0; clearTimeout(slot.timer) }
+function askSoon(slot, wait, what, cb) {
+  if (mh.sameView(slot.at, view.value, w.value, h.value, what === "border" ? mh.MOVE_POINT : mh.MOVE_VIEW)) return
+  const now = Date.now(), since = slot.since || now
+  stopExtra(slot)
+  slot.since = since
+  slot.timer = setTimeout(() => askExtra(slot, what, cb), now - since > EXTRA_MOVING_MS ? 0 : wait)
+}
+function scheduleShops(wait) {
+  if (!shopsOn.value || view.value.z < mh.ICON_Z) { stopExtra(shopSlot); shopItems.value = []; return }
+  askSoon(shopSlot, wait, "places", res => {
+    // (a partial answer after a whole one for nearly the same view: keep what is there)
+    const got = mh.items(toArray(res.rows))
+    const there = shopItems.value.filter(p => onScreen(screen(p.lat, p.lon))).length
+    if (!res.partial || got.length >= there) shopItems.value = got
+  })
+}
+function scheduleCity(wait) {
+  const v = view.value
+  if (!cityOn.value || !mh.borderShown(v.z)) { stopExtra(citySlot); if (!cityOn.value) city.value = null; return }
+  if (mh.covers(city.value, v.lat, v.lon)) { stopExtra(citySlot); return }
+  askSoon(citySlot, wait, "border", res => {
+    if (!res.partial) city.value = mh.border({ name: res.name, kind: res.kind, rings: toArray(res.rings).map(toArray) })
+  })
+}
+watch([view, w, h], () => { scheduleShops(EXTRA_ASK_MS); scheduleCity(EXTRA_ASK_MS) })
+watch(shopsOn, () => scheduleShops(0), { immediate: true })
+watch(cityOn, () => scheduleCity(0), { immediate: true })
+onUnmounted(() => { stopExtra(shopSlot); stopExtra(citySlot) })
+const cityLines = computed(() => (cityOn.value ? mh.borderLines(city.value, lineAnchor.value) : []))
+const cityName = computed(() => (cityLines.value.length ? city.value.name : ""))
+const shopMarkers = computed(() => {
+  const v = view.value
+  return shopsOn.value ? ms.labels(mh.markers(shopItems.value, v.z, screen, onScreen), v.z, w.value, h.value) : []
+})
 // ---- power plants (server powerplants.py map_items: the bundled index, no download): asked PLANT_ASK_MS after the view
 // stops moving
 const plantsOn = ref(stored("beamngEarth.map.plants", "0") === "1")
@@ -2256,7 +2351,10 @@ function closeCtx() { ctx.value = null }
 // the 3D map instead (settings.uiOpen3d: remembered as the map key's style)
 // (a statement: without a callback the game runs the text as a chunk, where a bare "a and b() or nil" expression is a
 // syntax error, the "fatal Lua error" of the 3D map button, 2026-11-08)
-function open3d() { engineLua("if beamngEarth_settings and beamngEarth_settings.uiOpen3d then beamngEarth_settings.uiOpen3d() end") }
+function open3d() {
+  engineLua("beamngEarth_settings and beamngEarth_settings.uiOpen3d and beamngEarth_settings.uiOpen3d() or nil",
+    r => { if (r && r.ok === false && r.error) showToast(r.error) })
+}
 function ctxTeleport() {
   if (!ctx.value || state.value.cannotGo) return
   const c = ctx.value
@@ -2957,6 +3055,9 @@ const fmtLatLon = mm.fmtLatLon
 /* layers (Natural Earth): borders with a dark casing so they read over any photo; names with a halo */
 .map-grid .layer-border { fill: none; stroke: rgba(255, 236, 170, 0.85); stroke-width: 1.6; stroke-dasharray: 6 3; }
 .map-grid .layer-state { fill: none; stroke: rgba(255, 255, 255, 0.45); stroke-width: 1; stroke-dasharray: 3 3; }
+/* the border of the city at the view's middle: violet, apart from the countries' (yellow), the GPS route (blue) */
+.map-grid .city-border-casing { fill: none; stroke: rgba(0, 0, 0, 0.55); stroke-width: 5; }
+.map-grid .city-border { fill: none; stroke: #d7a6ff; stroke-width: 2.2; stroke-dasharray: 9 4; }
 /* the Highways layer: Interstates orange on a dark casing (apart from the blue GPS route and the dashed borders),
    US routes thinner and pale; shields in the real signs' colours */
 .map-grid .hw-i-casing, .map-grid .hw-i, .map-grid .hw-us { fill: none; stroke-linejoin: round; stroke-linecap: round; }
@@ -3002,6 +3103,11 @@ const fmtLatLon = mm.fmtLatLon
   position: absolute; left: 11px; top: -9px; white-space: nowrap; font-size: 12px; padding: 1px 5px;
   background: rgba(0, 0, 0, 0.6); border-radius: 3px;
 }
+.shop-icon {
+  position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; box-sizing: border-box; padding: 2px; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.9); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+.shop-icon svg { display: block; width: 100%; height: 100%; fill: #fff; }
 .marker.player { z-index: 4; pointer-events: none; }
 .marker.player .arrow {
   position: absolute; left: -11px; top: -13px; width: 22px; height: 26px;
@@ -3118,6 +3224,7 @@ const fmtLatLon = mm.fmtLatLon
 .layer-opt { display: block; padding: 4px 0; font-size: 13px; white-space: nowrap; cursor: pointer; }
 .layer-opt input { margin: 0 6px 0 0; vertical-align: -2px; cursor: pointer; }
 .layer-hint { font-size: 11px; color: #9aa4ae; }
+.map-date { max-width: 250px; margin-top: 8px; padding-top: 7px; font-size: 12px; border-top: 1px solid rgba(255, 255, 255, 0.12); }
 .players-panel { width: 300px; box-sizing: border-box; overflow-y: auto; }
 .map-btn .following { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   vertical-align: bottom; }

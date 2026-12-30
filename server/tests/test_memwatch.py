@@ -201,6 +201,52 @@ class WatchTest(unittest.TestCase):
                          "the largest process's pool without a backlog")
         self.assertEqual(memwatch._state["rotations"], 1)
 
+    def test_five_of_one_size(self):
+        """All under the share: nobody is asked under the limit, and no gap starts; past it the largest is."""
+        limit = memwatch._state["limit"]
+        mbs = {1: 760, 11: 740, 12: 745, 13: 700, 14: 735}
+        self.assertGreater(sum(mbs.values()), 0.9 * limit)
+        self.assertEqual(self.w.step(mbs, sum(mbs.values()), 8000, []), "wait")
+        self.assertEqual((self.asks, memwatch._state["sheds"]), ([], 0))
+        self.t[0] += 10
+        mbs = {1: 960, 11: 850, 12: 940, 13: 800, 14: 835}
+        self.assertEqual(self.w.step(mbs, sum(mbs.values()), 8000, []), "shed")
+        self.assertEqual([pid for pid in mbs if mbs[pid] >= self.asks[0]], [1, 12])
+        self.t[0] += 10
+        self.assertEqual(self.w.step(mbs, sum(mbs.values()), 8000, []), "wait", "one request a minute")
+        small = {pid: 0.9 * budget.SHED_FLOOR_MB for pid in range(9)}      # (none would answer)
+        self.t[0] += 60
+        self.assertEqual(self.w.step(small, sum(small.values()), 8000, []), "wait")
+        self.assertEqual(len(self.asks), 1)
+
+    def test_nobody_asked_who_would_not_answer(self):
+        """Eleven processes: an equal share's 1.25 times is under budget.SHED_FLOOR_MB, below which none drops, by its own
+        count: that has the pages it shares with the others whole (Linux), the watch's only a part."""
+        eff, floor = 5035.0, budget.SHED_FLOOR_MB
+        mbs = {pid: floor - 20.0 for pid in range(11)}
+        share = memwatch.SHED_SHARE * eff / len(mbs)
+        self.assertLess(share, floor - 20.0)
+
+        def ask(own):
+            return memwatch.shed_from(mbs, sum(mbs.values()), eff, own)
+        self.assertIsNone(ask(mbs.get))
+        self.assertIsNone(ask(lambda pid: None), "gone meanwhile")
+        self.assertEqual(ask(lambda pid: mbs[pid] + 26.0), share, "they would answer")
+        self.assertIsNone(memwatch.shed_from({}, 0.0, eff, mbs.get))
+        mbs[3] = floor                                  # (over it by the watch's count already)
+        self.assertEqual(ask(mbs.get), share)
+
+    def test_a_process_asked_answers(self):
+        """This one's own count (budget.memory_mb), with the floor just under it and the watch's count of it."""
+        mine, pid = budget.memory_mb(), os.getpid()
+        if mine is None:
+            self.skipTest("no count of this process")
+        with mock.patch.object(budget, "SHED_FLOOR_MB", mine - 2.0):
+            mbs = {pid: mine - 5.0, **{k: 1.0 for k in range(-20, 0)}}
+            ask = memwatch.shed_from(mbs, 10.0, 100.0)
+            self.assertIsNotNone(ask)
+            self.assertGreaterEqual(mine, max(budget.SHED_FLOOR_MB, ask))
+
     def test_burst_stopped_before_any_replacement(self):
         """tq248: over the limit for HARD_HOLD_S with a burst running, the burst stops ("burst"), in place of the
         replacement; no pool's processes are replaced while the stopped burst's processes are alive (Codex r248a
@@ -565,12 +611,12 @@ if __name__ == "__main__":
 
 
 class OlderModuleTest(unittest.TestCase):
-    """(Gemini on 01df0d0f) a module older than earthfast 637 loaded by a tool or test: the ceilings count swap whole,
-    and an off watchdog asks nothing of the module."""
+    """The readings keep the module they were checked with (fast.process_api, fast.host_memory_api), whatever a test puts
+    in fast._ef; an off watchdog asks nothing of the module."""
 
     def test_counted_whole_without_the_kernel(self):
         import fast
-        with mock.patch.object(fast, "_ef", object()):
+        with mock.patch.object(fast, "_ef", object()), mock.patch.object(budget, "swap_weight", return_value=1.0):
             self.assertEqual(budget.counted_mb(1000.0, 500.0), 1500.0)
             mb = budget.memory_mb()
             if sys.platform.startswith("linux"):

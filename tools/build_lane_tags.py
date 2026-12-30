@@ -31,7 +31,10 @@ The rules and sign nodes are restricted to the box; the lane ways are kept world
 with a node inside, can add a rules-only shard in the tile next door).
 Design of the rules and the nodes (A2): docs/research/2026-11-06-german-junctions-design.md
 A way is placed, in "ways" and "rules" alike, by its first, middle and last nodes (enough for a way: they are short),
-so the second pass looks up three nodes a way instead of all of them. Data: (c) OpenStreetMap contributors, ODbL 1.0.
+so the second pass looks up three nodes a way instead of all of them. A motorway's or trunk road's way is in every
+shard within HIGHWAY_REACH_M of those nodes: Overture merges such ways to segments many km long, and a cell reads one
+shard, so the cells on both sides of a shard's edge need every way of a segment across it.
+Data: (c) OpenStreetMap contributors, ODbL 1.0.
 """
 import argparse
 import os
@@ -57,7 +60,9 @@ LANE_KEYS = ("turn:lanes", "turn:lanes:forward", "turn:lanes:backward", "turn:la
              "width:lanes", "width:lanes:forward", "width:lanes:backward",
              "bus:lanes", "bus:lanes:forward", "bus:lanes:backward", "psv:lanes", "busway", "busway:left",
              "busway:right", "busway:both", "hov:lanes", "cycleway:lanes", "access:lanes")
-TAGS = LANE_KEYS + ("highway", "lanes", "oneway", "junction")
+SIDEWALK_KEYS = ("sidewalk:left", "sidewalk:right", "sidewalk:both")
+KERB_KEYS = ("kerb", "kerb:left", "kerb:right", "kerb:both")
+TAGS = LANE_KEYS + ("highway", "lanes", "oneway", "junction") + SIDEWALK_KEYS + KERB_KEYS
 # roundabout rings too, lane tags or not (roads._rings: their circulatory width; Layercake's highways file has no
 # junction column)
 RINGS = ("roundabout", "circular")
@@ -98,7 +103,7 @@ XSEC_KEYS = tuple(dict.fromkeys(
     + ["bus:lanes", "bus:lanes:forward", "bus:lanes:backward", "psv:lanes", "psv:lanes:forward", "psv:lanes:backward"]
     + ["shoulder", "shoulder:width", "shoulder:surface"] + [f"shoulder:{s}{x}" for s in _SIDES for x in ("", ":width", ":surface")]
     + ["sidewalk:width", "sidewalk:kerb"] + [f"sidewalk:{s}{x}" for s in _SIDES for x in ("", ":width", ":kerb")]
-    + ["kerb:height", "kerb:left:height", "kerb:right:height", "width:carriageway", "est_width"]))
+    + list(KERB_KEYS) + ["kerb:height", "kerb:left:height", "kerb:right:height", "width:carriageway", "est_width"]))
 XSEC_HIGHWAYS = frozenset(("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                            "living_street", "service", "road", "busway", "motorway_link", "trunk_link", "primary_link",
                            "secondary_link", "tertiary_link"))
@@ -148,7 +153,7 @@ class XsecRows:
 
 # what the first pass asks pyosmium for, a way and a node each only their own keys (an object with none never reaches
 # Python; every tagged node is checked: three keys, not all of these, keep that cheap)
-WAY_KEYS = tuple(dict.fromkeys(LANE_KEYS + ("lanes", "junction") + RULE_KEYS))
+WAY_KEYS = tuple(dict.fromkeys(LANE_KEYS + ("lanes", "junction") + RULE_KEYS + SIDEWALK_KEYS + KERB_KEYS))
 NODE_KEYS = SIGN_KEYS
 
 
@@ -156,15 +161,26 @@ def _codes(value):
     return [c.strip() for c in re.split(r"[;,]", value) if c.strip()]
 
 
+HIGHWAY_REACH_M = 20_000.0      # m; a merged motorway segment is rarely longer (15 km: GitHub #1020, roads._home_far)
+
+
+def reach(tags):
+    """How far (m) from its nodes a way of the shards' "ways" is still written (rail.write's reach)."""
+    return HIGHWAY_REACH_M if tags.get("highway") in ("motorway", "trunk") else 0.0
+
+
 def lane_way(tags):
     """A highway way's entry in the shards' "ways" (its TAGS): a lane key, a motorway/trunk's plain lane count, or
-    a roundabout ring (a junction=yes / spui way without lane tags is not)."""
+    a mapped sidewalk side or a roundabout ring (a junction=yes / spui way without lane tags is not)."""
     if "highway" not in tags:
         return None
     plain_highway = tags["highway"] in ("motorway", "trunk") and "lanes" in tags
-    if not plain_highway and tags.get("junction") not in RINGS and not any(k in tags for k in LANE_KEYS):
-        return None
-    return {t: tags[t] for t in TAGS if t in tags}
+    lane_way = plain_highway or tags.get("junction") in RINGS or any(k in tags for k in LANE_KEYS)
+    if lane_way:
+        return {t: tags[t] for t in TAGS if t in tags}
+    if any(k in tags for k in SIDEWALK_KEYS + KERB_KEYS):
+        return {t: tags[t] for t in ("highway",) + SIDEWALK_KEYS + KERB_KEYS if t in tags}
+    return None
 
 
 def rule_tags(tags):
@@ -316,9 +332,9 @@ def main():
     rules = rules_in_box(rules, nid, nlon, nlat)
     print(f"{len(rules):,} road rules in Germany's box", flush=True)
     if xsec is None:
-        rail.write(a.out, ways, nodes, nid, nlon, nlat, rules=rules)
+        rail.write(a.out, ways, nodes, nid, nlon, nlat, rules=rules, reach=reach)
     else:
-        rail.write(a.out, ways, nodes, nid, nlon, nlat, rules=rules, xsec=xsec)
+        rail.write(a.out, ways, nodes, nid, nlon, nlat, rules=rules, xsec=xsec, reach=reach)
     print(f"done in {time.time() - t0:.0f} s")
 
 

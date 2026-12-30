@@ -70,7 +70,8 @@ def main():
         spy = shutil.which("py-spy") or os.path.expanduser("~/.local/bin/py-spy")
         mode = ["--gil"] if os.environ.get("PYSPY_GIL") else ["--idle", "-s"]
         cmd = [spy, "record", "-r", "50", "--format", "raw", *mode, "-o", a.pyspy, "--"] + cmd
-    env = dict(os.environ, BNGE_FARTRACE="1", PYTHONUNBUFFERED="1")
+    # (BNE_START_PRELOAD: no start place saved, the mod's default would load beside the place measured)
+    env = dict(os.environ, BNGE_FARTRACE="1", PYTHONUNBUFFERED="1", BNE_START_PRELOAD="off")
     logf = open(os.path.join(a.out, "server.log"), "w")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=logf, text=True, env=env)
     port, t0 = None, time.monotonic()

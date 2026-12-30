@@ -18,6 +18,7 @@ import time
 
 import numpy as np
 
+import bgsigns
 import highwaysigns
 import mergesigns
 import roadmesh
@@ -108,10 +109,19 @@ def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, width
     autobahn = _autobahn(md, frame, tx, ty, elev, context, left_hand) if german else None
     speeds = _speeds(frame, tx, ty, elev, context, decks, left_hand, mph, speedsigns.style(country, us), dej, towns,
                      country)
+    if str(country or '').upper() in bgsigns.COUNTRIES:      # (its bend boards and rail beacons; the towns' boards are
+        # townentry's, and none stand with Settings > World > Town signs off)
+        speeds = bgsigns.merge(speeds, _bulgaria(frame, tx, ty, elev, context, decks, left_hand))
     dir_mesh, dir_faces = (_dirs(md, frame, tx, ty, elev, context, decks, left_hand, mph, out_dir, vfs_dir, aid,
                                  autobahn=german) if dirs else (None, {}))
     rsign_mesh = _rsigns(md, frame, tx, ty, elev, context, decks, left_hand, mph, country) if rsigns else None
     import busstationsign               # the bus stations' name signs (on whether or not the direction boards are)
+    if dirs and os.environ.get("BNE_NVDB_SIGNS") == "on":
+        import nvdb_signs
+        nvdb_mesh, nvdb_faces = _optional('Norwegian NVDB signs', nvdb_signs.build_tile, md, frame, (x0, y0, x1, y1),
+                                           elev, decks, out_dir, vfs_dir)
+        if nvdb_mesh is not None:
+            dir_mesh, dir_faces = busstationsign.merge(dir_mesh, nvdb_mesh), {**dir_faces, **nvdb_faces}
     bus_mesh, bus_faces = _optional('Bus station signs', busstationsign.sign_tile, md, frame, tx, ty, elev, out_dir,
                                     vfs_dir, country)
     if bus_mesh is not None:
@@ -153,6 +163,26 @@ def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, width
 
 
 _warned = -float('inf')
+_bg_warned = -float('inf')
+
+
+def _bulgaria(frame, tx, ty, elev, context, decks, left_hand):
+    """bgsigns.build_tile, or None: optional scenery never stops the other signs."""""
+    global _bg_warned
+    try:
+        box = roads.tile_bbox(tx, ty)
+        import navgraph
+        return bgsigns.build_tile(frame, box, elev, bgsigns.roads_near(frame, box, context, left_hand),
+                                  context.urban, decks,
+                                  rail_lines=bgsigns.rail_crossings(frame, box, context),
+                                  country_at=navgraph.border_country)
+    except Exception as error:
+        _short()                # (the tile without them is not kept: built again with them, as _speeds)
+        now = time.monotonic()
+        if now - _bg_warned >= 60.:
+            _bg_warned = now
+            log.warning('Bulgarian signs unavailable; roads continue: %s: %s', type(error).__name__, error)
+        return None
 
 
 def _speeds(frame, tx, ty, elev, context, decks, left_hand, mph, face, de_on=False, towns=None, country=None):

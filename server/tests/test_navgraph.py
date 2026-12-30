@@ -470,6 +470,21 @@ class GraphTest(unittest.TestCase):
         self.assertTrue(inside)
         self.assertTrue(all(abs(n[2] - 3.) < .05 for n in inside), "the graph uses the rendered open floor")
 
+    def test_a_one_lane_tunnel_is_the_ais_on_a_motorway_only(self):
+        """A one-lane ramp or bore of a motorway or trunk road is driven through (Zurich's Milchbucktunnel was left out);
+        a city street's (Park Avenue in Manhattan, a street corner at its mouth) stays the minimap's line."""
+        for cls, driven in (("motorway", True), ("trunk", True), ("primary", False), ("service", False)):
+            f = features([[(0, 0), (300, 0)]], [cls], levels=[(0, -1.0, 0.4, 0.7)])
+            fid = str(f.ids[0])
+            floor = (np.array([[120.0, 0.0], [210.0, 0.0]]), np.array([3.0, 3.0]))
+            with mock.patch.object(navgraph, "AI_TUNNELS", True), mock.patch.object(navgraph, "driving_width",
+                                                                                    lambda spec: 3.8):
+                g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [floor]})
+            inside = [n for n in g["nodes"].values() if 130 < n[0] < 200]
+            self.assertEqual(bool(inside), driven, cls)
+            self.assertEqual(not g["lines"], driven, cls)
+            self.assertTrue(all(abs(n[2] - 3.0) < 0.05 for n in inside), cls)
+
     def test_the_approach_narrows_to_the_tube_at_the_portal(self):
         """A road wider than its tunnel's tube narrows to the tube's AI half width at the portal over PORTAL_LEAD_M
         (Fort Pitt: the AI spread its lanes over the wide approach into the pier): the portal node's radius is the
@@ -1101,6 +1116,30 @@ class SignalsTest(unittest.TestCase):
         self.assertLess(lh["cS"][1], 0.0, "northbound stop point on the west (left) half")
         self.assertGreater(rh["cS"][1], 0.0, "and on the east half for right-hand traffic")
 
+    def test_a_heads_ground_is_asked_once(self):
+        """The ground under a head's spot (0.3 ms a question on real ground) is not asked again for its height."""
+        import furniture
+        import roads
+        sp = roads.Spec(10.0, "paved", True, "tertiary", False)
+        nodes = {"cJ": [0.0, 0.0, 0.0, 4], "cN": [0.0, 40.0, 0.0, 2], "cS": [0.0, -40.0, 0.0, 2],
+                 "cW": [-40.0, 0.0, 0.0, 2]}
+        arms = {"cJ": [("n", sp, np.array([0.0, 1.0]), 0.0, 1), ("s", sp, np.array([0.0, -1.0]), 0.0, 0),
+                       ("w", sp, np.array([-1.0, 0.0]), 0.0, 1)]}
+        approaches = {("cJ", "n", 1): ("cN", True), ("cJ", "s", 0): ("cS", True), ("cJ", "w", 1): ("cW", True)}
+        asked = []
+
+        def ground(x, y):
+            asked.append((x, y))
+            return np.array([0.01 * x - 0.02 * y])
+        with mock.patch.object(furniture, "junction_controls",
+                               lambda a, k, *_a, **_kw: [(x, furniture.G_SIGNAL) for x in a]):
+            app = navgraph._signals(arms, approaches, nodes, ground=ground)[0]["app"]
+        self.assertEqual(len(app), 3)
+        for ap in app:
+            self.assertAlmostEqual(ap[9], 0.01 * ap[7] - 0.02 * ap[8] + 0.15, delta=0.011)
+        self.assertTrue(asked)
+        self.assertTrue(all(a != b for a, b in zip(asked, asked[1:])), "asked twice in a row for one spot")
+
 
 class ShortLinkClassStopTest(unittest.TestCase):
     """A class-rule stop the road tiles leave off a short link (`furniture._stop_link_check`, PR #1756) is left out of
@@ -1662,6 +1701,42 @@ class RulesTest(unittest.TestCase):
         self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
         self.assertLess(kmh(roads.Spec(4.0, "paved", True, "service", False)), 25.0)
 
+    def test_spanish_streets_take_the_law(self):
+        """RGC art. 50.1 (RD 970/2020): 20 on one level, 30 with one lane each way, 50 with two or more."""
+        import speedsigns
+
+        class F:
+            rules = {}
+
+        def kmh(cls, urban=True, oneway=False, country="ES", **spec):
+            sp = roads.Spec(7.0, "paved", urban, cls, oneway)._replace(**spec)
+            return round(navgraph.road_mph(F, 0, sp, mph=False, country=country) * 1.609344, 6)
+        self.assertEqual(kmh("living_street"), 20.0)
+        for cls in navgraph.ES_STREETS:
+            self.assertEqual(kmh(cls), 30.0, cls)
+            self.assertEqual(kmh(cls, lanes=2), 30.0, "one lane each way")
+            self.assertEqual(kmh(cls, oneway=True, lanes=1), 30.0)
+            self.assertEqual(kmh(cls, oneway=True, lanes=2), 50.0)
+            self.assertEqual(kmh(cls, lanes=4), 50.0)
+            self.assertEqual(kmh(cls, urban=False), navgraph.kmh_default(cls, False), "out of town: the class's")
+        for cls in ("primary", "secondary"):
+            self.assertEqual(kmh(cls), 50.0, "it may be a through road")
+        self.assertEqual(kmh("residential", country="PT"), navgraph.kmh_default("residential", True))
+        self.assertIsNone(navgraph._es_kmh(roads.Spec(5.0, "paved", True, "tertiary", True)._replace(link=True)))
+        sp = roads.Spec(7.0, "paved", True, "residential", False)
+        self.assertEqual(speedsigns._limits(F, 0, sp, False, speedsigns.STYLE_VIENNA, speedsigns.law_of("ES")),
+                         [(0.0, 30.0)], "the sign shows what the traffic drives")
+
+        class Mapped:
+            class _T:
+                start, end, value = [0.0], [1.0], [40.0]
+
+                def rows(self, i):
+                    return [0]
+            rules = {"max_speed_kmh": _T()}
+        self.assertAlmostEqual(navgraph.road_mph(Mapped, 0, sp, mph=False, country="ES") * 1.609344, 40.0,
+                               msg="mapped wins")
+
     def test_belgian_defaults_are_the_law_of_the_region(self):
         import belgium
         import countrybounds
@@ -1746,6 +1821,29 @@ class RulesTest(unittest.TestCase):
         with mock.patch.object(countrybounds, "bundled", lambda: mock.Mock(at=lambda lat, lon: "BE")):
             self.assertEqual(speedsigns._limits(F, 0, sp, False, speedsigns.STYLE_VIENNA, "BE"), [(0.0, 70.0)])
             self.assertEqual(speedsigns._limits(F, 0, sp, False, speedsigns.STYLE_VIENNA), [(0.0, 80.0)])
+    def test_bulgarian_defaults_are_the_law(self):
+        """ЗДвП чл. 21 (1), category B: 50 km/h in a populated place, 90 outside it, 140 on a motorway; a mapped limit
+        still wins."""
+        class F:
+            rules = {}
+        kmh = lambda spec: navgraph.road_mph(F, 0, spec, mph=False, country="BG") * 1.609344    # noqa: E731
+        self.assertAlmostEqual(kmh(roads.Spec(11.0, "paved", False, "motorway", True)), 140.0)
+        self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", False, "primary", False)), 90.0)
+        self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", False, "unclassified", False)), 90.0)
+        self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", True, "primary", False)), 50.0)
+        self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
+        self.assertLess(kmh(roads.Spec(4.0, "paved", True, "service", False)), 25.0)
+
+    def test_slovak_defaults_are_the_law(self):
+        """Act 8/2009 Z. z. § 16: 50 km/h urban, 90 km/h rural, 130 km/h motorway."""
+        class F:
+            rules = {}
+        kmh = lambda spec: navgraph.road_mph(F, 0, spec, mph=False, country="SK") * 1.609344    # noqa: E731
+        self.assertAlmostEqual(kmh(roads.Spec(11.0, "paved", False, "motorway", True)), 130.0)
+        self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", False, "primary", False)), 90.0)
+        self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", False, "unclassified", False)), 90.0)
+        self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", True, "primary", False)), 50.0)
+        self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
 
     def test_german_zone_roads_drive_the_zones_limit(self):
         """A road of a German zone without a mapped limit drives the zone's (its 274.1's) with the German junction
@@ -1824,6 +1922,29 @@ class RulesTest(unittest.TestCase):
         self.assertFalse(navgraph.road_rules("BZ")["rightHandDrive"], "Belize: mph, on the right")
         self.assertTrue(navgraph.road_rules("NF")["rightHandDrive"], "Norfolk Island drives on the left")
         self.assertFalse(navgraph.road_rules("FR")["mph"])
+
+
+class NearestRunwayTest(unittest.TestCase):
+    def test_the_index_finds_the_same_one(self):
+        import airports
+        rng = np.random.default_rng(3)
+        mid = np.concatenate([np.stack([rng.uniform(-89.9, 89.9, 1500), rng.uniform(-180, 180, 1500)], -1),
+                              np.stack([rng.uniform(38, 41, 300), rng.uniform(-78, -75, 300)], -1)])
+        mid[700] = mid[20]                      # (two as near: the first)
+        order = np.argsort(mid[:, 0], kind="stable")
+        db = SimpleNamespace(_mid=mid)
+        db._near_mid = lambda la, lo, r: airports._band(mid[order, 0], order, la, lo, mid[:, 1], r)
+        asked = [tuple(mid[700]), (89.99, 10.0), (-89.99, -170.0), (0.0, 179.99), (0.0, -180.0)]
+        asked += list(zip(rng.uniform(-90, 90, 300), rng.uniform(-180, 180, 300)))
+        asked += list(zip(rng.uniform(38, 41, 300), rng.uniform(-78, -75, 300)))
+        near = 0
+        for la, lo in asked:
+            navgraph._NEAREST.clear()
+            d = airports._hav(la, lo, mid[:, 0], mid[:, 1])
+            near += d.min() < navgraph.NEAREST_LOOK_M - 1000.0
+            self.assertEqual(navgraph._nearest_runway(db, la, lo), int(np.argmin(d)))
+        self.assertGreater(near, 300)
+        self.assertLess(near, len(asked) - 50)
 
 
 if __name__ == "__main__":

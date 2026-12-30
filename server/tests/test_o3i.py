@@ -386,9 +386,12 @@ class Cases:
                     self.assertIs(got["_o3i"], rec)
                     spec = bld.plan(bld.clean_ring(loops(self.all[k]["foot"])[0]), got, lat=39.0, lon=-77.0)
                     spec.tank = True
+                    spec.verandah, spec.shopfront, spec.signwritten = "posts", ("brick", None, "tar", 4.0), True
+                    spec.storefront, spec.retail_front, spec.mall_sign_parent = object(), True, "w1"
                     o3i.finish(spec, rec)
                     self.assertIs(spec.o3i, rec)
-                    for name in ("tank", "sign", "stoop", "porch", "steeple", "door"):
+                    for name in ("tank", "sign", "stoop", "porch", "steeple", "door", "verandah", "shopfront", "signwritten",
+                                 "storefront", "retail_front", "mall_sign_parent"):
                         self.assertFalse(getattr(spec, name), name)
                     gmax = rec.top - rec.height
                     P = bld.build([(spec, gmax - 0.5, gmax)], lite=True)[0]

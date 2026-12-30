@@ -1133,14 +1133,14 @@ with mock.patch("threedmr._urllib_fetch", side_effect=fetch):
                 self.assertLess(max(g[1] for g in got), 5.0)
 
     def test_a_hung_osm_holder(self):
-        # (a ring asked for beside it is kept; none: the holder's late ring counts, else "no ring" is kept as ever (tq520))
+        # (a ring asked for beside it is kept; no answer: the holder's late ring counts, else nothing is kept)
         import xproc
         for late in (False, True):
             for reply in (self.XML, b""):
                 with self.subTest(late=late, reply=len(reply)), tempfile.TemporaryDirectory() as d, \
                         mock.patch.object(threedmr, "_osm_down_until", 0.0), \
                         mock.patch("threedmr._urllib_fetch", return_value=reply) as fetch:
-                    path = threedmr._ring_cache_path(d, 48.0, 2.0)[1]
+                    path = threedmr._ring_cache_path(d, 48.0, 2.0, 7)[1]
                     lock = threedmr._lock_path(path)
                     self.assertTrue(xproc.take(lock))
                     ring = [[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0]]
@@ -1158,8 +1158,7 @@ with mock.patch("threedmr._urllib_fetch", side_effect=fetch):
                             t.join()
                     self.assertLessEqual(fetch.call_args[0][1], 1.0)
                     self.assertEqual(got is not None and tagged, bool(reply) or late)
-                    with open(path) as f:
-                        self.assertEqual(json.load(f)["ring"] is not None, bool(reply) or late)
+                    self.assertEqual("ring" in threedmr._read_ring(path), bool(reply) or late)
 
     def test_writers_of_one_file_never_share_a_temporary_name(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1170,8 +1169,8 @@ with mock.patch("threedmr._urllib_fetch", side_effect=fetch):
                 try:
                     for k in range(60):
                         together.wait()
-                        threedmr._seed_ring_cache(d, 48.0 + k * 0.01, 2.0, ring, True)
-                        with open(threedmr._ring_cache_path(d, 48.0 + k * 0.01, 2.0)[1]) as f:
+                        threedmr._seed_ring_cache(d, 48.0 + k * 0.01, 2.0, 7, ring, True)
+                        with open(threedmr._ring_cache_path(d, 48.0 + k * 0.01, 2.0, 7)[1]) as f:
                             self.assertEqual(len(json.load(f)["ring"]), 800)
                 except Exception as e:
                     errors.append(repr(e))
@@ -1691,6 +1690,19 @@ class SupportZTest(unittest.TestCase):
         # far past SUPPORT_DZ_CAP, so the bare minimum stands (an openwork tower's legs, not debris)
         self.assertAlmostEqual(threedmr._support_z(z), float(z.min()), places=6)
 
+    def test_authored_storefront_beds_its_floor_when_roof_vertices_dominate(self):
+        roof, triangles = self._grid_plate(11, 3.)
+        vertices = np.vstack([roof, [[0., 0., 0.], [1., 0., 0.]]])
+        triangles = np.vstack([triangles, [[0, len(roof), len(roof) + 1]]])
+        self.assertEqual(threedmr._support_z(vertices[:, 2]), 3.)
+        with tempfile.TemporaryDirectory() as directory:
+            result = threedmr.write_model(directory, "store", vertices, triangles,
+                                          vertices[:, :2], None, None, 10., authored_floor=True)
+            decoded = cdae.read(os.path.join(directory, result["shape"]))
+            verts = cdae.mesh_arrays(decoded["meshes"][0])["verts"]
+            self.assertAlmostEqual(float(verts[:, 2].min()), 9.8, places=3)
+            self.assertAlmostEqual(float(verts[:, 2].max()), 12.8, places=3)
+
     def test_write_model_beds_the_plate_not_the_debris_below_it(self):
         plate, plate_tris = self._grid_plate(
             11, 10.0
@@ -2206,8 +2218,8 @@ def _http_error(code):
 
 
 class FetchFailureTest(unittest.TestCase):
-    """tq515 (fallback D): the failure cases of the OSM /map and 3dmr.eu lookups behave as before tq515 (backlog: a
-    durable failure record with an expiry, ~/bnge-aiops/handoffs/tq515-backlog-real-fix.md)."""
+    """tq515 (fallback D): the failure cases of the 3dmr.eu lookups behave as before tq515; of the OSM /map ones only a
+    refusal is an answer (a failure: test_threedmr_fit.FailedLookupTest)."""
 
     def test_a_4xx_is_an_answer_stored(self):
         # (OSM's 4xx for a box - 400 for too many nodes, say - is its answer: "no ring", stored, not asked again)
@@ -2219,7 +2231,7 @@ class FetchFailureTest(unittest.TestCase):
                 self.assertIsNone(threedmr.osm_polygon_position(0.0, 0.0, 7, d))
                 self.assertEqual(fetch.call_count, 1)
                 self.assertTrue(b.complete)
-                with open(threedmr._ring_cache_path(d, 0.0, 0.0)[1]) as f:
+                with open(threedmr._ring_cache_path(d, 0.0, 0.0, 7)[1]) as f:
                     self.assertEqual(json.load(f), {"ring": None, "tagged": False})
 
     def test_a_cut_search_reply_raises_as_on_dev(self):
@@ -2263,8 +2275,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_30(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 31)
+    def test_version_is_35(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 35)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (
@@ -2288,6 +2300,96 @@ class FeatureVersionTest(unittest.TestCase):
     def test_blockworker_roads_key_includes_feature_version(self):
         src = inspect.getsource(blockworker._roads_tile_cached)
         self.assertIn("threedmr.FEATURE_VERSION", src)
+
+    def test_enabling_model_lod_does_not_reuse_cached_shapes(self):
+        import bakepack
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(revisit, "ON", True), \
+                mock.patch.object(threedmr, "_model_lod_kernel", return_value=lambda *_: (2, 0)):
+            def key(value):
+                with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: value}),
+                      mock.patch.object(revisit, "_code", []), mock.patch.object(revisit, "_switches", []),
+                      mock.patch.object(bakepack, "_switches", [])):
+                    road = revisit.key("roadsg", "model-test", threedmr.FEATURE_VERSION, *threedmr.lod_cache_parts())
+                    return road, revisit.plans_switches_key(), bakepack.switches(), revisit.key("far", "model-test")
+
+            off, *baseline = key("off")
+            on, *adaptive = key("on")
+            self.assertEqual(adaptive, baseline)
+            self.assertTrue(revisit.store(tmp, "roadsg", off, {"model.cdae": b"original"}))
+            self.assertIsNone(revisit.load(tmp, "roadsg", on))
+            self.assertTrue(revisit.store(tmp, "roadsg", on, {"model.cdae": b"adaptive"}))
+            self.assertEqual(revisit.load(tmp, "roadsg", key("yes")[0])[0]["model.cdae"], b"adaptive")
+            self.assertEqual(revisit.load(tmp, "roadsg", off)[0]["model.cdae"], b"original")
+
+    def test_missing_lod_kernel_is_checked_once_and_uses_baseline_key(self):
+        with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+              mock.patch.object(threedmr, "_lod_checked", False), mock.patch.object(threedmr, "_lod_kernel", None),
+              mock.patch.object(threedmr.fast, "_ef", object()), self.assertLogs(threedmr.log, "WARNING") as logs):
+            self.assertFalse(threedmr.lod_enabled())
+            self.assertEqual(threedmr.lod_cache_parts(), ())
+            self.assertEqual(threedmr._model_lod([], None, None, None), (2, None))
+        self.assertEqual(len(logs.output), 1)
+
+    def test_lod_kernel_of_another_interface_is_not_used(self):
+        import types
+
+        for abi, used in ((None, False), (threedmr.MODEL_LOD_ABI + 1, False), (threedmr.MODEL_LOD_ABI, True)):
+            native = types.SimpleNamespace(VERSION=threedmr.fast.MIN_VERSION, model_lod_sizes=lambda *_: (2, 0),
+                                           road_swap_snapshot=lambda *_: None)
+            if abi is not None:
+                native.MODEL_LOD_ABI = abi
+            with (self.subTest(abi=abi), mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+                  mock.patch.object(threedmr, "_lod_checked", False), mock.patch.object(threedmr, "_lod_kernel", None),
+                  mock.patch.object(threedmr.fast, "_ef", native), mock.patch.object(threedmr.log, "warning")):
+                self.assertEqual(threedmr.lod_enabled(), used)
+                self.assertEqual(threedmr.lod_cache_parts(), ("3dmr-lod", abi, threedmr.LOD_FAR_RULE) if used else ())
+
+
+@unittest.skipUnless(hasattr(threedmr.fast._ef, "model_lod_sizes"), "requires the locally rebuilt model LOD kernel")
+class ModelLodTest(unittest.TestCase):
+    def setUp(self):
+        self.pos = np.array([[0., 0., 0.], [2., 0., 1.], [0., 2., 1.]])
+        self.tris = np.array([[0, 1, 2]])
+        self.uv = np.array([[0., 0.], [1., 0.], [0., 1.]])
+        self.proxy = (self.pos, self.uv, np.repeat(self.tris, 32, axis=0), np.zeros(32, np.int64), ["bld"], None)
+
+    def detail(self, tmp, texture=None, proxy=None):
+        data = threedmr.write_model(tmp, 90001, self.pos, self.tris, self.uv, None, texture, 0., procedural_lod=proxy)
+        return data, cdae.read(Path(tmp, data["shape"]))
+
+    def test_cheap_import_keeps_detail_to_a_smaller_projection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original, raw = self.detail(tmp)
+            result, shape = self.detail(tmp, texture=_image("PNG", (10, 20, 30)), proxy=self.proxy)
+        self.assertEqual(raw["smallestVisibleSize"], 2.)
+        self.assertEqual(shape["smallestVisibleSize"], 1.)
+        self.assertIn("detail1", shape["names"])
+        self.assertNotEqual(original["shape"], result["shape"])
+        self.assertEqual(raw["meshes"][0]["verts"], shape["meshes"][0]["verts"])
+
+    def test_expensive_texture_selects_procedural_detail_and_keeps_the_original_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tex = _image("PNG", (10, 20, 30), size=1024)
+            _, raw = self.detail(tmp, texture=tex)
+            entry, shape = self.detail(tmp, texture=tex, proxy=self.proxy)
+            self.assertEqual(entry, self.detail(tmp, texture=tex, proxy=self.proxy)[0])
+            changed = (self.pos + [0., 0., 1.], *self.proxy[1:])
+            self.assertNotEqual(entry["shape"], self.detail(tmp, texture=tex, proxy=changed)[0]["shape"])
+        self.assertEqual(shape["smallestVisibleSize"], 2.)
+        self.assertEqual(shape["smallestVisibleDL"], 1)
+        self.assertIn("detail192", shape["names"])
+        self.assertEqual(raw["meshes"][0]["verts"], shape["meshes"][0]["verts"])
+        self.assertEqual(raw["meshes"][0]["indices"], shape["meshes"][0]["indices"])
+        self.assertEqual({m["name"] for m in shape["materials"]}, {"threedmr_90001", "bld"})
+
+    def test_texture_slots_sharing_an_image_count_one_image(self):
+        png = _image("PNG", (10, 20, 30), size=64)
+        different = _image("PNG", (11, 20, 30), size=64)
+        fit = threedmr._model_lod
+        tris, ids = np.repeat(self.tris, 12, axis=0), np.array([0, 1] * 6)
+        self.assertEqual(fit(tris, ids, [png, png], self.proxy), (1, None))
+        self.assertEqual(fit(tris, ids, [png, different], self.proxy), (2, None))
 
 
 def _binary_stl(triangles):

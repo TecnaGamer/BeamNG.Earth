@@ -39,6 +39,7 @@ The launcher (`launcher.py`, `start.py`, `install.py`) finds the game, copies th
 | Mod settings and reports | `settings.lua`, `report.lua` in the same folder |
 | Map and settings UI | `mod/beamng_earth/ui/ui-vue/mods/beamngEarth/` |
 | BeamMP server plugin | `beammp/` (Lua 5.3) |
+| Native world server without Python (in work, not shipped) | `native/world-server/`, `native/launcher/`, `native/elevation/`, `native/texdds/` and `transport/`, `float-cache/`, `ground-query/`, `world-host/` in `native/earthfast/`; test them with `tools/native_server_gate.py`; compare with the Python server: `tools/native_compare.py`; copied Python that changed: `tools/native_drift.py` |
 | Other Rust crates | `native/<crate>/`; most `Cargo.toml` files have a one-line description |
 | Data builders, packaging, test runners | `tools/` (`build_*.py`, `package.py`, `build_app.py`, `run_tests.py`, `run_lua_tests.py`, `quality_gate.py`) |
 | Look at, check and measure a generated world without the game | `tools/worldlab/` ([WORLDLAB.md](WORLDLAB.md)) |

@@ -183,6 +183,10 @@ class EntryMarkTest(unittest.TestCase):
     def test_triangles_in_the_us(self):
         be, _cuts = roundabouts.entry_marks(ring_with_entries(), None, "BE", None, [])
         self.assertTrue(be and all(np.asarray(m).shape == (3, 3) for m in be), "Belgium's are triangles too")
+        es, _cuts = roundabouts.entry_marks(ring_with_entries(), None, "ES", None, [])
+        sides = {tuple(sorted(round(float(np.hypot(*(np.asarray(m)[k + 1] - np.asarray(m)[k])[:2])), 2) for k in (0, 1)))
+                 for m in es}
+        self.assertEqual(sides, {(0.4, 0.8)}, "Spain's M-4.2")
         marks, _cuts = roundabouts.entry_marks(ring_with_entries(), None, "US", None, [])
         self.assertTrue(marks)
         self.assertTrue(all(np.asarray(m).shape == (3, 3) for m in marks))

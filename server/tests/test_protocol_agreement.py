@@ -147,6 +147,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "catchup",                                    # the catch-up boost: a driving player behind (test_catchup)
                        "where_result",                               # the status bar: asked by the mod while driving
                        "map_labels_result",                          # the 3D map's labels: asked in map mode
+                       "map_extras_result",                          # the 2D map's places and city border (test_mapextras)
                        "places_result",                              # the modding API's places (test_places_api)
                        "towns_result",                               # the modding API's towns (test_places_api)
                        "place_details_result",                       # the modding API's place details (test_place_details)
@@ -187,7 +188,8 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
 MOD_INTERNAL = {"_connected": set(), "_disconnected": {"error"}}
 # fields the mod sets on its OWN copy of a server message (not on the wire): weather.lua scaleMsg marks a copy scaled
 # below THUNDER_MIN_K with noThunder (the thunder class reads it)
-MOD_MARKS = {"noThunder"}
+# core.lua adds the local restart instructions to user_dir_mismatch after receiving the paths.
+MOD_MARKS = {"noThunder", "relaunch"}
 
 LUA = modsim.MOD_DIR
 GRAVITY_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "egm2008_n36.npz"     # degree 36 (test_gravity)
@@ -325,6 +327,18 @@ class AgreementTableTest(unittest.TestCase):
                 self.assertLessEqual(set(message), {"doc", "fields", "include"}, (side, kind))
                 self.assertLessEqual(set(message.get("include", ())), set(SHAPES), (side, kind))
         self.assertTrue({"pose.cam", "weather.cover", "weather.wind", "weather.aloft"} <= set(NESTED))
+
+    def test_profile_mismatch_fields(self):
+        # The two paths always. The Python server adds kept (it saved the game's folder or not), the native one saved.
+        fields = SERVER_TO_MOD["user_dir_mismatch"]
+        self.assertEqual(fields["game"], F(str))
+        self.assertEqual(fields["server"], F(str))
+        self.assertEqual(fields["kept"], F(bool, OPT))
+        self.assertEqual(fields["saved"], F(bool, OPT))
+        self.assertNotIn("relaunch", fields)
+        core = code_only((LUA / "core.lua").read_text(encoding="utf-8"), "--")
+        self.assertIn("msg.relaunch = notice", core)
+        self.assertIn("msg.relaunch = M.RELAUNCH_TEXT", core)
 
     def test_hello_api_caps(self):
         """(ours, Codex F12 on #1566) the server's hello lists the modding API calls it answers (apiCaps: an optional
@@ -994,6 +1008,28 @@ class ColormatchHelloTest(test_server.ServerHarness):
         self.assertEqual(m["colormatch"], "s2")
         self.assertIn("colormatch", SERVER_TO_MOD["hello"])
         self.assertIn(m["colormatch"], colormatchmod.MODES)
+
+
+class SnowPacksHelloTest(test_server.ServerHarness):
+    """hello.snowPacks / wet_packs.snow: absent with Winter off (the default hello is unchanged); on, true only once
+    the snow look's packs are verified (terrainprefill; tq 799)."""
+
+    def hello(self):
+        self.c.send({"type": "hello", "protocol": 4, "format": self.MOD_FORMAT, "modVersion": "0.4.0"})
+        return self.c.until(lambda m: m["type"] == "hello", 10)[0]
+
+    def test_hello_snow_packs(self):
+        import snowcover
+        from unittest import mock
+        self.assertNotIn("snowPacks", self.hello())
+        with mock.patch.object(snowcover, "ON", True):
+            self.assertIs(self.hello()["snowPacks"], False)
+            self.server.snow_packs_ready(True)
+            m = self.server.wet_packs_msg()[1]
+            self.assertIs(m["snow"], True)
+            self.assertLessEqual(set(m) - {"type"}, set(SERVER_TO_MOD["wet_packs"]))
+            self.assertIs(self.hello()["snowPacks"], True)
+        self.assertIn("snowPacks", SERVER_TO_MOD["hello"])
 
 
 class MapPortHelloTest(test_server.ServerHarness):

@@ -39,10 +39,40 @@ class StyleTest(unittest.TestCase):
         self.assertEqual(markings.style("FR").centre_rural, (3.0, 10.0), "France keeps its T1")
         self.assertIs(markings.style("MC"), markings.style("FR"))
 
+    def test_spain_has_the_lines_of_its_norm(self):
+        es = markings.style("ES")
+        self.assertEqual((es.centre, es.w, es.w_motorway, es.edge, es.edge_motorway, es.double_gap),
+                         ("line_white", 0.10, 0.10, 0.15, 0.20, 0.10))
+        self.assertEqual((es.centre_urban, es.lane_urban), ((2.0, 5.5),) * 2, "M-1.3")
+        self.assertEqual((es.centre_rural, es.lane_rural), ((3.5, 9.0),) * 2, "M-1.2")
+        self.assertEqual(es.lane_motorway, (5.0, 12.0), "M-1.1")
+        self.assertIsNot(markings.style("PT"), es, "Portugal keeps the common style")
+
+    def test_spanish_roads_are_drawn_with_them(self):
+        line = np.array([[0.0, 0, 0], [99.0, 0, 0]])
+
+        def drawn(spec, kind, osm=None):
+            return [(w, round(float(np.ptp(np.asarray(ln)[:, 0])), 3)) for lk, w, ln in
+                    roads.extras(spec, line, 4.5, country="ES", osm=osm) if lk.get("kind") == kind]
+        town = drawn(roads.Spec(7.0, "paved", True, "secondary", False), "centre")
+        self.assertEqual({w for w, _ in town}, {0.10})
+        self.assertEqual(max(m for _, m in town), 2.0)
+        self.assertEqual(max(m for _, m in drawn(roads.Spec(7.0, "paved", False, "secondary", False), "centre")), 3.5)
+        four = drawn(roads.Spec(14.0, "paved", True, "primary", False, lanes=4), "centre")
+        self.assertEqual(four, [(0.10, 99.0)] * 2, "M-2.3: a double solid line")
+        motorway = roads.Spec(11.0, "paved", False, "motorway", True, lanes=2)
+        self.assertEqual(max(m for _, m in drawn(motorway, "lane")), 5.0)
+        self.assertEqual({w for w, _ in drawn(motorway, "edge")}, {0.20})
+        bus = drawn(roads.Spec(7.0, "paved", True, "primary", True, lanes=2), "lane",
+                    {"lanes": "2", "bus:lanes": "no|designated"})
+        self.assertEqual({w for w, _ in bus}, {0.30})
+        self.assertEqual(max(m for _, m in bus), 1.0, "M-1.7")
+
     def test_belgian_zebras_have_half_metre_bars(self):
         import junctions
         got = markings.crosswalk_look(junctions.CROSSWALK, markings.style("BE"))
         self.assertEqual((got["tl"], got["w"], got["m"]), (4.0, junctions.CROSSWALK["w"], junctions.CROSSWALK["m"]))
+        self.assertEqual(markings.crosswalk_look(junctions.CROSSWALK, markings.style("ES")), got, "Spain's M-4.3 too")
         for country in ("FR", "NL", "DE", "SE", "US", "GB"):
             self.assertIs(markings.crosswalk_look(junctions.CROSSWALK, markings.style(country)), junctions.CROSSWALK)
 
@@ -100,6 +130,7 @@ class StyleTest(unittest.TestCase):
                 whole = drawn({"bus:lanes": tag}, side, 0.30, growth=False)
                 self.assertLess(whole[0][0], 1.0)
                 self.assertTrue({s for s, m in bus if m == 2.5} <= {s for s, _ in whole}, "the dashes stay in phase")
+        self.assertEqual(markings.style("BG").lane_motorway, (4.0, 12.0))
 
 
 class DashTest(unittest.TestCase):
@@ -111,6 +142,46 @@ class DashTest(unittest.TestCase):
         np.testing.assert_allclose(d[1][[0, -1], :2], [[10, 2], [10, 5]], err_msg="round the corner")
         moved = markings.dashes(pts, (3.0, 9.0), phase=11.0)
         np.testing.assert_allclose(moved[0][0, :2], [1, 0], err_msg="the cycle 11 m on: 1 m into the next dash")
+
+
+class NoPassingTest(unittest.TestCase):
+    """GitHub #1152: a curve on a two-lane North American road out of town closes the centre line."""
+    T = np.linspace(0.0, 1.2, 40)
+    LINE = np.vstack([[[0.0, 0, 0]], np.c_[900 + 150 * np.sin(T), 150 * (1 - np.cos(T)), 0 * T],
+                      [[900 + 150 * np.sin(1.2) + 900 * np.cos(1.2), 150 * (1 - np.cos(1.2)) + 900 * np.sin(1.2), 0.0]]])
+
+    def centre(self, osm=None, country="CA", urban=False, line=None, **kw):
+        sp = roads.Spec(7.6, "paved", urban, "primary", False)._replace(**kw)
+        return [(lk, w, p) for lk, w, p in roads.extras(sp, self.LINE if line is None else line, -118.0,
+                                                        country=country, osm=osm) if lk.get("kind") == "centre"]
+
+    def test_a_curve_has_solid_lines_and_the_straights_do_not(self):
+        for osm in (None, {"lanes": "2"}):
+            with self.subTest(osm=osm):
+                got = self.centre(osm)
+                solid = [p for lk, _w, p in got if not lk.get("dash")]
+                self.assertEqual(len(solid), 2, "a double line round the curve")
+                for p in solid:
+                    self.assertLess(float(np.hypot(*(p[:, :2] - self.LINE[20, :2]).T).max()), 450.0)
+                dashes = [p for lk, _w, p in got if lk.get("dash")]
+                self.assertTrue(any(p[0, 0] < 300.0 for p in dashes))
+                self.assertFalse(any(np.hypot(*(p[0, :2] - self.LINE[20, :2])) < 15.0 for p in dashes))
+
+    def test_only_there(self):
+        straight = np.array([[0.0, 0, 0], [2000.0, 0, 0]])
+        for name, got in (("straight", self.centre(line=straight)), ("Germany", self.centre(country="DE")),
+                          ("mapped", self.centre({"lanes": "2", "overtaking": "yes"}))):
+            with self.subTest(name):
+                self.assertTrue(got)
+                self.assertTrue(all(lk.get("dash") for lk, _w, _p in got))
+
+    def test_kinds_and_length(self):
+        got = markings.no_passing(self.LINE)
+        self.assertEqual([how for _p, how, _s in got], [None, "double", None])
+        length = lambda p: float(np.hypot(*np.diff(p[:, :2], axis=0).T).sum())      # noqa: E731
+        self.assertAlmostEqual(sum(length(p) for p, _h, _s in got), length(self.LINE), places=6)
+        for (p, _h, _s), (q, _h2, _s2) in zip(got, got[1:]):
+            np.testing.assert_allclose(p[-1], q[0], atol=1e-9)
 
 
 class LanePlanTest(unittest.TestCase):
@@ -204,6 +275,44 @@ class CrosswalkChunksTest(unittest.TestCase):
         # the side lines along the crosswalk's edges
         sides = roads.crosswalk_chunks({**self.CW, "style": "lines"}, roads.junctions.CROSSWALK, False)
         self.assertEqual(sorted(round(c["n"][0][0], 2) for c in sides), [-1.5, 1.5])
+
+
+class BulgariaTest(unittest.TestCase):
+    """Наредба № 2 от 2001: line widths and broken-line patterns (annex 3), M2 on roads of more than three lanes,
+    solid edge lines 0.15 / 0.25 m."""
+    LINE = np.array([[0.0, 0, 0], [120, 0, 0]])     # (whole cycles of 3 + 6, 3 + 9, 4 + 12)
+
+    # (a line ending right on a cycle's end leaves a 0 m piece there)
+    lines = staticmethod(lambda ex, kind: [x for x in SwedenTest.lines(ex, kind) if x[2] > 0.0])
+
+    def extras(self, width=9.0, cls="primary", urban=False, oneway=False, lanes=None):
+        sp = roads.Spec(width, "paved", urban, cls, oneway)._replace(lanes=lanes)
+        return roads.extras(sp, self.LINE, 25.0, country="BG")
+
+    def test_a_two_lane_road(self):
+        ex = self.extras()
+        centre = self.lines(ex, "centre")
+        self.assertEqual({(w, n) for w, _, n in centre}, {(0.10, 3.0)}, "M3 0.10/3/6")
+        self.assertEqual(len(centre), 14, "3 + 6 m over 120 m")
+        self.assertEqual({(w, n) for w, _, n in self.lines(ex, "edge")}, {(0.15, 120.0)}, "solid, 0.15 m")
+
+    def test_more_than_three_lanes_a_double_solid_centre_line(self):
+        ex = self.extras(15.0, "trunk", lanes=4)
+        self.assertEqual(sorted(self.lines(ex, "centre")), [(0.10, -0.10, 120.0), (0.10, 0.10, 120.0)],
+                         "M2: two 0.10 m lines 0.10 m apart")
+        self.assertEqual({n for _, _, n in self.lines(ex, "lane")}, {3.0})
+        self.assertEqual(len(self.lines(ex, "lane")), 2 * 10, "3 + 9 m between the lanes of each direction")
+        self.assertEqual({w for w, _, _ in self.lines(ex, "edge")}, {0.25})
+
+    def test_a_motorway(self):
+        ex = self.extras(11.0, "motorway", oneway=True, lanes=2)
+        self.assertEqual({(w, n) for w, _, n in self.lines(ex, "lane")}, {(0.15, 4.0)}, "0.15/4/12")
+        self.assertEqual(len(self.lines(ex, "lane")), 8)
+        self.assertEqual({w for w, _, _ in self.lines(ex, "edge")}, {0.25})
+
+    def test_a_town_street(self):
+        got = self.lines(self.extras(urban=True), "centre")
+        self.assertEqual(({w for w, _, _ in got}, len(got)), ({0.10}, 14), "3 / 6 in town too")
 
 
 class BuswayStripeTest(unittest.TestCase):

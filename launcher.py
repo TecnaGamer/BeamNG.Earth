@@ -178,66 +178,52 @@ def problem(msg, hint=None):
 data_dir, app_settings, save_app_settings = apppaths.data_dir, apppaths.app_settings, apppaths.save_app_settings
 
 
+def _cache_kernel():
+    return apppaths.launcher_kernel("LAUNCH_CACHE_ABI", "launcher cache selection")
+
+
+def _cache_preference(given, read, save=None):
+    return _cache_kernel().launch_cache_preference(
+        given, read, lambda p: os.path.abspath(os.path.expanduser(p)), apppaths.drive_relative_problem,
+        lambda p: os.makedirs(p, exist_ok=True), save)
+
+
 def cache_dir_arg(given, dd=None):
-    """The download cache's folder for the server (GitHub #254: "re locate the map files to a different hard drive"):
-    --cache-dir PATH is remembered for the next starts, --cache-dir default forgets it. Returns the folder, or None
-    (the server's default, .cache/beamng-earth in the home folder). Files already downloaded stay where they were: the
-    player moves the folder over (or they are downloaded again)."""
-    if given is not None:
-        if given.strip().lower() in ("", "default"):
-            save_app_settings(dd, cacheDir=None)
-            return None
-        bad = apppaths.drive_relative_problem(given)
-        if bad:                         # (GitHub #895: not the current folder in silence)
-            raise OSError(bad)
-        path = os.path.abspath(os.path.expanduser(given.strip().strip('"')))
-        os.makedirs(path, exist_ok=True)
-        save_app_settings(dd, cacheDir=path)
-        return path
-    path = app_settings(dd).get("cacheDir")
-    return path if isinstance(path, str) and path else None
+    """Make and remember --cache-dir PATH, forget it on default, or read the saved folder. Existing downloads stay put."""
+    return _cache_preference(given, lambda: app_settings(dd), lambda p: save_app_settings(dd, cacheDir=p))
+
+
+def _parsed_cache(parsed, default):
+    return _cache_kernel().launch_cache_options(
+        parsed, default, lambda p: os.path.abspath(os.path.join(ROOT, os.path.expanduser(p))))
 
 
 def options_cache(extra, default):
-    """(the download cache a server started with options extra uses, whether they say --offline), from earthd's own
-    parse of them (server_profile; tq259 round 7 own pass: a scan of their text missed "--cache-d X" and "--off"):
-    their --cache-dir in any form earthd takes, home expanded, relative to its folder ROOT, else default. Options earthd
-    refuses: (default, True): offline, nothing is fetched for a command that never serves (both supervisors exit on the
-    refusal; tq259 round 8, Codex r259j #3)."""
-    import overturepick
-    parsed = server_profile("", [str(x) for x in extra])
-    if parsed.refused is not None or parsed.args.cache_dir is None:
-        return overturepick.cache_dir_of([], default, ROOT), parsed.refused is not None or bool(parsed.args.offline)
-    return os.path.abspath(os.path.join(ROOT, os.path.expanduser(parsed.args.cache_dir))), bool(parsed.args.offline)
+    """(cache, offline) from earthd's parse, including --cache-d and --off. A refused command is always offline."""
+    return _parsed_cache(server_profile("", list(extra)), default)
 
 
 def pick_cache_dir(given, extra, dd=None):
-    """The download cache the server will use, without saving anything (cache_dir_arg saves), by the server's own
-    rules (options_cache: the --cache-dir earthd's parse of its options takes, relative to its folder ROOT), else
-    --cache-dir (given), else the saved folder, else the server's default."""
-    default = apppaths.default_cache_dir()
-    if given is not None and given.strip().lower() not in ("", "default"):
-        default = os.path.abspath(os.path.expanduser(given.strip().strip('"')))
-    elif given is None:
-        saved = app_settings(dd).get("cacheDir")
-        if isinstance(saved, str) and saved:
-            default = saved
+    """Preview the server's download folder without saving or creating it."""
+    default = _cache_preference(given, lambda: app_settings(dd)) or apppaths.default_cache_dir()
     return options_cache(extra, default)[0]
 
 
+def session_pick(options, given, read):
+    """Both supervisors use one earthd parse for refusal, cache and offline mode. Never fetch for a refused command."""
+    parsed = server_profile("", options)
+    if parsed.refused is not None:
+        return None
+    default = _cache_preference(given, read) or apppaths.default_cache_dir()
+    import overturepick
+    return overturepick.Pick(*_parsed_cache(parsed, default))
+
+
 def overture_pick(args):
-    """The map data's Overture release for this app session (server/overturepick.py), decided once: started now, in a
-    thread of its own, while the start goes on; the first server start takes it (waiting overturepick.PICK_S from now
-    at most) and every restart gets the same. None when it cannot be made (the server's own default then) or for a
-    command earthd refuses (tq259 round 8, Codex r259j #3: "-- --help" started a Pick that fetched the switch file)."""
+    """Start one Overture release decision shared by every server restart in this app session."""
     try:
-        sys.path.insert(0, os.path.join(ROOT, "server"))
-        import overturepick
         extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
-        if server_profile("", RECOMMENDED + list(extra)).refused is not None:
-            return None     # (a command earthd refuses or answers with --help never serves: no Pick, nothing fetched)
-        return overturepick.Pick(pick_cache_dir(getattr(args, "cache_dir", None), extra),
-                                 offline=options_cache(extra, None)[1])     # (earthd's parse: "--off" too)
+        return session_pick(RECOMMENDED + list(extra), getattr(args, "cache_dir", None), lambda: app_settings(None))
     except Exception as e:              # (never in the way of a start)
         say(f"(map data release: the build's own: {type(e).__name__}: {e})")
         return None
@@ -265,6 +251,96 @@ def clear_cache(given):
 
 # --- the server -----------------------------------------------------------------------------------
 
+def _life_native():
+    return apppaths.launcher_kernel("LIFETIME_ABI", "launcher process lifetime")
+
+
+def _life_import_earthd():
+    import earthd
+    return earthd
+
+
+def _life_start_guard():
+    return _life_native().life_start_guard(sys.modules[__name__])
+
+
+# Keep blocking Python calls on a Python-only stack. In particular, a daemon
+# waiting on an empty queue must not leave a Rust frame alive at shutdown.
+def _life_io_task(step, *fixed):
+    ctx = sys.modules[__name__]
+
+    def run():
+        request = step(ctx, *fixed, None, None, None)
+        while request is not None:
+            state, operation, args = request
+            if state is None:
+                return operation(*args)
+            try:
+                value = operation(*args)
+            except BaseException as error:
+                request = step(ctx, *fixed, state, None, error)
+            else:
+                request = step(ctx, *fixed, state, value, None)
+    return run
+
+
+def _life_log_callbacks(lines):
+    native = _life_native()
+    ctx = sys.modules[__name__]
+
+    def aside(text):
+        return native.life_aside_send(ctx, lines, text)
+    return _life_io_task(native.life_log_step, lines), aside
+
+
+def _life_print_line(text):
+    print(text, flush=True)
+
+
+def _life_watch_task(parent, world_server, aside):
+    return _life_io_task(_life_native().life_watch_step, parent, world_server, aside)
+
+
+def _life_kernel32():
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k32.CloseHandle.restype = wintypes.BOOL
+    return k32
+
+
+def _life_drain(timeout):
+    cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(timeout,),
+                               name="server-stop", daemon=True)
+    cleanup.start()
+    cleanup.join(timeout)
+
+
+def _life_taskkill_self(timeout):
+    taskkill_tree(os.getpid(), timeout=timeout)
+
+
+def _life_signal_group(sig):
+    os.killpg(os.getpgid(0), sig)
+
+
+def _life_final_io(operations, code):
+    try:
+        for operation, argument, ignore_errors in operations:
+            try:
+                operation(argument)
+            except Exception:
+                if not ignore_errors:
+                    raise
+    finally:
+        os._exit(code)
+
+
 def taskkill_tree(pid, timeout=10):
     """Windows: stop pid with its process tree (taskkill /T /F), threadless and bounded (tq259 round 16, Codex r259t
     P2-1): one Popen with stdin/stdout/stderr DEVNULL and a wait with a deadline. Not subprocess.run(capture_output=
@@ -274,20 +350,7 @@ def taskkill_tree(pid, timeout=10):
     Returns taskkill's exit code only when it finished on its own within the deadline; None when it was not started
     or timed out, whatever the cleanup then did (round 17, Codex r259w P3-1: the killed taskkill's own code read as
     completion and the caller waited 15 s / 10 s more for a target taskkill never stopped)."""
-    try:
-        p = subprocess.Popen(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, ValueError):
-        return None
-    try:
-        return p.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        try:
-            p.kill()
-            p.wait(timeout=1)               # (reap it; its code is not taskkill's verdict on the target)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        return None
+    return _life_native().life_taskkill_tree(subprocess, subprocess.Popen, pid, timeout)
 
 
 def _aside_channel():
@@ -298,122 +361,14 @@ def _aside_channel():
     process may never schedule, and held the stop from its _exit). A console that blocks holds only the drain; a line
     that cannot be written, or a drain that could not be started, is lost; the stop is not. Returns aside(text);
     aside(None) ends the drain (the watcher's last word)."""
-    import queue
-    lines = queue.SimpleQueue()
-
-    def drain():
-        while True:
-            text = lines.get()
-            if text is None:
-                return
-            try:
-                print(text, flush=True)
-            except Exception:
-                pass
-    try:
-        threading.Thread(target=drain, name="watch-parent-log", daemon=True).start()
-    except Exception:               # (no thread to be had: the lines are lost, the stop goes on)
-        pass
-
-    def aside(text):
-        try:
-            lines.put(text)
-        except Exception:           # (MemoryError: the line is lost)
-            pass
-    return aside
+    return _life_native().life_aside_channel(sys.modules[__name__])
 
 
 def watch_parent(world_server=False):
     """The server's guard: it ends (with its worker processes) when the launcher that started it is gone, e.g. its
     terminal closed (SIGHUP) or it was killed. A server left behind kept the port, so the next start's server could
     not listen and the game talked to the old one (the user's AppImage, 2026-10-16)."""
-    try:
-        parent = int(os.environ.get("BNGEARTH_PARENT") or 0)
-    except ValueError:
-        parent = 0
-    if parent <= 0:
-        return
-    import threading
-    aside = _aside_channel()        # (made here, before the watcher: it starts no thread of its own, round 9)
-
-    def gone():
-        if IS_WIN:
-            import ctypes
-            from ctypes import wintypes
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-            k32.OpenProcess.restype = wintypes.HANDLE
-            k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-            k32.WaitForSingleObject.restype = wintypes.DWORD
-            k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-            k32.CloseHandle.restype = wintypes.BOOL
-            warned = False
-            while True:
-                h = k32.OpenProcess(0x00100000, False, parent)  # SYNCHRONIZE
-                if not h:
-                    error = ctypes.get_last_error()
-                    if error == 87:                           # ERROR_INVALID_PARAMETER: PID is gone
-                        return True
-                else:
-                    try:
-                        if world_server:
-                            result = _srvrestart().wait_parent_or_stop(h)
-                            if result == 1:
-                                return False  # launcher explicitly requested a stop
-                        else:
-                            result = k32.WaitForSingleObject(h, 0xFFFFFFFF)
-                        if result == 0:                      # WAIT_OBJECT_0: process exited
-                            return True
-                        error = ctypes.get_last_error()
-                    finally:
-                        k32.CloseHandle(h)
-                # Access denied or a failed wait does not establish that the
-                # launcher exited. Retry without killing a possibly live session.
-                if not warned:
-                    aside(f"[BeamNG.Earth] cannot confirm launcher state (Windows error {error}); retrying")
-                    warned = True
-                time.sleep(2)
-        while os.getppid() == parent:
-            time.sleep(2)
-        return True
-
-    def run():
-        # (the stop first, its line after it: no thread is started and nothing is printed before the group's signal
-        # (Linux) or the bounded taskkill (Windows), tq259 round 7, Codex r259f #4 / design review r259g: a
-        # Thread.start waits for the new thread, a console can block; the line is put on the aside channel once the
-        # kill is sent, and no thread is started on this path at all, round 9, Codex r259n P2 #3)
-        parent_gone = gone()
-        line = "[BeamNG.Earth] the launcher is gone: the world server stops" if parent_gone else None
-        try:            # (whatever the tree's stop raises, _exit below is reached: tq259 round 6 own pass)
-            if IS_WIN:
-                try:            # (dev's drain only when the launcher ASKED for the stop (gone() False): on its death
-                    # the taskkill is first, no thread before it, tq259 round 8, Codex r259j #2: a Thread.start that
-                    # stalls skipped the join and the kill)
-                    if world_server and not parent_gone:
-                        cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
-                                                   name="server-stop", daemon=True)
-                        cleanup.start()
-                        cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
-                except Exception:
-                    pass
-                try:            # (bounded and threadless: a taskkill that never returns cannot keep _exit away,
-                    # its output is not read, round 16)
-                    taskkill_tree(os.getpid(), timeout=10)
-                except Exception:
-                    pass
-            else:
-                try:
-                    os.killpg(os.getpgid(0), signal.SIGTERM)
-                except Exception:
-                    pass
-            if line:
-                aside(line)
-            aside(None)         # (the drain's end: after the line, nothing more to say)
-            time.sleep(10)
-        finally:
-            os._exit(1)
-
-    threading.Thread(target=run, name="watch-parent", daemon=True).start()
+    return _life_native().life_watch_parent(sys.modules[__name__], world_server)
 
 
 PDEATH_SIG = getattr(signal, "SIGUSR2", None)    # the kernel's word that the launcher died (arm_parent_death)
@@ -423,20 +378,12 @@ _PDEATH = {}                # "prev": the signal's handler before arm_parent_dea
 
 
 def _launcher_pid():
-    try:
-        return int(os.environ.get("BNGEARTH_PARENT") or 0)
-    except ValueError:
-        return 0
+    return _life_native().life_launcher_pid(sys.modules[__name__])
 
 
 def _set_pdeathsig(sig):
     """prctl(PR_SET_PDEATHSIG, sig) (Linux; 0 disarms); True when the kernel took it."""
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        return libc.prctl(PR_SET_PDEATHSIG, int(sig), 0, 0, 0) == 0
-    except (OSError, AttributeError, ValueError, TypeError):
-        return False
+    return _life_native().life_set_pdeathsig(sys.modules[__name__], sig)
 
 
 def arm_parent_death():
@@ -468,33 +415,7 @@ def arm_parent_death():
     taskkill's process creation is outside its timeout, and _exit after a timeout can leave descendants; Windows names
     the launcher by its pid (BNGEARTH_PARENT): a launcher gone before the watcher's first OpenProcess, or during its
     retry after a denied one, whose pid another process took by then, is watched as that process (never stopped)."""
-    parent = _launcher_pid()
-    if IS_WIN or not sys.platform.startswith("linux") or parent <= 0 or PDEATH_SIG is None:
-        return False
-
-    def stop():
-        try:
-            os.killpg(os.getpgid(0), signal.SIGTERM)    # (its own session: start_server's start_new_session)
-        finally:
-            os._exit(1)
-
-    def on(signum, frame):
-        if os.getppid() != parent:
-            stop()
-    try:
-        _PDEATH["prev"] = signal.signal(PDEATH_SIG, on)
-        # (a mask is inherited across fork and exec: a launcher thread with SIGUSR2 blocked would leave it pending;
-        # the inherited mask is kept for disarm to put back, so the worker processes inherit what the server did)
-        _PDEATH["mask"] = signal.pthread_sigmask(signal.SIG_UNBLOCK, {PDEATH_SIG})
-    except (OSError, ValueError, AttributeError):
-        _put_back()
-        return False
-    if not _set_pdeathsig(PDEATH_SIG):     # (the kernel never took it: nothing to turn off)
-        _put_back()
-        return False
-    if os.getppid() != parent:          # (gone before it was armed: the kernel sends nothing for that)
-        stop()
-    return True
+    return _life_native().life_arm_parent_death(sys.modules[__name__])
 
 
 def disarm_parent_death():
@@ -503,28 +424,12 @@ def disarm_parent_death():
     never inherit the handler). True when all of that held (or nothing was armed). False is an error: when the
     kernel's signal could not be turned off the handler (the launcher check) and the unblocked signal STAY, since the
     default SIGUSR2 action would end the server when a launcher thread ends (round 5, Codex r259d #2)."""
-    if "prev" not in _PDEATH:
-        return True
-    if not _set_pdeathsig(0):
-        return False
-    return _put_back()
+    return _life_native().life_disarm_parent_death(sys.modules[__name__])
 
 
 def _put_back():
     """The inherited mask of PDEATH_SIG and its handler before arm_parent_death back; True when both held."""
-    if "prev" not in _PDEATH:
-        return True
-    prev, mask, ok = _PDEATH.pop("prev"), _PDEATH.pop("mask", None), True
-    try:
-        if mask is not None and PDEATH_SIG in mask:
-            signal.pthread_sigmask(signal.SIG_BLOCK, {PDEATH_SIG})
-    except (OSError, ValueError, AttributeError):
-        ok = False
-    try:
-        signal.signal(PDEATH_SIG, signal.SIG_DFL if prev is None else prev)
-    except (OSError, ValueError, TypeError):
-        ok = False
-    return ok
+    return _life_native().life_put_back(sys.modules[__name__])
 
 
 def run_server(argv):
@@ -535,28 +440,8 @@ def run_server(argv):
     split wants after it (tq259: cpupin.start_split puts the split on the whole process while it has one thread).
     The guard is first, before the CA discovery too (round 5, Codex r259d #2); a Linux signal that cannot be armed is
     dev's watch thread at once (the split is then dev's one class: two threads), never no guard."""
-    armed = False
-    if IS_WIN:
-        watch_parent(world_server=True)
-    else:
-        try:
-            armed = arm_parent_death()
-        except Exception:               # (a surprise arming is not armed: the watch thread, never a server unguarded)
-            armed = False
-        if not armed:
-            watch_parent(world_server=True)
-    ensure_ca_certs()
-    sys.path.insert(0, os.path.join(ROOT, "server"))
-    import earthd
-    if armed:
-        def guard():
-            watch_parent(world_server=True)
-            if not disarm_parent_death():
-                print("[BeamNG.Earth] the parent-death signal could not be turned off: its launcher check stays",
-                      flush=True)
-        earthd.START_GUARD = guard
-    sys.argv = ["earthd"] + argv
-    earthd.main()
+    main = _life_native().life_run_server(sys.modules[__name__], argv)
+    main()
 
 
 def run_addon(argv):
@@ -570,12 +455,15 @@ def run_addon(argv):
     runpy.run_path(script, run_name="__main__")
 
 
+def _profile_kernel():
+    return apppaths.launcher_kernel("LAUNCH_PROFILE_ABI", "supervisor profile")
+
+
 def telemetry_on():
-    """Anonymous usage reports (server/telemetry.py): on for players unless BNE_TELEMETRY=off; never under CI or a test
-    run (the first night's 'players' were mostly the release workflow's Windows test servers: each a new install)."""
-    if os.environ.get("CI") or "unittest" in sys.modules:
-        return False
-    return os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no")
+    """The launcher's default switch. CI, tests and the environment opt-out always suppress it."""
+    kernel = _profile_kernel()
+    import earthargs
+    return kernel.launch_profile_default("unittest" in sys.modules, os.environ, earthargs.reports_allowed)
 
 
 SNAPSHOT_ENV = "BNGEARTH_SETTINGS_SNAPSHOT"     # (cpupin.SNAPSHOT_ENV, for when cpupin cannot load: a test keeps them one)
@@ -583,18 +471,19 @@ class _Refused(Exception):
     """earthd's parser refusing a command, or answering its --help: (text, exit status) as earthd would print them."""
 
 
-def _probe_class():
-    """earthargs.build_parser's parser class for a supervisor: what earthd would print and exit with is raised."""
-    class Probe(argparse.ArgumentParser):
-        def error(self, message):
-            raise _Refused(f"{self.format_usage()}{self.prog}: error: {message}\n", 2)
+class _Probe(argparse.ArgumentParser):
+    """Supervisors need the server's help or error text without printing or exiting."""
+    def __init__(self, **kwargs):
+        super().__init__(prog="earthd", **kwargs)
 
-        def exit(self, status=0, message=None):
-            raise _Refused(message or "", status)
+    def error(self, message):
+        raise _Refused(f"{self.format_usage()}{self.prog}: error: {message}\n", 2)
 
-        def print_help(self, file=None):
-            raise _Refused(self.format_help(), 0)
-    return Probe
+    def exit(self, status=0, message=None):
+        raise _Refused(message or "", status)
+
+    def print_help(self, file=None):
+        raise _Refused(self.format_help(), 0)
 
 
 class ServerArgs(tuple):
@@ -612,76 +501,29 @@ class ServerArgs(tuple):
 
 
 def server_profile(user_dir, options, root=None):
-    """ServerArgs of the command ["--user-dir", <user_dir>] + options (RECOMMENDED, the player's forwarded options and
-    the appended ones: the final argv after the supervisor's folder), parsed with earthd's own option table
-    (earthargs.build_parser; tq259 round 7, design review r259g F5): the player's options are never rewritten, the
-    folder served is the one earthd's argparse takes (the last --user-dir in any form it accepts, none after a "--"),
-    and a command earthd refuses or answers with --help is refused here, so no supervisor reads or prepares a folder
-    for a server that never serves it. A relative folder among the player's options is the child's (it runs in ROOT;
-    before round 7 it was the supervisor's cwd's, rewritten); the supervisor's own folder is joined to its cwd. No
-    abspath/normpath: "/bin/.." is the folder the kernel opens through the link (/usr), not "/". On Windows a folder
-    relative to a drive's own current folder ("D:profile") is refused (the supervisor and the server could resolve it
-    differently); UNC and "\\\\?\\" paths are kept as given."""
-    server = os.path.join(ROOT, "server")
-    if server not in sys.path:
-        sys.path.insert(0, server)
+    """Use earthd's option table and refusal messages. Preserve literal folder components through symlinks.
+    The supervisor's own path is relative to its cwd. Forwarded paths are relative to the child's root."""
+    kernel = _profile_kernel()
     import earthargs
-    import functools
-    own = os.path.join(os.getcwd(), user_dir) if user_dir else user_dir
-    ap = earthargs.build_parser(earthargs.LIGHT, parser_class=functools.partial(_probe_class(), prog="earthd"))
-    ap.set_defaults(cache_dir=None, telemetry=None)     # (given or not: the supervisors' decisions on them)
-    try:
-        args = ap.parse_args(["--user-dir", own] + [str(x) for x in options])
-        try:                    # (earthd.run's own refusals, before it fetches anything: the same text and status)
-            bad = apppaths.drive_relative_problem(args.cache_dir) if args.cache_dir is not None else None
-        except Exception:
-            bad = None
-        if bad:
-            ap.error(f"--cache-dir: {bad}")
-        lay = earthargs.layout_problem(args, earthargs.LIGHT)
-        if lay:
-            ap.error(lay)
-    except _Refused as e:
-        return ServerArgs((own, None, None, e.args[0], e.args[1]))
-    except Exception as e:      # (a converter failing otherwise: earthd's start would end in the same exception)
-        return ServerArgs((own, None, None, f"earthd: error: {type(e).__name__}: {e}\n", 1))
-    served = args.user_dir
-    if IS_WIN:      # (the raw tokens, before any join, on any drive: tq259 round 8, Codex r259j #5: the old check of
-        import ntpath   # the joined folder passed "C:profile" when ROOT was on C:, the join having made it absolute)
-        for raw in (user_dir, served):
-            if raw and ntpath.splitdrive(raw)[0] and not ntpath.isabs(raw):
-                return ServerArgs((own, None, None, f"earthd: error: --user-dir {raw}: a folder relative to "
-                                   "a drive's current folder; give the full path\n", 2))
-    if served:
-        served = os.path.join(ROOT if root is None else root, served)
-    return ServerArgs((own, served, args, None, None))
+    import ntpath
+    parser = earthargs.build_parser(earthargs.LIGHT, parser_class=_Probe)
+    parser.set_defaults(cache_dir=None, telemetry=None)
+    return ServerArgs(kernel.launch_profile(
+        user_dir, options, ROOT if root is None else root, IS_WIN, os.getcwd, os.path.join, ntpath,
+        parser, _Refused, apppaths.drive_relative_problem, earthargs))
 
 
 def reports_on(parsed, env=None):
-    """Whether a server started with these parsed options (ServerArgs.args) in env (default server_base_env(): the
-    child's base) sends usage reports at all: earthd's own rule, earthargs.reports_allowed (--telemetry on, not
-    --offline, no CI, BNE_TELEMETRY not off; tq259 round 8, Codex r259j #8: CI and BNE_TELEMETRY were left out); the
-    welcome page's choice still gates every report (telemetry.choices). The startup lines say this (tq259 round 7 own
-    pass: a player's "--telemetry off" was shown as on)."""
-    if parsed is None:
-        return False
-    import earthargs        # (server/ is on the path: parsed came from server_profile)
-    return earthargs.reports_allowed(getattr(parsed, "telemetry", None), getattr(parsed, "offline", False),
-                                     server_base_env() if env is None else env)
+    """Use earthd's reporting rule with the child's environment. The welcome page still gates every report."""
+    kernel = _profile_kernel()
+    import earthargs
+    return kernel.launch_profile_reports(parsed, env, server_base_env, earthargs.reports_allowed)
 
 
 def server_options(user_dir, extra, telemetry=None):
-    """(ServerArgs, options): the server's options after its --user-dir for this start (RECOMMENDED, then the
-    player's extra, then "--telemetry on" when telemetry (default telemetry_on()) and the parsed options neither
-    say --offline nor give --telemetry), and the ServerArgs of that final argv."""
-    options = RECOMMENDED + list(extra)
-    first = server_profile(user_dir, options)
-    if first.refused is not None:
-        return first, options
-    if (telemetry_on() if telemetry is None else telemetry) and not first.args.offline and first.args.telemetry is None:
-        options = options + ["--telemetry", "on"]
-        return server_profile(user_dir, options), options
-    return first, options
+    """The final (ServerArgs, options), keeping the player's tokens and respecting explicit and offline choices."""
+    return _profile_kernel().launch_profile_options(
+        user_dir, RECOMMENDED, extra, telemetry, telemetry_on, server_profile)
 
 
 def served_folder(user_dir, extra):
@@ -1077,50 +919,29 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     return proc
 
 
-ECHO_LEVELS = (" WARNING ", " ERROR ", " CRITICAL ")
+def _launch_monitor():
+    return apppaths.launcher_kernel("LAUNCH_MONITOR_ABI", "server startup monitoring")
 
 
 def echo_lines(lines, state):
-    """The lines of the server's log the console shows: warnings, errors and tracebacks (with their lines up to
-    the next log record), and 'Game connected' once. state: a dict kept between calls. Pure but for state."""
-    out = []
-    for line in lines:
-        line = line.rstrip("\n")
-        record = line[:4].isdigit() and line[4:5] == "-"        # '2026-10-17 07:04:50,488 INFO earthd: ...'
-        if record or line.startswith("earthd listening"):
-            state["tb"] = False
-        if line.startswith("Traceback"):
-            state["tb"] = True
-        if "client connected" in line and not state.get("connected"):
-            state["connected"] = True
-            out.append("  Game          connected to the world server")
-        elif state.get("tb") or (record and any(k in line for k in ECHO_LEVELS)):
-            out.append("  server: " + (line[11:] if record else line))
-    return out
+    """Console warnings, errors, tracebacks and the first connection, in log order."""
+    return _launch_monitor().launch_log_echo(lines, state)
 
 
 def keep_previous_log(path, keep=2):
-    """The last runs' logs as server.log.1 .. .<keep> (GitHub #687: a crashed session's log, with Python's fatal error
-    dump, was overwritten by the next start before the player could attach it)."""
-    try:
-        if not os.path.isfile(path) or os.path.getsize(path) == 0:
-            return
-        for i in range(keep, 1, -1):
-            older = f"{path}.{i - 1}"
-            if os.path.isfile(older):
-                os.replace(older, f"{path}.{i}")
-        os.replace(path, path + ".1")
-    except OSError:
-        pass                    # (still open somewhere on Windows: overwritten as before)
+    """Preserve crash logs across launches (#687)."""
+    _launch_monitor().launch_log_rotate(path, keep)
 
 
 def echo_server_log(path, proc):
     state = {}
+    monitor = _launch_monitor()
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             while True:
-                lines = f.readlines()
-                for text in echo_lines(lines, state):
+                # Limit each batch to roughly one startup tail, finishing the last line.
+                lines = f.readlines(monitor.LAUNCH_TAIL_BYTES)
+                for text in monitor.launch_log_echo(lines, state):
                     _out(text)
                 if not lines:
                     if proc.poll() is not None:
@@ -1147,74 +968,32 @@ def server_port_busy(port=SERVER_PORT):
 
 def _startup_tail(log_path):
     """A bounded, complete-line tail: startup failures can produce very large tracebacks/logs."""
+    limit = _launch_monitor().LAUNCH_TAIL_BYTES
     try:
         with open(log_path, "rb") as stream:
             stream.seek(0, os.SEEK_END)
-            start = max(0, stream.tell() - 65536)
+            start = max(0, stream.tell() - limit)
             stream.seek(start)
-            tail = stream.read(65536)
+            tail = stream.read(limit)
         return tail.partition(b"\n")[2] if start else tail
     except OSError:
         return b""
 
 
 def _startup_phase(tail):
-    phase = None
-    for line in tail.decode("utf-8", errors="replace").splitlines():
-        if " INFO earthd: startup: " in line:
-            phase = line.split(" INFO earthd: startup: ", 1)[1][:180]
-    return phase
+    return _launch_monitor().launch_log_phase(tail)
 
 
 def server_start_diagnostic(proc, log_path):
     """Describe exit versus deadline and the last known step/error, without dumping the whole log."""
-    import re
-    tail = _startup_tail(log_path)
-    code = proc.poll()
-    text = (f"The companion stopped before it was ready (exit code {code})." if code is not None else
-            "The companion is still running but did not become ready before the startup deadline.")
-    phase = _startup_phase(tail)
-    if phase:
-        text += " Last startup step: " + phase + "."
-    error = None
-    for line in tail.decode("utf-8", errors="replace").splitlines():
-        if " ERROR " in line or " CRITICAL " in line or re.match(r"^[\w.]+(?:Error|Exception):", line):
-            error = line.split(": ", 1)[-1] if " ERROR " in line or " CRITICAL " in line else line
-    if error:
-        error = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", error)[:400]
-        text += " Last error: " + error
-    return text
+    return _launch_monitor().launch_log_diagnostic(_startup_tail(log_path), proc.poll())
 
 
 def wait_server_ready(proc, log_path, port=SERVER_PORT, timeout=SERVER_START_S):
-    """Read the owned child's post-bind marker from its freshly truncated startup log.
-
-    Do not connect to the game protocol just to test readiness: that creates a fake game session.
-    Only the last 64 KiB are read each poll, even when startup produced a large log.
-    """
-    marker = b"earthd listening on 127.0.0.1:"
-    deadline = time.monotonic() + timeout
-    last_phase = None
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return False
-        try:
-            tail = _startup_tail(log_path)
-            phase = _startup_phase(tail)
-            if phase and phase != last_phase:
-                row(t("launcher.label.worldServer"), phase)
-                last_phase = phase
-            for line in tail.splitlines():
-                if not line.startswith(marker):
-                    continue
-                number, separator, _ = line[len(marker):].partition(b" ")
-                if separator and number.isdigit() and 0 < int(number) < 65536:
-                    if port == 0 or int(number) == port:
-                        return proc.poll() is None
-        except OSError:
-            pass
-        time.sleep(0.25)
-    return False
+    """Wait for the owned child's post-bind marker. A connection probe would create a fake game session."""
+    return _launch_monitor().launch_wait_ready(
+        proc, log_path, port, timeout, time.monotonic, time.sleep, _startup_tail,
+        lambda phase: row(t("launcher.label.worldServer"), phase))
 
 
 # The game is started before the world server is waited for (run): BNGE_GAME_FIRST=off waits for the server first, as
@@ -1341,60 +1120,62 @@ def stop_server(proc):
 
 # --- the game -------------------------------------------------------------------------------------
 
+def _location_kernel():
+    return apppaths.launcher_kernel("LAUNCH_LOCATION_ABI", "launcher game location")
+
+
 def game_install_dir():
-    """The game's install folder (its shaders/, BinLinux/ ...), or None: the chosen one, Windows' registry / Steam
-    libraries, else the Steam libraries' BeamNG.drive (the Linux build or the Windows one under Proton)."""
+    """The chosen game folder, first Windows installation or first Steam copy with shaders."""
     import install
-    own = apppaths.saved_game_dir()
-    if own:
-        return own
-    if os.name == "nt":
-        try:
-            return windows_game_dir()
-        except Exception:
-            return None
-    for lib in install._steam_roots():
-        d = os.path.join(lib, "steamapps", "common", "BeamNG.drive")
-        if os.path.isdir(os.path.join(d, "shaders")):
-            return d
-    return None
+    return _location_kernel().launch_game_location(
+        apppaths.saved_game_dir, os.name == "nt", windows_game_dir, install._steam_roots, os.path, None)
 
 
 def linux_game_exe():
+    """Prefer the chosen game directory, then look for the first native executable."""
     import install
-    own = apppaths.saved_game_dir()         # (the folder the player chose: --game-dir, the start's question)
-    if own:
-        return os.path.join(own, GAME_EXE_LINUX)
-    for lib in install._steam_roots():
-        exe = os.path.join(lib, "steamapps", "common", "BeamNG.drive", GAME_EXE_LINUX)
-        if os.path.isfile(exe):
-            return exe
-    return None
+    return _location_kernel().launch_game_location(
+        apppaths.saved_game_dir, False, windows_game_dir, install._steam_roots, os.path, GAME_EXE_LINUX)
+
+
+def _game_lifecycle():
+    return apppaths.launcher_kernel("GAME_LIFECYCLE_ABI", "game lifecycle")
+
+
+_broken_helpers = set()     # our small Windows programs that failed in this run: not tried again
 
 
 def windows_game_main_pids(pids):
-    """Exclude only confirmed CEF helpers; inaccessible command lines remain game candidates."""
+    """Exclude only confirmed CEF helpers; inaccessible command lines remain game candidates. Asks
+    earth-game-query.exe (native/gamequery); PowerShell when it is not there or failed."""
     if not pids:
         return pids
     import json
-    import re
+    helper = None if apppaths.GAME_QUERY_EXE in _broken_helpers else apppaths.windows_helper(apppaths.GAME_QUERY_EXE)
     command = ("Get-CimInstance -ClassName Win32_Process -Filter \"Name='BeamNG.drive.x64.exe'\" "
                "-Property ProcessId,CommandLine -ErrorAction Stop | "
                "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress")
-    try:
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                                capture_output=True, timeout=PROCESS_QUERY_S,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if result.returncode != 0:
-            return pids
-        data = json.loads((result.stdout or b"").decode("utf-8", errors="replace"))
-        rows = data if isinstance(data, list) else [data]
-        helpers = {row["ProcessId"] for row in rows if isinstance(row, dict)
-                   and isinstance(row.get("CommandLine"), str)
-                   and re.search(r'(?:^|\s|[\"])--type(?:=|\s)', row["CommandLine"])}
-        return [pid for pid in pids if pid not in helpers]
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        return pids
+    powershell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+    for argv in ([helper], powershell) if helper else (powershell,):
+        try:
+            result = subprocess.run(argv, capture_output=True, timeout=PROCESS_QUERY_S,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode == 0:
+                data = json.loads((result.stdout or b"").decode("utf-8", errors="replace"))
+                rows = data if isinstance(data, list) else [data]
+                if argv is powershell or _game_query_rows(data):
+                    return _game_lifecycle().game_main_pids(pids, rows)
+        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+            pass
+        if argv is not powershell:
+            _broken_helpers.add(apppaths.GAME_QUERY_EXE)
+    return pids
+
+
+def _game_query_rows(data):
+    """Is data an answer of earth-game-query.exe: a list of {"ProcessId": number, "CommandLine": text}?"""
+    return isinstance(data, list) and all(
+        isinstance(r, dict) and type(r.get("ProcessId")) is int and isinstance(r.get("CommandLine"), str) for r in data)
 
 
 def game_pids():
@@ -1413,39 +1194,14 @@ def game_pids():
             return None
         if r.returncode != 0:
             return None
-        text = (r.stdout or b"").decode("utf-8", errors="replace")
-        out = []
-        for line in text.splitlines():
-            if line.startswith(f'"{GAME_EXE_WIN}"'):
-                try:
-                    out.append(int(line.split('","')[1]))
-                except (IndexError, ValueError):
-                    pass
-        return windows_game_main_pids(out)
-    out = []
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/cmdline", "rb") as f:
-                args = f.read().split(b"\0")
-        except OSError:
-            continue
-        exe = args[0].decode(errors="replace") if args else ""
-        # by the file name: inside Steam's runtime container (pressure-vessel, a Flatpak Steam) the path differs
-        name = exe.replace("\\", "/").rsplit("/", 1)[-1]
-        names = (os.path.basename(GAME_EXE_LINUX), GAME_EXE_WIN)
-        if name not in names:
-            # ... and argv[0] may not name the game at all: the executable itself (the world server's cpupin found a
-            # Flatpak Steam's game this way while the launcher saw none, a player's video 2026-10-17: the server
-            # stopped ~30 s after the game started, and a second start found no game and launched it again)
-            try:
-                name = os.path.basename(os.readlink(f"/proc/{d}/exe"))
-            except OSError:
-                continue
-        if name in names and not any(b"--type=" in a for a in args):     # (its CEF helpers: one rewritten argv string)
-            out.append(int(d))
-    return out
+        return windows_game_main_pids(_game_lifecycle().game_tasklist(r.stdout or b"", GAME_EXE_WIN))
+    names = (os.path.basename(GAME_EXE_LINUX), GAME_EXE_WIN)
+    return _game_lifecycle().game_linux_pids(names, os.listdir("/proc"), _read_game_command, os.readlink)
+
+
+def _read_game_command(path):
+    with open(path, "rb") as stream:
+        return stream.read()
 
 
 def windows_visible_window(pids):
@@ -1454,23 +1210,10 @@ def windows_visible_window(pids):
     saying "already running" and never started the game (GitHub #1038)."""
     if not IS_WIN or not pids:
         return None
+    desktop = _desktop_kernel()
     try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32")
-        want, found = set(int(p) for p in pids), []
-        proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-        def each(hwnd, _lp):
-            if user32.IsWindowVisible(hwnd):
-                pid = wintypes.DWORD()
-                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                if pid.value in want:
-                    found.append(pid.value)
-                    return False
-            return True
-        user32.EnumWindows(proto(each), 0)
-        return bool(found)
+        # (a number no process id can have never matches)
+        return desktop.desktop_visible([pid for pid in map(int, pids) if 0 <= pid <= 0xffffffff])
     except Exception:
         return None
 
@@ -1481,39 +1224,23 @@ STUCK_GAME_S = 15.0     # a game "already running" without a window this long af
 def windowless_game(pids_fn=None, window_fn=None, wait_s=STUCK_GAME_S, sleep=time.sleep):
     """True when the game seen running has no visible window now and still none wait_s later (a game process left
     hanging in the background); False / None (it could not be told) otherwise."""
-    pids_fn, window_fn = pids_fn or game_pids, window_fn or windows_visible_window
-    pids = pids_fn()
-    if not pids or window_fn(pids) is not False:
-        return False if pids else None
-    sleep(wait_s)
-    pids = pids_fn()
-    return bool(pids) and window_fn(pids) is False
+    return _game_lifecycle().game_windowless(
+        pids_fn or game_pids, window_fn or windows_visible_window, wait_s, sleep)
+
+
+def _read_game_connections(path):
+    with open(path) as stream:
+        return stream.read()
 
 
 def game_connected():
-    """The game's mod is connected to the world server (Linux: an established TCP connection to SERVER_PORT in
-    /proc/net/tcp). The game is running however its process looks inside a sandbox."""
-    if IS_WIN:
-        return False
-    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            with open(path) as f:
-                rows = f.read().splitlines()[1:]
-        except OSError:
-            continue
-        for row in rows:
-            cols = row.split()
-            if len(cols) > 3 and cols[3] == "01" and int(cols[1].rsplit(":", 1)[1], 16) == SERVER_PORT:
-                return True
-    return False
+    """An established connection to the world server also identifies a sandboxed Linux game."""
+    return _game_lifecycle().game_connected(IS_WIN, SERVER_PORT, _read_game_connections)
 
 
 def game_alive():
-    """True / False, or None when it could not be told (a process query that failed: not "gone")."""
-    pids = game_pids()
-    if pids is None:
-        return True if game_connected() else None
-    return bool(pids) or game_connected()
+    """A failed process query leaves the game state unknown unless the mod is connected."""
+    return _game_lifecycle().game_alive(game_pids(), game_connected)
 
 
 GAME_CLOSING_S = 8.0            # game_still_running: a game seen at the start is watched this long for closing
@@ -1523,80 +1250,43 @@ def game_still_running(alive=None, wait_s=GAME_CLOSING_S, step_s=1.5, sleep=time
     """A game running when the launcher starts, still running a moment later: one that was closing (the app
     started again right after the game was closed) is not "already running" (the launcher then waited for a game
     that never came, telling the player to start it from Steam; seen 2026-11-05)."""
-    alive = alive or game_alive
-    if not alive():
-        return False
-    waited = 0.0
-    while waited < wait_s:
-        sleep(step_s)
-        waited += step_s
-        if not alive():
-            return False
-    return True
+    return _game_lifecycle().game_still_running(alive or game_alive, wait_s, step_s, sleep)
+
+
+def _steam_runtime_kernel():
+    return apppaths.launcher_kernel("STEAM_RUNTIME_ABI", "Linux Steam runtime selection")
+
+
+def _read_steam_process(path):
+    with open(path) as stream:
+        return stream.read()
 
 
 def steam_running():
+    """Confirm the Steam client, including Flatpak PID namespaces and reused PIDs."""
     import install
-    pidfiles = []
-    for home in install.homes():        # (a container's own home inside the real one: GitHub #709)
-        pidfiles += [os.path.join(home, ".steam", "steam.pid"),
-                     os.path.join(home, ".var", "app", "com.valvesoftware.Steam", ".steam", "steam.pid")]
-    for pidfile in pidfiles:
-        try:
-            with open(pidfile) as f:
-                pid = int(f.read().strip())
-            with open(f"/proc/{pid}/comm") as f:
-                if f.read().strip() == "steam":
-                    return True
-        except (OSError, ValueError):
-            pass
-    # (a Flatpak Steam runs in its own PID namespace: its steam.pid names a pid the host cannot see — the user's
-    # report, 2026-10-26: the app then started the game through Steam, where the GPU choice and the grass patch do
-    # not reach the game — so a running client is also recognised by its process)
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/comm") as f:
-                if f.read().strip() == "steam":
-                    return True
-        except OSError:
-            continue
-    return False
+    return _steam_runtime_kernel().steam_client_running(install.homes(), _read_steam_process, os.listdir)
 
 
 def steam_runtime(exe):
-    """The Steam Linux Runtime ("sniper") container's entry point in the game's Steam library, or None. Steam runs the
-    native game inside it; started on the host instead, the game's UI (CEF) failed on SteamOS: "failed to initialize
-    application, shutting down" right after its window opened (a Steam Deck, 2026-10-20). LD_PRELOAD reaches the
-    game through it (pressure-vessel carries preloaded libraries into the container)."""
-    common = os.path.dirname(os.path.dirname(os.path.dirname(exe)))       # .../steamapps/common
-    entry = os.path.join(common, "SteamLinuxRuntime_sniper", "_v2-entry-point")
-    return entry if os.path.isfile(entry) and os.access(entry, os.X_OK) else None
+    """Steam Linux Runtime ("sniper") in the game's own library, needed by CEF on SteamOS."""
+    return _steam_runtime_kernel().steam_sniper_runtime(exe, os.access, os.X_OK)
 
 
 def under_gamescope():
     """Linux: running in a Steam Deck's Game Mode (gamescope's session)."""
-    return bool(os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")) or os.environ.get("XDG_CURRENT_DESKTOP") == "gamescope"
+    return _steam_runtime_kernel().steam_gamescope(os.environ)
 
 
 def steam_overlay_lib():
-    """Steam's 64-bit overlay library (gameoverlayrenderer.so), or None. In Game Mode gamescope shows only the windows
-    it tags as the running Steam game, which this library does: the game started directly without it ran, but the
-    screen kept Steam's loading spinner (a Steam Deck, 2026-10-20)."""
+    """Steam's 64-bit overlay library, which identifies the game window to gamescope."""
     import install
-    for root in install._steam_roots():
-        lib = os.path.join(root, "ubuntu12_64", "gameoverlayrenderer.so")
-        if os.path.isfile(lib):
-            return lib
-    return None
+    return _steam_runtime_kernel().steam_overlay_path(install._steam_roots())
 
 
 def sandboxed_game(exe):
     """The game is installed by a Flatpak / snap Steam: it only runs inside that sandbox (through Steam)."""
-    home = os.path.expanduser("~")
-    return any(os.path.realpath(exe).startswith(os.path.realpath(os.path.join(home, *p)) + os.sep)
-               for p in ((".var", "app"), ("snap",)))
+    return _steam_runtime_kernel().steam_sandboxed(exe, os.path.expanduser("~"), os.path.realpath)
 
 
 def gcpatch_stale_source(lib):
@@ -1638,14 +1328,20 @@ def gcpatch_lib():
 
 def clean_env():
     """The environment for the game: without the frozen app's library path (PyInstaller keeps the original)."""
+    native = apppaths.launcher_kernel("EXTERNAL_ENV_ABI", "game environment")
+    return native.child_external(os.environ, "game", bool(FROZEN), IS_WIN)
+
+
+def plain_clean_env():
+    """clean_env() without the native module, for the two places that must work when it is missing or damaged: the
+    newer copy beside this one (hand_over) and the window that says so (stop_without_native). Same rules as
+    native/launcher/src/childenv.rs (test_external_env compares them)."""
     env = dict(os.environ)
-    for k in ("LD_LIBRARY_PATH",):
-        orig = env.pop(k + "_ORIG", None)
-        if FROZEN:
-            if orig is not None:
-                env[k] = orig
-            else:
-                env.pop(k, None)
+    orig = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    if FROZEN:
+        env.pop("LD_LIBRARY_PATH", None)
+        if orig is not None:
+            env["LD_LIBRARY_PATH"] = orig
     for k in ("APPDIR", "APPIMAGE", "ARGV0", "OWD"):      # AppImage runtime variables
         env.pop(k, None)
     return env
@@ -1676,25 +1372,12 @@ STEAM_COLD_S = 90.0         # added to both when Steam itself was not running ye
 STEAM_SETTLE_S = 3.0        # Steam asking the player something must still ask after this long to be said
 STEAM_SLOW_S = 6.0          # Steam's steps for the game are shown when the game has not come after this long
 STEAM_WATCH_S = 900.0       # how long Steam's later steps are still echoed (a game update before the start)
-STEAM_GAME_LINE = re.compile(r"GameAction \[AppID %s, ActionID \d+\] : (.*)" % APP_ID)
 
 
 def windows_steam():
-    """(steam.exe, its console log) on Windows from the registry (HKCU\\Software\\Valve\\Steam), each None if unknown."""
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
-            def get(name):
-                try:
-                    return winreg.QueryValueEx(k, name)[0]
-                except OSError:
-                    return None
-            exe, root = get("SteamExe"), get("SteamPath")
-    except (OSError, ImportError):
-        return None, None
-    exe = os.path.normpath(exe) if exe and os.path.isfile(exe) else None
-    log = os.path.normpath(os.path.join(root, "logs", "console_log.txt")) if root else None
-    return exe, log
+    """The Windows Steam executable and console log, each None when unknown."""
+    return apppaths.launcher_kernel("LAUNCH_REGISTRY_ABI", "Windows installation registry").launch_registry_paths(
+        os.path)
 
 
 def windows_steam_running():
@@ -1704,73 +1387,36 @@ def windows_steam_running():
                            capture_output=True, timeout=PROCESS_QUERY_S)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return '"steam.exe"' in (r.stdout or b"").decode("utf-8", errors="replace").lower()
+    return _location_kernel().launch_steam_running(r.stdout)
+
+
+def _steam_watch_kernel():
+    return apppaths.launcher_kernel("STEAM_ECHO_ABI", "Steam startup")
+
+
+def _steam_times():
+    return STEAM_RETRY_S, STEAM_DIRECT_S, STEAM_COLD_S, STEAM_SETTLE_S, STEAM_SLOW_S
 
 
 class SteamLog:
-    """Steam's console log (logs/console_log.txt) read from where it ended at the hand-off: what Steam does with the
-    game. read() -> its new complete lines ([] when it cannot be read)."""
+    """Read complete new lines of Steam's console log from the handoff offset."""
 
     def __init__(self, path):
         self.path = path
-        try:
-            self.pos = os.path.getsize(path) if path else None
-        except OSError:
-            self.pos = None
+        self._ef = _steam_watch_kernel()
+        self.pos = self._ef.steam_log_position(path)
 
     def read(self):
-        if self.path is None:
-            return []
-        try:
-            size = os.path.getsize(self.path)
-            if self.pos is None or size < self.pos:     # (written anew: Steam restarted)
-                self.pos = 0
-            with open(self.path, "rb") as f:
-                f.seek(self.pos)
-                data = f.read()
-        except OSError:
-            return []
-        cut = data.rfind(b"\n") + 1
-        self.pos += cut
-        return data[:cut].decode("utf-8", errors="replace").splitlines()
+        self.pos, lines = self._ef.steam_log_read(self.path, self.pos)
+        return lines
 
 
 def steam_news(lines):
-    """Steam's console log lines -> [(kind, text)] about this game: ("asked", url) Steam got our link (or -applaunch),
-    ("step", what) a step of its start ("LaunchApp changed task to SynchronizingCloud with ..."), ("started", "") the
-    game's process created."""
-    out = []
-    for line in lines:
-        if APP_ID not in line:
-            continue
-        if "ExecuteSteamURL" in line or "ExecCommandLine" in line:
-            out.append(("asked", line.split("]", 1)[-1].strip()))
-        elif "Game process added" in line:
-            out.append(("started", ""))
-        else:
-            m = STEAM_GAME_LINE.search(line)
-            if m:
-                out.append(("step", m.group(1).strip()))
-    return out
+    return _steam_watch_kernel().steam_news(APP_ID, lines)
 
 
 def steam_step_text(step):
-    """A step of Steam's start of the game in plain words, or None for the ordinary quick ones."""
-    m = re.match(r"LaunchApp waiting for user response to (\w+)", step)
-    if m:
-        return f"waiting for you in Steam's window ({m.group(1)}): answer it there and the game starts"
-    m = re.match(r"LaunchApp changed task to (\w+)", step)
-    if m:
-        task = m.group(1)
-        if task in ("Completed", "CreatingProcess", "WaitingGameWindow"):
-            return None
-        return {"SynchronizingCloud": "synchronizing your Steam Cloud saves",
-                "UpdatingApp": "updating BeamNG.drive first (Steam's Downloads page shows how far)",
-                "WaitingForUpdate": "updating BeamNG.drive first (Steam's Downloads page shows how far)",
-                }.get(task, task)
-    if re.search(r"fail|error|cancel", step, re.I):
-        return step
-    return None
+    return _steam_watch_kernel().steam_step_text(step)
 
 
 def windows_direct_start(win_args=(), options_line=None):
@@ -1800,72 +1446,24 @@ def steam_handoff(ask, retry, direct, alive, steam_log, steam_up=None, clock=tim
     2026-11-12). Returns (how, proc): "started" (the game or its launcher runs), "steam" (Steam is on it), "direct"
     (proc: the direct start), "none" (nothing worked: the player is told what to do)."""
     report = report or (lambda text: row("Steam", text))
-    up = steam_up() if steam_up else True
-    extra = STEAM_COLD_S if up is False else 0.0
-    if up is False:
-        say("  (Steam is not running: it starts first, then the game)")
-    t0 = clock()
-    ask()
-    if meanwhile:
-        meanwhile()
-    retried, busy, said, pending = False, None, set(), {}
-    while True:
-        now = clock() - t0
-        if alive():
-            return "started", None
-        for kind, text in steam_news(steam_log.read()):
-            if kind == "started":
-                return "started", None
-            if kind == "step":
-                busy = now if busy is None else busy
-                m = re.match(r"LaunchApp (?:waiting for user response to|continues with user response) \"?(\w+)", text)
-                if m and text.startswith("LaunchApp waiting"):
-                    pending[m.group(1)] = now
-                elif m:
-                    pending.pop(m.group(1), None)
-                else:
-                    msg = steam_step_text(text)
-                    if msg and msg not in said and now >= STEAM_SLOW_S:
-                        said.add(msg)
-                        report(msg)
-        for what, since in list(pending.items()):
-            if now - since >= STEAM_SETTLE_S:
-                msg = steam_step_text(f"LaunchApp waiting for user response to {what}")
-                pending.pop(what)
-                if msg not in said:
-                    said.add(msg)
-                    report(msg)
-        if busy is not None and now - busy >= STEAM_SETTLE_S + 1:
-            return "steam", None
-        if busy is None and not retried and now >= STEAM_RETRY_S + extra:
-            retried = True
-            report("no word from Steam about the game yet: asking it again")
-            retry()
-        if busy is None and now >= STEAM_DIRECT_S + extra:
-            report(f"Steam did not start the game within {STEAM_DIRECT_S + extra:.0f} s: starting BeamNG.drive "
-                   "directly (without Steam Input and Steam's overlay)")
-            proc = direct()
-            return ("direct", proc) if proc is not None else ("none", None)
-        sleep(0.5)
+    return _steam_watch_kernel().steam_watch(APP_ID, _steam_times(), steam_log, alive, clock, sleep, report,
+                                              (ask, retry, direct), steam_up, meanwhile, say)
 
 
 def steam_echo(steam_log, alive, until_s=STEAM_WATCH_S, clock=time.monotonic, sleep=time.sleep, report=None):
     """In the background after steam_handoff's "steam": Steam's later steps of the start said as they come (a game update
-    first, a question in its window), until the game runs or until_s."""
+    first, a question in its window), until the game runs, Steam logs its process or until_s."""
     report = report or (lambda text: row("Steam", text))
 
     def run():
-        t0, said = clock(), set()
-        while clock() - t0 < until_s:
-            if alive():
+        # (the loop and the sleep stay here: the exit hook would wait for a thread inside the native module)
+        echo, start = _steam_watch_kernel().SteamEcho(APP_ID, _steam_times()), clock()
+        while (now := clock() - start) < until_s and not alive():
+            texts, started = echo.poll(now, steam_log.read())
+            for text in texts:
+                report(text)
+            if started:
                 return
-            for kind, text in steam_news(steam_log.read()):
-                if kind == "started":
-                    return
-                msg = steam_step_text(text) if kind == "step" else None
-                if msg and msg not in said and not text.startswith("LaunchApp waiting"):
-                    said.add(msg)
-                    report(msg)
             sleep(2)
 
     threading.Thread(target=run, name="steam-echo", daemon=True).start()
@@ -1907,49 +1505,27 @@ def windows_steam_start(win_args=(), meanwhile=None):
 
 
 def _ini(path):
-    """key = value lines of an ini file (BeamNG's own, with a BOM)."""
-    out = {}
+    """Read BeamNG's key/value pairs, preserving Windows ANSI folder names and UTF-8 BOM handling."""
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except OSError:
-        return out
-    # UTF-8, else the Windows ANSI code page (a user folder named in it, "C:\Users\Mikołaj\..." in cp1250, read with
-    # errors="replace" named a folder that did not exist: GitHub #770)
-    for enc in ("utf-8-sig", "mbcs", "cp1252"):
-        try:
-            text = raw.decode(enc)
-            break
-        except (UnicodeDecodeError, LookupError):
-            continue
-    else:
-        text = raw.decode("utf-8", errors="replace")
-    for line in text.splitlines():
-        if "=" in line and not line.lstrip().startswith((";", "#", "[")):
-            k, v = line.split("=", 1)
-            out[k.strip()] = os.path.expandvars(v.strip())
-    return out
+        return {}
+    return _location_kernel().launch_read_ini(raw, os.path.expandvars)
 
 
 def windows_beamng_ini():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-    return _ini(os.path.join(base, "BeamNG", "BeamNG.drive.ini"))
+    return _location_kernel().launch_beamng_ini(os.environ, os.path, _ini)
 
 
 def windows_installs():
-    """Every BeamNG.drive copy on Windows (also inside a Proton prefix), in the search order (gameinstall.find_windows):
-    the folder the player chose, installPath in %LOCALAPPDATA%\\BeamNG\\BeamNG.drive.ini (as BeamMP's launcher finds
-    it), the game's registry key, Steam's libraries, the Epic Games Launcher's manifests."""
-    return gameinstall.find_windows(saved=apppaths.saved_game_dir(), ini=windows_beamng_ini(),
-                                    registry=gameinstall.read_registry_values(),
-                                    steam_path=gameinstall.read_steam_path(),
-                                    manifest_dir=gameinstall.epic_manifest_dir())
+    """All Windows installations in gameinstall's search order, including those inside a Proton prefix."""
+    return _location_kernel().launch_windows_installs(gameinstall, apppaths.saved_game_dir, windows_beamng_ini)
 
 
 def windows_game_dir():
-    """The game's folder on Windows: the first copy found (windows_installs), or None."""
-    found = windows_installs()
-    return found[0].root if found else None
+    """The first discovered Windows copy's root, or None."""
+    return _location_kernel().launch_first_game(windows_installs())
 
 
 # --gfx -> the game's -gfx value. The game knows "dx11" and "vk" but not "dx12" (2026-10-24, a Windows 10 / RTX 3060
@@ -1962,50 +1538,16 @@ GFX_ARG = {"dx11": "dx11", "dx12": "d3d12", "vk": "vk"}
 
 STEER_VARS = ("DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME", "MESA_VK_DEVICE_SELECT",
               "VK_DRIVER_FILES", "VK_ICD_FILENAMES")     # one set: the player (or their launch options) steer
-GPU_VENDORS = {"0x10de": "nvidia", "0x1002": "amd", "0x8086": "intel"}
+_DRM_DIRECTORY = "/sys/class/drm"
+
+
+def _launch_gpu():
+    return apppaths.launcher_kernel("LAUNCH_GPU_ABI", "hybrid graphics selection")
 
 
 def gpu_scan():
-    """Every PCI display controller, in DRM card order: (vendor, boot, vram, driver) — vendor from the PCI ID
-    ("nvidia"/"amd"/"intel"/"other"), boot: the firmware starts it (the GPU apps get by default), vram: the bytes
-    the driver reports (0: it does not say; NVIDIA's proprietary one never does), driver: the bound kernel
-    module's name ("" none)."""
-    import glob
-    out = []
-    for card in sorted(glob.glob("/sys/class/drm/card[0-9]*")):
-        d = os.path.join(card, "device")
-        try:
-            with open(os.path.join(d, "class")) as f:
-                if not f.read().strip().startswith("0x03"):    # a display controller (VGA, or NVIDIA's 3D one)
-                    continue
-            with open(os.path.join(d, "vendor")) as f:
-                vendor = GPU_VENDORS.get(f.read().strip().lower(), "other")
-        except OSError:
-            continue                    # a non-PCI card (simpledrm, a VM's): nothing to read
-        boot, vram, driver = False, 0, ""
-        try:
-            with open(os.path.join(d, "boot_vga")) as f:
-                boot = f.read().strip() == "1"
-        except OSError:
-            pass
-        for n in ("mem_info_vram_size", "mem_info_vram_total"):        # amdgpu's name, then nouveau's
-            try:
-                with open(os.path.join(d, n)) as f:
-                    vram = int(f.read())
-                    break
-            except (OSError, ValueError):
-                pass
-        try:
-            driver = os.path.basename(os.path.realpath(os.path.join(d, "driver")))
-        except OSError:
-            pass
-        out.append((vendor, boot, vram, driver))
-    return out
-
-
-def _gb(n):
-    """VRAM bytes as text (0: "unknown")."""
-    return f"{n / (1 << 30):.1f} GB" if n else "unknown"
+    """PCI display controllers in DRM card order as (vendor, boot, VRAM bytes, driver)."""
+    return _launch_gpu().launch_gpu_scan(_DRM_DIRECTORY)
 
 
 def gpu_plan(mode, environ=None, scan=None):
@@ -2021,71 +1563,16 @@ def gpu_plan(mode, environ=None, scan=None):
     the default one) through its device-select layer, which the server's wgpu compute sees too. Which of two Mesa
     GPUs is the discrete one comes from the VRAM they report; without that (and without the NVIDIA driver) auto
     gives up and discrete guesses DRI_PRIME=1."""
-    environ = os.environ if environ is None else environ
-    for k in STEER_VARS:
-        if environ.get(k):
-            return None, f"{k} is set already: the player steers, nothing done"
-    if mode == "off":
-        return None, ""
-    gpus = scan if scan is not None else gpu_scan()
-    if len(gpus) < 2:
-        return None, ("one GPU: nothing to steer" if gpus else "no GPU seen: nothing to steer")
-    boot = next((g for g in gpus if g[1]), gpus[0])
-    nv = [g for g in gpus if g[0] == "nvidia" and g[3] == "nvidia"]
-    if nv:
-        if boot not in nv or mode == "discrete":
-            return ({"__NV_PRIME_RENDER_OFFLOAD": "1", "__GLX_VENDOR_LIBRARY_NAME": "nvidia"},
-                    "NVIDIA PRIME render offload: the game renders on the NVIDIA GPU" +
-                    (" (--gpu discrete; the default GPU is the NVIDIA one already)" if boot in nv else ""))
-        return None, "the default GPU is the NVIDIA one already: nothing to steer"
-    big = max(gpus, key=lambda g: g[2])
-    if big[2] <= boot[2]:
-        if mode == "discrete" and not big[2] and not boot[2]:
-            return {"DRI_PRIME": "1"}, "DRI_PRIME=1 (--gpu discrete; the drivers do not say which GPU has more VRAM)"
-        return None, ("the default GPU has the most VRAM: nothing to steer" if big[2] else
-                      "cannot tell which GPU has more VRAM: nothing steered (set DRI_PRIME=1, or --gpu discrete)")
-    return {"DRI_PRIME": "1"}, (f"DRI_PRIME=1: the game renders on the {big[0]} GPU ({_gb(big[2])}; the default "
-                                f"{boot[0]} one has {_gb(boot[2])})")
+    return _launch_gpu().launch_gpu_plan(mode, os.environ if environ is None else environ, STEER_VARS, scan, gpu_scan)
+
+
+def _steam_reader():
+    return apppaths.launcher_kernel("STEAM_OPTIONS_ABI", "Steam settings")
 
 
 def _vdf(text):
-    """Steam's VDF format as a dict tree ("key" "value" pairs in { } braces; // comments; a duplicate key keeps
-    the last)."""
-    import re
-    text = re.sub(r"(^|\s)//[^\n]*", r"\1", text)
-    out, stack, key = {}, [], None
-    cur = out
-    for quoted, brace in re.findall(r'"((?:\\.|[^"\\])*)"|([{}])', text):
-        if brace == "{":
-            stack.append((cur, key))
-            cur, key = {}, None
-        elif brace == "}":
-            done, (cur, key) = cur, stack.pop()
-            cur[key] = done
-            key = None
-        elif key is None:
-            key = re.sub(r"\\(.)", r"\1", quoted)
-        else:
-            cur[key] = re.sub(r"\\(.)", r"\1", quoted)
-            key = None
-    return out
-
-
-def _vdf_apps_options(tree, appid):
-    """LaunchOptions of appid in a parsed VDF tree: the value under the appid key's dict, wherever it nests
-    (config.vdf's InstallConfigStore/Software/Valve/Steam/apps, registry.vdf's HKCU/.../apps)."""
-    found = []
-
-    def walk(node):
-        if not isinstance(node, dict):
-            return
-        for k, v in node.items():
-            if k == appid and isinstance(v, dict) and "LaunchOptions" in v:
-                found.append(str(v["LaunchOptions"] or ""))
-            walk(v)
-
-    walk(tree)
-    return found[0] if found else ""
+    """Parsed settings for callers that need the full tree."""
+    return _steam_reader().steam_vdf(text)
 
 
 def steam_launch_options(roots=None):
@@ -2094,19 +1581,8 @@ def steam_launch_options(roots=None):
     Steam config here. Steam writes the file when it saves the setting (a start through Steam applies the options
     itself, so only the direct start adopts them; the Windows game always starts through Steam)."""
     import install
-    seen = False
-    for root in roots if roots is not None else install._steam_roots():
-        for name in (os.path.join("config", "config.vdf"), "registry.vdf"):
-            try:
-                with open(os.path.join(root, name), encoding="utf-8", errors="replace") as f:
-                    tree = _vdf(f.read())
-            except OSError:
-                continue
-            seen = True
-            line = _vdf_apps_options(tree, APP_ID)
-            if line:
-                return line
-    return "" if seen else None
+    paths = install._steam_roots() if roots is None else list(roots)
+    return _steam_reader().steam_options(paths, APP_ID)
 
 
 def steam_user_path(line):
@@ -2130,23 +1606,7 @@ def split_launch_options(line):
     %command% to export variables too, so none was meant). The part before %command% is split as a shell does (its
     quotes); a value's $NAME is expanded at the start (launch_env). The options after it are split at spaces (the
     Windows start reads them too: a shell's backslash rules would eat its paths)."""
-    import re
-    import shlex
-    pre, have_cmd, post = line.partition("%command%")
-    if not have_cmd:
-        return {}, [], pre.split()
-    env, wrapper = {}, []
-    try:        # (Steam runs the line in a shell: VAR="a b" is one variable without its quotes; r290)
-        words = shlex.split(pre)
-    except ValueError:          # (an unbalanced quote: as before)
-        words = pre.split()
-    for t in words:
-        name, eq, value = t.partition("=")
-        if eq and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            env[name] = value
-        else:
-            wrapper.append(t)
-    return env, wrapper, post.split()
+    return _steam_reader().steam_split(line)
 
 
 _LAUNCH_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
@@ -2201,34 +1661,108 @@ def native_game_env(env, steam_env, lib, user_dir=None, overlay=None):
 # temp/shaders/shaders.vk.db by shader path, stage and macros, not by the text, so after the sky patch it could keep
 # serving the old build; -noLoadShaderCache made the game skip loading that cache for one start (it compiled the shaders
 # it used and wrote its cache again; about 3 s longer). Every native Linux game argv the launcher spawns itself
-# (start_game's and direct_start's, both through native_game_argv) has it right after the game's program. Steam,
-# Proton, Flatpak/snap, Windows and a game already running get nothing from the launcher (tq262 r13: the flag only).
+# (start_game's and direct_start's, both through native_game_argv) has it right after the game's program, but for a start
+# proven not to need it (ShaderStore). Steam, Proton, Flatpak/snap, Windows and a game already running get nothing from
+# the launcher (tq262 r13: the flag only).
 SHADER_CACHE_FLAG = "-noLoadShaderCache"
+# Left out for a start whose store is proven good (tq 781; native/launcher/src/shader_stamp.rs has the rule): on one Steam
+# Deck (seven starts, 2026-12-29) the flag cost about 59 s until the loading screen was gone. BNGE_SHADER_STAMP=off:
+# always passed.
+SHADER_STAMP = os.environ.get("BNGE_SHADER_STAMP", "on").lower() not in ("off", "0", "false", "no")
+SHADER_WALK_S = 5.0         # the check before a start takes longer than this: given up, the flag is passed
+SHADER_WALK_END_S = 20.0    # ... after the game's end, where nobody waits for it
 
 
-def native_game_argv(prefix, exe, options):
-    """The argv of a native Linux game the launcher spawns: prefix (a wrapper command, the Steam runtime), the game's
-    program, -noLoadShaderCache, then options (ours, BNGE_GAME_ARGS, Steam's launch options) exactly as given. A
-    player's own copy of the flag stays where it was (the game then sees it twice; not tested in game). First after the
-    program, so no option before it can take it as a value."""
-    return [*prefix, exe, SHADER_CACHE_FLAG, *options]
+class ShaderStore:
+    """One start's answer to "may the game load its shader store": left_out (the flag is not passed) and why, one plain
+    sentence. Any doubt or error passes the flag. native_game_argv asks before the spawn (it takes the last start's
+    record away, nothing else), run() calls started() once the game is known to run (the store then goes, the game
+    writes it anew when it ends), ended() records this start when it ended well and nothing changed meanwhile. A start
+    through a wrapper command (gamemoderun, a prompt) is never proven or recorded, its store never deleted: the exit
+    code and the moment of the start are the command's, not the game's."""
+
+    def __init__(self, user_dir):
+        self.user_dir, self.left_out, self.why = user_dir, False, "nothing was checked"
+        self._what = self._record = None
+
+    @staticmethod
+    def _native():
+        return apppaths.launcher_kernel("SHADER_STAMP_ABI", "the shader store check", 3)
+
+    def may_load(self, prefix, exe, options, env=None, wrapper=()):
+        self.left_out, self._record = False, None
+        try:
+            native = self._native()
+            if not SHADER_STAMP or wrapper:
+                native.shader_stamp_forget(self.user_dir)
+                self.why = "BNGE_SHADER_STAMP is off" if not SHADER_STAMP else \
+                    f"the game is started through another command ({wrapper[0]}), and what that starts, and when, " \
+                    "cannot be checked"
+                return False
+            import install
+            import skypatch
+            # (Steam's overlay is there in Game Mode only and has no part in the game's shaders)
+            libs = [p for p in re.split(r"[:\s]+", (env or {}).get("LD_PRELOAD") or "")
+                    if p and os.path.basename(p) != "gameoverlayrenderer.so"]
+            gpu = sorted(f"{k}={v}" for k, v in (env or {}).items()
+                         if k in (*STEER_VARS, "LD_LIBRARY_PATH") or k.startswith("VK_"))
+            self._what = (os.path.dirname(os.path.dirname(exe)), self.user_dir, install.MOD_NAME,
+                          list(skypatch.PATCHED), [*gpu, "", *prefix, exe, "", *options], libs)
+            self.left_out, self.why, self._record = native.shader_stamp_begin(
+                self._what, lambda: game_alive() is False, SHADER_WALK_S)
+        except Exception as e:      # (never in the way of a start; a stop, KeyboardInterrupt, goes on)
+            self.left_out, self.why = False, f"the check failed ({type(e).__name__}: {e})"
+        return self.left_out
+
+    def started(self, proc):
+        """start_game is done. proc runs: the old store goes. None or ended: the start failed or Steam made it; nothing
+        is recorded, nothing was touched."""
+        if proc is None or proc.poll() is not None:
+            self._record = None
+        if self._record is not None:
+            self._step(self._record.started)
+
+    def ended(self, proc):
+        """After the game's end, seen by this launcher: record this start for the next one. Says why when it cannot."""
+        record, self._record = self._record, None
+        if proc is not None and record is not None:
+            self._step(record.end, self._what, proc.poll(), SHADER_WALK_END_S)
+
+    def _step(self, step, *what):
+        try:
+            why = step(*what)
+        except Exception as e:      # (never in the way of the game)
+            why = f"{type(e).__name__}: {e}"
+        if why:
+            self._record = None
+            say(f"  (the next start builds the game's shaders again: {why})")
 
 
-def _spawn_native_game(argv, **kw):
-    """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag (the run's row)."""
+def native_game_argv(prefix, exe, options, shaders=None, env=None, wrapper=()):
+    """The argv of a native Linux game the launcher spawns: wrapper (a command in front of the game: Steam's launch
+    options, BNGE_GAME_WRAPPER), prefix (the Steam runtime), the game's program, -noLoadShaderCache, then options (ours,
+    BNGE_GAME_ARGS, Steam's launch options) exactly as given. The flag is left out only when shaders (ShaderStore) has
+    proven this start's store good, never with a wrapper. A player's own copy of the flag stays where it was (the game
+    then sees it twice; not tested in game). First after the program, so no option before it can take it as a value."""
+    ours = shaders is None or not shaders.may_load(prefix, exe, options, env, wrapper)
+    return [*wrapper, *prefix, exe, *([SHADER_CACHE_FLAG] if ours else []), *options]
+
+
+def _spawn_native_game(argv, shaders=None, **kw):
+    """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag or not (the run's row)."""
     proc = subprocess.Popen(argv, **kw)
-    proc.bnge_shader_flag = True
+    proc.bnge_shader_flag = shaders is None or not shaders.left_out
     return proc
 
 
 def started_with_shader_flag(proc):
-    """The game process start_game returned was spawned here with -noLoadShaderCache (False: through Steam, a Windows
-    start, no process)."""
+    """The game process start_game returned was spawned here with -noLoadShaderCache (False: without it, through Steam,
+    a Windows start, no process)."""
     return proc is not None and getattr(proc, "bnge_shader_flag", False) is True
 
 
 def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({}, [], []), meanwhile=None,
-               launch=None):
+               launch=None, shaders=None):
     """Start the game; returns a Popen when this process started it directly, else None (through Steam).
 
     launch: the copy and the launch mode chosen before the start (gameinstall.Launch, resolve_launch): "direct" starts
@@ -2241,7 +1775,9 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
 
     steam_args: (env, wrapper, options) adopted from Steam's launch options for the direct start (through Steam,
     Steam applies them itself): variables for the game's environment, a command that wraps it (gamemoderun,
-    mangohud), the game's own options after %command%."""
+    mangohud), the game's own options after %command%.
+
+    shaders: this start's ShaderStore (None: a native start always gets -noLoadShaderCache)."""
     steam_env, wrapper, steam_opts = steam_args
     # (dev: BNGE_GAME_WRAPPER="perf record ... --" profiles the game alone, Linux direct start)
     wrapper = os.environ.get("BNGE_GAME_WRAPPER", "").split() + list(wrapper or [])
@@ -2250,7 +1786,7 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
     win_args += extra
     if launch is not None and launch.mode == "direct":
         return direct_start(launch, use_gcpatch, win_args if IS_WIN else extra, user_dir, steam_args, wrapper,
-                            meanwhile)
+                            meanwhile, shaders)
     # a game folder the player chose outside Steam's libraries (another launcher, a copy of its own): started directly
     if launch is not None:
         own = launch.install.root if launch.mode == "folder" and launch.install else None
@@ -2302,10 +1838,10 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             # 2026-10-26 — without it the game made a second "current" in it, without the mod). A player's own
             # folder without the version naming goes as it is.
             game_user = gameinstall.user_base(user_dir)      # (one rule for the game and BeamMP: bmplaunch.start)
-            argv = native_game_argv(([*wrapper] if wrapper else []) +
-                                    ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
-                                    exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts))
-            proc = _spawn_native_game(argv, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
+            argv = native_game_argv([runtime, "--verb=waitforexitandrun", "--"] if runtime else [],
+                                    exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts),
+                                    shaders, env, wrapper)
+            proc = _spawn_native_game(argv, shaders, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             if meanwhile:
                 meanwhile()
@@ -2326,7 +1862,7 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
 
 
 def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_args=({}, [], []), wrapper=(),
-                 meanwhile=None):
+                 meanwhile=None, shaders=None):
     """The game's own program started without Steam (launch mode "direct", gameinstall.py): Windows
     <root>\\Bin64\\BeamNG.drive.x64.exe, Linux <root>/BinLinux/BeamNG.drive.x64, with -nosteam and -userpath (the same
     user folder as through Steam: the mod, the caches and the settings stay where they are). Never through Steam after
@@ -2361,15 +1897,16 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         # (the Steam Linux Runtime of a Steam library's copy, when there: the game's UI needs its libraries on SteamOS;
         # it is files, not the Steam client)
         runtime = steam_runtime(exe)
-        cmd = native_game_argv(list(wrapper or []) + ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
+        cmd = native_game_argv([runtime, "--verb=waitforexitandrun", "--"] if runtime else [],
                                exe, gameinstall.direct_args(launch.user_base,
-                                                            list(game_args or []) + list(steam_opts or [])))
+                                                            list(game_args or []) + list(steam_opts or [])),
+                               shaders, env, list(wrapper or []))
         kw = {"cwd": os.path.dirname(os.path.dirname(exe)), "env": env, "stdout": subprocess.DEVNULL,
               "stderr": subprocess.DEVNULL, "start_new_session": True}
         if lib:
             row(t("launcher.label.game"), "with the grass patch")
     try:
-        proc = subprocess.Popen(cmd, **kw) if IS_WIN else _spawn_native_game(cmd, **kw)
+        proc = subprocess.Popen(cmd, **kw) if IS_WIN else _spawn_native_game(cmd, shaders, **kw)
     except OSError as e:
         problem(f"BeamNG.drive could not be started without Steam: {exe} ({e})",
                 "Check that the folder is the game's, or start through Steam with --launch steam.")
@@ -2395,8 +1932,6 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
 # A game update turns every mod off (core_modmanager.getModsDisabledAfterUpdate: "Mods will be disabled after updating
 # from version ...") until the player turns them back on in the main menu; without that BeamNG.Earth is just not there
 # (BeamNG 0.40, 2026-10-19). The game's log is read while it starts and the player told what to do.
-MODS_OFF_LINES = ("Mods will be disabled after updating",       # (the first start after the update)
-                  "Mods disabled by setting disableModsAfterUpdate")  # (each start while the setting is on)
 GAME_LOG_WATCH_S = 600       # s after the game's start the log is watched
 
 
@@ -2413,26 +1948,20 @@ def clear_level_flag(user_dir):
             pass
 
 
+def _game_log():
+    return apppaths.launcher_kernel("GAME_LOG_ABI", "game log monitoring")
+
+
 def watch_game_log(user_dir, since):
-    """In the background: the game's log (written anew at each start) read for the mods-off line."""
-    path = os.path.join(user_dir, "beamng.log")
+    """In the background, report disabled mods from this launch's log."""
+    monitor = _game_log()
 
     def run():
         t0, pos = time.time(), 0
         while time.time() - t0 < GAME_LOG_WATCH_S:
             time.sleep(2)
-            try:
-                if os.path.getmtime(path) < since:
-                    continue                    # the last run's log: the game has not started writing yet
-                with open(path, "rb") as f:
-                    if os.path.getsize(path) < pos:
-                        pos = 0
-                    f.seek(pos)
-                    data = f.read()
-                    pos += len(data)
-            except OSError:
-                continue
-            if any(line.encode() in data for line in MODS_OFF_LINES):
+            pos, disabled = monitor.game_log_poll(user_dir, since, pos)
+            if disabled:
                 problem("BeamNG.drive was updated and turned all mods off, BeamNG.Earth too.",
                         "In the game's main menu, choose to enable your mods again (or Mods > Manage, turn "
                         "BeamNG.Earth on), then pick Freeroam > BeamNG.Earth. The world server keeps running; "
@@ -2453,26 +1982,8 @@ PATCH_WATCH_S = 600         # s after the game's start the status files are watc
 
 
 def patch_state(text, since=None):
-    """(state, message) of a status file's text: "on", "off", "failed" or "none" (no line, or one from before since);
-    the same rules as the mod's enginepatches.classify."""
-    line = (text or "").splitlines()[0] if (text or "").strip() else ""
-    head, sep, msg = line.partition(":")
-    try:
-        t = int(head.split()[0])
-    except (ValueError, IndexError):
-        return "none", None
-    msg = msg.strip()
-    if not sep or (since is not None and t < since - 3):
-        return "none", None
-    low = msg.lower()
-    if any(k in low for k in ("half applied", "not applied", "could not be patched", "no thread")) or \
-            low.startswith("stopped"):
-        return "failed", msg
-    if low.startswith("off"):
-        return "off", msg
-    if low.startswith(("applied", "ready", "stock", "installed", "already applied")):
-        return "on", msg
-    return "failed", msg
+    """Read the first status record for this launch, matching enginepatches.classify."""
+    return _game_log().game_patch_state(text, since)
 
 
 def clouds_switched_on(cache_dir):
@@ -2498,37 +2009,30 @@ def optional_patches(cache_dir):
 
 
 def patch_row(name, state, msg, optional=None):
-    """watch_patch_status's verdict on one patch's first status line: ("problem", msg) or ("row", text)."""
-    switched = (optional or {}).get(name)
-    if switched is not None and not switched():
-        return "row", f"{name}: off (not switched on)" + (f"; the patch says: {msg}" if state == "failed" else "")
-    if state == "failed":
-        return "problem", msg
-    return "row", f"{name}: {state}"
+    """Whether to show an ordinary status row or report a problem."""
+    return _game_log().game_patch_row(name, state, msg, optional)
 
 
 def watch_patch_status(user_dir, since, names=tuple(ENGINE_PATCHES), optional=None):
-    """In the background: each engine patch's first status line of this game start; a failed one is a problem (not one
-    of optional's while its feature is not switched on: patch_row)."""
+    """Report the first current status of each component in name order."""
+    monitor = _game_log()
+
+    def read(name):
+        with open(os.path.join(user_dir, "temp", f"beamngEarth_{name}.txt"), errors="replace") as stream:
+            return stream.readline()
+
+    def report(name, kind, text):
+        if kind == "problem":
+            problem(t("launcher.enginePatch.failed", patch=name, purpose=t(ENGINE_PATCHES[name]), detail=text),
+                    t("launcher.enginePatch.hint", path=f"temp/beamngEarth_{name}.txt"))
+        else:
+            row(t("launcher.label.enginePatch"), text)
+
     def run():
-        left, t0 = set(names), time.time()
+        left, t0 = list(names), time.time()
         while left and time.time() - t0 < PATCH_WATCH_S:
             time.sleep(2)
-            for name in sorted(left):
-                try:
-                    with open(os.path.join(user_dir, "temp", f"beamngEarth_{name}.txt"), errors="replace") as f:
-                        state, msg = patch_state(f.read(), since)
-                except OSError:
-                    continue
-                if state == "none":
-                    continue
-                left.discard(name)
-                kind, text = patch_row(name, state, msg, optional)
-                if kind == "problem":
-                    problem(t("launcher.enginePatch.failed", patch=name, purpose=t(ENGINE_PATCHES[name]), detail=text),
-                            t("launcher.enginePatch.hint", path=f"temp/beamngEarth_{name}.txt"))
-                else:
-                    row(t("launcher.label.enginePatch"), text)
+            left = monitor.game_patch_poll(left, since, read, optional, report)
 
     threading.Thread(target=run, name="watch-patch-status", daemon=True).start()
 
@@ -2546,173 +2050,35 @@ def game_launcher_running():
     return '"BeamNG.drive.exe"' in (r.stdout or b"").decode("utf-8", errors="replace")
 
 
-# The world server's stop line names what its log shows of a crash with a label from these tables, never the log's own
-# text (it can hold player names, paths, places, addresses, ids). Only lines that start the way a crash report starts
-# count (never a log record: those start with their time), from the log's last 64 KB.
+# Public bound for callers checking clipped lines at the end of a server log.
 _LOG_TAIL = 64 * 1024
-_WIN_FATAL = ("access violation", "stack overflow", "int divide by zero", "float divide by zero", "float overflow",
-              "page error", "in page error", "illegal instruction")     # (Python's faulthandler on Windows)
-_PY_FATAL = ("Segmentation fault", "Aborted", "Bus error", "Floating-point exception", "Floating point exception",
-             "Illegal instruction")                                    # (Python's faulthandler on Linux)
-_NTSTATUS = {0xC0000005: "access violation (Windows)", 0xC00000FD: "stack overflow (Windows)",
-             0xC0000409: "fast fail (Windows)", 0xC0000017: "out of memory (Windows)",
-             0xC0000374: "heap corruption (Windows)", 0xC000013A: "stopped by Ctrl+C (Windows)"}
-_KNOWN_EXCEPTIONS = frozenset(
-    {n for n, v in vars(__import__("builtins")).items() if isinstance(v, type) and issubclass(v, BaseException)} | {
-        "sqlite3.OperationalError", "sqlite3.DatabaseError", "sqlite3.IntegrityError", "sqlite3.ProgrammingError",
-        "urllib.error.URLError", "urllib.error.HTTPError", "http.client.HTTPException", "ssl.SSLError",
-        "json.decoder.JSONDecodeError", "struct.error", "zlib.error", "duckdb.IOException", "duckdb.OutOfMemoryException",
-        "duckdb.InvalidInputException", "duckdb.InternalException", "numpy.core._exceptions._ArrayMemoryError",
-        "numpy._core._exceptions._ArrayMemoryError", "pyarrow.lib.ArrowInvalid", "pyarrow.lib.ArrowMemoryError"})
-_OOM_EXCEPTIONS = ("MemoryError", "_ArrayMemoryError", "OutOfMemoryException", "ArrowMemoryError")
-_TRACEBACK = "Traceback (most recent call last):"
-_TRACEBACK_OWN = ("Traceback (", "During handling of the above exception", "The above exception was the direct cause")
 
 
-def _exception_label(lines, i):
-    """The label of the traceback whose header is lines[i]: its exception's class name when that is a known one."""
-    for line in lines[i + 1:]:
-        if not line or line[0].isspace() or line.startswith(_TRACEBACK_OWN):
-            continue
-        name = line.split(":", 1)[0].rstrip()
-        if name not in _KNOWN_EXCEPTIONS:         # (a fixed set: only its names are ever shown)
-            break
-        if name.endswith(_OOM_EXCEPTIONS):
-            return f"out of memory (Python {name.rsplit('.', 1)[-1]})"
-        return f"Python traceback ({name})"
-    return "Python traceback (exception not named)"
-
-
-def _crash_label(lines, i):
-    """The label of lines[i] when it starts a crash report, else None."""
-    line = lines[i].rstrip()
-    if line.startswith(_TRACEBACK):
-        return _exception_label(lines, i)
-    if line.startswith("Windows fatal exception:"):
-        kind = line.split(":", 1)[1].strip()
-        if kind in _WIN_FATAL:
-            return f"{kind} (Windows)"
-        m = re.fullmatch(r"code 0x([0-9a-fA-F]{8})", kind)
-        return _NTSTATUS.get(int(m.group(1), 16) if m else None, "unrecognised Windows exception")
-    if line.startswith("Fatal Python error:"):
-        kind = line.split(":", 1)[1].strip()
-        return f"Python fatal error: {kind}" if kind in _PY_FATAL else "Python fatal error"
-    if re.match(r"thread '.*' (?:\(\d+\) )?panicked at", line):
-        return "Rust panic"
-    if re.match(r"memory allocation of \d+ bytes failed", line):
-        return "out of memory (Rust allocation failed)"
-    if line.startswith("fatal runtime error:"):
-        return "Rust fatal runtime error"
-    if re.match(r"(?i)fatal error\b", line):
-        return "fatal error"
-    return None
+def _launch_crash():
+    return apppaths.launcher_kernel("LAUNCH_CRASH_ABI", "server crash reporting")
 
 
 def log_crash_sign(path):
-    """(readable, label): the label of the last crash report in a server log's last 64 KB (None when none is
-    recognised); readable False when the log cannot be read. Never any of the log's text."""
-    if not path:
-        return False, None
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            start = max(0, f.tell() - _LOG_TAIL)
-            f.seek(max(0, start - 1))
-            data = f.read(_LOG_TAIL + (1 if start else 0))
-    except (OSError, TypeError, ValueError):
-        return False, None
-    if start:               # (the tail's first line from its start only: a clipped one could look like a header)
-        cut = data.find(b"\n")
-        data = data[cut + 1:] if cut >= 0 else b""
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    for i in range(len(lines) - 1, -1, -1):
-        label = _crash_label(lines, i)
-        if label:
-            return True, label
-    return True, None
+    """Return (readable, fixed label) for the last crash in the log tail, without exposing log text."""
+    return _launch_crash().launch_crash_sign(path)
 
 
 def exit_code_label(code):
-    """What a world server exit code says by itself (killed by a signal, a Windows crash status), or None."""
-    if not isinstance(code, int):
-        return None
-    if code < 0:
-        try:
-            return f"killed by signal {-code} ({signal.Signals(-code).name})"
-        except ValueError:
-            return f"killed by signal {-code}"
-    return _NTSTATUS.get(code)
+    """Signal or Windows status reported by the OS, if known."""
+    return _launch_crash().launch_exit_label(code, signal.Signals)
 
 
 def server_stopped_text(server, code):
-    """The console line for a world server that exited by itself: its exit code and the kind of its log's last crash
-    report (a fixed label: log_crash_sign)."""
-    status = ""
-    if code is not None:
-        why = exit_code_label(code)
-        exit_text = localized_prompt("launcher.server.exitCode", ("code",), code=str(code)) or f"exit code {code}"
-        status = f" ({exit_text}{': ' + why if why else ''})"
-    readable, label = log_crash_sign(getattr(server, "log_path", None))
-    if not readable:
-        detail = localized_prompt("launcher.server.logUnreadable") or "Its log could not be read."
-    elif label:
-        detail = (localized_prompt("launcher.server.crashSign", ("sign",), sign=label)
-                  or f"Its log's last crash sign: {label}.")
-    else:
-        detail = localized_prompt("launcher.server.noCrashSign") or "No crash sign recognised in its log."
-    text = t("launcher.server.stopped", status=status, detail=detail)
-    return (text if text != "—" else
-            f"The world server stopped{status}. {detail} See its log for details; restart BeamNG.Earth to reconnect.")
+    """Localize the server's exit code and the fixed label of the last crash."""
+    return _launch_crash().launch_stopped_text(server, code, signal.Signals, localized_prompt, t)
 
 
 def wait_for_game(proc, server=None):
     """Follow the actual game, with bounded failed startup and cleanup when our server exits."""
-    deadline = time.monotonic() + GAME_START_S
-    grace = WINDOWS_GAME_GONE_S if IS_WIN else GAME_GONE_S
-    started, dialog_seen, said = False, False, False
-    gone_since = dialog_closed_since = first_seen = None
-    while True:
-        code = server.poll() if server is not None else None
-        if server is not None and code is not None:
-            say(server_stopped_text(server, code))
-            return False
-        now = time.monotonic()
-        direct_alive = proc is not None and proc.poll() is None
-        alive = game_alive()
-        if alive is None:               # (could not be told: neither seen nor gone, the clocks keep their state)
-            time.sleep(1 if IS_WIN else 3)
-            continue
-        if alive or (not IS_WIN and direct_alive):
-            started = True
-            gone_since = None
-            if first_seen is None:
-                first_seen = now
-        elif started:
-            # (the long grace only while the game starts: Steam's container restarts it then; a game that ran a
-            # while and is gone was closed)
-            wait = grace if IS_WIN or now - first_seen < GAME_RESTART_WINDOW_S else min(grace, GAME_CLOSED_S)
-            if gone_since is None:
-                gone_since = now
-            elif now - gone_since >= wait:
-                return True
-        elif game_launcher_running() or (IS_WIN and direct_alive):
-            # Never time out an open BeamNG launch dialog. Once the game has been seen, its bootstrap
-            # process no longer keeps this launcher alive after the actual game closes.
-            dialog_seen = True
-            dialog_closed_since = None
-        elif dialog_seen:
-            if dialog_closed_since is None:
-                dialog_closed_since = now
-            elif now - dialog_closed_since >= grace:
-                say("The BeamNG launch window closed without starting the game; stopping the world server.")
-                return False
-        elif now >= deadline and not said:
-            # (said once; the server keeps waiting: a Steam start can take minutes, a game update or the first
-            # shader build, and on Linux the launch options window is not seen; the 2026-10-24 rule)
-            say("the game has not started yet (no BeamNG.drive process): start it from Steam; the server keeps "
-                "running for it, Ctrl+C stops it")
-            said = True
-        time.sleep(1 if IS_WIN else 3)
+    timing = GAME_START_S, GAME_GONE_S, WINDOWS_GAME_GONE_S, GAME_RESTART_WINDOW_S, GAME_CLOSED_S
+    return _game_lifecycle().game_wait(
+        proc, server, IS_WIN, timing, time.monotonic, time.sleep, game_alive, game_launcher_running,
+        server_stopped_text, say)
 
 
 # --- the console window ---------------------------------------------------------------------------
@@ -2722,39 +2088,44 @@ TERMINALS = [("konsole", ["-e"]), ("kgx", ["--"]), ("gnome-terminal", ["--"]), (
              ("wezterm", ["start", "--"]), ("x-terminal-emulator", ["-e"]), ("xterm", ["-e"])]
 
 
+def _desktop_kernel():
+    return apppaths.launcher_kernel("LAUNCH_DESKTOP_ABI", "launcher desktop", version=2)
+
+
+def _console_kernel():
+    return apppaths.launcher_kernel("LAUNCH_CONSOLE_ABI", "launcher console", version=2)
+
+
 def open_terminal():
-    """Linux, started without a terminal (a file manager): run this again in a terminal window. True when one
-    opened (this process then ends)."""
-    if os.environ.get("BNGEARTH_TERMINAL") or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    """Try the player's terminal and desktop defaults, relaunching at most once."""
+    console = _console_kernel()
+    get = os.environ.get
+    if not console.launch_console_enabled(bool(get("BNGEARTH_TERMINAL")), bool(get("DISPLAY")),
+                                          bool(get("WAYLAND_DISPLAY"))):
         return False
-    me = [os.environ["APPIMAGE"]] if os.environ.get("APPIMAGE") else \
-        [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)])
-    desk = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
-    order = sorted(TERMINALS, key=lambda t: 0 if (("KDE" in desk and t[0] == "konsole") or
-                                                  ("GNOME" in desk and t[0] in ("kgx", "gnome-terminal"))) else 1)
-    term = os.environ.get("TERMINAL")
-    if term and shutil.which(term):
-        order.insert(0, (term, ["-e"]))
+    configured = get("TERMINAL")
+    if configured and shutil.which(configured) is None:
+        configured = None
+    command, terminals = console.launch_console_plan(
+        get("APPIMAGE"), sys.executable, None if FROZEN else os.path.abspath(__file__), sys.argv[1:],
+        get("XDG_CURRENT_DESKTOP", "").upper(), configured or None, TERMINALS)
     env = clean_env()
     env["BNGEARTH_TERMINAL"] = "1"
-    for name, flag in order:
-        exe = shutil.which(name)
-        if not exe:
+    for name, flags in terminals:
+        path = shutil.which(name)
+        if path is None:
             continue
         try:
-            subprocess.Popen([exe] + flag + me + sys.argv[1:], env=env, start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
+            subprocess.Popen([path, *flags, *command], env=env, start_new_session=True, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
         except OSError:
             continue
+        return True
     return False
 
 
-LOG_KEEP_BYTES = 512 * 1024     # launcher.log: the last starts kept (a start appends; trimmed at the next start)
-
-
-class _Tee:
-    """sys.stdout / stderr written to the console and to the log file too (attributes otherwise the console's)."""
+class _LauncherTee:
+    """A stream (None: no console) whose text also goes to launcher.log. A log that cannot be written is no error."""
 
     def __init__(self, stream, log):
         self._stream, self._log = stream, log
@@ -2765,7 +2136,7 @@ class _Tee:
             self._log.flush()
         except (OSError, ValueError):
             pass
-        return self._stream.write(text) if self._stream is not None else len(text)
+        return len(text) if self._stream is None else self._stream.write(text)
 
     def flush(self):
         if self._stream is not None:
@@ -2773,6 +2144,29 @@ class _Tee:
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
+
+
+def _trim_log(path, limit):
+    """Cut a log longer than limit bytes to its end. A missing or locked one stays as it is: the start still appends."""
+    console = _console_kernel()
+    try:
+        with open(path, "r+b") as log:
+            length = os.fstat(log.fileno()).st_size
+            keep = console.launch_console_keep(length, limit)
+            if keep is None:
+                return
+            log.seek(length - keep)
+            tail = log.read(keep)
+            if len(tail) != keep or os.fstat(log.fileno()).st_size != length:
+                return          # another start has already appended to or trimmed it
+            log.seek(0)
+            log.write(tail)
+            log.truncate(keep)
+    except OSError:
+        pass
+
+
+LOG_KEEP_BYTES = 512 * 1024     # launcher.log: the last starts kept (a start appends; trimmed at the next start)
 
 
 def tee_log(dd=None, windows=None):
@@ -2785,21 +2179,13 @@ def tee_log(dd=None, windows=None):
     try:
         path = os.path.join(dd or data_dir(), "logs", "launcher.log")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        try:
-            if os.path.getsize(path) > LOG_KEEP_BYTES:
-                with open(path, "rb") as f:
-                    f.seek(-LOG_KEEP_BYTES // 2, os.SEEK_END)
-                    tail = f.read()
-                with open(path, "wb") as f:
-                    f.write(tail)
-        except OSError:
-            pass
+        _trim_log(path, LOG_KEEP_BYTES)
         log = open(path, "a", encoding="utf-8", errors="replace")
         import datetime
         log.write(f"\n===== {datetime.datetime.now().isoformat(timespec='seconds')} {sys.executable} "
                   f"{' '.join(sys.argv[1:])}\n")
         log.flush()
-        sys.stdout, sys.stderr = _Tee(sys.stdout, log), _Tee(sys.stderr, log)
+        sys.stdout, sys.stderr = _LauncherTee(sys.stdout, log), _LauncherTee(sys.stderr, log)
         return path
     except Exception:           # never a reason not to start
         return None
@@ -2814,7 +2200,7 @@ def windows_console():
             k32.FreeConsole()
             if k32.AllocConsole():
                 con = open("CONOUT$", "w", buffering=1, encoding="utf-8", errors="replace")
-                if isinstance(sys.stdout, _Tee):        # (tee_log: the log goes on)
+                if hasattr(sys.stdout, "_stream"):          # (tee_log's _LauncherTee: the log goes on)
                     sys.stdout._stream = sys.stderr._stream = con
                 else:
                     sys.stdout = sys.stderr = con
@@ -2826,16 +2212,14 @@ def windows_console():
 
 def own_window():
     """Whether this console window closes with us (opened for us): then wait before closing on an error."""
-    if os.environ.get("BNGEARTH_TERMINAL"):
-        return True
-    if IS_WIN:
+    marked = bool(os.environ.get("BNGEARTH_TERMINAL"))
+    count = None
+    if IS_WIN and not marked:           # (the desktop part is looked up only when its answer counts)
         try:
-            import ctypes
-            arr = (ctypes.c_uint * 8)()
-            return ctypes.windll.kernel32.GetConsoleProcessList(arr, 8) <= 2
+            count = _desktop_kernel().desktop_console_count()
         except (OSError, AttributeError):
-            return False
-    return False
+            pass
+    return _console_kernel().launch_console_owned(marked, IS_WIN, count)
 
 
 def pause(msg):
@@ -2846,43 +2230,65 @@ def pause(msg):
         time.sleep(30)
 
 
+def native_problem():
+    """Why the native module (server/earthfast) cannot be used, or None. The launcher's texts, windows and folders come
+    from it, so it is checked before all of them."""
+    try:
+        apppaths._native_kernel("BeamNG.Earth", "LOCALIZATION_ABI")
+        apppaths._native_kernel("BeamNG.Earth", "LAUNCH_CONSOLE_ABI", "LAUNCH_DESKTOP_ABI", version=2)
+    except Exception as e:
+        return str(e) or type(e).__name__
+
+
+def stop_without_native(why):
+    """Say that BeamNG.Earth cannot start without its native module, using none of it, and exit: in the console and
+    launcher.log, and in a window of the desktop's on Linux when there is no terminal. English only: the translations
+    are read with the module."""
+    text = ("BeamNG.Earth could not start: a part of it (earthfast) is missing, damaged or from another version. An "
+            "antivirus program may have removed it. Please install BeamNG.Earth again from the newest download.")
+    terminal = bool(sys.stdout and sys.stdout.isatty())
+    if IS_WIN:
+        windows_console()
+    _out(f"\n  {text}\n\n  {why}\n")
+    try:
+        path = os.path.join(data_dir(), "logs", "launcher.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"\n{text}\n{why}\n")
+    except OSError:
+        pass
+    if IS_WIN and FROZEN:
+        pause("Press Enter to close this window.")
+    elif not IS_WIN and not terminal:
+        for argv in (["kdialog", "--error", text], ["zenity", "--error", "--text", text]):
+            if shutil.which(argv[0]):
+                try:
+                    subprocess.run(argv, env=plain_clean_env(), timeout=600)
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                break
+    sys.exit(1)
+
+
 # --- main -----------------------------------------------------------------------------------------
 
 def under_wine():
-    if not IS_WIN:
-        return False
-    try:
-        import ctypes
-        return hasattr(ctypes.WinDLL("ntdll"), "wine_get_version")
-    except (OSError, AttributeError):
-        return False
+    return IS_WIN and _desktop_kernel().desktop_wine()
+
+
+def _folder_kernel():
+    return apppaths.launcher_kernel("USER_FOLDER_ABI", "user folder selection")
 
 
 def steam_compat_tool():
-    """Linux: the compatibility tool Steam is set to use for the game (its name: a Proton, or a Steam Linux Runtime
-    container that runs the native build), "" for none, None when Steam's config does not say (it writes the setting
-    when it exits)."""
+    """Steam's compatibility tool, empty if unset, None before the setting is saved."""
     import install
-    import re
-    for root in install._steam_roots():
-        try:
-            with open(os.path.join(root, "config", "config.vdf"), encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except OSError:
-            continue
-        m = re.search(r'"CompatToolMapping"\s*\{(.*?)\n\t{4}\}', text, re.S)
-        if not m:
-            continue
-        e = re.search(r'"%s"\s*\{[^}]*?"name"\s*"([^"]*)"' % APP_ID, m.group(1))
-        return e.group(1) if e else ""
-    return None
+    return _folder_kernel().steam_compatibility(install._steam_roots(), APP_ID)
 
 
 def is_proton(tool):
-    """Is the compatibility tool tool (steam_compat_tool) a Proton, the Windows build's? (Steam also offers the Steam
-    Linux Runtime containers, which run the native build: steamlinuxruntime_4 was taken for a Proton and a stale
-    2024 Proton prefix used, GitHub #56.)"""
-    return bool(tool) and "proton" in tool.lower()
+    """Steam Linux Runtime runs the native build, unlike a Proton tool."""
+    return _folder_kernel().steam_is_proton(tool)
 
 
 def last_written(user_dir):
@@ -2893,66 +2299,40 @@ def last_written(user_dir):
 
 
 def native_folder():
-    """The native game's user folder: of those that exist, the one the game wrote its log in last (a Flatpak
-    Steam's game writes inside the Flatpak's home; an earlier launcher may have made ~/.local/share's without the
-    game ever using it); none yet: the Flatpak's when Steam is the Flatpak, else ~/.local/share's."""
+    """Prefer the native folder whose log was written most recently, including Flatpak and snap."""
     import install
-    dirs = install.native_user_dirs()
-    found = [d for d in dirs if os.path.isdir(d)]
-    used = [d for d in found if last_written(d) > 0]
-    if used:
-        return max(used, key=last_written)
-    if install.flatpak_steam() and not os.path.isdir(os.path.join(os.path.expanduser("~"), ".local", "share",
-                                                                  "Steam")):
-        return dirs[1]
-    return found[0] if found else dirs[0]
+    host_steam = os.path.join(os.path.expanduser("~"), ".local", "share", "Steam")
+    return _folder_kernel().native_user_folder(install.native_user_dirs(), host_steam, install.flatpak_steam,
+                                               last_written)
 
 
 def linux_build(force=None):
     """("native" | "proton", the BeamNG.drive user folder of that build) on Linux."""
     import install
-    native = native_folder()
-    natives = {os.path.realpath(d) for d in install.native_user_dirs()}
-    dirs = install.candidate_user_dirs()
-    proton_dirs = [d for d in dirs if os.path.realpath(d) not in natives]
-    mode = force
-    if mode is None:
-        tool = steam_compat_tool()
-        if is_proton(tool):
-            mode = "proton"
-        elif tool:                  # a Steam Linux Runtime container (steamlinuxruntime_4, _sniper): the native build
-            mode = "native"
-        elif not proton_dirs:
-            mode = "native"
-        elif tool is None or not os.path.isdir(native):
-            # Steam has not saved the setting: the build that ran last
-            mode = "proton" if max(map(last_written, proton_dirs)) > last_written(native) else "native"
-        else:
-            mode = "native"
-    if mode == "proton":
-        d = max(proton_dirs, key=last_written) if proton_dirs else None
-        if d is None:
-            say("no Proton user folder of BeamNG.drive yet: start the game once from Steam, then run this again")
-            d = native
-        return "proton", d
-    os.makedirs(native, exist_ok=True)
-    return "native", native
+    mode, folder, missing = _folder_kernel().linux_build_choice(
+        native_folder(), install.native_user_dirs(), install.candidate_user_dirs(), force,
+        steam_compat_tool() if force is None else None, last_written)
+    if missing:
+        say("no Proton user folder of BeamNG.drive yet: start the game once from Steam, then run this again")
+    if mode == "native":
+        os.makedirs(folder, exist_ok=True)
+    return mode, folder
+
+
+def _game_folder():
+    """(the game's user folder, True when it is only where the game's first start will make it)."""
+    import install
+    # (first the folder the game itself said it uses, when it ever differed from ours: the world server saves it,
+    # apppaths.set_user_dir; GitHub #770: the game's user folder elsewhere, our files written where it never looked)
+    return _folder_kernel().game_user_folder(
+        IS_WIN, os.path.expanduser("~"), os.environ.get("LOCALAPPDATA"), apppaths.saved_user_dir(),
+        lambda: windows_beamng_ini().get("userFolder"), install.candidate_user_dirs)
 
 
 def known_user_folder():
     """The game's user folder when one exists already (nothing is created), or None."""
-    import install
-    # (first the folder the game itself said it uses, when it ever differed from ours: the world server saves it,
-    # apppaths.set_user_dir; GitHub #770: the game's user folder elsewhere, our files written where it never looked)
-    told = apppaths.saved_user_dir()
-    if told and os.path.isdir(os.path.join(told, "mods")):
-        return told
-    if IS_WIN:
-        uf = windows_beamng_ini().get("userFolder")       # a user folder moved in the game's launcher
-        if uf and os.path.isdir(uf):
-            return os.path.join(uf, "current") if os.path.isdir(os.path.join(uf, "current")) else uf
-    found = install.candidate_user_dirs()
-    return found[0] if found else None
+    folder, new = _game_folder()
+    return None if new else folder
 
 
 def language_folder(args):
@@ -2967,17 +2347,10 @@ def language_folder(args):
 
 
 def user_folder():
-    found = known_user_folder()
-    if found:
-        return found
-    # the game never ran: its default folder (the game uses it on its first start)
-    if IS_WIN:
-        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-        d = os.path.join(base, "BeamNG", "BeamNG.drive", "current")
-    else:
-        d = os.path.join(os.path.expanduser("~"), ".local", "share", "BeamNG", "BeamNG.drive", "current")
-    os.makedirs(d, exist_ok=True)
-    return d
+    folder, new = _game_folder()
+    if new:
+        os.makedirs(folder, exist_ok=True)
+    return folder
 
 
 def hand_over():
@@ -2994,7 +2367,7 @@ def hand_over():
         return False
     if not new:
         return False
-    env = clean_env()                   # (the new copy without this one's AppImage variables and library path)
+    env = plain_clean_env()             # (the new copy without this one's AppImage variables and library path)
     old = selfupdate.packaged_path()
     if old:                             # (the new copy keeps this file: the player's shortcut starts it, GitHub #900)
         env[selfupdate.HANDED_OVER_FROM] = old
@@ -3015,12 +2388,14 @@ def hand_over():
         if code == 0:
             return True
     sac = smart_app_control_on() or "4551" in str(code)
+    # (problem()'s words come from the native module: without it the plain text, and main then says what is missing)
+    tell = problem if native_problem() is None else (lambda msg, hint: _out(f"\n  {msg}\n  {hint}\n"))
     if sac:
-        problem(f"Windows Smart App Control blocked the updated BeamNG.Earth ({os.path.basename(new)}).",
+        tell(f"Windows Smart App Control blocked the updated BeamNG.Earth ({os.path.basename(new)}).",
                 "It only runs apps from a verified publisher, and BeamNG.Earth is not code-signed yet (it is "
                 "planned). This version keeps working, and that version will not be offered again.")
     else:
-        problem(f"The updated BeamNG.Earth ({os.path.basename(new)}) closed right after starting ({code}).",
+        tell(f"The updated BeamNG.Earth ({os.path.basename(new)}) closed right after starting ({code}).",
                 "Starting this version instead. An antivirus may have blocked it: the in-game Update now (Settings, "
                 "About) downloads it again.")
     try:
@@ -3252,6 +2627,12 @@ def main():
         ok, msg = npyguard.self_check()
         print(("ok: " if ok else "FAILED: ") + msg, flush=True)
         sys.exit(0 if ok else 1)
+    if len(sys.argv) > 1 and sys.argv[1] == "--job-worker":
+        # (a worker of the native world server, server/jobworker.py: before tee_log, its stdout is the channel)
+        sys.path.insert(0, os.path.join(ROOT, "server"))
+        import jobworker
+        jobworker.main()
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "--server":
         # (not tee_log: its output goes to server.log already. Teed, every line of the server's log was written a second
         # time into launcher.log, flushed line by line, and the launcher's own lines were trimmed out of it within a
@@ -3286,6 +2667,9 @@ def main():
                          "deleted in the background while you play; saved areas download again)")
     ap.add_argument("--beammp-launcher", metavar="PATH",
                     help="the BeamMP launcher you already have (its file or folder; kept for the next starts)")
+    ap.add_argument("--allow-addon", metavar="OWNER/NAME",
+                    help="allow the add-on program from this GitHub repository to run, where no window can ask "
+                         "(docs/ADDONS.md; kept for the next starts)")
     ap.add_argument("--game-dir", metavar="PATH",
                     help="where BeamNG.drive is installed, when it is not found in Steam's libraries (another "
                          "launcher, a folder of its own; kept for the next starts, 'default' forgets it)")
@@ -3317,6 +2701,9 @@ def main():
     ap.add_argument("--language", metavar="LOCALE", help="launcher language (default: the language chosen in the "
                     "game's options, else the system language)")
     args = ap.parse_args()
+    why = native_problem()
+    if why:
+        stop_without_native(why)
     configure_locale(args.language, game=language_folder(args))
     if IS_WIN:
         windows_console()
@@ -3340,6 +2727,11 @@ def main():
         if e.code not in (None, 0) and own_window():
             pause(t("launcher.close"))
         raise
+    except apppaths.native_missing() as e:      # (no module, or too old: one message, no traceback)
+        problem(str(e))
+        if own_window():
+            pause(t("launcher.close"))
+        sys.exit(1)
     except Exception:
         import traceback
         traceback.print_exc()
@@ -3360,6 +2752,10 @@ def find_installs():
     return gameinstall.find_linux(apppaths.saved_game_dir(), install._steam_roots())
 
 
+def _launch_choice_kernel():
+    return apppaths.launcher_kernel("LAUNCH_CHOICE_ABI", "game selection")
+
+
 def choose_game(installs, ask=None):
     """Several copies (or --choose-game): the player picks one, or another folder (M); kept (app.json gameDir). Returns
     the folder chosen, or None (no console to ask in, or nothing chosen)."""
@@ -3368,34 +2764,22 @@ def choose_game(installs, ask=None):
     for i, inst in enumerate(installs, 1):
         say(f"  {i}. {inst.label()}")
     say(t("launcher.game.otherFolder"))
-    span = f"1-{len(installs)}, M" if installs else "M"
-    for _ in range(3):
-        try:
-            a = (ask(t("launcher.game.choice", span=span)) or "").strip().lower()
-        except (EOFError, OSError):
-            return None
-        if a == "m":
-            return ask_game_dir(ask, searched=False)
-        if a.isdigit() and 1 <= int(a) <= len(installs):
-            root = installs[int(a) - 1].root
-            if apppaths.set_game_dir(root):
-                say(t("launcher.game.useInstall", path=root))
-                return root
-        say(t("launcher.game.chooseNumber"))
-    return None
+
+    def save(root):
+        if apppaths.set_game_dir(root):
+            say(t("launcher.game.useInstall", path=root))
+            return True
+        return False
+
+    return _launch_choice_kernel().launch_menu(
+        installs, lambda span: ask(t("launcher.game.choice", span=span)), save,
+        lambda: ask_game_dir(ask, searched=False), lambda: say(t("launcher.game.chooseNumber")))
 
 
 def ask_launch_mode(inst, ask=None):
-    """With the copy just chosen, a Steam copy: through Steam, or directly without Steam (app.json launchMode)."""
-    if inst.store != "steam":
-        return
-    ask = ask or input
-    try:
-        a = (ask(t("launcher.game.launchMode"))
-             or "").strip().lower()
-    except (EOFError, OSError):
-        return
-    apppaths.set_launch_mode("direct" if a in ("d", "direct") else "auto")
+    """Store the Steam player's startup preference after choosing a copy."""
+    _launch_choice_kernel().launch_mode_prompt(
+        inst.store, lambda: (ask or input)(t("launcher.game.launchMode")), apppaths.set_launch_mode)
 
 
 def resolve_launch(args, user_dir, build, can_ask=True, ask=None):
@@ -3407,32 +2791,18 @@ def resolve_launch(args, user_dir, build, can_ask=True, ask=None):
         apppaths.set_launch_mode(given)
         row(t("launcher.label.launch"), f"{given} (kept for the next starts; --launch auto goes back to the default)")
     gamescope = not IS_WIN and under_gamescope()
-    can_ask = can_ask and not gamescope         # (Game Mode: no console; the start as before)
-    build_name = "proton" if build == "proton" else "windows" if IS_WIN else "native"
-    installs = [] if build_name == "proton" else find_installs()   # (the Windows build under Proton: through Steam)
-    choose = getattr(args, "choose_game", False)
-    pick = None
-    if installs and installs[0].source == "saved" and not choose:
-        pick = installs[0]
-    elif can_ask and build_name != "proton" and (choose or len(installs) > 1):
-        if choose_game(installs, ask):
-            installs = find_installs()
-            pick = installs[0] if installs else None
-            if pick and not given:
-                ask_launch_mode(pick, ask)
-        elif installs:
-            pick = installs[0]
+
+    def notice(pick, count):
+        if count is None:
             row(t("launcher.label.game"), f"nothing chosen: using {pick.root} this time (--choose-game asks again)")
-    elif len(installs) > 1:
-        pick = installs[0]
-        row(t("launcher.label.game"), f"{len(installs)} copies of BeamNG.drive found, none chosen: using {pick.root} (start the app "
-                    "with --choose-game in a console to pick)")
-    elif installs:
-        pick = installs[0]
-    elif can_ask and build_name != "proton":
-        if ask_game_dir(ask):
-            installs = find_installs()
-            pick = installs[0] if installs else None
+        else:
+            row(t("launcher.label.game"), f"{count} copies of BeamNG.drive found, none chosen: using {pick.root} (start the app "
+                "with --choose-game in a console to pick)")
+
+    pick, build_name = _launch_choice_kernel().launch_select(
+        IS_WIN, build == "proton", gamescope, bool(can_ask), bool(getattr(args, "choose_game", False)), bool(given),
+        find_installs, lambda copies: choose_game(copies, ask), lambda: ask_game_dir(ask),
+        lambda inst: ask_launch_mode(inst, ask), notice)
     chosen = apppaths.saved_launch_mode()
     mode, note = gameinstall.resolve_mode(chosen, pick, build_name, gamescope)
     launch = gameinstall.Launch(pick, build_name, gameinstall.user_base(user_dir), chosen, mode,
@@ -3532,6 +2902,49 @@ def beammp_install(user_dir, dd, ask=None):
     return exe
 
 
+def confirm_beammp(dd, user_dir, ask=None, approvals=None):
+    """A BeamMP launcher saved by an older version (bmplaunch.unconfirmed), asked about once before it is used: in a
+    window, else in this console. Yes keeps it, No leaves it out from then on (bmplaunch.refuse_launcher); not answered,
+    it stays unused until the next start. Not asked while it is the one bmplaunch.find takes without the saved path."""
+    import bmplaunch
+    exe = bmplaunch.unconfirmed(dd)
+    if not exe or not os.path.isfile(exe) or apppaths.same_dir(bmplaunch.find(dd, user_dir=user_dir), exe):
+        return
+    if not exe.isprintable() or len(exe) > apppaths.SHOWN_MAX or apppaths.in_user_folder(exe, user_dir):
+        bmplaunch.refuse_launcher(dd, exe)
+        say(f"  BeamMP launcher {exe!r}: not used (it is in the game's user folder, or its name cannot be shown)")
+        return
+    text = apppaths.ASK_BEAMMP.format(path=exe)
+    got = (approvals or apppaths.Approvals(dd, run=os.getpid())).ask(f"beammp:{exe}", text, keep=False)
+    if got == "none" and sys.stdin and sys.stdin.isatty():
+        try:
+            got = "yes" if (ask or input)(f"{text}\n\n  Allow this? [y/N] ").strip().casefold() in ("y", "yes") else "no"
+        except (EOFError, OSError):
+            pass
+    if got == "yes":
+        bmplaunch.keep_launcher(dd, exe)
+    elif got == "no":
+        bmplaunch.refuse_launcher(dd, exe)
+        say(f"  BeamMP launcher {exe}: not used from now on (--beammp-launcher PATH uses it again)")
+    else:
+        say(f"  BeamMP launcher {exe}: not used until it is confirmed (--beammp-launcher PATH confirms it)")
+
+
+def allow_addon(name, dd=None):
+    """--allow-addon OWNER/NAME: the player's permission to run that GitHub repository's add-on program, kept as a Yes in
+    the window outside the game is (apppaths.Approvals)."""
+    key = apppaths.addon_key(name.strip())
+    if key is None:
+        say(f"  --allow-addon: {name!r} is not a GitHub repository (OWNER/NAME)")
+        return
+    try:
+        apppaths.Approvals(dd or data_dir(), run=os.getpid()).allow(key)
+    except OSError as e:
+        say(f"  --allow-addon: could not be saved ({e})")
+        return
+    say(f"  Add-on program from github.com/{name.strip()}: allowed to run (kept for the next starts)")
+
+
 def beammp_up(user_dir, build, args, launch=None):
     """BeamMP for multiplayer (bmplaunch.py): the official BeamMP launcher started before the game (it updates BeamMP's
     mod in the game, which then connects to it). Returns its process (stopped with the server), or None. Whatever the
@@ -3564,7 +2977,13 @@ def beammp_up(user_dir, build, args, launch=None):
             say(f"  BeamMP launcher: {bmplaunch.remembered(dd)} (kept for the next starts)")
         else:
             say(f"  --beammp-launcher: no {bmplaunch.EXE} at {args.beammp_launcher}")
-    exe = bmplaunch.find(dd)
+    else:
+        confirm_beammp(dd, user_dir)
+    mine = bmplaunch.remembered(dd)
+    if mine and apppaths.in_user_folder(mine, user_dir):
+        bmplaunch.forget_launcher(dd)
+        say(f"  BeamMP launcher {mine}: not used, it is in the game's user folder; move it elsewhere")
+    exe = bmplaunch.find(dd, user_dir=user_dir)
     if exe and not IS_WIN and bmplaunch.rebuild_due(dd) and exe == os.path.join(dd, "beammp", bmplaunch.EXE):
         if beammp_disclosure(False) is None:
             say(localized_prompt("launcher.multiplayer.noticeUnavailable") or _BEAMMP_REFUSAL)
@@ -3633,6 +3052,8 @@ def beammp_up(user_dir, build, args, launch=None):
 def run(args):
     import install
     title(f"BeamNG.Earth {install.version()}")
+    if getattr(args, "allow_addon", None):
+        allow_addon(args.allow_addon)
     support_notice()
     pick = overture_pick(args)          # (decided while the start goes on; every server of this session gets it)
     if update_at_start(args):           # the new copy runs now (in its own window)
@@ -3749,6 +3170,8 @@ def run(args):
                             restart_times=limiter.times, overture_release=rel)
     server = RestartingServer(start, port, log_path, limiter=limiter)
     beammp = None
+    shaders = None
+    closed = False
     patch_stop = threading.Event()
     patch_thread = None
     try:
@@ -3803,10 +3226,13 @@ def run(args):
                 say("(under Wine / Proton: on Linux the AppImage runs the server natively, faster)")
             clear_level_flag(user_dir)
             started_at = time.time()
+            shaders = ShaderStore(user_dir)
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
-                              meanwhile=follow_server if early else None, launch=launch)
+                              meanwhile=follow_server if early else None, launch=launch, shaders=shaders)
             if started_with_shader_flag(proc):      # (what the launcher did; whether the game honoured it: unchecked)
-                row("Shader cache", f"the launcher passed {SHADER_CACHE_FLAG}")
+                row("Shader cache", f"the launcher passed {SHADER_CACHE_FLAG}: {shaders.why}")
+            elif proc is not None and shaders.left_out:
+                row("Shader cache", f"the launcher left {SHADER_CACHE_FLAG} out: {shaders.why}")
             if user_dir and not args.no_gcpatch:
                 try:
                     optional = optional_patches(pick_cache_dir(None, extra))
@@ -3839,8 +3265,11 @@ def run(args):
         say()
         say(t("launcher.game.freeroam"))
         say()
+        if shaders is not None:
+            shaders.started(proc)
         if wait_for_game(proc, server):
             row(t("launcher.label.game"), t("launcher.game.closed"))
+            closed = True
     finally:
         patch_stop.set()
         if patch_thread is not None and patch_thread.ident is not None:
@@ -3849,6 +3278,8 @@ def run(args):
             import bmplaunch
             bmplaunch.stop(beammp)
         stop_server(server)
+    if closed and shaders is not None:      # (last: it can take seconds, and nothing of ours should run on meanwhile)
+        shaders.ended(proc)
 
 
 ORPHAN_EXIT = 3             # a spawned worker's exit code when its server process ended before it started (not 0:

@@ -9,7 +9,9 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import fast  # noqa: E402
+import roadsigns  # noqa: E402
 import signroads  # noqa: E402
+import roads  # noqa: E402
 import speedsigns  # noqa: E402
 
 M_LAT = 111320.0
@@ -164,6 +166,59 @@ class GlueTest(unittest.TestCase):
         self.assertEqual(speedsigns.style("GB", False), speedsigns.STYLE_VIENNA)
         self.assertEqual(speedsigns.style(None, False), speedsigns.STYLE_VIENNA)
         self.assertEqual(speedsigns.style("se", False), speedsigns.STYLE_SWEDEN)
+        self.assertEqual(speedsigns.style("bg", False), speedsigns.STYLE_BULGARIA)
+        self.assertEqual(speedsigns._kernel_style(speedsigns.STYLE_BULGARIA), speedsigns.STYLE_VIENNA,
+                         "В26 is the Vienna sign")
+
+    def test_bulgarian_signs_show_the_legal_defaults(self):
+        """An unsigned rural road posts what the AI drives there (ЗДвП чл. 21: 90 outside a populated place, 50 in
+        one, 140 on a motorway), not the generic class defaults."""
+        class F:
+            rules = {}
+        for spec, want in ((roads.Spec(9.0, "paved", False, "secondary", False), 90.0),
+                           (roads.Spec(9.0, "paved", True, "secondary", False), 50.0),
+                           (roads.Spec(11.0, "paved", False, "motorway", True), 140.0)):
+            self.assertEqual(speedsigns._limits(F, 0, spec, False, speedsigns.STYLE_BULGARIA,
+                                                speedsigns.law_of("bg")), [(0.0, want)], spec)
+        self.assertEqual(speedsigns._limits(F, 0, roads.Spec(9.0, "paved", False, "secondary", False), False,
+                                            speedsigns.STYLE_VIENNA), [(0.0, 70.0)], "elsewhere: the class default")
+
+    def test_slovak_signs_show_the_legal_defaults(self):
+        """SK (Act 8/2009 Z. z. § 16): unsigned roads post 50 urban / 90 rural / 130 motorway via STYLE_VIENNA."""
+        class F:
+            rules = {}
+        self.assertEqual(speedsigns.style("sk", False), speedsigns.STYLE_VIENNA)
+        self.assertEqual(speedsigns.law_of("sk"), "SK")
+        for spec, want in ((roads.Spec(9.0, "paved", False, "secondary", False), 90.0),
+                           (roads.Spec(9.0, "paved", True, "secondary", False), 50.0),
+                           (roads.Spec(11.0, "paved", False, "motorway", True), 130.0)):
+            self.assertEqual(speedsigns._limits(F, 0, spec, False, speedsigns.STYLE_VIENNA,
+                                                speedsigns.law_of("sk")), [(0.0, want)], spec)
+
+    def test_bulgarian_values_floor_to_tens(self):
+        posted = lambda kmh: speedsigns.posted(kmh / 1.609344, False, speedsigns.STYLE_BULGARIA)  # noqa: E731
+        self.assertEqual([posted(v) for v in (10, 20, 50, 55, 79, 80, 140, 150)],
+                         [0, 20, 50, 50, 70, 80, 140, 140], "no face under 20 in the atlas: no sign")
+
+    @unittest.skipUnless(hasattr(fast._ef, "road_sign_mesh"), "kernel without road signs")
+    def test_bulgaria_mesh_has_bds_sizes_and_v26_atlas_face(self):
+        table = np.array([[0.0, 0.0, 10.0, 10.5, 0.0, 1.0, 50.0, 0.0, 1.0]])       # driving north, urban 50 km/h
+        p, t, uv, mats, mi = speedsigns.bulgaria_mesh(table, [speedsigns.RANK["residential"]], (0.0, 0.0, 0.0))
+        self.assertEqual(mats, ["bne_signs_vienna_w", roadsigns.METAL])
+        self.assertTrue(np.isfinite(p).all())
+        self.assertGreater(len(t), 0)
+        self.assertEqual(set(mi.tolist()), {0, 1})
+        face = t[mi == 0]
+        a, b, c = p[face[:, 0]], p[face[:, 1]], p[face[:, 2]]
+        self.assertTrue((np.cross(b - a, c - a)[:, 1] < 0).all(), "the face towards the driver")
+        self.assertAlmostEqual(float(p[face, 0].max() - p[face, 0].min()), 0.45, places=2)
+        roles, _, by_id = roadsigns.tables()
+        cell = by_id["speed.bg_50"][0]
+        u = (cell % roles["cols"]) / roles["cols"]
+        v = 1.0 - (cell // roles["cols"] + 1) / roles["rows"]
+        face_uv = uv[face.ravel()]
+        self.assertTrue(((face_uv[:, 0] >= u - 1e-6) & (face_uv[:, 0] <= u + 1.0 / roles["cols"] + 1e-6)).all())
+        self.assertTrue(((face_uv[:, 1] >= v - 1e-6) & (face_uv[:, 1] <= v + 1.0 / roles["rows"] + 1e-6)).all())
 
     def test_swedish_values_are_the_legal_steps(self):
         posted = lambda kmh: speedsigns.posted(kmh / 1.609344, False, speedsigns.STYLE_SWEDEN)  # noqa: E731

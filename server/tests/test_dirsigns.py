@@ -329,6 +329,28 @@ class StyleTest(unittest.TestCase):
         self.assertLess(bg("bg:national", "6")[0], bg("e-road", "E 79")[0])
         self.assertEqual(st["BG"]["board"]["urban"]["ink"], [0, 0, 0])      # a white board in town, black text
 
+    def test_slovakia_plates_and_colors(self):
+        """SK (Decree 30/2020 Z. z.): green #007A3D motorway boards, blue road/urban boards; red D/R shields,
+        blue 1st/2nd-class route shields, green E-road shields."""
+        st = dirsigns.styles()["countries"]["SK"]
+        self.assertEqual(st["board"]["freeway"]["bg"], [0, 122, 61])
+        self.assertEqual(st["board"]["road"]["bg"], [0, 85, 165])
+        self.assertEqual(st["board"]["urban"]["bg"], [0, 85, 165])
+        sk = lambda n, r: dirsigns.plate_for(st, n, r)       # noqa: E731
+        self.assertEqual(sk("sk:motorway", "D1")[1], "d")
+        self.assertEqual(sk("sk:expressway", "R1")[1], "r")
+        self.assertEqual(sk("sk:national", "D2")[1], "d")
+        self.assertEqual(sk("sk:national", "R4")[1], "r")
+        self.assertEqual(sk("sk:national", "18")[1], "i")
+        self.assertEqual(sk("sk:national", "61")[1], "i")
+        self.assertEqual(sk("sk:national", "502")[1], "ii")
+        self.assertEqual(sk("sk:regional", "502")[1], "ii")
+        self.assertEqual(sk("e-road", "E 58")[1], "e")
+        self.assertEqual(st["plates"]["d"][1], [196, 30, 36])
+        self.assertEqual(st["plates"]["r"][1], [196, 30, 36])
+        self.assertEqual(st["plates"]["i"][1], [0, 85, 165])
+        self.assertEqual(st["plates"]["ii"][1], [0, 85, 165])
+
     def test_parse_routes(self):
         self.assertEqual(dirsigns.parse_routes("ua:international|М-07|0.19|1.0;e-road|E 373|0.0|1.0"),
                          [("ua:international", "М-07", 0.19, 1.0), ("e-road", "E 373", 0.0, 1.0)])
@@ -381,10 +403,36 @@ class FaceTest(unittest.TestCase):
     def test_sweden_and_bulgaria_boards_draw(self):
         for cc, kind, content in (("SE", "road", [(0, [("e", "E 20"), ("n", "40")], [("Alingsås", "", "25")])]),
                                   ("BG", "urban", [(0, [], [("Пловдив", "Plovdiv", "")])]),
-                                  ("BG", "freeway", [(0, [("a", "A 1"), ("e", "E 80")], [("София", "Sofia", "45")])])):
+                                  ("BG", "freeway", [(0, [("a", "A 1"), ("e", "E 80")], [("София", "Sofia", "45")])]),
+                                  ("SK", "freeway", [(0, [("d", "D1"), ("e", "E 75")], [("Žilina", "", "120")])]),
+                                  ("SK", "road", [(0, [("r", "R1"), ("i", "61")], [("Trenčín", "", "45")])])):
             name, _, w, h = self.make(content, cc, kind)
             self.assertTrue(os.path.exists(os.path.join(self.dir, name + ".dds")), cc)
             self.assertTrue(w > 0 and h > 0, cc)
+
+    def test_bulgaria_e_plate_is_green_on_freeway_and_blue_on_road(self):
+        from unittest import mock
+
+        content = [(0, [("e", "E 80")], [("София", "Sofia", "45")])]
+        specs = {}
+        real = fast._ef.dirsign_face
+
+        def capture(rows, flat, spec, px_per_m):
+            specs[tuple(flat[:3])] = spec
+            return real(rows, flat, spec, px_per_m)
+
+        with mock.patch.object(fast._ef, "dirsign_face", side_effect=capture):
+            fw_name, _, _, _ = self.make(content, "BG", "freeway")
+            rd_name, _, _, _ = self.make(content, "BG", "road")
+
+        self.assertNotEqual(fw_name, rd_name)
+        bg = self.st["countries"]["BG"]
+        self.assertEqual(specs[tuple(bg["board"]["freeway"]["bg"])][0][1:4],
+                         [float(c) for c in bg["plates_by_kind"]["freeway"]["e"][1]])
+        self.assertEqual(specs[tuple(bg["board"]["road"]["bg"])][0][1:4],
+                         [float(c) for c in bg["plates"]["e"][1]])
+        self.assertEqual(specs[tuple(bg["board"]["freeway"]["bg"])][0][1:4], [0.0, 110.0, 60.0])
+        self.assertEqual(specs[tuple(bg["board"]["road"]["bg"])][0][1:4], [0.0, 85.0, 165.0])
 
     def test_more_rows_make_a_taller_board_and_long_names_stay_within_the_widest(self):
         one = self.make([(0, [], [("Ковель", "Kovel", "65")])])
@@ -404,6 +452,40 @@ class FaceTest(unittest.TestCase):
         self.assertTrue(np.isfinite(p).all())
         self.assertLessEqual(float(p[:, 2].min()), -0.2, "the posts go into the ground")
         self.assertTrue(0.0 <= uv.min() and uv.max() <= 1.0)
+
+
+class ReachTest(unittest.TestCase):
+    """A road tile no board can name a place in reads no roads for its boards (dirsigns.in_reach)."""
+
+    def test_wider_than_the_kernels_own_reach(self):
+        pl, p = dirsigns.places(), dirsigns.styles()["placement"]
+        rng = np.random.default_rng(1)
+        near = pl.array[rng.integers(0, len(pl.array), 400), :2] + rng.uniform(-3.0, 3.0, (400, 2))
+        inside = 0
+        for lon, lat in [*near.tolist(), *zip(rng.uniform(-180, 180, 200), rng.uniform(-85, 85, 200))]:
+            d = np.hypot((pl.array[:, 0] - lon) * M_LAT * np.cos(np.radians(lat)), (pl.array[:, 1] - lat) * M_LAT)
+            # (a junction 5 km from the tile's middle can still have a board in it)
+            if d.min() <= max(p["near_max_m"], p["far_max_m"]) + 5000.0:
+                inside += 1
+                self.assertTrue(dirsigns.in_reach(pl, lat, lon, p), (lat, lon))
+        self.assertGreater(inside, 100)
+        for lat, lon in ((39.28, -76.6), (48.857, 2.352), (51.5, -0.12), (-33.87, 151.2), (35.68, 139.7)):
+            self.assertFalse(dirsigns.in_reach(pl, lat, lon, p), (lat, lon))
+
+    def test_no_roads_read_out_of_reach(self):
+        import geodesy
+
+        class Context:
+            asked = 0
+            urban = widths = None
+
+            def cell(self, key):
+                self.asked += 1
+
+        for lat, lon, read in ((39.28, -76.6, False), (50.45, 30.52, True)):
+            c = Context()
+            got = dirsigns.build_tile(None, geodesy.EnuFrame(lat, lon), 0, 0, None, c, (), False, False, "", "")
+            self.assertEqual((got, c.asked > 0), ((None, {}), read))
 
 
 if __name__ == "__main__":

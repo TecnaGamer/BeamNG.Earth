@@ -51,7 +51,7 @@
       @mouseenter="setHelp(item)"
       @focusin="setHelp(item)"
     >
-      <template #label>{{ settingText(item.name) }}</template>
+      <template #label>{{ settingText(item.name) }}<span v-if="item.type === 'hex' && hexError"> · {{ t('settings.roadColorInvalid') }}</span></template>
 
       <BngSelect
         v-if="item.type === 'select'"
@@ -60,6 +60,18 @@
         :config="optionConfig"
         @valueChanged="val => selectOption(item, val)"
       />
+      <!-- the GPS voice: the system's voices for the language (gpsVoice.js); one that is gone shows as Auto, as it is used -->
+      <BngSelect
+        v-else-if="item.type === 'voice'"
+        :value="shownVoice(item)"
+        :options="voiceChoices"
+        :config="languageOptionConfig"
+        @valueChanged="val => chooseVoice(item, val)"
+      />
+      <div v-else-if="item.type === 'voicetest'" class="earth-inline">
+        <span v-if="config.navVoice === 'voice' && !voices.length" class="earth-value">{{ t('settings.noVoice') }}</span>
+        <BngButton :accent="ACCENTS.outlined" @click="testVoice">{{ t('settings.test') }}</BngButton>
+      </div>
       <!-- a switch; with a consent text (the live air traffic) what is sent and to whom shows below the row, the switch stays (off) -->
       <div v-else-if="item.type === 'bool'" class="earth-inline">
         <BngSwitch
@@ -77,6 +89,15 @@
         :modelValue="config[item.id]"
         @update:modelValue="val => onSliderChange(item, val)"
         :with-input="true"
+      />
+      <BngInput
+        v-else-if="item.type === 'hex'"
+        class="earth-number-input"
+        :modelValue="hexText ?? config[item.id]"
+        @update:modelValue="val => { hexText = val; hexError = false }"
+        @focus="typing(true)"
+        @blur="typing(false); applyHex(item)"
+        @keydown.enter.stop.prevent="applyHex(item)"
       />
       <div v-else-if="item.type === 'number'" class="earth-inline">
         <BngInput
@@ -179,18 +200,19 @@
 </template>
 
 <script setup>
-import { t, criticalText, confirmationShown, direction, preference, languageOptions, chooseLanguage } from "./i18n.js"
-import { computed, reactive, ref, watch, nextTick, onUnmounted } from "vue"
+import { t, criticalText, confirmationShown, direction, language, preference, languageOptions, chooseLanguage } from "./i18n.js"
+import { computed, reactive, ref, watch, nextTick, onMounted, onUnmounted } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
   config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
   pageLabel, settingText,
   cacheCopy, cacheConfirm, cacheBusy, cacheResult, pathText, pathBusy, pathPick, pathMsg,
-  setQuality, presetName, valueOf, selectOption, onSwitchChange, switchLocked, onSliderChange, onNumberEnter, onDevChange, infoValue,
-  openFeedback, openLink,
+  setQuality, presetName, valueOf, onHexEnter, selectOption, onSwitchChange, switchLocked, onSliderChange, onNumberEnter, onDevChange, infoValue,
+  openFeedback, openLink, testVoice,
   confirmClearCache as clearCacheWithNotice, cancelClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
   consentAsk, acceptConsent as acceptAirTraffic, cancelConsent, airPending,
 } from "./earthSettingsStore.js"
+import { voiceNames, onVoices } from "./gpsVoice.js"
 import { CONTRIBUTORS } from "./contributors.js"
 import EarthAddons from "./EarthAddons.vue"
 
@@ -203,6 +225,18 @@ const rows = computed(() => visibleItems(category.value))
 const localeChoices = computed(() => [{ value: "auto", label: t("settings.language.automatic") }, ...languageOptions.value])
 const languageOptionConfig = { value: option => option.value, label: option => option.label }
 
+// the GPS voice's list: read again when the browser has more voices, or the language changed
+const voices = ref([])
+const voiceChoices = computed(() => [{ value: "", label: t("settings.option.auto") }, ...voices.value.map(name => ({ value: name, label: name }))])
+const shownVoice = item => voices.value.includes(config.value[item.id]) ? config.value[item.id] : ""
+// (only a choice of the player's: a list that arrives late, or another language's, must not write over the saved voice)
+function chooseVoice(item, val) { if (val !== shownVoice(item)) selectOption(item, val) }
+const readVoices = () => { voices.value = voiceNames(language.value) }
+watch(language, readVoices, { immediate: true })
+let voicesOff = null
+onMounted(() => { voicesOff = onVoices(readVoices); readVoices() })
+onUnmounted(() => voicesOff?.())
+
 function setHelp(item) { help.value = item }
 const cacheDialog = ref([])
 function confirmClearCache() { clearCacheWithNotice(cacheDialog.value?.[0]) }
@@ -212,6 +246,13 @@ watch(cacheConfirm, opened => {
 watch(() => category.value?.name, cancelClearCache)
 onUnmounted(cancelClearCache)
 // typed numbers (type "number"): the text being typed per setting, until Enter or leaving the box applies it
+const hexText = ref(null)
+const hexError = ref(false)
+function applyHex(item) {
+  if (hexText.value === null) return
+  hexError.value = !onHexEnter(item, hexText.value)
+  if (!hexError.value) hexText.value = null
+}
 const numberText = reactive({})
 // the consent box below the air traffic row: scrolled into view when it opens (null again once it closes)
 let consentBox = null

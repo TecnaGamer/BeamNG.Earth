@@ -770,7 +770,7 @@ class SourceTest(unittest.TestCase):
             self.assertEqual(credits.line({"bld:landsd-hk"}), "Buildings: HK Gov LandsD (CSDI)")
             md.hkbuildings = None
             self.assertNotIn("bld:landsd-hk", credits.feature_ids(conn))
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         self.assertIn(credits.full_label("bld:landsd-hk"), text)
 
     def test_a_cell_without_buildings_is_kept_empty(self):

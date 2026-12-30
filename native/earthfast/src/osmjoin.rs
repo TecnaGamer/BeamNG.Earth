@@ -318,3 +318,106 @@ pub fn osm_join<'py>(py: Python<'py>, attrs: Bound<'py, PyAny>, tags: Bound<'py,
     }
     PyList::new(py, ids.into_iter().map(|w| w.unwrap_or_else(|| py.None().into_bound(py))))
 }
+
+/// The lanes of the roads whose own way (ids: osm_join's, the way covering most of a segment made of several) is not
+/// among the cell's tags: it runs elsewhere, tens of km off on a motorway between two junctions, while other ways of the
+/// same segment are here. Their count (the one most of them hold by length, the untagged ones counted too; of equal
+/// ones the first along the road) goes into attrs["osm_lanes"]. Without it a cell drew the class's default: the Ohio
+/// Turnpike, three lanes, two in one cell and four (by its measured width) in the next (GitHub #1768).
+/// feature / value / start / end: the "src_ways" rule. Returns ids with the way whose count was taken in place of the
+/// absent one (roadlanes.join reads each motorway's and trunk's own way there), itself where there is none.
+#[pyfunction]
+#[pyo3(signature = (attrs, tags, ids, feature, value, start, end, py_way_id))]
+#[allow(clippy::too_many_arguments)]
+pub fn osm_own_way_lanes<'py>(py: Python<'py>, attrs: Bound<'py, PyDict>, tags: Bound<'py, PyDict>,
+                              ids: Bound<'py, PyList>, feature: CArr1<'py, i32>, value: Bound<'py, PyAny>,
+                              start: CArr1<'py, f32>, end: CArr1<'py, f32>, py_way_id: Bound<'py, PyAny>)
+                              -> PyResult<Bound<'py, PyList>> {
+    let (feature, start, end) = (feature.as_slice()?, start.as_slice()?, end.as_slice()?);
+    let n = ids.len();
+    if start.len() != feature.len() || end.len() != feature.len() || value.len()? != feature.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("osm_own_way_lanes: a rule's columns differ in length"));
+    }
+    let mut absent = vec![false; n];
+    for (i, w) in ids.iter().enumerate() {
+        absent[i] = !w.is_none() && !tags.contains(&w)?;
+    }
+    let mut runs: std::collections::BTreeMap<usize, Vec<Run<Bound<'py, PyAny>>>> = Default::default();
+    for (j, &f) in feature.iter().enumerate() {
+        let i = f as usize;
+        if f < 0 || i >= n || !absent[i] {
+            continue;
+        }
+        let rec = text(&value.get_item(j)?)?;
+        let Some(w) = way_id(py, &rec, &key(&rec)?, &py_way_id)? else { continue };
+        let Some(t) = tags.get_item(&w)? else { continue };
+        let lanes = count(t.cast_into::<PyDict>()?.get_item("lanes")?.as_ref())?;
+        runs.entry(i).or_default().push(Run { a: start[j] as f64, b: end[j] as f64, lanes, w });
+    }
+    let mut new: Vec<(usize, i64, Bound<'py, PyAny>)> = Vec::new();
+    for (i, r) in runs {
+        if let Some((lanes, w)) = most_lanes(r) {
+            new.push((i, lanes, w));
+        }
+    }
+    if new.is_empty() {
+        return Ok(ids);
+    }
+    // (a whole count's column is int64 only where every road has one: osm_join)
+    let col = attrs.get_item("osm_lanes")?.ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("osm_lanes"))?;
+    let out = PyList::new(py, ids.iter())?;
+    for (i, lanes, w) in new {
+        col.set_item(i, lanes)?;
+        out.set_item(i, w)?;
+    }
+    Ok(out)
+}
+
+/// A way's stretch a..b of a road and its lane count.
+struct Run<W> {
+    a: f64,
+    b: f64,
+    lanes: Option<i64>,
+    w: W,
+}
+
+/// The count most of the runs hold by length (ties: the first along the road) and the longest way with it; None where
+/// most of them have no count.
+fn most_lanes<W>(mut runs: Vec<Run<W>>) -> Option<(i64, W)> {
+    runs.sort_by(|x, y| x.a.total_cmp(&y.a));
+    let mut sums: Vec<(Option<i64>, f64)> = Vec::new();
+    for r in &runs {
+        match sums.iter_mut().find(|s| s.0 == r.lanes) {
+            Some(s) => s.1 += r.b - r.a,
+            None => sums.push((r.lanes, r.b - r.a)),
+        }
+    }
+    let first_most = |v: &mut dyn Iterator<Item = (usize, f64)>| {
+        v.fold(None, |m: Option<(usize, f64)>, x| if m.is_none_or(|m| x.1 > m.1) { Some(x) } else { m }).map(|m| m.0)
+    };
+    let lanes = sums[first_most(&mut sums.iter().enumerate().map(|(k, s)| (k, s.1)))?].0?;
+    let at = first_most(&mut runs.iter().enumerate().filter(|r| r.1.lanes == Some(lanes)).map(|(k, r)| (k, r.b - r.a)))?;
+    Some((lanes, runs.swap_remove(at).w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{most_lanes, Run};
+
+    fn run(a: f64, b: f64, lanes: i64, w: u32) -> Run<u32> {
+        Run { a, b, lanes: (lanes > 0).then_some(lanes), w }
+    }
+
+    #[test]
+    fn the_count_most_of_the_ways_hold() {
+        // (0: a way without a count; the longest way of the count is named)
+        assert_eq!(most_lanes(vec![run(0.0, 0.1, 4, 1), run(0.1, 0.2, 3, 2), run(0.2, 0.35, 3, 3)]), Some((3, 3)));
+        assert_eq!(most_lanes(vec![run(0.0, 0.1, 4, 1), run(0.1, 0.5, 0, 2)]), None);
+        assert_eq!(most_lanes::<u32>(vec![]), None);
+    }
+
+    #[test]
+    fn of_equal_ones_the_first_along_the_road() {
+        assert_eq!(most_lanes(vec![run(0.5, 0.75, 4, 1), run(0.0, 0.25, 3, 2)]), Some((3, 2)));
+    }
+}

@@ -242,10 +242,20 @@ end
 -- 0.6 m away (vehicle/controller/couplings/fifthwheel.lua: state 'detaching'), so the couplings known before the move
 -- (core_trailerRespawn's registry; it keeps an entry through a break, onCouplerDetached returns on breakForce > 0) are
 -- attached again after it, a few times over RECOUPLE_AT, with obj:attachExternalCoupler as the fifth wheel itself does
--- (its onCouplerAttached then sets it attached), only where the vehicle reports nothing attached.
+-- (its onCouplerAttached then sets it attached), only where the coupling is free.
 M.RECOUPLE_AT = { 0, 0.15, 0.4, 0.8, 1.5, 2.5 }   -- s after the rebase's phase 2
 
--- The couplings now: { { veh, trailer, node, trailerNode } } (head vehicle id, trailer id, their coupler node cids).
+-- A trailer or wagon can still be hitched at the front when its rear coupling comes off.
+function M.markCoupledEnds(couplings)
+  local count = {}
+  for _, c in ipairs(couplings) do
+    count[c.veh] = (count[c.veh] or 0) + 1
+    count[c.trailer] = (count[c.trailer] or 0) + 1
+  end
+  for _, c in ipairs(couplings) do c.both = count[c.veh] > 1 end
+end
+
+-- The couplings now: { { veh, trailer, node, trailerNode, both } } (head vehicle id, trailer id, their coupler node cids).
 function M.couplings()
   local out = {}
   local tr = rawget(_G, 'core_trailerRespawn')
@@ -259,20 +269,26 @@ function M.couplings()
     end
   end
   table.sort(out, function(a, b) return a.veh < b.veh end)
+  M.markCoupledEnds(out)
   return out
 end
 
--- The vehicle Lua that attaches coupling c again if its vehicle has nothing attached. Pure.
+-- The vehicle Lua that attaches coupling c again if its vehicle has nothing attached; c.both: if nothing is attached at
+-- this very node, as far as the vehicle can tell (a wagon in a train is attached at its other end). Pure.
 function M.recoupleCommand(c)
   return string.format([[
 local N, TID, TN = %d, %d, %d
 local att = (beamstate.isCouplerAttached and beamstate.isCouplerAttached())
   or (extensions.couplings and extensions.couplings.isCouplerAttached and extensions.couplings.isCouplerAttached())
+if %s then
+  local at = beamstate.attachedCouplers
+  att = type(at) == 'table' and at[N] ~= nil
+end
 local nd = v and v.data and v.data.nodes and v.data.nodes[N]
 if not att and nd then
   obj:attachExternalCoupler(N, TID, TN, nd.couplerStrength or 10000000, math.max(nd.couplerRadius or 0.5, 0.5),
     nd.couplerLockRadius or 0.025, nd.couplerLatchSpeed or 0.3, 0)
-end]], c.node, c.trailer, c.trailerNode)
+end]], c.node, c.trailer, c.trailerNode, tostring(c.both == true))
 end
 
 -- A re-hitch plan for these couplings starting at time now (s), or nil when there are none.

@@ -3,6 +3,8 @@ of both sides, the nominal speed, the summary (frame classes, exactMiss with the
 backlog slope, the 95 % speed rule), the driver's constants against the server's, and the driver
 run under luajit with stub engine calls, its poll JSON fed through summarize(). Nothing here talks
 to the game."""
+import contextlib
+import io
 import json
 import math
 import re
@@ -12,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server"))
@@ -22,6 +25,18 @@ import farfield as ff  # noqa: E402
 LUAJIT = shutil.which("luajit")
 DRIVER = ROOT / "tools" / "drive_driver.lua"
 STUBS = ROOT / "mod" / "tests" / "stubs.lua"
+
+# main() calls mcp.quiet_ui() and lua() talks to whatever game is running: never from a test
+NO_GAME = mock.patch.object(drive, "_mcp", lambda: mock.Mock(**{"rpc.side_effect": AssertionError("no game in a test"),
+                                                               "call.side_effect": AssertionError("no game in a test")}))
+
+
+def setUpModule():
+    NO_GAME.start()
+
+
+def tearDownModule():
+    NO_GAME.stop()
 
 
 def driver_consts():
@@ -390,6 +405,204 @@ class RunGeTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 drive.run_ge(self.args(tmp), drive.straight(40.0, 0.0, 1.0), refuse, clock)
             self.assertTrue(self.uninstalled(calls))
+
+    def codes(self, call):
+        codes = []
+
+        def rec(code):
+            codes.append(code)
+            return call(code)
+        return rec, codes
+
+    def test_keep_test_car_at_a_normal_end(self):
+        """--keep-test-car: the drive's end leaves the test car as the player's: no restore, no teleport."""
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = FakeClock()
+            call, codes = self.codes(self.fake(clock)[0])
+            drive.run_ge(self.args(tmp, use_player_vehicle=False, keep_test_car=True),
+                         drive.straight(40.0, 0.0, 1.0), call, clock)
+            self.assertNotIn(drive.RESTORE_USER_VEHICLE, codes)
+            self.assertFalse(any("beamngEarth_core.teleport(" in c for c in codes))
+            self.assertIn("uninstall()", codes[-2])
+            self.assertEqual(codes[-1], drive.KEEP_TEST_VEHICLE)
+
+    def test_keep_test_car_restores_on_every_failure(self):
+        """An error, Ctrl-C, a driver that stopped early or a timeout: the user's car comes back as without the option."""
+        def interrupted(call):
+            def f(code):
+                if "BNGE_DRIVE.poll" in code:
+                    raise KeyboardInterrupt
+                return call(code)
+            return f
+
+        def stopped(reason, error=None, done=True):
+            def wrap(call):
+                def f(code):
+                    if "BNGE_DRIVE.poll" in code:
+                        return json.dumps({"frames": {}, "drive": {"s": 10.0, "done": done, "reason": reason,
+                                                                   "error": error}})
+                    return call(code)
+                return f
+            return wrap
+        cases = [("Ctrl-C", interrupted, KeyboardInterrupt, 3600.0),
+                 ("unstable", stopped("unstable", "vehicle unstable"), None, 3600.0),
+                 ("jump", stopped("jump"), None, 3600.0),
+                 ("frame error", stopped("end", "onRebase: x"), None, 3600.0),
+                 ("timeout", stopped(None, done=False), None, 2.0)]
+        for name, wrap, exc, max_s in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                clock = FakeClock()
+                call, codes = self.codes(wrap(self.fake(clock)[0]))
+                a = self.args(tmp, use_player_vehicle=False, keep_test_car=True, max_s=max_s)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    if exc:
+                        with self.assertRaises(exc):
+                            drive.run_ge(a, drive.straight(40.0, 0.0, 1.0), call, clock)
+                    else:
+                        drive.run_ge(a, drive.straight(40.0, 0.0, 1.0), call, clock)
+                self.assertEqual(codes[-1], drive.RESTORE_USER_VEHICLE)
+                self.assertNotIn(drive.KEEP_TEST_VEHICLE, codes)
+
+
+# stub engine for the test car's snippets: vehicles by id, the player's one, the saved state in BNGE_DRIVE_CAR
+LUA_CARS = r"""
+local cars, player, nextId = {}, nil, 0
+LOG = { spawned = 0, teleports = {} }
+local function newCar()
+  nextId = nextId + 1
+  local c = { id = nextId, active = 1, cmds = {} }
+  function c:getID() return self.id end
+  function c:getPosition() return { x = 1, y = 2, z = 3 } end
+  function c:getDirectionVector() return { x = 0, y = 1, z = 0 } end
+  function c:setActive(v)
+    assert(v == 1 or player ~= self.id, 'froze the car the player sits in')
+    self.active = v
+  end
+  function c:queueLuaCommand(s) self.cmds[#self.cmds + 1] = s end
+  function c:delete() cars[self.id] = nil; if player == self.id then player = nil end end
+  cars[c.id] = c
+  return c
+end
+function getPlayerVehicle() return player and cars[player] end
+function getObjectByID(id) return cars[id] end
+be = { enterVehicle = function(_, _, c) player = c.id end }
+commands = { setGameCamera = function() end }
+function vec3(x, y, z) return { x = x, y = y, z = z, normalized = function(v) return v end } end
+function quatFromDir() return {} end
+core_vehicles = { spawnNewVehicle = function(_, opts)
+  local c = newCar(); LOG.spawned = LOG.spawned + 1
+  if opts.autoEnterVehicle then player = c.id end
+  return c
+end }
+beamngEarth_core = { status = function() return '{ player = { lat = 39.5, lon = -76.5 } }' end,
+  teleport = function(lat, lon) LOG.teleports[#LOG.teleports + 1] = { player, lat, lon }; return true end }
+function jsonEncode(t)
+  local k = {}
+  for n in pairs(t) do k[#k + 1] = n end
+  table.sort(k)
+  for i, n in ipairs(k) do k[i] = n .. '=' .. tostring(t[n]) end
+  return table.concat(k, ' ')
+end
+local own = newCar(); player = own.id            -- id 1: the user's own car
+"""
+
+
+@unittest.skipIf(LUAJIT is None, "luajit not installed")
+class CarSnippetTest(unittest.TestCase):
+    """The snippets that spawn, keep and give back, run under luajit one after another in one game."""
+
+    def play(self, body):
+        setup = drive.SETUP_TEST_VEHICLE % ("nil", "nil", '"vivace"')
+        parts = {"SETUP": setup, "KEEP": drive.KEEP_TEST_VEHICLE, "RESTORE": drive.RESTORE_USER_VEHICLE}
+        defs = "".join(f"local function {n}()\n{c}\nend\n" for n, c in parts.items())
+        return run_lua(LUA_CARS + defs + body)
+
+    def test_keep_then_later_runs_reuse_the_car(self):
+        self.play(r"""
+assert(SETUP() == 'carId=1 lat=39.5 lon=-76.5 testId=2')
+assert(cars[1].active == 0 and player == 2)
+assert(KEEP():match('kept'))
+assert(cars[2] and player == 2 and cars[1].active == 0 and #LOG.teleports == 0)
+assert(cars[2].cmds[#cars[2].cmds]:match("'parkingbrake', 1"))
+-- the next run, also after the user switched cars: the kept one again, no second one, the saved state as it was
+player = 1; cars[1].active = 1
+assert(SETUP() == 'carId=1 lat=39.5 lon=-76.5 reused=true testId=2')
+assert(player == 2 and cars[1].active == 0 and LOG.spawned == 1)
+assert(BNGE_DRIVE_CAR.carId == 1 and BNGE_DRIVE_CAR.testId == 2)
+assert(RESTORE():match('restored'))
+assert(not cars[2] and player == 1 and cars[1].active == 1 and not BNGE_DRIVE_CAR)
+assert(#LOG.teleports == 1 and LOG.teleports[1][1] == 1 and LOG.teleports[1][2] == 39.5)
+assert(RESTORE() == 'no test vehicle')
+""")
+
+    def test_deleted_kept_car(self):
+        for player_after in ("nil", "1"):       # the game left no player vehicle, or switched to the frozen one
+            with self.subTest(player_after=player_after):
+                self.play(r"""
+SETUP(); KEEP()
+cars[2]:delete(); player = %s
+assert(KEEP():match('no test car'))
+assert(SETUP() == 'carId=1 lat=39.5 lon=-76.5 testId=3', 'the user car and its place are still the saved ones')
+assert(player == 3 and cars[1].active == 0)
+cars[3]:delete()
+assert(RESTORE():match('restored'))
+assert(player == 1 and cars[1].active == 1 and LOG.teleports[1][3] == -76.5 and not BNGE_DRIVE_CAR)
+""" % player_after)
+
+    def test_users_car_gone(self):
+        self.play(r"""
+SETUP(); KEEP()
+cars[1]:delete()
+assert(RESTORE():match('gone'))
+assert(cars[2] and player == 2 and #LOG.teleports == 0 and not BNGE_DRIVE_CAR, 'the only car left stays')
+-- both gone (another level): a fresh start from the player's car
+BNGE_DRIVE_CAR = { carId = 98, testId = 99, lat = 1, lon = 2 }
+assert(SETUP() == 'carId=2 lat=39.5 lon=-76.5 testId=3')
+""")
+
+
+class MainTest(unittest.TestCase):
+    def main(self, argv, **patches):
+        out = io.StringIO()
+        patched = mock.patch.multiple(drive, **patches) if patches else contextlib.nullcontext()
+        with patched, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                code = drive.main(argv)
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue()
+
+    def test_usage_errors(self):
+        run = ["--out", "/nonexistent", "--speed", "30", "--km", "1"]
+        for extra in (["--keep-test-car", "--use-player-vehicle"], ["--keep-test-car", "--step-mode", "mcp"],
+                      ["--restore-car", "--keep-test-car"], ["--restore-car", "--use-player-vehicle"]):
+            with self.subTest(extra=extra):
+                code, out = self.main(run + extra)
+                self.assertEqual(code, 2, out)
+                self.assertIn(extra[0], out)
+        self.assertEqual(self.main(["--speed", "30", "--km", "1"])[0], 2)        # a drive needs --out
+
+    def test_restore_car_only(self):
+        codes = []
+        code, out = self.main(["--restore-car"], lua=lambda c: codes.append(c) or "user vehicle 1 restored",
+                              run_ge=mock.Mock(side_effect=AssertionError("no drive")))
+        self.assertEqual((code, codes), (0, [drive.RESTORE_USER_VEHICLE]))
+        self.assertIn("restored", out)
+
+    def test_player_vehicle_warning(self):
+        for flag in ([], ["--use-player-vehicle"]):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as tmp:
+                polls = [poll(1.0, [10.0], s=30.0, wall=1.0, done=True, reason="end")]
+                code, out = self.main(["--out", tmp, "--speed", "30", "--km", "0.03"] + flag,
+                                      _mcp=lambda: mock.Mock(), run_ge=lambda a, p: polls)
+                sm = json.loads((Path(tmp) / "summary.json").read_text())
+                self.assertEqual(code, 0, out)
+                if flag:
+                    self.assertIn("7 of 16", sm["warning"])
+                    self.assertIn("warning: " + sm["warning"], out)
+                else:
+                    self.assertNotIn("warning", sm)
+                    self.assertNotIn("warning:", out)
 
 
 if __name__ == "__main__":

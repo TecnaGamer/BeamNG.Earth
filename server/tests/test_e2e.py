@@ -37,7 +37,8 @@ class EndToEndTest(unittest.TestCase):
             [sys.executable, str(SERVER_DIR / "earthd.py"), "--port", "0",
              "--user-dir", self.user, "--cache-dir", CACHE, "--weather", "off", "--gravity", "off",
              "--update-check", "off"] + self.args,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            env=dict(os.environ, BNE_START_PRELOAD="off"))      # (an empty user folder: not the mod's default start)
         self.addCleanup(stop_server, self.proc)     # a failed start too: no server or workers left behind
         line = self.proc.stdout.readline()
         self.assertIn("listening on 127.0.0.1:", line)

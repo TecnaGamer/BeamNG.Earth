@@ -1983,6 +1983,7 @@ AIRPORT_POLICY = {
     "bldpack": ("tag", "far geotile building pack's feet in tile.box: _airport_area (far_geo); a long one's axis airport-free"),
     "bldhz": ("tag", "far geotile horizon buildings' feet in tile.box: _airport_area (far_geo); a long one's axis airport-free"),
     # none: reads no airport ground
+    "portaldecks": ("none", "a cell's corrected decks for tunnel portals on plan_elev (DEM + lids); no airport ground"),
     "plans": ("none", "road plans on plan_elev (DEM + lids); tunnel grounds airports=False (AirportPlanGuardTest)"),
     "rssq": ("none", "roadsys profile squares on roadsys.GROUND = plan_elev (DEM + lids, _ground_state in the key)"),
     "cellfacts": ("none", "per-cell road specs and level ranges from map data + lidar answers; no heights"),
@@ -1992,7 +1993,8 @@ AIRPORT_POLICY = {
 
 # The call sites, (file, the function they stand in (dotted, "<module>" at the top), op, kind): a new site of a known
 # kind must be listed here too, so a new store or key is looked at once. revisit.store / .key / .format_key and
-# farrestore.keep / .key (farfin: farrestore.KIND).
+# farrestore.keep / .key (farfin: farrestore.KIND). Python only: the plans another player sends are kept from Rust
+# (mpshare/receive.rs mp_keep, kind 'plans').
 STORE_SITES = {
     ('blockworker.py', '_far_tile_key', 'revisit.key', 'far'),
     ('blockworker.py', '_geo_content', 'revisit.store', 'roadsg'),
@@ -2048,13 +2050,18 @@ STORE_SITES = {
     ('farrestore.py', 'key', 'revisit.key', 'farfin'),
     ('genground.py', '_fit_store', 'revisit.store', 'sunfit'),
     ('genground.py', 'fit_disk_key', 'revisit.key', 'sunfit'),
-    ('mpshare.py', 'Hub._keep', 'revisit.store', 'plans'),
     ('paintlist.py', '_Set._shared', 'revisit.key', 'paint'),
     ('paintlist.py', '_Set._shared', 'revisit.store', 'paint'),
+    ('plancache.py', 'PlanCache._portal_key', 'revisit.key', 'portaldecks'),
     ('plancache.py', 'PlanCache._revisit_key', 'revisit.format_key', 'plans'),
+    ('plancache.py', 'PlanCache.portal_store', 'revisit.store', 'portaldecks'),
     ('plancache.py', 'PlanCache.store', 'revisit.store', 'plans'),
     ('roads.py', '_facts_key', 'revisit.format_key', 'cellfacts'),
     ('roads.py', '_facts_store', 'revisit.store', 'cellfacts'),
+    ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.format_key', 'cellfacts'),
+    ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.store', 'cellfacts'),
+    ('roadz.py', 'RoadZ._measured', 'revisit.store', 'cellfacts'),
+    ('roadz.py', 'RoadZ._measured_key', 'revisit.format_key', 'cellfacts'),
 }
 
 

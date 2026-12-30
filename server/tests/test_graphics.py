@@ -61,6 +61,11 @@ class GraphicsMessageTest(unittest.TestCase):
         self.assertEqual((c.veg.send_m, c.bldfar.send_m), (vegetation.SEND_M, buildings.FAR_SEND_M))
         self.assertEqual(self.s.base_px, earthd.BASE_PX)
 
+    def test_fill_terrain_gaps(self):
+        for msgs, on in (([], False), ([{"rimSkirt": True}], True), ([{"rimSkirt": 1}], False), ([{"rimSkirt": "x"}], False),
+                         ([{"rimSkirt": True}, {"lodScale": 1.3}], True), ([{"rimSkirt": True}, {"rimSkirt": False}], False)):
+            self.assertIs(self.conn([{"type": "graphics", **m} for m in msgs]).rim_skirt, on, msgs)
+
     def test_scales(self):
         c = self.conn([{"type": "graphics", "lodScale": 2.0, "treeScale": 2.2, "buildingScale": 1.5, "photoPx": 4096}])
         ks = c.far.ks(c, self.s, 5)        # (K of levels 0..5: earthfast FarState, the selection's own)

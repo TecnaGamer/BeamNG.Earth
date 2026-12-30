@@ -56,12 +56,12 @@ import joinwit
 import json
 import logging
 import os
-import re
 import stat
 import sys
 import threading
 import time
 from collections import OrderedDict
+from functools import cache
 from runtimeprofiler import ThreadPoolExecutor
 import contextlib
 from contextlib import contextmanager
@@ -79,6 +79,7 @@ import maprasters
 import bnwt
 import cip
 import netfetch
+import linz
 import osmml
 import overture
 import pmtiles
@@ -257,8 +258,17 @@ def _mode_ok(layer, arrays):
         return True
 
 
-def _if_mode_ok(layer, arrays):
-    return arrays if arrays is not None and _mode_ok(layer, arrays) else None
+def _placed(key, layer, arrays):
+    """False for a roads cell made before pmtiles.FOLLOW (a cell file, a CIP or prebaked cell) that holds a long road cut
+    short with its bridges in the wrong place: read from Overture's tiles again. Few cells do (1 in 100 or so)."""
+    if layer != "roads" or not pmtiles.follows():
+        return True
+    try:
+        if (json.loads(str(arrays["provenance"])) or {}).get("follow") == pmtiles.FOLLOW:
+            return True                 # (followed: a road longer than pmtiles.FAR stays as it is)
+        return not pmtiles.unplaced(key, arrays)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return True
 
 
 def _cip_layer(layer):
@@ -323,6 +333,9 @@ MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3
                     # its neighbours too: ~8 ms of decompression and a coordinate transform each time, 2026-10-15).
                     # A road tile's layers of Baltimore's 4 cells are ~124 MB by _nbytes (the infrastructure 65):
                     # at 64 every tile decoded them again, 446 loads for 36 tiles (7.5 s of 87 on a Steam Deck)
+
+MEASURING_CELLS = 16 # roads layers MapData.measuring() keeps: a cell's nine and the next one's
+SWEEP_IDLE_S = 20.0 # s without an asker before a memo of layers MEM_MB dropped goes (MapData.sweep_memos)
 
 
 # The road tiles read a cell's places (gas stations, EV chargers, the development context's pedestrian places) through
@@ -624,6 +637,7 @@ def _fresh(arrays, since):
 class MapData:
     """See the module docstring. fetcher: the server's netfetch.Fetcher (None: one of its own);
     release: the Overture release (default: overture.effective(), the process's own)."""
+    MEASURING = False           # (_Measuring: the roads by the measuring rules)
 
     def __init__(self, cache_dir=DEFAULT_CACHE, fetcher=None, release=None,
                  threads=overture.DUCKDB_THREADS, use_switch=False):
@@ -657,6 +671,10 @@ class MapData:
         self.lod2_roofs = lod2roofs.Source(cache_dir, self.fetcher) if lod2roofs.ON else None
         import bdtopo                   # (France's measured buildings: IGN BD TOPO, joined in cell(), BNE_BDTOPO)
         self.bdtopo = bdtopo.Source(cache_dir, self.fetcher) if bdtopo.ON else None
+        import hedgerows                # (France's mapped hedgerows, vegetation.py, BNE_BDTOPO_HAIE)
+        self.haie = hedgerows.Source(cache_dir, self.fetcher) if hedgerows.ON else None
+        import cropland                 # (France's declared vineyards and orchards, vegetation.py, BNE_RPG)
+        self.rpg = cropland.Source(cache_dir, self.fetcher) if cropland.ON else None
         import hklamps                  # (Hong Kong's street lamps: the Highways Department's points, worldprops.tile_props)
         self.hklamps = hklamps.Source(cache_dir, self.fetcher) if hklamps.ON else None
         import hkbuildings              # (Hong Kong's: LandsD's Building layer, joined in cell(), BNE_HK_BUILDINGS)
@@ -680,6 +698,8 @@ class MapData:
         roadsys.set_water_fn(lambda key: self.cell(key, layers=("water",), kind="demand").layers.get("water"))
         import germanroads              # (Germany's surveyed road widths, lanes and surfaces, fetched on demand)
         germanroads.configure(cache_dir, self.fetcher)
+        import nvdb_widths
+        self.nvdb_widths = nvdb_widths.source(self)     # (Norway's surveyed widths, None while off: BNE_NVDB_WIDTHS)
         import roadz                    # (real road / deck / tunnel heights where a source has them: BNE_ROADZ)
         roadz.install(cache_dir, self.fetcher, self)
         self.lane_tags = railtags.LaneTags(cache_dir, self.fetcher) if railtags.LANES_ON else None   # (markings.py)
@@ -805,7 +825,8 @@ class MapData:
         layer with rail segments; _lanes: one with features): a layer without rails must not fetch the rail tags'
         manifest for its key."""
         import roadlayercache
-        if not roadlayercache.ON or MIRROR_MB <= 0 or joinwit.ON:   # (the builder's witness: no decode without one)
+        # (the builder's witness: no decode without one; the measuring layer stays in memory)
+        if not roadlayercache.ON or MIRROR_MB <= 0 or joinwit.ON or self.MEASURING:
             return None, {}
         stamp = self._dec_stamp(layer, str(key))
         if stamp is None:
@@ -827,6 +848,8 @@ class MapData:
             return None, vers
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
                     roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON]
+        if railtags.XSEC_ON:
+            switches.append(("xsec", railtags.xsec_identity()))
         try:
             return roadlayercache.key(revisit.code_key(), stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
                                       switches, vers["osm_tags"]), vers
@@ -907,6 +930,11 @@ class MapData:
         key = _key(key)
         if feats is None or feats.__dict__.get("_bnge_fallback") or self._dec_stamp("roads", str(key)) is None:
             return False
+        import lanesections
+        if lanesections.PROFILE in feats.attrs:
+            # (split: made from its neighbours' layers too, whose files a product's own read list does not name; the
+            # decoded layer itself is kept with their stamps: _dec_store)
+            return False
         n = len(feats)
         sub = feats.attrs.get("subtype") if n else None
         asked = {"rail_tags": bool(n) and sub is not None and bool((np.asarray(sub).astype(str) == "rail").any()),
@@ -933,10 +961,10 @@ class MapData:
         shift = key.z - railtags.SHARD_ZOOM
         return (key.x >> shift, key.y >> shift) in shards
 
-    def _dec_store(self, key, layer, dec, f, ctx, vers):
+    def _dec_store(self, key, layer, dec, f, ctx, vers, read=None):
         """Keep the decoded roads f of cell key (ctx: [(neighbour cell, read)] of its lane sections; vers: the tag
-        data's versions its key was made with) when complete: the tags that are there joined, every neighbour read
-        and its file there."""
+        data's versions its key was made with; read: {neighbour cell: its file's stamp when it was read}) when complete:
+        the tags that are there joined, every neighbour read and its file there, the one that was read."""
         import roadlayercache
         for name, mark in (("rail_tags", "_rails_built"), ("lane_tags", "_lanes_built")):
             if vers.get(name) is not None and (f.__dict__.get(mark) != vers[name] or not self._tags_read(name, key)):
@@ -946,7 +974,7 @@ class MapData:
         stamps = []
         for cell, ok in ctx:
             stamp = self._dec_stamp(layer, cell) if ok else None
-            if stamp is None:
+            if stamp is None or (read is not None and read.get(cell) != stamp):
                 return
             if vers.get("lane_tags") is not None:       # (the neighbour's lanes joined too: its mouths' sections)
                 z, x, y = (int(v) for v in cell.split("/"))
@@ -954,19 +982,21 @@ class MapData:
                     return
             stamps.append((cell, stamp))
         d = self._dec_dir(key, layer)
-        if roadlayercache.has(d, dec) or roadlayercache.pending(d, dec):
+        stamps = sorted(set(stamps))
+        if roadlayercache.pending(d, dec) or (roadlayercache.has(d, dec) and roadlayercache.same_ctx(d, stamps)):
             return              # (another process kept it while this one made it: a first visit's processes read the
             #                     same cells at once; or this one's write of it is queued)
         # (written on roadlayercache's writer thread: the tiles waiting for this decode get it before the pack and the
         # files are written, 2026-11-21)
-        roadlayercache.store_later(d, dec, f, sorted(set(stamps)), self._mirror_note)
+        roadlayercache.store_later(d, dec, f, stamps, self._mirror_note)
 
-    def _lane_sections(self, key, layer, kind, frame, f, ctx=None, stand_in=None):
+    def _lane_sections(self, key, layer, kind, frame, f, ctx=None, stand_in=None, read=None):
         """The roads layer with its merged highways' lane sections split out (lanesections.split, from PR #880 by
         DerEifrige-f; BNE_LANE_SECTIONS=off: as before). A slip road whose mouth lies in another cell reads that
         cell's own arrays (not cell(): two workers resolving the two ends of one link would wait on each other), so
         every copy of the link has one geometry. stand_in (a list): the neighbour cells whose OSM road tags were not
-        the run's build's are appended to it (the layer is then a stand-in too)."""
+        the run's build's are appended to it (the layer is then a stand-in too). read (a dict): the stamps of the
+        neighbour cells' files as they were read (_dec_store)."""
         import lanesections
         import railtags
         if not lanesections.ON or railtags.LANE_PARTS not in f.attrs:
@@ -984,14 +1014,18 @@ class MapData:
                 return f
             if owner not in context:
                 ck = (str(owner), layer, built, osm)
+                stamp = self._dec_stamp(layer, str(owner))
                 ok = True
                 with self._lock:
                     other = kept.get(ck)
+                    if other is not None and other.__dict__.get("_ctx_stamp") != stamp:
+                        other = None    # (its file written again since: read again, else this decode, made from the
+                        #                  old one, would be kept under the new one's stamp: _dec_store)
                     if other is not None:
                         kept.move_to_end(ck)
                 if other is None:
                     ok = False
-                    wc = joinwit.begin(owner, full=False) if joinwit.ON else None   # (its own: never the decode's)
+                    wc = joinwit.begin(owner, full=False) if joinwit.ON and not self.MEASURING else None   # (its own: never the decode's)
                     try:
                         # (tq523: the memo's own scope round the neighbour's reads and joins (revisit.scope(local=True),
                         # as tunnellids and buildings.bridge_align): an answer in them that holds only for a while
@@ -1000,6 +1034,8 @@ class MapData:
                         # next cells' decodes took it with no expiry and no fault and were stored as clean)
                         with revisit.scope(local=True) as rd:
                             ar, _hit = self.layer_arrays(owner, layer, kind)
+                            if stamp is None:       # (no file before: the one this read made)
+                                stamp = self._dec_stamp(layer, str(owner))
                             other = mapgeom.Features.from_arrays(layer, {k: v for k, v in ar.items()
                                                                          if k not in ("provenance", "en.local")}, "")
                             # (its OSM road tags, as its own decode joins them: the file is Overture's alone)
@@ -1020,6 +1056,8 @@ class MapData:
                             joinwit.end(wc, ok and rd.inputs_complete and _lane_context_whole(other))
                             wc = None
                         if ok and rd.inputs_complete and _lane_context_whole(other):
+                            other.__dict__["_ctx_stamp"] = stamp
+                            mapgeom.share_nones(other.attrs)
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:
@@ -1033,6 +1071,8 @@ class MapData:
                     if not ok and stand_in is not None:
                         stand_in.append(str(owner))
                 context[owner] = other
+                if read is not None:
+                    read[str(owner)] = stamp
                 if ctx is not None:         # (what this layer's lane sections read: roadlayercache's validity)
                     ctx.append((str(owner), other is not None and ok))
             return context[owner]
@@ -1128,6 +1168,7 @@ class MapData:
             return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self),
                         lod2=lod2roofs.identity(self))
         import europewalks
+        import railtags
 
         rails = getattr(self, "rail_tags", None)
         lanes = getattr(self, "lane_tags", None)
@@ -1139,6 +1180,8 @@ class MapData:
              "osmtags": self.osm_tags_build(network=False),
              "gradesep": (gradesep.VERSION, gradesep.MODE) if gradesep.TUNNELS else None,
              "osmfuel": OSM_POI_VERSION if OSM_FUEL else False}
+        if railtags.XSEC_ON:
+            v["lane_xsec"] = railtags.xsec_identity()
         st = getattr(self, "station_tags", None)
         if st is not None:                      # (the chargers' capacity and charge points: the weekly build in use)
             v["stations"] = st.known()
@@ -1151,14 +1194,26 @@ class MapData:
             # (the cells from Overture's tiles: their own key, so plans, cell facts and tiles built from them never mix
             # with the parquet cells'; BNGE_MAP_SOURCE=parquet keeps the keys as before)
             v["mapsrc"] = pmtiles.source_key()
+            if pmtiles.follows():               # (long roads followed until their bridges have a place: pmtiles.FAR)
+                v["follow"] = pmtiles.FOLLOW
+        if linz.ON:                             # (New Zealand's LINZ fences and shelter belts: keyed only while on)
+            v["linz"] = linz.VERSION
         if roadsmooth.ON:                       # (a key only while on: what is built without it keeps its cache keys)
             v["roadsmooth"] = roadsmooth.VERSION
         import lanesections
         if lanesections.ON:                     # (likewise the merged highways' lane sections, PR #880)
             v["lanesections"] = lanesections.VERSION
         import roads
+        v["sidewalk_sides"] = roads.SIDEWALK_SIDES_VERSION
         if not roads.WIDTH_MODEL_ON or not roads.WINDING_ON:    # (the measured default widths' switches: off keyed)
             v["widths"] = (roads.WIDTH_MODEL_ON, roads.WINDING_ON)
+        if getattr(self, "nvdb_widths", None) is not None:
+            import nvdb_widths
+            v["nvdb_widths"] = nvdb_widths.identity()
+        import portals
+        rock = portals.rock_identity()          # (Norway's bare-rock mouths: keyed only while they are built)
+        if rock is not None:
+            v["norway_rock"] = rock
         if europewalks.enabled():               # (PR #505's European street edges: the same, keyed only while on)
             v["street_edges"] = europewalks.VERSION
         if levelways.ON:
@@ -1285,6 +1340,13 @@ class MapData:
         """Does this layer come from Overture's tiles (pmtiles.py; BNGE_MAP_SOURCE)?"""
         return getattr(self, "pmtiles", None) is not None and layer in pmtiles.LAYERS
 
+    def _if_good(self, key, layer, arrays):
+        return arrays if self._good(key, layer, arrays) else None
+
+    def _good(self, key, layer, arrays):
+        """May a stored layer of this cell be used as it is (_mode_ok, _placed)?"""
+        return arrays is not None and _mode_ok(layer, arrays) and (not MapData._pmt(self, layer) or _placed(key, layer, arrays))
+
     @staticmethod
     def layer_name(layer):
         """A layer's name with its own version (LAYER_VERSIONS: "roads.9"), as its cache folder and CIP section."""
@@ -1331,6 +1393,16 @@ class MapData:
         return r is not None and _cip_layer(layer) and r.has_section(_key(key), f"m:{self.layer_name(layer)}")
 
     def layer_provenance(self, key, layer, wait=False):
+        """_layer_provenance, with LINZ among the roads' datasets where its fences and shelter belts are on disk (the
+        credits line: CC BY 4.0 asks for the credit where the data is used)."""
+        got = self._layer_provenance(key, layer, wait)
+        if layer == "roads" and got and str(got.get("id", "")).startswith("overture:") \
+                and linz.credited(self.cache_dir, _key(key).bounds()):
+            got = dict(got, datasets=list(got.get("datasets") or ()) + [
+                {"dataset": linz.CREDIT_DATASET, "license": "CC BY 4.0", "features": 1}])
+        return got
+
+    def _layer_provenance(self, key, layer, wait=False):
         """The provenance dict of a cached layer file, None when it is not cached (or has none, or, wait false, not
         read yet: read on a thread of its own, the next ask has it): only that entry of the file is read (np.load is
         lazy per array), and remembered per file (credits.feature_ids asks every second, from the event loop). Never
@@ -1433,7 +1505,7 @@ class MapData:
         arrays)."""
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
-            if got is not None and _mode_ok(layer, got):
+            if MapData._good(self, key, layer, got):
                 return got
         if layer in VECTOR_LAYERS:
             # the roads' OpenStreetMap tag shard tile is fetched alongside Overture's (each half a fresh cell's wait),
@@ -1443,9 +1515,13 @@ class MapData:
             feats = fell = None
             if self._pmt(layer) and getattr(self, "bnwt", None) is not None and layer in bnwt.LAYERS:
                 feats, sources = self._bnwt_query(layer, key, kind, bnwt.PMT)
+                if feats is not None and not self._good(key, layer, dict(_layer_arrays(feats), provenance="null")):
+                    feats = None        # (a long road cut short: from the tiles, followed on)
+            followed = False
             if self._pmt(layer) and feats is None:
                 try:
                     feats, sources = self.pmtiles.query(layer, key, kind)
+                    followed = layer == "roads" and pmtiles.follows()
                 except Exception as e:      # (any: the parquet files have the same layer, slower)
                     if refusal_raises(e, kind):
                         if osm is not None:
@@ -1482,6 +1558,8 @@ class MapData:
             prov = overture.sources_provenance(THEME_OF[layer], self.release, sources) if len(feats) else None
             if prov is not None and self._pmt(layer):
                 prov["format"] = "parquet" if fell is not None else "pmtiles"
+                if followed:
+                    prov["follow"] = pmtiles.FOLLOW
             if fell is not None:
                 arrays["_fallback"] = np.array(True)
         elif layer == "landcover":
@@ -1676,7 +1754,7 @@ class MapData:
             deferred = True
         if ident is None:
             ident = self.osm_tags_build(network=False)  # first Layercake read established its ETag
-        if joinwit.ON:          # (the builder's witness, tq557: what this join reads, before osmtags.join changes it)
+        if joinwit.ON and not self.MEASURING:   # (the builder's witness, tq557: what this join reads, before osmtags.join changes it)
             self._osm_witness(key, tags, ways, geometry, src, ident, deferred)
         n0 = len(f)
         # (as _build joined them before roads 10: busways first, "osm-busway-..." sorting before "osm-raceway-...", as
@@ -1685,7 +1763,7 @@ class MapData:
             picked = [w for w in ways if str(w.get("highway") or "raceway") == cls]
             if picked:
                 f = mg.concat(f, build(picked))
-        osmtags.join(f, tags, geometry)
+        osmtags.join(f, tags, geometry, own_ways=not self.MEASURING)
         orig = f.lonlat
         if len(f) == n0 and orig is not None:
             # (oneway_joins moves ends in place: a copy of the caller's lonlat, never its arrays, which a mirror's
@@ -1705,7 +1783,7 @@ class MapData:
         f.attrs = {k: f.attrs[k] for k in sorted(f.attrs)}     # (from_arrays' order: a stored file's decode)
         f.rules = {k: f.rules[k] for k in sorted(f.rules)}
         f.__dict__["_osm_built"] = src
-        return f, src == ident, moved
+        return self._ruled(f), src == ident, moved
 
     @staticmethod
     def _osm_witness(key, tags, ways, geometry, src, ident, deferred):
@@ -1865,17 +1943,21 @@ class MapData:
         key = _key(key)
         path = self.path(key, layer)
         arrays = self._mirror_load(path)
-        if arrays is not None and _mode_ok(layer, arrays):
+        if self._good(key, layer, arrays):
             return arrays, True
         arrays = self._load(path)
-        if arrays is not None and _mode_ok(layer, arrays):
+        if self._good(key, layer, arrays):
             return self._mirrored(key, layer, path, arrays), True
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             # (CIP on: the cell's arrays from its CIP cell as they are, ~ms; no cell file, no mirror: the CIP cell is
             # the copy on disk)
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
-            if got is not None and _mode_ok(layer, got):    # (a CIP built with LidarBC's blend: from the sources)
+            if self._good(key, layer, got):     # (a CIP built with LidarBC's blend: from the sources)
                 return got, True
+            if got is not None and _mode_ok(layer, got):
+                arrays = got
+        # (a roads cell with a long road cut short, _placed: what is used where the tiles cannot be read now)
+        short = arrays if arrays is not None and _mode_ok(layer, arrays) else None
         # (the tiles failed less than STAND_IN_S ago: the fallback's outcome again, a stand-in still; the tiles' file,
         # once there, is read above before this)
         got = self._stand_in_get(path, kind)
@@ -1883,7 +1965,7 @@ class MapData:
             return got, False
         with self._key_lock(key, layer):
             # another thread, or another of the server's processes (xproc), built it meanwhile
-            arrays, mine = xproc.once(path + ".lock", lambda: _if_mode_ok(layer, self._load(path)), BUILD_WAIT_S, kind)
+            arrays, mine = xproc.once(path + ".lock", lambda: self._if_good(key, layer, self._load(path)), BUILD_WAIT_S, kind)
             if arrays is not None:
                 self._stand_in_drop(path)
                 return self._mirrored(key, layer, path, arrays), True
@@ -1898,6 +1980,9 @@ class MapData:
                     bare = _bare_error(e) if _fell.on and kind in _FALLBACK_KINDS and _keeps(e) else None
                     if bare is not None:
                         self._stand_in_put(path, None, bare, kind)     # (the fallback failed too, lastingly: kept too)
+                    if short is not None and not refusal_raises(e, kind):
+                        revisit.fault()             # (nothing built from it is kept)
+                        return short, False
                     raise
                 finally:
                     fell, _fell.on = _fell.on, False
@@ -2117,11 +2202,11 @@ class MapData:
                     if layer == "roads":
                         # (OpenStreetMap's road tags of the run's build: the file is Overture's alone, roads 10)
                         n0 = len(f)
-                        if joinwit.ON:
+                        if joinwit.ON and not self.MEASURING:
                             wc = joinwit.begin(key, full=True)
                         f, osm_ok, moved = self._osm_join(key, f, kind, vers.get("osm_tags", _ASK))
                         # (tq557 D3-3: the OSM build joined, in the evidence lanesections' KEPT carries to a split
-                        # layer, which loses _osm_built; read by the decision archive's lookup only)
+                        # layer; read by the decision archive's lookup only)
                         import railtags
                         railtags._joinev(f, "osm", ("joined", f.__dict__.get("_osm_built")))
                         if not n0 and len(f) and "lane_tags" not in vers:
@@ -2134,19 +2219,19 @@ class MapData:
                     self._rails(key, layer, f, **({"built": vers["rail_tags"]} if "rail_tags" in vers else {}))
                     self._lanes(key, layer, f, **({"built": vers["lane_tags"]} if "lane_tags" in vers else {}))
                 if made and layer == "roads":
-                    f = levelways.promote(f, frame)         # (a street mapped as a footway over a level crossing: a road)
+                    f = self._ruled(levelways.promote(f, frame))    # (a street mapped as a footway over a level crossing: a road)
                     # (a merged highway's own lane sections as their own pieces, before the bends are rounded:
                     # lanesections.py, from PR #880)
-                    ctx, bad = [], []
-                    f = self._lane_sections(key, layer, kind, frame, f, ctx, bad)
+                    ctx, bad, read = [], [], {}
+                    f = self._lane_sections(key, layer, kind, frame, f, ctx, bad, read)
                     osm_ok = osm_ok and not bad
-                    f = roadsmooth.smooth(f, frame)         # (bends as arcs, not corners: roadsmooth.py)
+                    f = self._ruled(roadsmooth.smooth(f, frame))    # (bends as arcs, not corners: roadsmooth.py)
                     f.__dict__["_bnge_ctx"] = tuple(ctx)    # (tq557 D3 S4: the lane-section context read, for the archive)
                     if v0 is not None and _joins(self.versions()) != _joins(v0):
                         revisit.fault(here=True)    # (another join build in use since its reader's: not stored)
                     if (dec is not None and osm_ok and revisit.thread_faults() == read_faults
                             and revisit.thread_lidar_faults() == read_lidar and rd.until is None):
-                        self._dec_store(key, layer, dec, f, ctx, vers)
+                        self._dec_store(key, layer, dec, f, ctx, vers, read)
                 if layer == "roads":
                     self._drive(key, layer, f)             # (after the decode is kept: drivefeat's way tags)
                 v = self.versions()
@@ -2183,6 +2268,8 @@ class MapData:
                     # published; a reader of others decodes it again: _cell_submit, rule G of tq503)
                     jv = f.__dict__["_bnge_joins"] = _joins(v)
                     f.__dict__["_bnge_neighbours"] = gradesep.neighbours_hook(self, key, jv)
+                    if getattr(self, "nvdb_widths", None) is not None:
+                        f.__dict__["_nvdb_width_source"] = self.nvdb_widths
                 f.__dict__["_bnge_cell"] = (str(key), layer, json.dumps(v, sort_keys=True))
             else:
                 f = None if "missing" in arrays else _raster_from(arrays)
@@ -2205,6 +2292,7 @@ class MapData:
             nb = _nbytes(arrays)
             if layer == "roads" and f is not None:     # (the joined tags' columns: not in the file since roads 10)
                 nb += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in arrays)
+                mapgeom.share_nones(f.attrs)
             entry = (f, prov, nb)
             if remember:
                 self._remember(k, entry)
@@ -2224,6 +2312,20 @@ class MapData:
                 cur = self._loading.get(k)
                 if cur is not None and cur[2] is token:     # (not a more urgent load that took its place)
                     del self._loading[k]
+
+    def measuring(self):
+        """This map data with its roads layers by the measuring rules (roads.MEASURING_LANES_2026_12_28): what the lidar
+        bridge heights are measured along, roadz._bridge_parts and _gap_candidates alone. A second decode of the cell and
+        of those round it, so only asked when something is measured or a kept file's inputs are checked."""
+        m = self.__dict__.get("_measuring")
+        return m if m is not None else self.__dict__.setdefault("_measuring", _Measuring(self))
+
+    def _ruled(self, f):
+        """Roads layer f, marked as one of the measuring rules' when this is measuring()'s map data."""
+        if self.MEASURING and f is not None:
+            import roads
+            f.__dict__[roads.MEASURING] = True
+        return f
 
     def cell(self, key, layers=LAYERS, kind="demand"):
         """CellData of one cell with the given layers (fetched / built / cached as needed)."""
@@ -2437,6 +2539,37 @@ class MapData:
                      getattr(self, "osm_shards", None)):
             if tags is not None:
                 tags.clear_memory()
+        m = self.__dict__.get("_measuring")
+        if m is not None:
+            m.clear_memory()
+        # (the archives' tiles as stored and CIP's decoded sections: up to ~130 MB a process stayed after a shed, the
+        # sections holding on to the arrays of the layers just dropped)
+        for r in (getattr(self, "cip", None), getattr(self, "bnwt", None), getattr(self, "pmtiles", None)):
+            if r is not None:
+                r.clear_memory()
+
+    def let_go(self):
+        """gone(f): is f a decoded layer of this map data's that its memory cache does not keep now? A memo keyed by its
+        id can only be hit again by a build that still holds it: the next cell() decodes a new object (sweep_memos)."""
+        with self._mem_lock:
+            kept = {id(v[0]) for v in self._mem.values()}
+        return lambda f: "_bnge_cell" in getattr(f, "__dict__", {}) and id(f) not in kept
+
+    def sweep_memos(self):
+        """The memos keyed by the ids of map layers (roads' Placements, roadcorners' entries) let go of the ones made of
+        layers the memory cache dropped (budget.register_sweep: any thread, builds running): they were kept by count
+        alone (16 each), and an 8 GB machine's server process held 18-20 road layers here past MEM_MB, ~85-98 MB of
+        arrays and ~73-82 MB of what is kept on them. Only those nobody asked for in SWEEP_IDLE_S: a build under way
+        that still holds the old layers asks about a dozen times, and makes its Placement again (12-79 ms) at most
+        once per gap that long. Freed by their reference counts, no collection needed. Returns how many it let go."""
+        m = self.__dict__.get("_measuring")
+        gone, n = None, m.sweep_memos() if m is not None else 0
+        for name, fn in (("roads", "sweep_placements"), ("roadcorners", "sweep")):
+            mod = sys.modules.get(name)             # (not imported by anyone: no memo to sweep)
+            if mod is not None and hasattr(mod, fn):    # (hasattr: another thread is importing it right now)
+                gone = gone or self.let_go()
+                n += getattr(mod, fn)(gone, SWEEP_IDLE_S) or 0
+        return n
 
     def _remember(self, k, entry):
         """Keep a decoded layer for the next cell() of it (at most MEM_MB in all, least recently used out)."""
@@ -2591,6 +2724,81 @@ PACK_MARK = "#pack1"
 PACK_ALIGN = 64
 
 
+class _Measuring(MapData):
+    """MapData.measuring(): map data base's roads layers decoded by the measuring rules. Files, fetches and tag sources
+    are base's; the decoded layers its own, in memory only (no roadlayercache, no facts kept: roads._fact_cell) and under
+    their own cell id (versions), so none is ever taken for a layer the world is made of. The last MEASURING_CELLS are
+    kept, for the measuring of the cells beside them (a cell reads up to eight round it)."""
+    MEASURING = True
+
+    def __init__(self, base):
+        self._base = base
+        self._locks = {}
+        self._lock = threading.Lock()
+        self._mem = OrderedDict()
+        self._mem_bytes = 0
+        self._mem_lock = threading.Lock()
+        self._loading = {}
+        self._cell_stats = dict(memory_hits=0, loads=0, coalesced=0, wait_s=0.0, load_s=0.0, decode_s=0.0)
+        self._slim = OrderedDict()
+        self._slim_bytes = 0
+        self._lane_context = OrderedDict()
+        self._none_stamps = {}
+        self._used = 0.0
+
+    def __getattr__(self, name):        # (what is not its own, base's as it is now: dem is set after __init__)
+        if name == "_base":
+            raise AttributeError(name)
+        return getattr(self._base, name)
+
+    def measuring(self):
+        return self
+
+    def layer_arrays(self, key, layer, kind="demand"):
+        return self._base.layer_arrays(key, layer, kind)
+
+    def osm_tags_build(self, network=True):
+        return self._base.osm_tags_build(network)
+
+    def _osm_read(self, key, kind):
+        return self._base._osm_read(key, kind)
+
+    def versions(self, buildings=False):
+        return dict(self._base.versions(buildings), measuring="lanes-2026-12-28")
+
+    def _cell_submit(self, key, layers, kind):
+        if tuple(layers) != ("roads",):     # (the other layers know no rules: base's)
+            raise ValueError(f"the measuring map data holds roads alone, not {layers}")
+        self._used = time.monotonic()
+        return super()._cell_submit(key, layers, kind)
+
+    def _remember(self, k, entry):
+        super()._remember(k, entry)
+        with self._mem_lock:
+            while len(self._mem) > MEASURING_CELLS:
+                _, (_, _, n) = self._mem.popitem(last=False)
+                self._mem_bytes -= n
+
+    def clear_memory(self):
+        """Its own layers only (base's clear_memory asks for it too)."""
+        with self._mem_lock:
+            self._mem.clear()
+            self._mem_bytes = 0
+        with self._lock:
+            self._lane_context.clear()
+
+    def sweep_memos(self):
+        """The layers of a measuring that ended SWEEP_IDLE_S ago let go. Returns how many."""
+        n = len(self._mem)
+        if not n or time.monotonic() - self._used < SWEEP_IDLE_S:
+            return 0
+        self.clear_memory()
+        return n
+
+    def close(self):
+        self.clear_memory()                 # (the sources are base's)
+
+
 def _pack(dst, arrays):
     """arrays written to dst (PACK_*; a path, or a binary file open for writing): (header, bytes of the arrays)."""
     header, off = [], 0
@@ -2692,10 +2900,14 @@ def _warn_once(key, msg, *args):
 # code that deletes in the mirror; the others are a person's: cache.py clear() / clear_all() (the player's "Clear
 # cache") and tools/portcheck/build.py drop_decoded_roads (a developer's work copies).
 _NT = os.name == "nt"           # (Windows' name rules: _canon; a module switch so every OS's tests run them)
-_NAME = re.compile(r"[\x21-\x7e]{1,255}")
-_NT_BAD = re.compile(r'[:<>"|?*~]')
-_NT_DEVICES = frozenset(["con", "prn", "aux", "nul", "conin$", "conout$"] + [f"com{i}" for i in range(1, 10)]
-                        + [f"lpt{i}" for i in range(1, 10)])
+
+
+@cache
+def _mirror_paths():
+    import fast
+    fast.require(738, "MapData mirror paths")
+    fast.require_abi("MIRROR_PATHS_ABI", 1, "MapData mirror paths")
+    return fast._ef.MirrorPaths(VECTOR_LAYERS, _MARK, PACK_FILE, _ROAD_BLOB, PACK_MARK)
 
 
 def _canon(c):
@@ -2705,13 +2917,7 @@ def _canon(c):
     unlink of 'ok.' by path would hit 'ok'), a stream's ':', the 8.3 short name's '~', <>"|?* and a device name
     ('con.npy'), and folds case (its readers open d/ok whatever its case); POSIX keeps the exact case (the writers
     write lowercase: a hand-made 'OK' is foreign)."""
-    if not isinstance(c, str) or not _NAME.fullmatch(c) or c in (".", "..") or "/" in c or "\\" in c:
-        return None
-    if not _NT:
-        return c
-    if c[-1] == "." or _NT_BAD.search(c) or c.split(".")[0].lower() in _NT_DEVICES:
-        return None
-    return c.lower()
+    return _mirror_paths().canon(c, _NT)
 
 
 class G(NamedTuple):
@@ -2726,23 +2932,15 @@ class G(NamedTuple):
 
 
 ROOT_G = G("ROOT", None, 0, None, None)
-_RX_V = re.compile(r"v[1-9]\d{0,3}")
-_RX_PMT = re.compile(r"overture-pmt[1-9]\d{0,3}")
-_RX_RELEASE = {"overture": overture.RELEASE_RE, "overture-pmt": overture.RELEASE_RE,
-               "worldcover": re.compile(r"v\d{1,4}-\d{4}"),
-               "chm": re.compile(r"v\d{1,4}-[a-z0-9]{1,16}(?:-bc(?:[0-9a-f]{10}|x){2})?")}
-_RX_LAYER = re.compile(r"([a-z][a-z_]{0,31})(?:\.[1-9]\d{0,3})?")
-_LAYERS_OF = {"overture": frozenset(VECTOR_LAYERS), "overture-pmt": frozenset(VECTOR_LAYERS),
-              "worldcover": frozenset(["landcover"]), "chm": frozenset(["canopy"])}
-# (source, layer) pairs no writer makes any more that older caches may still hold: the grammar keeps accepting them,
-# so they are still counted and pruned (none so far: the layers' history holds only '.N' bumps, roads.2-10, canopy.2)
-_RETIRED_LAYERS = ()
-_RX_Z = re.compile(r"0|[1-9]\d?")
-_RX_X = re.compile(r"0|[1-9]\d{0,9}")
-_RX_LEAF = re.compile(r"(0|[1-9]\d{0,9})(\.dec|\.lanes)?(?:(\.[1-9]\d{0,9}\.\d{1,20}\.\d{1,20}\.old)"
-                      r"|(\.[1-9]\d{0,9}\.\d{1,20}(?:\.\d{1,20})?\.tmp))?")
-_RX_NPY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}\.npy")       # (the legacy writer's one file per array)
-_KIND_OF = {None: "MIRROR", ".dec": "DEC", ".lanes": "LANES"}
+
+
+class _RX_NPY:
+    """Keep the legacy array-name predicate shared with the pruner and its tests."""
+    @staticmethod
+    def fullmatch(name):
+        return _mirror_paths().npy(name)
+
+
 WRITE_NAMES = {"MIRROR": frozenset([_MARK, "pack.bin"]), "DEC": frozenset([_MARK, _ROAD_BLOB]),
                "LANES": frozenset([_MARK])}
 _TMP_STALE_S = 24 * 3600.0      # a writer's tmp untouched this long is a killed writer's (review C3): swept
@@ -2750,57 +2948,14 @@ _TMP_STALE_S = 24 * 3600.0      # a writer's tmp untouched this long is a killed
 
 def child(parent, name, is_dir):
     """What name (is_dir: a real folder by lstat; a link or junction is never one) in the folder parent (a G) is:
-    design 3 sec. 2, one regex per call; FOREIGN absorbs (a TMP's and a MEMBER's insides are foreign too)."""
-    d = parent.depth + 1
-    t = parent.tag
-    foreign = G("FOREIGN", None, d, None, None)
-    c = _canon(name) if t in ("ROOT", "PREFIX", "ENTRY", "ASIDE") else None
-    if c is None:
-        return foreign
-    if t in ("ENTRY", "ASIDE"):
-        k = parent.kind
-        if not is_dir and (c in WRITE_NAMES[k] or (k == "MIRROR" and _RX_NPY.fullmatch(c))):
-            return G("MEMBER", k, d, parent.source, parent.base)
-        return foreign
-    if not is_dir:
-        return G("SIGNAL", None, 1, None, None) if d == 1 and c == ".grew" else foreign
-    src, base = parent.source, parent.base
-    if d == 1:
-        ok = _RX_V.fullmatch(c)
-    elif d == 2:
-        src = c if c in ("overture", "worldcover", "chm") else "overture-pmt" if _RX_PMT.fullmatch(c) else None
-        ok = src is not None
-    elif d == 3:
-        ok = _RX_RELEASE[src].fullmatch(c)
-    elif d == 4:
-        m = _RX_LAYER.fullmatch(c)
-        base = m.group(1) if m else None
-        ok = m and (base in _LAYERS_OF[src] or (src, base) in _RETIRED_LAYERS)
-    elif d == 5:
-        ok = _RX_Z.fullmatch(c)
-    elif d == 6:
-        ok = _RX_X.fullmatch(c)
-    elif d == 7:
-        m = _RX_LEAF.fullmatch(c)
-        if not m or (m.group(2) and base != "roads"):
-            return foreign
-        tag = "ASIDE" if m.group(3) else "TMP" if m.group(4) else "ENTRY"
-        return G(tag, _KIND_OF[m.group(2)], d, src, base)
-    else:
-        ok = False
-    return G("PREFIX", None, d, src, base) if ok else foreign
+    design 3 sec. 2. FOREIGN absorbs (a TMP's and a MEMBER's insides are foreign too)."""
+    return G(*_mirror_paths().child(parent, name, is_dir, _NT))
 
 
 def classify(rel, is_dir):
     """What the path rel (its components under the mirror's root) is: child() folded from ROOT_G, every component but
     the last a folder."""
-    g = ROOT_G
-    last = len(rel) - 1
-    for i, n in enumerate(rel):
-        g = child(g, n, True if i < last else is_dir)
-        if g.tag == "FOREIGN":
-            return G("FOREIGN", None, len(rel), None, None)
-    return g
+    return G(*_mirror_paths().classify(tuple(rel), is_dir, _NT))
 
 
 def payload(kind, members, head):
@@ -2811,30 +2966,13 @@ def payload(kind, members, head):
     empty 'ok' must not strand it), and the .npy the marker lists when it marks no pack (legacy, 086fc28ff; read by
     lines: '\\r\\n' too): legacy is what the MARKER says, never the listing (Codex r5 P2a), and a listed name is only
     ever looked up, never joined into a path. DEC: roads.zst. LANES: nothing but its 'ok'."""
-    ok = members.get(_MARK)
-    if ok is None:
-        return None, frozenset()
-    if kind == "DEC":
-        return ok, frozenset(members[n] for n in (_ROAD_BLOB,) if n in members)
-    if kind != "MIRROR":
-        return ok, frozenset()
-    if head is None:
-        return ok, None
-    go = {members[PACK_FILE]} if PACK_FILE in members else set()
-    lines = head.splitlines()
-    if lines[1:2] != [PACK_MARK.encode()]:
-        for n in lines[1:]:
-            c = _canon(n.decode("ascii", "replace") + ".npy") if n else None
-            if c is not None and c in members and _RX_NPY.fullmatch(c):
-                go.add(members[c])
-    return ok, frozenset(go)
+    return _mirror_paths().payload(kind, members, head, _NT)
 
 
 def _ambiguous(names):
     """Two listed names with one canonical form (a case-sensitive NTFS folder, WSL): the unit is not counted, nothing
     of it unlinked (design 3 sec. 3)."""
-    cs = [c for c in map(_canon, names) if c is not None]
-    return len(cs) != len(set(cs))
+    return _mirror_paths().ambiguous(names, _NT)
 
 
 def _regular(st):

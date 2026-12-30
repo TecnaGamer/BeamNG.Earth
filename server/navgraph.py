@@ -18,6 +18,7 @@ import re
 import numpy as np
 import dmath
 import dnp
+import fast
 
 import lanesections
 import roads
@@ -47,9 +48,18 @@ KMH_DEFAULT = {"motorway": 120, "trunk": 100, "primary": 80, "secondary": 70}
 # primary's 35 mph cap 55 too (the player's report KK25CFD8, 2026-11-18: "there is no 55 in Germany")
 URBAN_KMH_CAP = {"primary": 50, "secondary": 50, "tertiary": 50}
 KMH_STEP = 10
-# Sweden's limits by law where no sign says otherwise, whatever the class: 50 km/h in a built-up area, 70 outside it
-# (bashastighet, Trafikförordningen 1998:1276 3 kap. 17 §), 110 on a motorway (9 kap. 1 §). Slower classes as above.
-SE_ROADS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
+# Limits by law where no sign says otherwise, whatever the class: (built-up area, outside it, motorway) km/h, on
+# LEGAL_ROADS (slower classes as above). Sweden: 50 / 70 (bashastighet, Trafikförordningen 1998:1276 3 kap. 17 §), 110 on a
+# motorway (9 kap. 1 §). Bulgaria: 50 / 90 / 140 for cars (Закон за движението по пътищата чл. 21 (1), as amended by ДВ
+# 64/2025); its 120 on an expressway (скоростен път) is not here: Overture's classes do not tell one from a trunk road.
+# Slovakia: 50 / 90 / 130 for cars (Zákon č. 8/2009 Z. z. § 16).
+LEGAL_KMH = {"SE": (50.0, 70.0, 110.0), "BG": (50.0, 90.0, 140.0), "SK": (50.0, 90.0, 130.0)}
+LEGAL_ROADS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
+# Spain's streets where no sign says otherwise (Reglamento General de Circulacion art. 50.1, as amended by Real Decreto
+# 970/2020, BOE-A-2020-13969): 20 km/h with carriageway and pavement on one level (here: living streets), 30 with one lane
+# each way, 50 with two or more. ES_STREETS only: a primary or secondary road in town may be a through road (travesia, 50
+# by art. 50.5), and the map's class does not tell; those and the roads out of town keep their class's default.
+ES_STREETS = {"tertiary", "unclassified", "residential"}
 # Belgium's limits by law where no sign says otherwise (belgium.py: they differ by region). In a built-up area on every
 # ordinary road (BE_ROADS); outside one on the through roads only (BE_THROUGH): a narrow lane keeps its class's default,
 # as does a trunk road. One carriageway of a dual road takes the same limit as the others (120 by law where the two are
@@ -200,6 +210,19 @@ def _be_kmh(feats, i, spec):
     return got
 
 
+def _es_kmh(spec):
+    """Spain's limit by law (km/h) of a street without a mapped one, or None (not a living street or, in town, one of
+    ES_STREETS). Lanes kept for buses count as lanes here: the law leaves them out, the spec does not tell them. Pure."""
+    if getattr(spec, "link", False):
+        return None
+    if spec.cls == "living_street":
+        return 20.0
+    if not spec.urban or spec.cls not in ES_STREETS:
+        return None
+    lanes = int(getattr(spec, "lanes", None) or 0)      # (the map's count: a wide street without one is not taken for four)
+    return 50.0 if (lanes if spec.oneway else lanes // 2) >= 2 else 30.0
+
+
 def mapped_limit(feats, i, at=0.5):
     """Is road feature i's speed limit at fraction at the map's own (max_speed_kmh), not its class's default?"""
     speed = feats.rules.get("max_speed_kmh")
@@ -285,12 +308,17 @@ def road_mph(feats, i, spec, mph=True, at=0.5, country=None, de_on=False):
             return float(US_MOTORWAY_MPH[state][1 if spec.urban and city else 0])
     if country == "US" and not spec.urban and spec.cls in US_RURAL_MPH and not getattr(spec, "link", False):
         return float(US_RURAL_MPH[spec.cls])
-    if country == "SE" and spec.cls == "motorway":
-        return 110.0 / 1.609344
-    if country == "SE" and spec.cls in SE_ROADS:
-        return (50.0 if spec.urban else 70.0) / 1.609344
+    legal = LEGAL_KMH.get(country)
+    if legal is not None and spec.cls == "motorway":
+        return legal[2] / 1.609344
+    if legal is not None and spec.cls in LEGAL_ROADS:
+        return (legal[0] if spec.urban else legal[1]) / 1.609344
     if country == "BE":
         law = _be_kmh(feats, i, spec)
+        if law is not None:
+            return law / 1.609344
+    if country == "ES":
+        law = _es_kmh(spec)
         if law is not None:
             return law / 1.609344
     if not mph:
@@ -334,28 +362,16 @@ def _rdp(p, tol):
     return np.flatnonzero(keep)
 
 
+def _profiles():
+    fast.require(739, "AI navigation profiles")
+    fast.require_abi("NAV_PROFILE_ABI", 1, "AI navigation profiles")
+    return fast._ef
+
+
 def _speed_profile(xy, width, oneway, limit=math.inf, urban=True):
-    """Advisory speeds at graph points. Both directions can brake before a bend; legal limits stay in road_mph.
-    No curve is invented between separate roads, and straight wide roads keep their original target."""
-    target = min(limit, NARROW_MS) if urban and not oneway and width < NARROW_M else limit
-    v2 = np.full(len(xy), target * target, np.float64)
-    lengths = dnp.hypot(*np.diff(xy, axis=0).T)
-    if len(xy) > 2:
-        a, b = np.diff(xy, axis=0)[:-1], np.diff(xy, axis=0)[1:]
-        la, lb = lengths[:-1], lengths[1:]
-        chord = dnp.hypot(*(a + b).T)
-        cross = np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])
-        radius = np.full(len(a), np.inf)
-        bend = cross > 1e-6
-        radius[bend] = la[bend] * lb[bend] * chord[bend] / (2 * cross[bend])
-        reversal = (~bend) & ((a * b).sum(1) < 0)
-        radius[reversal] = 0.0
-        v2[1:-1] = np.minimum(v2[1:-1], np.maximum(dnp.sq(10 / 3.6), CURVE_ACCEL * radius))
-    for j in range(1, len(xy)):
-        v2[j] = min(v2[j], v2[j - 1] + 2 * BRAKE_ACCEL * lengths[j - 1])
-    for j in range(len(xy) - 2, -1, -1):
-        v2[j] = min(v2[j], v2[j + 1] + 2 * BRAKE_ACCEL * lengths[j])
-    return np.sqrt(v2)
+    """Advisory speeds with braking from both directions. Legal limits stay in road_mph."""
+    return _profiles().nav_speed_profile(np.asarray(xy, np.float64), width, bool(oneway), limit, bool(urban),
+                                         (NARROW_M, NARROW_MS, CURVE_ACCEL, BRAKE_ACCEL))
 
 
 def driving_width(spec):
@@ -411,7 +427,7 @@ class _Roads(dict):
 
     def reach(self, fid):
         """m a node of fid's family may stand off its family's other deck lines: SECTION_DECK_M past the furthest its
-        sections are placed (a four-lane motorway's section placed right_of:1 stands 4 m off, five lanes 6 m: Codex
+        sections are placed (a four-lane motorway's section placed right_of:1 stands 3.7 m off, five lanes 5.55 m: Codex
         review of PR #1395)."""
         return SECTION_DECK_M + self.shifts.get(_road_id(fid), 0.0)
 
@@ -479,37 +495,22 @@ def _section_shifts(feats_list):
     return out
 
 
+def _profile_parts(parts):
+    """The optional third column of a part is structural depth, unused for road heights."""
+    return [(np.asarray(p[0], np.float64), np.asarray(p[1], np.float64)) for p in parts]
+
+
 def _part_z(parts, x, y, reach, end_tol=None):
-    """_deck_z on these parts within reach m of their lines; end_tol: and no more than end_tol m past a part's ends
-    along it (a family's wider reach is sideways only, for a section's placement: a ground node 3 m past a deck's end
-    took the deck's height, Codex review of PR #1395)."""
-    best = None
-    for part in parts:
-        xy, z = part[:2]
-        a, b = xy[:-1], xy[1:]
-        d = b - a
-        L2 = np.maximum((d * d).sum(1), 1e-12)
-        raw = ((np.array([x, y]) - a) * d).sum(1) / L2
-        t = np.clip(raw, 0, 1)
-        q = a + t[:, None] * d
-        dist = dnp.hypot(q[:, 0] - x, q[:, 1] - y)
-        k = int(dist.argmin())
-        if end_tol is not None:
-            past = 0.0
-            if k == 0 and raw[0] < 0.0:
-                past = float(-raw[0] * np.sqrt(L2[0]))
-            if k == len(raw) - 1 and raw[k] > 1.0:
-                past = max(past, float((raw[k] - 1.0) * np.sqrt(L2[k])))
-            if past > end_tol:
-                continue
-        if dist[k] < reach and (best is None or dist[k] < best[0]):
-            best = (float(dist[k]), float(z[k] + t[k] * (z[k + 1] - z[k])))
-    return None if best is None else best[1]
+    """Height at the nearest part, with a separate limit on distance beyond the ends."""
+    if not parts:
+        return None
+    return _profiles().nav_part_z(_profile_parts(parts), x, y, reach, end_tol)
 
 
 def _open_floor(parts, points, reach=1.5, end_tol=None):
-    """One contiguous open section must cover the whole mapped-tunnel stretch of an edge (reach, end_tol: _part_z's)."""
-    return bool(points) and any(all(_part_z([part], *p, reach, end_tol) is not None for p in points) for part in parts)
+    """One contiguous open section must cover the whole mapped-tunnel stretch of an edge."""
+    return bool(points) and _profiles().nav_open_floor(_profile_parts(parts), np.asarray(points, np.float64),
+                                                       reach, end_tol)
 
 
 def _open_floor_of(store, fid, points):
@@ -584,9 +585,10 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
         if feats is None or len(feats) == 0:
             continue
         rspecs = roads.road_specs(feats, urban_fn, widths, left_hand)      # the roads the road tiles (and their props) see
+        navspecs = roads.navigation_specs(feats, rspecs, left_hand)        # (the way traffic runs on them)
         bspecs = roads.bridge_specs(feats)
         tspecs = roads.tunnel_specs(feats)
-        specs = [sp if sp is not None else bs if bs is not None else ts for sp, bs, ts in zip(rspecs, bspecs, tspecs)]
+        specs = [sp if sp is not None else bs if bs is not None else ts for sp, bs, ts in zip(navspecs, bspecs, tspecs)]
         rules = feats.rules
         sub = rules.get("subclass")
         con = rules.get("connectors")
@@ -784,7 +786,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     if open_tunnels and _open_floor_of(open_tunnels, fid, checks):
                         for nm_, _q in ends_in:
                             open_node[nm_] = fid
-                    elif AI_TUNNELS and _has_parts(tunnels, fid) and w >= TUNNEL_AI_MIN_W and all(
+                    elif AI_TUNNELS and _has_parts(tunnels, fid) and \
+                            (w >= TUNNEL_AI_MIN_W or spec.cls in TUNNEL_AI_ONE_LANE) and all(
                             _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None for _, q_ in ends_in):
                         for nm_, _q in ends_in:
                             tunnel_node[nm_] = fid      # (the AI's too: through the built tunnel)
@@ -1514,8 +1517,14 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                         q = next((at for at in (np.array([px, py]) + side * (spec.width / 4 * share)
                                                 for share in (1.0, 0.75, 0.5, 0.25)) if own(at)), np.array([px, py]))
             phase = 0 if abs(float(dnp.matmul(u, axis))) > 0.7 else 1
+            last = []               # ((x, y), its height): the spot taken is the last one asked
+
             def support(x, y):
-                return float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15 if ground is not None else jz + 0.15
+                if ground is None:
+                    return jz + 0.15
+                if not last or last[0] != (x, y):
+                    last[:] = [(x, y), float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15]
+                return last[1]
             # the head's prop where furniture.junction_props stands it (the switchable stock boom replaces it); none
             # where no spot is clear of the carriageways (no prop there either)
             pp = None
@@ -1564,6 +1573,7 @@ def road_rules(country):
             "country": c, "mph": c in MPH_COUNTRIES}
 
 
+NEAREST_LOOK_M = 100e3      # _nearest_runway looks among the runways this near first (the database's latitude index)
 _NEAREST = {}       # (id(db), lat, lon) -> (db, runway index): geo_rules asks country_near then region_near there
 
 
@@ -1574,7 +1584,16 @@ def _nearest_runway(db, lat, lon):
     if hit is not None and hit[0] is db:
         return hit[1]
     import airports
-    i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
+    i = None
+    near = getattr(db, "_near_mid", None)
+    c = near(lat, lon, NEAREST_LOOK_M) if near is not None else None
+    if c is not None and len(c):        # (in ascending order: the first of two as near stays the first)
+        d = airports._hav(lat, lon, db._mid[c, 0], db._mid[c, 1])
+        k0 = int(np.argmin(d))
+        if d[k0] <= NEAREST_LOOK_M - 1000.0:       # (none outside the look can be nearer)
+            i = int(c[k0])
+    if i is None:                       # (none that near: all of them)
+        i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
     if len(_NEAREST) > 64:
         _NEAREST.clear()
     _NEAREST[k] = (db, i)
@@ -1654,14 +1673,18 @@ def tunnel_floors(profiles, feats, box):
     return collect(profiles.parts(feats, box) if AI_TUNNELS else ()), collect(profiles.open_parts(feats, box))
 
 
-# The AI through built tunnels: off until their portals fit the roads leading in (Fort Pitt Tunnel, 2026-11-05: the
-# approach carriageways, shoulders and all, are wider than the tube openings and lead into the pier between the twin
-# tubes; an AI car hit it at 38-56 mph three times). Off, every tunnel stretch is the minimap's line only, as before.
+# The AI through built tunnels: off since an AI car hit the pier between the Fort Pitt Tunnel's twin tubes at 38-56 mph
+# three times (2026-11-05: the approach carriageways, shoulders and all, are wider than the tube openings). portal_taper
+# answers that; tools/tunneltraffic.py drives every lane against the concrete as built and finds nothing in the way at
+# Fort Pitt's mouths now (2026-12-22, offline: no game drive since). Off, every tunnel stretch is the minimap's only.
 AI_TUNNELS = os.environ.get("BNE_AI_TUNNELS", "off") == "on"     # (off by default; on for the Fort Pitt drive tests)
 TUNNEL_AI_WALL_M = 2.5     # m the AI's road half width in a tunnel stays inside the tube's walls (a car's half width + room)
 TUNNEL_AI_MIN_W = 5.0       # m of driving width a tunnel needs to be the AI's: a one-lane one (3.4 m, the Park Avenue
                             # Tunnel's south portal in Manhattan) was entered at an angle off the wider approach and the
-                            # car hit the portal's pier (2026-11-05); narrower ones stay the minimap's only
+                            # car hit the portal's pier (2026-11-05); narrower ones stay the minimap's only ...
+TUNNEL_AI_ONE_LANE = {"motorway", "trunk"}      # ... but these roads' (a ramp or a bore of one lane: no street corner at
+                            # its mouth; most of Zurich's Milchbucktunnel and Cincinnati's Fort Washington Way ramps
+                            # were left out)
 REBUILD_M = 400.0           # a new graph once the player is this far from the last one's centre
 
 

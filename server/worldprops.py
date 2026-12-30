@@ -15,11 +15,12 @@ A feature is emitted by the tile that owns its centre, except containers: every 
 yard places the same grid and keeps the boxes inside its own square, so a yard on a boundary is not
 doubled and not cut in half. Deterministic (hashed yaw, colour and which boxes stay).
 """
-import json
+import json  # noqa: F401  (native tag reader)
 import logging
 import math
 import os
 import re
+import sys
 
 import numpy as np
 
@@ -62,6 +63,20 @@ CONT_TILE_MAX = 30
 CONT_ROAD_M = 8.0
 BILL_ROAD_M = 120.0
 ROAD_MARGIN_M = 140.0
+
+
+_wp_api = None
+_wp_ctx = sys.modules[__name__]
+
+
+def _wp_native():
+    global _wp_api
+    import fast
+    fast.require(711,"world prop selection")
+    if getattr(fast._ef, "WORLD_PROPS_ABI", None) != 2:
+        raise fast.NativeMissing("Rebuild earthfast for world prop selection. " + fast.REBUILD)
+    _wp_api = fast._ef
+    return _wp_api
 
 
 def tile_props(frame, tx, ty, md, elev, lamps=None, spec_args=None):
@@ -197,20 +212,11 @@ def pedestrian_lamp(tags, squares, x, y, group):
     """Is the mapped lamp at (x, y) a pedestrian lamp: it has no post of its own naming a tall one (group the
     ordinary "streetlight", or lamp_mount in PED_MOUNTS) and it is mapped low (height <= PED_LAMP_MAX_H), or stands in
     a square / pedestrian area (squares: plaza_squares' or a callable making them)?"""
-    mount = str(tags.get("lamp_mount", "")).strip().lower()
-    if mount not in PED_MOUNTS and group != "streetlight":
-        return False
-    try:
-        h = float(str(tags.get("height", "")).replace("m", "").strip())
-    except ValueError:
-        h = math.nan
-    if math.isfinite(h) and 0 < h <= PED_LAMP_MAX_H:
-        return True
-    if math.isfinite(h) and h > PED_LAMP_MAX_H:
-        return False
-    if callable(squares):
-        squares = squares()
-    return bool(squares) and _in_square(squares, x, y)
+    own = (_wp_api or _wp_native()).wp_pedestrian_lamp(_wp_ctx, tags, group)
+    if own is not None:
+        return own
+    areas = squares() if callable(squares) else squares     # (making them loads cells: not under a native call)
+    return _in_square(areas, x, y) if areas else False
 LAMP_ROAD_M = 80.0
 LAMP_NEAR_M = 40.0              # m round the tile whose lamps also tell its roads they have mapped ones (furniture.place)
 LAMP_ROAD_CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "residential", "unclassified", "service",
@@ -370,62 +376,24 @@ def _memo(feats, name, frame, make):
     """make() kept on a layer (per frame when frame is given, two at a time like mapgeom.Features.xy_in): the decoded
     cells serve many tiles, and each tile went through every feature of its cells for the few it owns (rings, centres
     and yards: ~1.8 s over 16 Penn Station tiles, 2026-11-03). Shared, not to be changed."""
-    memo = feats.__dict__.setdefault("_wp_memo", {})
-    if frame is None:
-        got = memo.get(name)
-        if got is None:
-            got = memo[name] = make()
-        return got
-    per = memo.setdefault(name, {})
-    key = (frame.lat0, frame.lon0, frame.h0)
-    got = per.get(key)
-    if got is None:
-        got = make()
-        if len(per) >= 2:
-            per.pop(next(iter(per), None), None)
-        per[key] = got
-    return got
+    return (_wp_api or _wp_native()).wp_memo(_wp_ctx, feats, name, frame, make)
 
 
 def _layer(md, keys, name):
     """[(feats, rows)] of the cells' layers: rows the ones not in an earlier cell (ascending), None for all."""
-    out, seen = [], []
-    for key in keys:
+    native = _wp_api or _wp_native()
+    layers = []
+    for key in keys:        # (a cell may wait for a download: not under a native call)
         try:
-            feats = md.cell(key, layers=(name,), kind="demand").layers.get(name)
+            layers.append(md.cell(key, layers=(name,), kind="demand").layers.get(name))
         except Exception:
             continue
-        if feats is None or len(getattr(feats, "kind", ())) == 0:
-            continue
-        ids = getattr(feats, "ids", None)
-        if ids is None:
-            out.append((feats, None))
-            continue
-        # (each id once over the cells, the first cell's: as a numpy test, not a set per row: a Manhattan tile's
-        # buildings were ~0.04 s of it, 2026-11-03)
-        ids = np.asarray([str(x) for x in ids.tolist()]) if not isinstance(ids, np.ndarray) or ids.dtype.kind != "U" \
-            else ids
-        n = len(feats.kind)
-        ids = ids[:n]
-        fresh = ~np.isin(ids, np.concatenate(seen)) if seen else np.ones(n, bool)
-        keep = np.flatnonzero(fresh)
-        seen.append(ids[keep])
-        if len(keep) == n or (len(keep) and not isinstance(feats, mapgeom.Features)):
-            out.append((feats, None))
-        elif len(keep):
-            # (the cell's own layer and its rows, not a copy of them: the copy was made again each tile, and the rings,
-            # centres and yards kept on the layer serve every tile, 2026-11-03)
-            out.append((feats, keep))
-    return out
+    return native.wp_layer(_wp_ctx, layers)
 
 
 def _picked(feats, rows, at):
     """Which entries (their rows `at`) are among rows; None: all."""
-    if rows is None:
-        return None
-    sel = np.zeros(len(feats.kind), bool)
-    sel[rows] = True
-    return sel[np.asarray(at, np.int64)]
+    return (_wp_api or _wp_native()).wp_picked(_wp_ctx, feats, rows, at)
 
 
 def _cls(feats):
@@ -434,34 +402,11 @@ def _cls(feats):
 
 
 def _tags_of(feats, i):
-    tags = feats.attrs.get("tags")
-    if tags is None or i >= len(tags):
-        return {}
-    val = tags[i]
-    if isinstance(val, dict):
-        return val
-    if val is None or (isinstance(val, float) and not np.isfinite(val)):
-        return {}
-    memo = feats.__dict__.setdefault("_wp_tags", {})     # (parsed once per layer, shared: not to be changed)
-    got = memo.get(i)
-    if got is not None:
-        return got
-    text = str(val).strip()
-    got = {}
-    if text and text != "nan":
-        try:
-            got = json.loads(text)
-        except Exception:
-            got = {}
-    got = memo[i] = got if isinstance(got, dict) else {}
-    return got
+    return (_wp_api or _wp_native()).wp_tags_of(_wp_ctx, feats, i)
 
 
 def _advertising(tags):
-    for k, v in tags.items():
-        if str(k).strip().lower() == "advertising" and str(v).strip().lower() == "billboard":
-            return True
-    return False
+    return (_wp_api or _wp_native()).wp_advertising(_wp_ctx, tags)
 
 
 def _hash(fid, *more):
@@ -470,49 +415,42 @@ def _hash(fid, *more):
 
 
 def _ring_xy(feats, i, frame):
-    parts = feats.parts(int(i))
-    if not parts or not parts[0] or len(parts[0][0]) == 0:
-        return None
-    ring = np.asarray(parts[0][0], np.float64)
-    e, n = mapgeom.enu_xy(feats, frame, ring)
-    xy = np.column_stack([np.asarray(e, np.float64), np.asarray(n, np.float64)])
-    if len(xy) >= 2 and np.allclose(xy[0], xy[-1]):
-        xy = xy[:-1]
-    return xy if len(xy) else None
+    return (_wp_api or _wp_native()).wp_ring_xy(_wp_ctx, feats, i, frame)
 
 
 def _centre(xy):
-    return float(xy[:, 0].mean()), float(xy[:, 1].mean())
+    return (_wp_api or _wp_native()).wp_centre(_wp_ctx, xy)
 
 
 def _inside(x, y, box):
-    x0, y0, x1, y1 = box
-    return x0 <= x < x1 and y0 <= y < y1
+    return (_wp_api or _wp_native()).wp_inside(_wp_ctx, x, y, box)
 
 
 def _ll(frame, x, y):
-    la, lo, _ = frame.enu_to_geodetic(np.array([x], np.float64), np.array([y], np.float64), np.zeros(1))
-    return float(la[0]), float(lo[0])
+    return (_wp_api or _wp_native()).wp_ll(_wp_ctx, frame, x, y)
 
 
 def water_scale(feats, i):
     """The water tower model's scale for feature i: its mapped height (Overture's height attribute, else the height=
     tag, metres) over WATER_H within WATER_SCALE, 1 without one."""
-    h = float("nan")
-    hs = feats.attrs.get("height")
-    if hs is not None and i < len(hs):
-        try:
-            h = float(hs[i])
-        except (TypeError, ValueError):
-            pass
-    if not h == h:
-        try:
-            h = float(str(_tags_of(feats, i).get("height", "")).replace("m", "").strip())
-        except ValueError:
-            pass
-    if not (h == h and h > 0):
-        return 1.0
-    return float(min(max(h / WATER_H, WATER_SCALE[0]), WATER_SCALE[1]))
+    return (_wp_api or _wp_native()).wp_water_scale(_wp_ctx, feats, i)
+
+
+# A water_tower that is itself a low building (building=*, at most 2 levels, no tall height mapped) is a ground tank: the
+# building stands for it, with no lattice tower on top
+TANK_LEVELS_MAX = 2
+
+
+def ground_tank(feats, i):
+    """Is feature i (a water tower) a ground tank by its own tags?"""
+    tags = _tags_of(feats, i)
+    if str(tags.get("building") or "no") == "no":
+        return False
+    try:
+        levels = float(tags.get("building:levels", "nan"))
+    except ValueError:
+        return False
+    return levels <= TANK_LEVELS_MAX and water_scale(feats, i) <= 1.0
 
 
 def _towers(frame, feats, rows, box, placed):
@@ -525,6 +463,8 @@ def _towers(frame, feats, rows, box, placed):
         if kind in CELL_CLASSES:
             group, h, lift = "celltower", CELL_H, CELL_LIFT
         elif kind in WATER_CLASSES:
+            if ground_tank(feats, i):
+                continue
             s = water_scale(feats, i)
             group, h, lift = "watertower", WATER_H * s, WATER_LIFT * s
         else:
@@ -547,7 +487,8 @@ def _billboards(frame, feats, rows, box, roads_xy, placed):
     ids = getattr(feats, "ids", None)
     if feats.attrs.get("tags") is None:
         return
-    got = _memo(feats, "boards", frame, lambda: _centres(frame, feats, _board_rows(feats)))
+    got = _memo(feats, "boards", frame,
+                lambda: _centres(frame, feats, _memo(feats, "board_rows", None, lambda: _board_rows(feats))))
     pick = _picked(feats, rows, [g[0] for g in got])
     for k, (i, x, y) in enumerate(got):
         if pick is not None and not pick[k]:
@@ -572,27 +513,17 @@ def _billboards(frame, feats, rows, box, roads_xy, placed):
 
 
 def _board_rows(feats):
-    return [i for i in range(len(feats.kind)) if int(feats.kind[i]) in (mapgeom.POINT, mapgeom.POLYGON)
-            and _advertising(_tags_of(feats, i))]
+    return (_wp_api or _wp_native()).wp_board_rows(_wp_ctx, feats)
 
 
 def _centres(frame, feats, rows, least=1):
     """[(row, x, y)] of these rows with a first ring of at least `least` points, its centre."""
-    out = []
-    for i in rows:
-        xy = _ring_xy(feats, i, frame)
-        if xy is None or len(xy) < least:
-            continue
-        x, y = _centre(xy)
-        out.append((i, x, y))
-    return out
+    return (_wp_api or _wp_native()).wp_centres(_wp_ctx, frame, feats, rows, least)
 
 
 def _local_offset(yaw_deg, ox, oy):
     """World offset of local (ox, oy) at yaw (trees.lua: local +x turns toward yaw, +y is +x rotated 90° CCW)."""
-    t = math.radians(yaw_deg)
-    c, s = dmath.cos(t), dmath.sin(t)
-    return ox * c + oy * -s, ox * s + oy * c
+    return (_wp_api or _wp_native()).wp_local_offset(_wp_ctx, yaw_deg, ox, oy)
 
 
 def _barns(frame, feats, rows, box, placed, skip):
@@ -638,10 +569,11 @@ def _containers(frame, feats, rows, box, bld_rings, roads_xy, placed):
         near &= pick
     for k in np.flatnonzero(near).tolist():
         kind, fid, c, yaw, pxy, inside = yards[k]
-        keep = inside.copy()
+        keep = inside & (pxy[:, 0] >= x0) & (pxy[:, 0] < x1) & (pxy[:, 1] >= y0) & (pxy[:, 1] < y1)
+        if not keep.any():          # (none in this tile: the buildings and roads round the yard are not asked for)
+            continue
         keep &= ~_in_rings(pxy, bld_rings())
         keep &= ~_near_roads(pxy, roads_xy(), CONT_ROAD_M)
-        keep &= (pxy[:, 0] >= x0) & (pxy[:, 0] < x1) & (pxy[:, 1] >= y0) & (pxy[:, 1] < y1)
         pxy = pxy[keep]
         if len(pxy) == 0:
             continue
@@ -683,18 +615,18 @@ def _yards(frame, feats):
         fid = ids[i] if ids is not None else (round(float(c[0]), 1), round(float(c[1]), 1))
         v = np.array([-float(u[1]), float(u[0])])
         yaw = furniture._yaw(float(v[0]), float(v[1]))
-        pts = []
+        ab = []
         ia = range(-int(hl / CONT_ALONG_M), int(hl / CONT_ALONG_M) + 1)
         ib = range(-int(hw / CONT_ACROSS_M), int(hw / CONT_ACROSS_M) + 1)
         for a in ia:
             for b in ib:
                 if _hash(fid, int(a), int(b), "keep") >= CONT_KEEP:
                     continue
-                p = c + u * (a * CONT_ALONG_M) + v * (b * CONT_ACROSS_M)
-                pts.append(p)
-        if not pts:
+                ab.append((a, b))
+        if not ab:
             continue
-        pxy = np.asarray(pts, np.float64)
+        ab = np.asarray(ab, np.float64)
+        pxy = c + u * (ab[:, :1] * CONT_ALONG_M) + v * (ab[:, 1:] * CONT_ACROSS_M)
         inside = np.asarray(Path(xy).contains_points(pxy), bool)
         if not inside.any():
             continue
@@ -705,8 +637,7 @@ def _yards(frame, feats):
 
 
 def _area(xy):
-    x, y = xy[:, 0], xy[:, 1]
-    return abs(float(dnp.dot(x, np.roll(y, -1)) - dnp.dot(y, np.roll(x, -1)))) * 0.5
+    return (_wp_api or _wp_native()).wp_area(_wp_ctx, xy)
 
 
 def _building_rings(frame, layers):
@@ -797,75 +728,17 @@ def _in_rings(pts, rings):
 
 
 def _polylines(frame, layers):
-    lines = []
-    for feats, rows in layers:
-        got, at = _memo(feats, "lines", frame, lambda: _layer_lines(frame, feats))
-        pick = _picked(feats, rows, at)
-        lines.extend(got if pick is None else (got[k] for k in np.flatnonzero(pick).tolist()))
-    return lines
+    return (_wp_api or _wp_native()).wp_polylines(_wp_ctx, frame, layers)
 
 
 def _layer_lines(frame, feats):
-    rings, at = [], []
-    for i in range(len(feats.kind)):
-        if int(feats.kind[i]) != mapgeom.LINE:
-            continue
-        for part in feats.parts(int(i)):
-            for ring in part:
-                ring = np.asarray(ring, np.float64)
-                if len(ring) < 2:
-                    continue
-                rings.append(ring)
-                at.append(i)
-    return (mapgeom.enu_rings(feats, frame, rings) if rings else []), at     # (one call for the layer)
+    return (_wp_api or _wp_native()).wp_layer_lines(_wp_ctx, frame, feats)
 
 
 def _near_roads(pts, lines, dist):
-    hit = np.zeros(len(pts), bool)
-    if not len(pts) or not lines:
-        return hit
-    lim = dist * dist
-    px0, px1, py0, py1 = pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max()
-    for poly in lines:
-        if len(poly) < 2:
-            continue
-        if poly[:, 0].max() < pts[:, 0].min() - dist or poly[:, 0].min() > pts[:, 0].max() + dist:
-            continue
-        if poly[:, 1].max() < pts[:, 1].min() - dist or poly[:, 1].min() > pts[:, 1].max() + dist:
-            continue
-        a, b = poly[:-1], poly[1:]
-        # (only the segments within dist + 1 m of the points' box, tested at once: past that no rounding reaches dist;
-        # each segment of a rural road was a loop step, ~0.05 s a yard on the A11, 2026-11-03)
-        m = dist + 1.0
-        near = ~((np.maximum(a[:, 0], b[:, 0]) < px0 - m) | (np.minimum(a[:, 0], b[:, 0]) > px1 + m)
-                 | (np.maximum(a[:, 1], b[:, 1]) < py0 - m) | (np.minimum(a[:, 1], b[:, 1]) > py1 + m))
-        for i in np.flatnonzero(near).tolist():
-            ab = b[i] - a[i]
-            L2 = float(dnp.dot(ab, ab)) or 1e-9
-            t = np.clip((dnp.matmul(pts - a[i], ab)) / L2, 0.0, 1.0)
-            proj = a[i] + t[:, None] * ab
-            hit |= np.sum(dnp.sq(pts - proj), axis=1) < lim
-            if hit.all():
-                return hit
-    return hit
+    return (_wp_api or _wp_native()).wp_near_roads(_wp_ctx, pts, lines, dist)
 
 
 def _road_delta(pt, lines, max_m):
     """The vector from pt to the nearest point of a road within max_m, or None."""
-    best = max_m * max_m
-    delta = None
-    for poly in lines:
-        if len(poly) < 2:
-            continue
-        a, b = poly[:-1], poly[1:]
-        ab = b - a
-        L2 = np.maximum(np.sum(ab * ab, axis=1), 1e-9)
-        t = np.clip(np.sum((pt - a) * ab, axis=1) / L2, 0.0, 1.0)
-        proj = a + t[:, None] * ab
-        d = proj - pt
-        d2 = np.sum(d * d, axis=1)
-        k = int(np.argmin(d2))
-        if d2[k] < best and d2[k] > 0.25:
-            best = float(d2[k])
-            delta = d[k]
-    return delta
+    return (_wp_api or _wp_native()).wp_road_delta(_wp_ctx, pt, lines, max_m)

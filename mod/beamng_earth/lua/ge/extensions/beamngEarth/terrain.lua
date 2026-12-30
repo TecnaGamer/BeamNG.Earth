@@ -168,6 +168,10 @@ M.LOOKS = {
   bngEarthGroundDryGrass = look('grass/t_dirt_dry_grass/t_dirt_dry_grass', 2, 'grass/macro_dry_grass_02/t_macro_dry_grass_02', 16),
   bngEarthGroundCrop = look('soil/dirt_crumbly/t_dirt_crumbly', 2, 'soil/macro_holes/t_macro_holes', 16),
   bngEarthGroundSand = look('sand/t_sand/t_sand', 2, 'sand/t_macro_sand/t_macro_sand', 32),
+  -- herbaceous wetland (server/surface.py WET): the grass's grain, the mud's holes macro
+  bngEarthGroundWet = look('grass/t_grass_01/t_grass_01', 2, 'soil/macro_holes/t_macro_holes', 16),
+  -- the lavender fields (server/surface.py LAVENDER): the crop soil's look
+  bngEarthGroundLavender = look('soil/dirt_crumbly/t_dirt_crumbly', 2, 'soil/macro_holes/t_macro_holes', 16),
 }
 -- The tile layers' stand-ins when the server could not write their PNGs (terraintex.py: no game folder, a failed
 -- decode): the stock asphalt grain they had before, not a missing texture (a cobbled street plainer than before)
@@ -763,8 +767,11 @@ M.wetSets = 0
 -- wanted step comes with the swap after (or core.lua's re-wet swap).
 M.wetReady = nil         -- photo size -> true (every paved layer) or { layer = true }; nil: no gate
 M.wetHeld = 0             -- binds of a paved layer kept dry while a wet step waited for its packs
--- sizes: { ['2048'] = 'all' or { layer names } } (a list of sizes: every layer at those; nil: no gate)
-function M.setWetReady(sizes)
+M.snowReady = false       -- the snow look's packs are verified on disk (winterlook.lua; a server that does not say: no)
+-- sizes: { ['2048'] = 'all' or { layer names } } (a list of sizes: every layer at those; nil: no gate); snow: the
+-- server's word on the snow look's packs (hello.snowPacks, wet_packs.snow)
+function M.setWetReady(sizes, snow)
+  M.snowReady = snow == true
   if type(sizes) ~= 'table' then M.wetReady = nil else
     M.wetReady = {}
     for k, v in pairs(sizes) do
@@ -851,8 +858,10 @@ end
 
 -- The paved layers among `slots` set to the wanted step (only those not on it yet: the step's field list, a changed
 -- list too). Fields the list leaves out get the layer's own value back. Called inside the swap, before the block's file
--- is set.
+-- is set. beforeBind: the snow layer's look first (winterlook.dress; nil: no snow).
+M.beforeBind = nil
 function M.applyWet(slots)
+  if M.beforeBind then pcall(M.beforeBind) end
   for _, name in ipairs(slots or {}) do
     local eff = M.isWetLayer(name) and wetEffective(name) or 0
     if M.isWetLayer(name) and eff ~= wetWant then M.wetHeld = M.wetHeld + 1 end

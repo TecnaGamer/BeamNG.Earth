@@ -138,6 +138,26 @@ class BlockCacheTest(unittest.TestCase):
         os.makedirs(d, exist_ok=True)
         return d
 
+    def test_a_kept_wetland_or_lavender_block_keeps_its_masks(self):
+        """A kept block with a layer past the first 20 (surface.BUSH, WET, LAVENDER), read again: a mask for every index
+        its .ter lists; one kept before those layers (indices under 20) has the 20 masks it had."""
+        for k, late in enumerate((None, surfacemod.BUSH, surfacemod.WET, surfacemod.LAVENDER)):
+            def index(u, late=late):
+                idx = np.full(u.shape, surfacemod.GRASS, np.uint8)
+                if late is not None:
+                    idx[300:400, 300:500] = late
+                return idx
+            cache = os.path.join(self.tmp, f"late{k}")
+            os.makedirs(cache)
+            with self.subTest(late), mock.patch(f"{__name__}.material_index", index):
+                first = _Built(self, cache, heightmap.ChunkCache(), 0.0, 0.0, self.out(f"la{k}"))
+                again = _Built(self, cache, heightmap.ChunkCache(), 0.0, 0.0, self.out(f"lb{k}"))
+                self.assertIsNotNone(again.hit)
+                self.assertEqual(len(again.info["layers"]), 20 if late is None else late + 1)
+                self.assertLess(max(again.info["mats"]), len(again.info["layers"]))
+                self.assertEqual(_files(self.out(f"la{k}"), first.info, 0.0, 0.0),
+                                 _files(self.out(f"lb{k}"), again.info, 0.0, 0.0))
+
     def test_cached_block_equals_rebuilt(self):
         """A miss keeps the block; a later build (new process: empty memory) is a hit, byte for byte the rebuild's;
         with tunnel holes too."""
@@ -335,6 +355,39 @@ class BlockCacheTest(unittest.TestCase):
         self.assertNotEqual(b3, b0)
         self.assertEqual(c3, c0)
 
+    def test_ground_guard(self):
+        """What a block built again may take from its last build (its deck seat): a paint pad changes nothing of the
+        ground, a bus station's yard anywhere does (a bridge's far end lies outside the block), as do the map data's
+        versions, a road layer's revision and a cell not to be had (None: nothing taken)."""
+        import roadsys
+        from types import SimpleNamespace
+        pads, depth = _Pads(), revisit.depth()
+        md = SimpleNamespace(versions=lambda: {"v": 1})
+
+        def guard(cx=0.0, layer=(("c", 0),), md=md):
+            with mock.patch.object(roadsys, "_layer_id", lambda fn, k, seen: layer[0]):
+                return blockcache.ground_guard(self.cache, self.frame, 16, cx, 0.0, SIZE, self.q, ("test",), md, pads,
+                                               lambda k: None)
+        plain = guard()
+        self.assertIsNotNone(plain)
+        self.assertEqual(guard(), plain)
+        la, lo = self.frame.lat0, self.frame.lon0
+        pads.pads.append(("station", la, la + 1e-4, lo, lo + 1e-4))
+        self.assertEqual(guard(), plain)
+        moved = guard(cx=float(heightmap.CHUNK * heightmap.SQUARE))
+        self.assertIsNotNone(moved)
+        self.assertNotEqual(moved, plain)
+        self.assertNotEqual(guard(layer=(("c", 1),)), plain)
+        self.assertIsNone(guard(layer=(None,)))
+        self.assertNotEqual(guard(md=SimpleNamespace(versions=lambda: {"v": 2})), plain)
+        with mock.patch.object(roadsys, "GROUND_STATE", ("lids",)):
+            self.assertNotEqual(guard(), plain)
+        pads.pads.append(("bus:far", la + 1.0, la + 1.0001, lo, lo + 1e-4))
+        self.assertNotEqual(guard(), plain)
+        with mock.patch.dict(os.environ, {"BNGE_BLOCKCACHE": "off"}):
+            self.assertIsNone(guard())
+        self.assertEqual(revisit.depth(), depth)        # (no scope left open)
+
     def test_short_build_keeps_nothing(self):
         """A fault during the build: nothing on disk, its chunks marked dirty; a clean neighbour built on them keeps
         its own new chunks but no block entry."""
@@ -480,6 +533,53 @@ class BlockCacheTest(unittest.TestCase):
         u = np.zeros((1, heightmap.CHUNK, heightmap.CHUNK))
         self.assertFalse(blockcache._writer.write(gone, [b"\1" * 32], u, None))
         self.assertFalse(os.path.exists(gone))
+
+    def test_the_writer_keeps_the_bytes_of_the_two_calls_it_joined(self):
+        """Chunk snapshots and the .ter's own index give the files blockstore_put_heights and blockstore_put_block
+        gave from the stacked chunks and the holes' mask."""
+        rng, n, ef = np.random.default_rng(3), 64, blockcache.fast._ef
+        hole, meta = heightmap.TER_HOLE, b'{"surface": true}'
+        chunks = [rng.normal(50.0, 9.0, (n, n)) for _ in range(3)]
+        chunks[1][0, :2] = np.nan, -0.0
+        keys = [bytes([i + 1]) * 32 for i in range(3)]
+        pre = rng.integers(0, 20, (n, n)).astype(np.uint8)
+        pre[5, 5:9] = hole
+        ter = pre.copy()
+        ter[10:13, 7:30] = hole
+        for i, (idx, post) in enumerate(((pre, ter), (pre, pre), (None, ter), (pre, None), (None, None))):
+            old, new = (os.path.join(self.tmp, f"{side}{i}") for side in ("old", "new"))
+            os.makedirs(old)
+            os.makedirs(new)
+            holes = None
+            if post is not None:
+                h = post == hole
+                if idx is not None:
+                    h &= idx != hole
+                holes = h if h.any() else None
+            d, key = blockcache.folder(old), b"\7" * 32
+            ef.blockstore_put_heights(d, keys, np.stack(chunks), blockcache.HEIGHTS_LEVEL)
+            ef.blockstore_put_block(d, key, n, idx, holes, meta, blockcache.BLOCK_LEVEL)
+            self.assertTrue(blockcache._Writer().write(new, keys, chunks, (key, n, idx, post, meta), hole))
+
+            def files(top):
+                out = {}
+                for at, _, names in os.walk(top):
+                    for name in names:
+                        with open(os.path.join(at, name), "rb") as fh:
+                            out[os.path.relpath(os.path.join(at, name), top)] = fh.read()
+                return out
+            self.assertEqual(len(files(old)), 4)
+            self.assertEqual(files(old), files(new))
+
+    def test_a_prune_thread_that_does_not_start_lets_the_next_one(self):
+        writer = blockcache._Writer()
+        with mock.patch.object(blockcache, "max_mb", return_value=0.0), \
+                mock.patch.object(blockcache.threading, "Thread") as thread:
+            thread.return_value.start.side_effect = RuntimeError("thread unavailable")
+            with self.assertRaisesRegex(RuntimeError, "thread unavailable"):
+                writer.write(self.cache, [], None, (b"f" * 32, 1, None, None, b"{}"))
+        thread.return_value.start.assert_called_once_with()
+        self.assertFalse(writer.pruning)
 
     def test_budget(self):
         self.assertEqual(blockcache.budget_mb(None), blockcache.DEFAULT_MB)

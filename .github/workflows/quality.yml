@@ -29,6 +29,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Test the standalone launcher policies
+        run: cargo test --locked --manifest-path native/launcher/Cargo.toml
       - name: Test the Rust kernels
         # The shipped extension resolves Python symbols in its host. A standalone test binary needs libpython.
         # (--features radio: Earth Radio's native/radio linked in, feature db; it adds no kernel and no test until S10,
@@ -36,7 +38,10 @@ jobs:
         run: |
           export RUSTFLAGS="-L native=$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))') -C link-arg=-lpython3.12 -C link-arg=-lstdc++"
           cargo test --locked --manifest-path native/earthfast/Cargo.toml --lib --features radio
-          cargo build --locked --manifest-path native/earthfast/Cargo.toml --features snowground-build --bin snowground_build
+          # The offline replay imports dem and queries the host memory budget.
+          # Load the extension from this checkout, just like the snowground binary.
+          cargo build --locked --manifest-path native/earthfast/Cargo.toml --features snowground-build --bin snowground_build --lib
+          cp native/earthfast/target/debug/libearthfast.so server/earthfast.abi3.so
       - name: Test the offline snowpack input fixtures
         run: >-
           cargo test --locked --manifest-path native/earthfast/Cargo.toml
@@ -120,7 +125,7 @@ jobs:
       matrix:
         os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 75      # (Windows: 45 with the module compiled anew and the small programs, Dec 30)
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

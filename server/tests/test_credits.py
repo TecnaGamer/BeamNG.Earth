@@ -109,7 +109,7 @@ class WordingTest(unittest.TestCase):
         """The overlay names every source with the attribution CREDITS.md lists for it (and the
         settings page's line, earthd.ELEVATION_CREDIT, uses): word for word, so the licences'
         required wording is not paraphrased on screen."""
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         for i in ("img:usgs", "dem:mapterhorn"):
             kind = "Imagery: " if i.startswith("img:") else "Elevation: "
             self.assertIn(f'"{kind}{credits.full_label(i)}"', text, i)
@@ -137,10 +137,14 @@ class WordingTest(unittest.TestCase):
     def test_forest_type_credit(self):
         server = earthd.Server.__new__(earthd.Server)
         server.weather = server.snow = server.veg = None
-        citation = credits.full_label("leaf:lc100")
-        self.assertNotIn(citation, server.attribution_rest())
+        # (and the ecoregions' and the tree genera's: the maps vegetation's species rules read)
+        ids = ("leaf:lc100", "eco:resolve", "genus:forestpaths")
+        for i in ids:
+            self.assertNotIn(credits.full_label(i), server.attribution_rest())
         server.veg = object()
-        self.assertIn(citation, server.attribution_rest())
+        for i in ids:
+            self.assertIn(credits.full_label(i), server.attribution_rest())
+            self.assertIn(credits.FEATURES[i], credits.label("canopy:meta-wri-chm"), "and in the overlay")
 
     # Every imagery provider credited before the credit pass (2026-12-14): the pass changes wordings, never the list
     # (and the ten German states of #1542)
@@ -148,7 +152,7 @@ class WordingTest(unittest.TestCase):
                  "de_bayern", "de_bb", "de_berlin", "de_bremen", "de_bw", "de_hamburg", "de_hessen", "de_mv", "de_nds",
                  "de_nrw", "de_rp", "de_saarland", "de_sh", "de_sn", "de_st", "de_th", "delaware", "eox2016", "estonia",
                  "flanders", "france", "hongkong", "indiana", "it_bolzano", "it_pcn", "japan", "luxembourg", "ma2025",
-                 "md6in", "naip", "naipusda", "ncarolina", "netherlands", "newjersey", "newyork", "ohio", "ontario",
+                 "md6in", "naip", "naipusda", "ncarolina", "netherlands", "newjersey", "newyork", "nzortho", "ohio", "ontario",
                  "penn", "poland", "pt_dgt2018", "pt_dgt2021", "spain", "swiss", "usgs", "vermont", "virginia"}
     # What each licence asks the credit to carry (~/bnge-aiops/handoffs/tq-provider-terms.md, 2026-12-14): the
     # modification note (CC BY 4.0 3(a)(1)(B), dl-de/by-2-0 clause 3, Hesse's HVGG section 18, GSI's processed note,
@@ -187,6 +191,7 @@ class WordingTest(unittest.TestCase):
         "au_nsw": ["Spatial Services NSW", "Creative Commons Attribution", "data changed"],
         "it_pcn": ["Geoportale Nazionale", "AGEA", "data changed"],
         "bcortho": ["LidarBC", "Province of British Columbia", "data changed"],
+        "nzortho": ["Land Information New Zealand", "LINZ", "CC BY 4.0", "data changed"],
     }
     # ... and what the credits must not claim (the wrong records, the licences we cannot back)
     FORBIDDEN = {
@@ -209,8 +214,8 @@ class WordingTest(unittest.TestCase):
     def test_imagery_credits_match_credits_md(self):
         """Each imagery credit the settings page shows (hello.attribution: the chain's own wordings) is quoted word
         for word in a CREDITS.md row, which names its --imagery source."""
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
-        for name in [*imagery_regional.REGIONAL, "bcortho"]:
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
+        for name in [*imagery_regional.REGIONAL, "bcortho", "nzortho"]:
             if name in imagery.DEFAULT_CHAIN:       # (BNE_BCORTHO=0 leaves bcortho out of the chain, not the docs)
                 self.assertIn(imagery.SOURCES[name].attribution, imagery.ATTRIBUTION, name)
             self.assertIn(f'"{credits.IMAGERY[name]}"', text, name)
@@ -816,7 +821,7 @@ class FeatureSourcesTest(unittest.TestCase):
                     self.assertNotIn("model:3dmr", credits.feature_ids(conn))
                 conn.focus = (0.0, -5000.0)
                 self.assertNotIn("model:3dmr", credits.feature_ids(conn))
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         self.assertIn(f'"3D models: {credits.full_label("model:3dmr")}"', text)
 
     def test_position_index_tracks_add_remove_and_incomplete_files(self):
@@ -893,7 +898,7 @@ class FeatureSourcesTest(unittest.TestCase):
             self.assertEqual(credits.line({"lamps:hk"}), "Street lamps: HK Gov HyD (DATA.GOV.HK, CSDI)")
             with mock.patch.object(hklamps, "ON", False):
                 self.assertNotIn("lamps:hk", credits.feature_ids(conn))
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         self.assertIn(f'"{credits.line({"lamps:hk"})}"', text)
         self.assertIn(credits.full_label("lamps:hk"), text)
 

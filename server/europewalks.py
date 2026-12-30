@@ -8,12 +8,17 @@ from typing import NamedTuple
 import numpy as np
 import dmath
 
-VERSION = "european-street-edges-v3"
+VERSION = "european-street-edges-v4"      # (4: Spain's living streets on one level)
 STREETS = {"primary", "secondary", "tertiary", "unclassified", "residential", "living_street"}
 VILLAGE_WIDTH = dict(primary=6.1, secondary=5.8, tertiary=5.2, unclassified=4.9,
                      residential=4.6, living_street=4.0)
 PLACE_RADIUS = dict(city=7200., town=3200., village=1250., hamlet=650.)
 LOW_EDGE_HEIGHT = .045
+# A Spanish living street is a shared one ("calle de plataforma unica": carriageway and pavement on one level, Reglamento
+# General de Circulacion art. 50.1 a): paved from wall to wall, no raised kerb. The palette's asphalt and concrete are
+# slabs there
+SINGLE_LEVEL = {"ES": {"living_street"}}
+SINGLE_LEVEL_SURFACE = {"asphalt": "slabs", "light_asphalt": "slabs", "concrete": "slabs"}
 
 # Defaults for unknown surfaces, weighted by repetition. Reference photos
 # inform the palette; these weights are scenery choices, not survey statistics.
@@ -83,17 +88,27 @@ def _places(x, y):
         (lon - pad_lon, lat - .075, lon + .05 + pad_lon, lat + .125), places=True))
 
 
+@lru_cache(maxsize=512)
+def _localities(country, x, y):
+    """(lon, lat, radius, name, kind) of _places(x, y)' rows that can name a locality of the country."""
+    return tuple((place["lon"], place["lat"], PLACE_RADIUS[place["place"]], str(place["name"]), place["place"])
+                 for place in _places(x, y)
+                 if place.get("place") in PLACE_RADIUS and place.get("country") in (None, country))
+
+
 def _locality(country, lon, lat):
     scale = 111_195. * dmath.cos(math.radians(lat))
-    candidates = []
-    for place in _places(math.floor(lon * 20), math.floor(lat * 20)):
-        kind = place.get("place")
-        if kind not in PLACE_RADIUS or place.get("country") not in (None, country):
+    best = None
+    for plon, plat, radius, name, kind in _localities(country, math.floor(lon * 20), math.floor(lat * 20)):
+        north = (lat - plat) * 111_195.
+        if abs(north) > radius * 1.000001:      # (further north or south alone: no hypot)
             continue
-        dist = math.hypot((lon - place["lon"]) * scale, (lat - place["lat"]) * 111_195.)
-        if dist <= PLACE_RADIUS[kind]:
-            candidates.append((dist / PLACE_RADIUS[kind], str(place["name"]), kind))
-    return min(candidates, default=(0., "", ""))[1:]
+        dist = math.hypot((lon - plon) * scale, north)
+        if dist <= radius:
+            row = (dist / radius, name, kind)
+            if best is None or row < best:
+                best = row
+    return best[1:] if best is not None else ("", "")
 
 
 def _border_path():
@@ -254,6 +269,8 @@ def plan(spec, country, lon, lat, name, sidewalk, mapped_width, frontage, infer)
                 1 if frontage[0] > frontage[1] else -1,)
         walk = (Walk(1.45, 1.25, .035, "asphalt") if detached else
                 Walk(1.95 if spec.cls in {"primary", "secondary"} else 1.65, 0., .13, surface))
+        if spec.cls in SINGLE_LEVEL.get(country, ()):
+            walk = walk._replace(height=LOW_EDGE_HEIGHT, surface=SINGLE_LEVEL_SURFACE.get(surface, surface))
         sides = sides or ()
         left, right = (walk if side in sides else None for side in (1, -1))
     street = Street(left, right, 0., village)

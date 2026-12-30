@@ -58,3 +58,14 @@ native/dempack/target/
 native/o3i/target/
 native/o3i/o3i_native.so
 native/o3i/o3i_native.dll
+native/world-server/target/
+native/elevation/target/
+native/texdds/target/
+native/consent/target/
+native/gamequery/target/
+native/picker/target/
+native/launcher/target/
+native/earthfast/transport/target/
+native/earthfast/float-cache/target/
+native/earthfast/ground-query/target/
+native/earthfast/world-host/target/

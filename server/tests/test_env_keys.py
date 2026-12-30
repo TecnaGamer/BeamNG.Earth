@@ -144,6 +144,7 @@ class EnvReadTest(unittest.TestCase):
         self.assertFalse(revisit.keyed_env("BNGE_DEM_CDN"))
         self.assertFalse(revisit.keyed_env("BNE_TELEMETRY"))
         self.assertFalse(revisit.keyed_env("BNE_LANGUAGE"), "the launcher's interface language builds no different world")
+        self.assertFalse(revisit.keyed_env("BNE_START_PRELOAD"), "a test tool without it finds a player's kept items")
         self.assertTrue(revisit.keyed_env("BNE_ROADSURF"))
 
     def test_retired_tunnels_switch_keys_as_unset(self):
@@ -189,8 +190,10 @@ class EnvReadTest(unittest.TestCase):
         self.assertNotEqual(keys({"BNE_ANOTHER": "1"}), keys({}))
 
     def test_on_only_switch(self):
-        """BNE_MT_ENDPOINT and BNE_MAPPED_FOOTPATHS (PR #1614): keyed only when on (one spelling for every on value)."""
-        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS"))
+        """BNE_MT_ENDPOINT, BNE_MAPPED_FOOTPATHS (PR #1614) and Norway's two of PR #1622: keyed only when on (one spelling
+        for every on value)."""
+        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS", "BNE_NVDB_WIDTHS",
+                                           "BNE_NORWAY_ROCK_PORTALS"))
 
 # Every BNGE_* name the server (server/**/*.py but its tests), the native module (native/earthfast/src/**/*.rs) and
 # launcher.py read, as the terrain blocks' and chunks' base key (blockcache.env_key) treats it: KEYED (in the key: any
@@ -230,6 +233,8 @@ ENV_INVENTORY = {
     "BNGE_DEC_NS": (KEYED, "revisit (tq557 D3 S7): earthd's archive namespace handed to its workers; keyed but "
                            "\"off\" keys as unset (blockcache._ENV_UNSET_AT): archive-off keys stay db446ba51's, "
                            "\"dec:N\" / \"decseen:N\" keep keys of their own (DecNamespaceEnvKeyTest)"),
+    "BNGE_ES_BORDERS": (KEYED, "spainhouses: the border data the Spanish look goes by this run (earthd sets it with "
+                               "BNE_ES_HOUSES on only, and it keys then only; in revisit.code_key too)"),
     "BNGE_FARTRACE": (ROUTE, "blockworker: a trace"),
     "BNGE_FAST_BASE_V": (ROUTE, "earthd: the fast base speed for scheduling (A/B)"),
     "BNGE_FIN_WORKER": (ROUTE, "earthd: which process renders the finishes (A/B)"),
@@ -276,6 +281,7 @@ ENV_INVENTORY = {
     "BNGE_SERVER_CORES": (ROUTE, "cpupin: the server's cores (set by cpupin)"),
     "BNGE_SERVER_CORE_CLASS": (ROUTE, "cpupin: the core type (set by cpupin)"),
     "BNGE_SERVER_LOG": (ROUTE, "reportsend: the server log's path"),
+    "BNGE_SHADER_STAMP": (ROUTE, "launcher: whether the native game gets -noLoadShaderCache (Linux direct start)"),
     "BNGE_SHARE_BPS": (ROUTE, "mpshare: send rate"),
     "BNGE_SHARE_PREFETCH_M": (ROUTE, "mpshare: which cells are asked for"),
     "BNGE_SHARE_WAIT_S": (ROUTE, "mpshare: a wait for a cell coming"),
@@ -373,6 +379,7 @@ ENV_INVENTORY = {
     "BNGE_L0_REFRESH": (KEYED, "earthd: provisional blocks refreshed; keyed as in 1.11.0"),
     "BNGE_L0_ROADS": (KEYED, "l0roads: the provisional block's roads"),
     "BNGE_LATE": (KEYED, _KEPT + ": the late pool there or not (what gets kept)"),
+    "BNGE_LATE_GROUND": (KEYED, _KEPT + ": late ground published into the session (lateground.ON)"),
     "BNGE_LEAFTYPE": (KEYED, "winterpacks: the leaf-type pack version (output)"),
     "BNGE_LIDARZ": (KEYED, _KEPT + ": CDN lidar answers or local point clouds"),
     "BNGE_LIDARZ_URL": (KEYED, _KEPT + ": which published lidar answers"),
@@ -448,7 +455,7 @@ NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_XPROC_WAITS",
                        "BNGE_DEC_STATS", "BNGE_CACHE_WALK_BACKGROUND", "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
-                       "BNGE_RANGE_MAP"})
+                       "BNGE_RANGE_MAP", "BNGE_SHADER_STAMP"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
@@ -528,7 +535,9 @@ class BlockEnvKeyTest(unittest.TestCase):
     def test_keyed_names_move_the_key(self):
         """Each keyed name set, to '' too, gives its own env_key (from an environment with no BNGE_* at all)."""
         import blockcache
-        with mock.patch.dict(os.environ, self._clean(), clear=True):
+        import spainhouses
+        with mock.patch.dict(os.environ, self._clean(), clear=True), mock.patch.object(spainhouses, "ON", True):
+            # (BNGE_ES_BORDERS: keyed with the look on only, test_spains_borders_key_only_with_the_look_on)
             base = blockcache.env_key()
             self.assertEqual(base, ())
             for name, (kind, _) in sorted(ENV_INVENTORY.items()):
@@ -545,6 +554,18 @@ class BlockEnvKeyTest(unittest.TestCase):
                             continue
                         self.assertNotIn(k, seen)
                         seen.add(k)
+
+    def test_spains_borders_key_only_with_the_look_on(self):
+        """BNGE_ES_BORDERS left by another run, or set by hand, with BNE_ES_HOUSES off: the key as without it."""
+        import blockcache
+        import spainhouses
+        with mock.patch.dict(os.environ, self._clean(), clear=True):
+            base = blockcache.env_key()
+            with mock.patch.dict(os.environ, {"BNGE_ES_BORDERS": "x"}):
+                with mock.patch.object(spainhouses, "ON", False):
+                    self.assertEqual(blockcache.env_key(), base)
+                with mock.patch.object(spainhouses, "ON", True):
+                    self.assertNotEqual(blockcache.env_key(), base)
 
     def test_route_only_names_leave_the_key(self):
         """Each route-only (and ignored-unread) name, for every value, alone and all at once, keys as unset; set beside

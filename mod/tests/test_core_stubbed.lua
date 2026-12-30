@@ -214,6 +214,14 @@ gps.update = function(anchor, player)
   end
   return gpsUpdate(anchor, player)
 end
+-- (and roads: what lies on the tracks is not looked at in such a frame, nor while the 3D map shows another place)
+local roadsUpdate, railsWrong, railsHeld = require('beamngEarth/roads').update, 0, 0
+require('beamngEarth/roads').update = function(...)
+  local held = require('beamngEarth/roads').railsHeld
+  if held ~= (core._state().lagProbe ~= nil or core._state().viewFrame ~= nil) then railsWrong = railsWrong + 1 end
+  if held then railsHeld = railsHeld + 1 end
+  return roadsUpdate(...)
+end
 local function gpsConsistent(from, label)
   local checked, bad = 0, 0
   for i = from + 1, #gpsFrames do
@@ -673,7 +681,21 @@ farBefore = {}
 for _, o in ipairs(S.liveOf('TSStatic')) do farBefore[o.id] = o:getPosition() end
 local orbitOld = { orbit.camLastPos2.x, orbit.camLastPos2.y, orbit.camLastPos2.z }
 local camOld = { camData.pos.x, camData.pos.y, camData.pos.z }
+-- the traffic module in the rebase's frame: told of the move first, then updated with the new anchor and block box while
+-- the vehicles still read at their old places (its guard must not judge them by the new box: test_navgraph 'vanish')
+local navmod, navSeen = require('beamngEarth/navgraph'), {}
+local navTransform, navUpdate = navmod.transform, navmod.update
+navmod.transform = function(xf, aid, stay) navSeen.stay, navSeen.told = stay, true return navTransform(xf, aid, stay) end
+navmod.update = function(aid, b, gov)
+  if navSeen.told and not navSeen.aid then
+    navSeen.aid, navSeen.inside = aid, b ~= nil and navmod.inside(b, veh.pos.x, veh.pos.y, 0)
+  end
+  return navUpdate(aid, b, gov)
+end
 frame()
+navmod.transform, navmod.update = navTransform, navUpdate
+T.check(navSeen.aid == 2 and navSeen.inside == false and not navSeen.stay,
+  'the rebase frame updates traffic with the new block while the car still reads at its old place, off it')
 local fN = frameNo
 T.check(calls.setClusterPosRelRot > clusterMoves, 'rebase: vehicles moved')
 local a2 = geodesy.newAnchor(req2.lat, req2.lon)
@@ -781,6 +803,7 @@ frame()
 T.check(type(core.status()) == 'string', 'status works')
 local function lagOf() local v = core._rebaseLag(); return v end
 T.check(lagOf() == 1, 'measured lag = 1 frame')
+T.check(railsHeld > 0 and railsWrong == 0, 'the rails wait for the frame that shows the vehicles moved')
 gpsConsistent(gpsRebaseStart, 'first delayed rebase')
 
 moves = calls.setClusterPosRelRot
@@ -1055,7 +1078,11 @@ local refused = false
 for _, w in ipairs(statusLog) do if w:match('Unexpected terrain_ready %(size 1024%)') then refused = true end end
 T.check(refused and #received('prepare_terrain') > 0, 'a 1024² terrain in a 512 session is refused')
 -- a level change in a 512 session: the flat start block is the 512² one
+local rumbleResets, rumbleReset = 0, core._rumble.reset
+core._rumble.reset = function() rumbleResets = rumbleResets + 1; rumbleReset() end
 core.onClientEndMission()
+T.check(rumbleResets == 1, 'the level ends: the rumble strip sounds, which loop, are stopped')
+core._rumble.reset = rumbleReset
 local impFlat = calls.importMaps
 core.onClientStartMission()
 T.check(calls.importMaps == impFlat + 1 and tb.lastImport.path:match('beamngEarth_flat_512%.png$') ~= nil,
@@ -1579,6 +1606,15 @@ do -- the clearance helpers (PR #1281): the car whose map arrived gets the ones 
   extensions, ai = oldExt, oldAi
   st.inOurLevel, getObjectByID, gps.onVehicleMapmgrUpdate, S.get = wasWorld, oldGet, oldAck, oldS
 end
+do -- paused between a rebase's two phases: the rumble loop is told to stop, not left sounding for the whole pause
+  local st, old, calls = core._state(), core._rumble, {}
+  core._rumble = { update = function(_, _, running) calls[#calls + 1] = running end, reset = function() end }
+  local was, paused = st.rebasing, st.paused
+  st.rebasing = { wait = 2, waited = 0 }
+  core.onUpdate(0.05, 0)
+  T.check(#calls == 1 and calls[1] == false and st.rebasing.wait == 2, 'paused in a rebase: the rumble sound fades')
+  core._rumble, st.rebasing, st.paused = old, was, paused
+end
 -- the settings page's "Restart world server": the hello comes at the main menu, a level starts (and ends) after it;
 -- the server's start-time settings and its restart capability outlive both (the user, 2026-11-15: no button)
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's99r',
@@ -1606,6 +1642,32 @@ T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM
   'restart: a user-folder mismatch hides the button and says relaunch')
 local okM, whyM = core.restartServer()
 T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click is refused')
+do -- (the server did not keep the game's folder: a new start alone does not help, so no text says it does)
+  local said, oldGh = {}, rawget(_G, 'guihooks')
+  guihooks = { trigger = function(name, data)
+    if name == 'Message' and type(data) == 'table' and data.category == 'bngEarthUserDir' then said[#said + 1] = data.msg end
+    if oldGh and oldGh.trigger then return oldGh.trigger(name, data) end
+  end }
+  for _, kept in ipairs({ false, true }) do
+    serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b/profile/current', kept = kept })
+    for _ = 1, 40 do
+      core.onUpdate(0.05, 0.05)
+      if core._state().userDirMismatch.kept == kept then break end
+    end
+    local text = core.restartState(rMine, rOrder).relaunch
+    if kept then
+      T.check(text == core.RELAUNCH_TEXT and said[#said]:find('start BeamNG.Earth again', 1, true) ~= nil,
+        'user folder kept: a new start uses it')
+    else
+      T.check(text:find('--user-dir "/b/profile/current"', 1, true) ~= nil and text ~= core.RELAUNCH_TEXT
+        and said[#said]:find('--user-dir "/b/profile/current"', 1, true) ~= nil
+        and said[#said]:find('it will use', 1, true) == nil, 'user folder not kept: the option that names it')
+      local _, why = core.restartServer()
+      T.check(why == text, 'user folder not kept: the refused click says so too')
+    end
+  end
+  guihooks = oldGh
+end
 -- (Codex r279-round2 P2) a level start on the same socket keeps the mismatch (as it keeps the restart capability)
 core._resetKeepingConnection()
 T.check(core._state().userDirMismatch ~= nil and core.restartState(rMine, rOrder).restartable == false,
@@ -1634,5 +1696,25 @@ do
   T.check(math.abs(dx - nx) < 1e-9 and math.abs(dy - ny) < 1e-9, 'heading 0: along true north at the car')
   T.check(core.headingDir(nil, x, y) == nil and core.headingDir(0 / 0, x, y) == nil, 'no heading: nothing to turn to')
   stH.anchor, veh.getDirectionVector = savedA, savedDir
+end
+
+-- the place's name shows once: the City HUD app is empty while the status bar is on, and says it while the bar is off
+do
+  local bar, hud, stH = require('beamngEarth/statusbar'), require('beamngEarth/hudapps'), core._state()
+  local oldGh, oldOn, oldLoc, oldLevel, oldActive = rawget(_G, 'guihooks'), bar.enabled, bar.location, stH.inOurLevel, stH.active
+  local got
+  guihooks = { trigger = function(name, d) if name == 'BeamNGEarthHud' then got = d end end }
+  bar.location = function() return { street = '', place = 'Baltimore', region = 'Maryland', country = 'United States' } end
+  stH.inOurLevel, stH.active = true, true
+  core.hudApp('status', true); core.hudApp('place', true)      -- (the status app on screen: nothing drawn by imgui)
+  local function placeWith(on)
+    bar.enabled, got = on, nil
+    for _ = 1, 160 do core.onUpdate(0.05, 0.05) if got then break end end
+    return got and got.place
+  end
+  T.check(placeWith(false) == 'Baltimore, Maryland', 'the status bar off: the City app says the place')
+  T.check(placeWith(true) == '', 'the status bar on: the City app stays empty')
+  core.hudApp('status', false); core.hudApp('place', false)
+  guihooks, bar.enabled, bar.location, stH.inOurLevel, stH.active = oldGh, oldOn, oldLoc, oldLevel, oldActive
 end
 T.done('test_core_stubbed')

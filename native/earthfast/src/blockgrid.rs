@@ -1,5 +1,6 @@
 //! Assemble one block from memory/disk chunks. Preserve the sampler's batch shape:
 //! a complete miss calls it on a 2D block; a partial miss on a flat list of whole chunks.
+use crate::chunkcache::ChunkCache;
 use numpy::{
     ndarray::{s, Array2, ArrayView2},
     IntoPyArray, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
@@ -37,6 +38,15 @@ impl Chunk {
     }
 }
 
+/// A subset of the grid traversal remains in row-major chunk order.
+/// The original offset also selects the provider's compact sample range.
+fn row_chunks(chunks: &[Chunk], y: usize, side: usize) -> (usize, &[Chunk]) {
+    let top = y - y % side;
+    let start = chunks.partition_point(|c| c.y < top);
+    let end = chunks[start..].partition_point(|c| c.y == top);
+    (start, &chunks[start..start + end])
+}
+
 #[pyfunction]
 #[pyo3(signature=(origin, rot, xs, ys, first, side, cache, disk, keep, elev_fn, projection=None))]
 pub fn block_chunk_grid<'py>(
@@ -47,7 +57,7 @@ pub fn block_chunk_grid<'py>(
     ys: PyReadonlyArray1<'py, f64>,
     first: (i64, i64),
     side: usize,
-    cache: &Bound<'py, PyAny>,
+    cache: &ChunkCache,
     disk: Option<&Bound<'py, PyAny>>,
     keep: Option<&Bound<'py, PyDict>>,
     elev_fn: &Bound<'py, PyAny>,
@@ -68,34 +78,36 @@ pub fn block_chunk_grid<'py>(
         return Err(PyValueError::new_err("terrain grid must contain whole square chunks"));
     }
     let mut u = Array2::zeros((n, n));
-    let mut lat = Array2::zeros((n, n));
-    let mut lon = Array2::zeros((n, n));
+    // A height-only hit needs neither a latitude nor a longitude grid.
+    let shape = if keep.is_some() { (n, n) } else { (0, 0) };
+    let mut lat = Array2::zeros(shape);
+    let mut lon = Array2::zeros(shape);
     let mut missing = Vec::new();
     let mut need_geo = Vec::new();
-    let get_geo = keep.is_some() && cache.hasattr("get_geo")?;
     for y in (0..n).step_by(side) {
         for x in (0..n).step_by(side) {
             let key = (first.0 + (x / side) as i64, first.1 + (y / side) as i64);
             let c = Chunk { x, y, key, side };
-            let hit = cache.call_method1("get", (key,))?;
-            if hit.is_none() {
+            let Some((hit, geo)) = cache.lookup(py, key, false, keep.is_some()) else {
                 missing.push(c);
                 need_geo.push(c);
                 continue;
-            }
+            };
             c.paste(&mut u, &hit)?;
-            if keep.is_some() {
-                if get_geo {
-                    let geo = cache.call_method1("get_geo", (key,))?;
-                    if !geo.is_none() {
-                        c.paste(&mut lat, &geo.get_item(0)?)?;
-                        c.paste(&mut lon, &geo.get_item(1)?)?;
-                        continue;
-                    }
-                }
+            if let Some(geo) = geo {
+                c.paste(&mut lat, &geo.get_item(0)?)?;
+                c.paste(&mut lon, &geo.get_item(1)?)?;
+            } else if keep.is_some() {
                 need_geo.push(c);
             }
         }
+    }
+    if keep.is_none() {
+        if missing.is_empty() {
+            return Ok((u.into_pyarray(py), 0.0));
+        }
+        lat = Array2::zeros((n, n));
+        lon = Array2::zeros((n, n));
     }
     if let Some(disk) = disk.filter(|_| !missing.is_empty()) {
         let keys: Vec<_> = missing.iter().map(|c| c.key).collect();
@@ -105,7 +117,7 @@ pub fn block_chunk_grid<'py>(
             if hits.contains(c.key)? {
                 let hit = hits.get_item(c.key)?;
                 c.paste(&mut u, &hit)?;
-                cache.call_method1("put", (c.key, hit))?;
+                cache.store(c.key, hit.unbind(), None);
             } else {
                 rest.push(c);
             }
@@ -115,23 +127,14 @@ pub fn block_chunk_grid<'py>(
     let full = missing.len() == (n / side) * (n / side);
     if let Some((o, r)) = &tangent {
         py.detach(|| {
-            // (each sample's position from its own lattice point, over par's threads in fixed parts: the same bits on
-            // any number; then pasted into its chunk)
-            let ss = side * side;
-            let geo = crate::par::map(need_geo.len() * ss, |i| {
-                let (c, k) = (&need_geo[i / ss], i % ss);
-                let (la, lo, _) = crate::e2g_one(xs[c.x + k % side], ys[c.y + k / side], 0., o, r);
-                (la, lo)
-            });
-            for (j, c) in need_geo.iter().enumerate() {
-                for dy in 0..side {
-                    for dx in 0..side {
-                        let (la, lo) = geo[j * ss + dy * side + dx];
-                        lat[[c.y + dy, c.x + dx]] = la;
-                        lon[[c.y + dy, c.x + dx]] = lo;
+            crate::terrainblock::paired_rows(&mut lat, &mut lon, need_geo.len() * side * side, |y, la, lo| {
+                let (_, row) = row_chunks(&need_geo, y, side);
+                for c in row {
+                    for x in c.x..c.x + side {
+                        (la[x], lo[x], _) = crate::e2g_one(xs[x], ys[y], 0., o, r);
                     }
                 }
-            }
+            });
         });
     } else if !need_geo.is_empty() {
         // Override frames (including geotiles.WorldFrame) define their own inverse.
@@ -172,9 +175,9 @@ pub fn block_chunk_grid<'py>(
     if !full {
         for c in &need_geo {
             // The get also promotes a disk hit in the LRU, even without put_geo.
-            if !cache.call_method1("get", (c.key,))?.is_none() && cache.hasattr("put_geo")? {
+            if cache.lookup(py, c.key, false, false).is_some() {
                 let geo = (c.take(lat.view()).into_pyarray(py), c.take(lon.view()).into_pyarray(py));
-                cache.call_method1("put_geo", (c.key, geo))?;
+                cache.attach(c.key, geo.into_pyobject(py)?.into_any().unbind());
             }
         }
     }
@@ -229,27 +232,20 @@ pub fn block_chunk_grid<'py>(
         let (la, lo) = (la.readonly(), lo.readonly());
         let (la, lo, z) = (la.as_array(), lo.as_array(), z.as_array());
         py.detach(|| {
-            // (each sample's height from its own position and elevation, over par's threads in fixed parts: the same
-            // bits on any number; then pasted into its chunk)
-            let ss = side * side;
-            let src_of = |j: usize, k: usize| -> [usize; 2] {
-                let c = &missing[j];
-                if full { [c.y + k / side, c.x + k % side] } else { [0, j * ss + k] }
-            };
-            let vals = crate::par::map(missing.len() * ss, |i| {
-                let src = src_of(i / ss, i % ss);
-                match &tangent {
-                    Some((o, r)) => crate::g2e_one(la[src], lo[src], z[src], o, r).2,
-                    None => projected.unwrap()[src],
-                }
-            });
-            for (j, c) in missing.iter().enumerate() {
-                for dy in 0..side {
+            let threads = crate::par::threads_for(missing.len() * side * side, crate::par::MAP_ITEMS_PER_THREAD);
+            crate::par::rows(u.as_slice_mut().unwrap(), n, threads, |y, out| {
+                let (start, row) = row_chunks(&missing, y, side);
+                for (j, c) in row.iter().enumerate() {
+                    let offset = ((start + j) * side + y - c.y) * side;
                     for dx in 0..side {
-                        u[[c.y + dy, c.x + dx]] = vals[j * ss + dy * side + dx];
+                        let src = if full { [y, c.x + dx] } else { [0, offset + dx] };
+                        out[c.x + dx] = match &tangent {
+                            Some((o, r)) => crate::g2e_one(la[src], lo[src], z[src], o, r).2,
+                            None => projected.unwrap()[src],
+                        };
                     }
                 }
-            }
+            });
         });
         for c in &missing {
             let chunk = c.take(u.view()).into_pyarray(py);
@@ -257,7 +253,7 @@ pub fn block_chunk_grid<'py>(
                 c.take(lat.readonly().as_array()).into_pyarray(py),
                 c.take(lon.readonly().as_array()).into_pyarray(py),
             );
-            cache.call_method1("put", (c.key, &chunk, geo))?;
+            cache.store(c.key, chunk.into_any().unbind(), Some(geo.into_pyobject(py)?.into_any().unbind()));
             if let Some(disk) = disk {
                 // Keep a separate snapshot: a cache consumer may modify its own chunk.
                 disk.getattr("computed")?
@@ -283,7 +279,7 @@ pub fn block_cached_grid<'py>(
     n: usize,
     side: usize,
     first: (i64, i64),
-    cache: Option<&Bound<'py, PyAny>>,
+    cache: Option<&ChunkCache>,
     disk: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Option<Bound<'py, PyArray2<f64>>>> {
     if side == 0 || n % side != 0 {
@@ -296,12 +292,9 @@ pub fn block_cached_grid<'py>(
             let key = (first.0 + (x / side) as i64, first.1 + (y / side) as i64);
             let c = Chunk { x, y, key, side };
             if let Some(cache) = cache {
-                if !cache.call_method1("any_dirty", ((key,),))?.is_truthy()? {
-                    let got = cache.call_method1("get", (key,))?;
-                    if !got.is_none() {
-                        c.paste(&mut u, &got)?;
-                        continue;
-                    }
+                if let Some((got, _)) = cache.lookup(py, key, true, false) {
+                    c.paste(&mut u, &got)?;
+                    continue;
                 }
             }
             missing.push(c);
@@ -317,7 +310,7 @@ pub fn block_cached_grid<'py>(
                 let got = hits.get_item(c.key)?;
                 c.paste(&mut u, &got)?;
                 if let Some(cache) = cache {
-                    cache.call_method1("put", (c.key, got))?;
+                    cache.store(c.key, got.unbind(), None);
                 }
             } else {
                 complete = false;

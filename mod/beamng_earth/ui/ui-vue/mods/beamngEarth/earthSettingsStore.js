@@ -36,6 +36,7 @@ export const settingsSchema = [
       { id: "groundGrid", type: "select", default: "1", name: "settings.item.groundGrid.name", desc: "settings.item.groundGrid.desc",
         note: RESTART_NOTE,
         options: [ { label: "settings.option.1mdefault", value: "1" }, { label: "settings.option.2mlighter", value: "2" } ] },
+      { id: "rimSkirt", type: "bool", default: false, name: "settings.item.rimSkirt.name", desc: "settings.item.rimSkirt.desc" },
       { id: "terrainShadows", type: "bool", default: true, name: "settings.item.terrainShadows.name", desc: "settings.item.terrainShadows.desc" },
       { id: "trees", type: "select", default: "normal", name: "settings.item.trees.name", desc: "settings.item.trees.desc",
         options: [ { label: "settings.option.lowest", value: "lowest" }, { label: "settings.option.low", value: "low" }, { label: "settings.option.medium", value: "medium" }, { label: "settings.option.normal", value: "normal" }, { label: "settings.option.high", value: "high" }, { label: "settings.option.ultra", value: "ultra" }, { label: "settings.option.extreme", value: "extreme" } ] },
@@ -85,6 +86,14 @@ export const settingsSchema = [
       { id: "realGravity", type: "bool", default: true, name: "settings.item.realGravity.name", desc: "settings.item.realGravity.desc" },
       { id: "lowFuelPrompt", type: "bool", default: true, name: "settings.item.lowFuelPrompt.name", desc: "settings.item.lowFuelPrompt.desc" },
       { id: "roads", type: "bool", default: true, name: "settings.item.roads.name", desc: "settings.item.roads.desc" },
+      { id: "roadAppearance", type: "select", default: "original", name: "settings.item.roadAppearance.name", desc: "settings.item.roadAppearance.desc", note: RESTART_NOTE,
+        options: [ { label: "settings.option.roadOriginal", value: "original" }, { label: "settings.option.roadDarkGray", value: "darkGray" },
+          { label: "settings.option.roadCharcoal", value: "charcoal" }, { label: "settings.option.roadAlmostBlack", value: "almostBlack" },
+          { label: "settings.option.roadCustom", value: "custom" } ] },
+      { id: "roadColor", type: "hex", default: "#555555", name: "settings.item.roadColor.name", desc: "settings.item.roadColor.desc", note: RESTART_NOTE,
+        showIf: c => c.roadAppearance === "custom" },
+      { id: "roadStrength", type: "float", min: 0, max: 100, step: 1, default: 100, name: "settings.item.roadStrength.name", desc: "settings.item.roadStrength.desc", note: RESTART_NOTE,
+        showIf: c => c.roadAppearance !== "original" },
       { id: "highwaySigns", type: "bool", default: true, name: "settings.item.highwaySigns.name", desc: "settings.item.highwaySigns.desc" },
       { id: "models3dmr", type: "bool", default: true, name: "settings.item.models3dmr.name", desc: "settings.item.models3dmr.desc",
         note: RESTART_NOTE },
@@ -96,6 +105,7 @@ export const settingsSchema = [
       { id: "townSigns", type: "bool", default: true, name: "settings.item.townSigns.name", desc: "settings.item.townSigns.desc" },
       { id: "adaptiveTraffic", type: "bool", default: false, name: "settings.item.adaptiveTraffic.name", desc: "settings.item.adaptiveTraffic.desc" },
       { id: "stationBuses", type: "bool", default: true, name: "settings.item.stationBuses.name", desc: "settings.item.stationBuses.desc" },
+      { id: "autodriveSpeedOffsetMph", type: "float", min: -100, max: 100, step: 5, default: 0, name: "settings.item.autodriveSpeedOffsetMph.name", desc: "settings.item.autodriveSpeedOffsetMph.desc" },
       { id: "autodriveObstacles", type: "bool", default: false, name: "settings.item.autodriveObstacles.name", desc: "settings.item.autodriveObstacles.desc" },
       { id: "autodriveOncomingPass", type: "bool", default: false, name: "settings.item.autodriveOncomingPass.name", desc: "settings.item.autodriveOncomingPass.desc" },
       { id: "narrowRoadAvoidance", type: "bool", default: false, name: "settings.item.narrowRoadAvoidance.name", desc: "settings.item.narrowRoadAvoidance.desc" },
@@ -199,6 +209,10 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "localPois", type: "bool", default: false, name: "settings.item.localPois.name", desc: "settings.item.localPois.desc",
         note: RESTART_NOTE },
+      { id: "expStorefronts", type: "bool", default: false, name: "settings.item.expStorefronts.name", desc: "settings.item.expStorefronts.desc",
+        note: RESTART_NOTE },
+      { id: "expPitches", type: "bool", default: false, name: "settings.item.expPitches.name", desc: "settings.item.expPitches.desc",
+        note: RESTART_NOTE },
       { id: "expDropRails", type: "bool", default: true, name: "settings.item.expDropRails.name", desc: "settings.item.expDropRails.desc",
         note: RESTART_NOTE },
       { id: "expEntranceFlares", type: "bool", default: false, name: "settings.item.expEntranceFlares.name", desc: "settings.item.expEntranceFlares.desc",
@@ -208,6 +222,8 @@ export const settingsSchema = [
       { id: "expRoadBumps", type: "bool", default: false, name: "settings.item.expRoadBumps.name", desc: "settings.item.expRoadBumps.desc",
         note: RESTART_NOTE },
       { id: "expRoughDirt", type: "bool", default: false, name: "settings.item.expRoughDirt.name", desc: "settings.item.expRoughDirt.desc",
+        note: RESTART_NOTE },
+      { id: "expRuralBank", type: "bool", default: false, name: "settings.item.expRuralBank.name", desc: "settings.item.expRuralBank.desc",
         note: RESTART_NOTE },
       { id: "expWearStrips", type: "bool", default: false, name: "settings.item.expWearStrips.name", desc: "settings.item.expWearStrips.desc",
         note: RESTART_NOTE },
@@ -220,8 +236,6 @@ export const settingsSchema = [
       { id: "expCliffWalls", type: "bool", default: true, name: "settings.item.expCliffWalls.name", desc: "settings.item.expCliffWalls.desc",
         note: RESTART_NOTE },
       { id: "expTunnelLids", type: "bool", default: false, name: "settings.item.expTunnelLids.name", desc: "settings.item.expTunnelLids.desc",
-        note: RESTART_NOTE },
-      { id: "expSubseaTunnels", type: "bool", default: false, name: "settings.item.expSubseaTunnels.name", desc: "settings.item.expSubseaTunnels.desc",
         note: RESTART_NOTE },
       { id: "expAiTunnels", type: "bool", default: false, name: "settings.item.expAiTunnels.name", desc: "settings.item.expAiTunnels.desc",
         note: RESTART_NOTE },
@@ -253,6 +267,8 @@ export const settingsSchema = [
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
       { id: "expLocalRoadState", type: "bool", default: true, name: "settings.item.expLocalRoadState.name", desc: "settings.item.expLocalRoadState.desc",
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
+      // (Lua only, applied at once: no restart)
+      { id: "trafficStyles", type: "bool", default: false, name: "settings.item.trafficStyles.name", desc: "settings.item.trafficStyles.desc" },
     ],
   },
   {
@@ -261,6 +277,18 @@ export const settingsSchema = [
       { id: "runtimeProfiler", type: "bool", default: false, name: "settings.item.runtimeProfiler.name", desc: "settings.item.runtimeProfiler.desc" },
       { id: "profilerMode", type: "select", default: "essential", name: "settings.item.profilerMode.name", desc: "settings.item.profilerMode.desc", options: [ { label: "settings.option.essential", value: "essential" }, { label: "settings.option.full", value: "full" } ] },
       { id: "statusBar", type: "bool", default: true, name: "settings.item.statusBar.name", desc: "settings.item.statusBar.desc" },
+      { id: "navHud", type: "bool", default: true, name: "settings.item.navHud.name", desc: "settings.item.navHud.desc" },
+      { id: "navLimit", type: "select", default: "route", name: "settings.item.navLimit.name", desc: "settings.item.navLimit.desc", showIf: c => c.navHud !== false,
+        options: [ { label: "settings.option.off", value: "off" }, { label: "settings.option.withRoute", value: "route" }, { label: "settings.option.always", value: "always" } ] },
+      { id: "navVoice", type: "select", default: "voice", name: "settings.item.navVoice.name", desc: "settings.item.navVoice.desc",
+        options: [ { label: "settings.option.off", value: "off" }, { label: "settings.option.chime", value: "chime" }, { label: "settings.option.voice", value: "voice" } ] },
+      { id: "navVoiceName", type: "voice", default: "", name: "settings.item.navVoiceName.name", desc: "settings.item.navVoiceName.desc", showIf: c => c.navVoice === "voice" },
+      { id: "navVoiceSpeed", type: "float", min: 50, max: 200, step: 5, default: 100, name: "settings.item.navVoiceSpeed.name", desc: "settings.item.navVoiceSpeed.desc", showIf: c => c.navVoice === "voice" },
+      { id: "navVoiceVolume", type: "float", min: 0, max: 100, step: 5, default: 100, name: "settings.item.navVoiceVolume.name", desc: "settings.item.navVoiceVolume.desc", showIf: c => c.navVoice === "voice" },
+      { id: "navVoiceTest", type: "voicetest", name: "settings.item.navVoiceTest.name", desc: "settings.item.navVoiceTest.desc", showIf: c => c.navVoice !== "off" },
+      { id: "minimapZoom", type: "select", default: "normal", name: "settings.item.minimapZoom.name", desc: "settings.item.minimapZoom.desc",
+        options: [ { label: "settings.option.closest", value: "closest" }, { label: "settings.option.closer", value: "closer" }, { label: "settings.option.normal", value: "normal" }, { label: "settings.option.farther", value: "farther" }, { label: "settings.option.farthest", value: "farthest" } ] },
+      { id: "minimapNames", type: "bool", default: true, name: "settings.item.minimapNames.name", desc: "settings.item.minimapNames.desc" },
       { id: "placeNamesOnline", type: "bool", default: true, name: "settings.item.placeNamesOnline.name", desc: "settings.item.placeNamesOnline.desc" },
       { id: "addonPhotos", type: "bool", default: false, name: "settings.item.addonPhotos.name", desc: "settings.item.addonPhotos.desc" },
       { id: "telemetry", type: "bool", default: true, name: "settings.item.telemetry.name", desc: "settings.item.telemetry.desc" },
@@ -577,6 +605,11 @@ export function showWelcome() {
   engineLua("if beamngEarth_settings and beamngEarth_settings.showWelcome then beamngEarth_settings.showWelcome() end")
 }
 
+// The turn announcements' Test button: the game says one as the settings are now
+export function testVoice() {
+  engineLua("if beamngEarth_settings and beamngEarth_settings.uiVoiceTest then beamngEarth_settings.uiVoiceTest() end")
+}
+
 // Feedback buttons: settings.lua closes the menu, then opens the report window or starts the profiler
 export function openFeedback(what) {
   engineLua(`if beamngEarth_settings and beamngEarth_settings.feedback then beamngEarth_settings.feedback(${JSON.stringify(what)}) end`)
@@ -606,7 +639,7 @@ export function applyState(state) {
     pathMsg.value = { ...pathMsg.value, [p.result.what]: p.result }
     if (p.result.ok) pathText.value = { ...pathText.value, [p.result.what]: "" }
     pathBusy.value = ""
-  } else if (pathBusy.value && Date.now() - pathSentAt > (pathPick.value ? 960000 : 30000)) {
+  } else if (pathBusy.value && Date.now() - pathSentAt > (pathPick.value ? 960000 : 100000)) {
     pathMsg.value = { ...pathMsg.value, [pathBusy.value]: { ok: false, text: t('settings.serverTimeout') } }
     pathBusy.value = ""
   }
@@ -679,6 +712,14 @@ export function onNumberEnter(item, text) {
   const n = Number(String(text).trim())
   if (String(text).trim() === "" || !Number.isFinite(n)) return false
   config.value[item.id] = Math.max(item.min ?? -Infinity, Math.min(item.max ?? Infinity, n))
+  updateSetting(item.id)
+  return true
+}
+
+export function onHexEnter(item, text) {
+  const hex = String(text).trim().replace(/^#/, "")
+  if (!/^[0-9a-f]{6}$/i.test(hex)) return false
+  config.value[item.id] = "#" + hex.toUpperCase()
   updateSetting(item.id)
   return true
 }

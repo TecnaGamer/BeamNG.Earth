@@ -6,21 +6,81 @@ fallback"): the game's folder, the download cache's folder (GitHub #254) and the
 The launcher's remembered choices are app.json in data_dir() ({"cacheDir": ..., "gameDir": ..., "launchMode": ...}:
 launchMode is written by the launcher only, gameinstall.py); the launcher reads
 them at its start, the world server writes them from the settings page (they apply at the next start). pick() opens
-the system's own file or folder window: PowerShell's dialogs on Windows, kdialog or zenity on Linux; ("none", None) when
-there is none (Wine, Steam's Game Mode, no desktop), and the caller asks for the path as text (ask_path in a console,
-the settings page's text box in the game). Beside launcher.py (the server imports it from one folder up)."""
+the system's own file or folder window: earth-picker.exe (native/picker) or else PowerShell's dialogs on Windows,
+kdialog or zenity on Linux; ("none", None) when there is none (Wine, Steam's Game Mode, no desktop), and the caller
+asks for the path as text (ask_path in a console, the settings page's text box in the game). confirm() asks a yes / no
+question in a window of the system's, and Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md,
+"Permission to run a program"). Beside launcher.py (the server imports it from one folder up)."""
 import base64
+import contextlib
+import functools
 import json
+import ntpath
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 IS_WIN = os.name == "nt"
 APP_SETTINGS = "app.json"       # in data_dir(): the launcher's own remembered choices
 PICK_S = 900                    # a file window left open this long: given up (the caller asks for text)
+APPROVALS = "approvals.json"    # in data_dir(): the player's answers to confirm() (Approvals)
+CONFIRM_S = 75                  # a question left open this long is closed: no answer
+CONFIRM_HOLD_S = 3              # its buttons work from this long after it opened (Windows)
+SHOWN_MAX = 300                 # a longer path is not asked about: the window shows all of it
 GAME_WIN = "BeamNG.drive.exe"
+PICKER_EXE = "earth-picker.exe"         # our small Windows programs (windows_helper): the file and folder window
+CONSENT_EXE = "earth-consent.exe"       # the permission question
+GAME_QUERY_EXE = "earth-game-query.exe"     # the game's processes and their command lines (launcher.py)
 GAME_LINUX = os.path.join("BinLinux", "BeamNG.drive.x64")
+
+
+def _fast():
+    root = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+    server = os.path.join(root, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import fast
+    return fast
+
+
+def native_missing():
+    """fast.NativeMissing for an except clause (evaluated only once something was raised)."""
+    return _fast().NativeMissing
+
+
+def _native_kernel(what, *markers, version=1):
+    """The native module with the interfaces named by markers, checked when a call needs them: a start that reads no
+    setting loads nothing."""
+    fast = _fast()
+    fast.require(718, what)
+    for marker in markers:
+        if getattr(fast._ef, marker, None) != version:
+            raise fast.NativeMissing(f"{what} needs {marker} {version}: {fast.REBUILD}")
+    return fast._ef
+
+
+@functools.cache
+def launcher_kernel(abi, what, version=1):
+    """_native_kernel for the launcher's own process, checked once per interface."""
+    return _native_kernel(what, abi, version=version)
+
+
+def windows_helper(name):
+    """The full path of one of our small Windows programs (native/picker, native/consent, native/gamequery), or None: a
+    source checkout has them only after tools/build_native.py --windows-helpers, and PowerShell does the same work
+    without them. Looked for in the packaged app or this checkout's build folder only, never on PATH."""
+    root = getattr(sys, "_MEIPASS", None) or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                          "build", "winhelpers")
+    exe = os.path.join(root, name)
+    return exe if os.path.isfile(exe) else None
+
+
+def _powershell():
+    return shutil.which("powershell") or shutil.which("powershell.exe")
 
 
 def data_dir():
@@ -36,59 +96,47 @@ def default_cache_dir():
     return os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth")
 
 
+def _profile_native(abi, *required):
+    return _native_kernel("installer and profile settings", abi, *required)
+
+
 def app_settings(dd=None):
-    try:
-        with open(os.path.join(dd or data_dir(), APP_SETTINGS), encoding="utf-8") as f:
-            d = json.load(f)
-            return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return _profile_native("PROFILE_PREFS_ABI").profile_app_settings(dd, data_dir, APP_SETTINGS, os, open, json)
 
 
 def save_app_settings(dd=None, **kw):
-    dd = dd or data_dir()
-    d = app_settings(dd)
-    d.update(kw)
-    d = {k: v for k, v in d.items() if v is not None}
-    os.makedirs(dd, exist_ok=True)
-    with open(os.path.join(dd, APP_SETTINGS), "w", encoding="utf-8") as f:
-        json.dump(d, f, indent=2)
+    _profile_native("PROFILE_PREFS_ABI").profile_save_app_settings(
+        dd, kw, data_dir, app_settings, APP_SETTINGS, (os, open, json))
+
+
+def _native():
+    return launcher_kernel("APP_PATHS_ABI", "launcher paths")
 
 
 def drive_relative(path):
-    """Is path a Windows drive-relative path ("c:games\\x", "c:games"): a drive letter with no separator after it?
-    That is what c:\\games\\beamng-cache becomes when a shell drops its backslashes (Git Bash, MSYS, unquoted), and
-    Windows takes it as relative to that drive's current folder: GitHub #895, the cache went to the home folder."""
-    p = (path or "").strip().strip('"').strip("'").strip()
-    return len(p) >= 2 and p[0].isalpha() and p[1] == ":" and (len(p) == 2 or p[2] not in "\\/")
+    """Detect a drive letter without a separator before using a pasted path (GitHub #895)."""
+    return drive_relative_problem(path) is not None
 
 
 def drive_relative_problem(path):
-    """The player's message for a drive_relative path, or None."""
-    if not drive_relative(path):
-        return None
-    p = (path or "").strip().strip('"').strip("'").strip()
-    return (f"{p} has no \\ or / after the drive letter, so Windows would put it in the current folder (were the "
-            f"backslashes removed by the terminal?). Write it with / (e.g. {p[:2]}/games/beamng-cache) or in quotes")
+    return _native().app_path_problem(path or "")
 
 
 def clean(path):
-    """A path as typed or pasted: quotes and spaces around it gone, ~ and variables expanded, absolute."""
-    path = (path or "").strip().strip('"').strip("'").strip()
+    """Expand the typed path with the host platform's home and environment rules."""
+    path = _native().app_path_typed(path or "")
     return os.path.abspath(os.path.expandvars(os.path.expanduser(path))) if path else ""
 
 
 # --- the game's user folder, as the game itself reported it -----------------------------------------
 
 def saved_user_dir(dd=None):
-    """The BeamNG user folder (its version folder, "current") the game said it uses (the mod's hello userPath, saved by
-    the world server when it differed from the one it was given), or None."""
-    p = app_settings(dd).get("gameUserDir")
-    return p if isinstance(p, str) and p and os.path.isdir(p) else None
+    """The user's game folder, if it still exists."""
+    return _profile_native("PROFILE_PREFS_ABI").profile_saved_user_dir(dd, app_settings, os)
 
 
 def set_user_dir(path, dd=None):
-    save_app_settings(dd, gameUserDir=os.path.normpath(path) if path else None)
+    _profile_native("PROFILE_PREFS_ABI").profile_set_user_dir(path, dd, save_app_settings, os)
 
 
 def same_dir(a, b):
@@ -103,18 +151,61 @@ def same_dir(a, b):
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
+def inside(path, folder):
+    """Is path the folder itself or in it, links resolved? By name, then by the folders above it (another spelling of
+    the same folder: a network name of a local drive, another case)."""
+    if not path or not folder:
+        return False
+    a, b = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
+    try:
+        if os.path.commonpath([a, b]) == b:
+            return True
+    except ValueError:              # (another drive)
+        pass
+    while True:
+        try:
+            if os.path.samefile(a, b):
+                return True
+        except OSError:
+            pass
+        up = os.path.dirname(a)
+        if up == a:
+            return False
+        a = up
+
+
+def in_user_folder(path, user_dir):
+    """Is path in the game's user folder (user_dir: its version folder; all of the folder above it counts)? What lies
+    there belongs to the game and its mods: no program and no download cache is taken from it."""
+    import gameinstall
+    return inside(path, gameinstall.user_base(user_dir))
+
+
+def other_user_folder(path, user_dir):
+    """Is path a folder in user_dir's user folder other than a version folder of it ("current", a numbered one)? The
+    game keeps its files in a version folder, so such a path is not a user folder of its own."""
+    import gameinstall
+    base = gameinstall.user_base(user_dir)
+    return inside(path, base) and (same_dir(path, base) or not same_dir(gameinstall.user_base(path), base))
+
+
+def on_a_drive(path):
+    """Is the absolute path on one of this computer's drives, by its spelling alone (nothing is looked up)? Not a
+    network one: \\\\host\\share, //host/share."""
+    return bool(re.match(r"[A-Za-z]:[\\/]", path)) if IS_WIN else not path.startswith(("//", "\\\\"))
+
+
 # --- the download cache ---------------------------------------------------------------------------
 
 def saved_cache_dir(dd=None):
-    p = app_settings(dd).get("cacheDir")
-    return p if isinstance(p, str) and p else None
+    return _profile_native("PROFILE_PREFS_ABI").profile_saved_cache_dir(dd, app_settings)
 
 
 def set_cache_dir(path, dd=None):
     """Keep path as the download cache's folder for the next starts ("" or "default": the default folder again).
     Returns (the folder or None for the default, error text or None). The folder is made and must be writable; files
     already downloaded stay where they were (the player moves them over, or they are downloaded again)."""
-    if (path or "").strip().strip('"').lower() in ("", "default"):
+    if _native().app_path_reset(path or "", True):
         save_app_settings(dd, cacheDir=None)
         return None, None
     bad = drive_relative_problem(path)
@@ -123,10 +214,14 @@ def set_cache_dir(path, dd=None):
     path = clean(path)
     try:
         os.makedirs(path, exist_ok=True)
-        probe = os.path.join(path, ".bnge-write-test")
-        with open(probe, "w") as f:
-            f.write("ok")
-        os.remove(probe)
+        # A fresh random name, made only if nothing is there ("x": neither a file nor a link is opened)
+        probe = os.path.join(path, ".bnge-write-test-" + os.urandom(16).hex())
+        f = open(probe, "x")
+        try:
+            with f:
+                f.write("ok")
+        finally:
+            os.remove(probe)
     except OSError as e:
         return None, f"cannot use {path}: {e.strerror or e}"
     save_app_settings(dd, cacheDir=path)
@@ -138,16 +233,7 @@ def set_cache_dir(path, dd=None):
 def game_folder(path):
     """The game's folder for path: the folder with BeamNG.drive.exe (Windows) or BinLinux/BeamNG.drive.x64 (Linux),
     given as that folder, a folder in it (Bin64, BinLinux) or the program itself; None when the game is not there."""
-    path = clean(path)
-    if not path:
-        return None
-    if os.path.isfile(path):
-        path = os.path.dirname(path)
-    exe = GAME_WIN if IS_WIN else GAME_LINUX
-    for d in (path, os.path.dirname(path)):
-        if os.path.isfile(os.path.join(d, exe)):
-            return d
-    return None
+    return _native().app_game_folder(clean(path), IS_WIN)
 
 
 def saved_game_dir(dd=None):
@@ -158,7 +244,7 @@ def saved_game_dir(dd=None):
 def set_game_dir(path, dd=None):
     """Keep the game's folder (a game outside Steam, or in a Steam library not found): returns it, or None when the
     game is not there. "default" forgets it (found as before)."""
-    if (path or "").strip().strip('"').lower() == "default":
+    if _native().app_path_reset(path or "", False):
         save_app_settings(dd, gameDir=None)
         return None
     d = game_folder(path)
@@ -175,13 +261,13 @@ def saved_launch_mode(dd=None):
     The launcher's own setting: only --launch and the launcher's questions write it (never the game's settings page:
     PR #1309's page wrote its absent value back over the saved one)."""
     v = app_settings(dd).get("launchMode")
-    return v if v in LAUNCH_MODES else "auto"
+    return _native().app_launch_mode(v if isinstance(v, str) else "") or "auto"
 
 
 def set_launch_mode(mode, dd=None):
     """Keep the launch mode for the next starts ("auto" forgets it). ValueError for anything else."""
     mode = (mode or "").strip().lower()
-    if mode not in ("auto",) + LAUNCH_MODES:
+    if _native().app_launch_mode(mode) is None:
         raise ValueError(f"launch mode must be auto, steam or direct, not {mode!r}")
     save_app_settings(dd, launchMode=None if mode == "auto" else mode)
     return mode
@@ -189,8 +275,7 @@ def set_launch_mode(mode, dd=None):
 
 def in_steam_library(path):
     """Whether a game folder is a Steam library's (started through Steam as before) or one of the player's own."""
-    parts = [p.lower() for p in os.path.normpath(path).split(os.sep)]
-    return "steamapps" in parts
+    return _native().app_steam_library(os.path.normpath(path))
 
 
 # --- the system's file window ----------------------------------------------------------------------
@@ -198,28 +283,25 @@ def in_steam_library(path):
 def _env():
     """The environment for a dialog program: without the packaged app's own libraries (bmplaunch.child_env: in the
     AppImage a system program found the app's older libraries first)."""
-    try:
-        import bmplaunch
-        return bmplaunch.child_env()
-    except Exception:
-        return dict(os.environ)
+    import bmplaunch
+    return bmplaunch.child_env()
 
 
-def _linux_tool():
-    """The dialog program to use on this desktop, or None (no desktop, Steam's Game Mode: no windows to show)."""
+def _linux_tools(order=None):
+    """The dialog programs on this desktop, the one to use first (order: else the desktop's own first); none without a
+    desktop or in Steam's Game Mode (no windows to show)."""
     env = os.environ
-    if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
-        return None
-    if env.get("GAMESCOPE_WAYLAND_DISPLAY") or "gamescope" in env.get("XDG_CURRENT_DESKTOP", "").lower():
-        return None
-    kde = "kde" in env.get("XDG_CURRENT_DESKTOP", "").lower()
-    order = ("kdialog", "zenity") if kde else ("zenity", "kdialog")
-    for name in order:
-        if shutil.which(name):
-            return name
-    return None
+    names = _picker_kernel().app_dialog_candidates(
+        bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")), bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")),
+        env.get("XDG_CURRENT_DESKTOP", ""), order)
+    return [name for name in names if shutil.which(name)]
 
 
+def _picker_kernel():
+    return launcher_kernel("APP_PICKER_ABI", "file picker")
+
+
+# The PowerShell windows, for when earth-picker.exe is not there or does not work.
 # Windows' own folder window (the Explorer-style one: IFileOpenDialog with FOS_PICKFOLDERS; WinForms'
 # FolderBrowserDialog is the old tree, 2026-10-25), owned by a hidden topmost window so it opens in front
 PS_FOLDER = r"""
@@ -294,27 +376,36 @@ if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Consol
 """
 
 
+def _dialog_script(folder):
+    script = PS_FOLDER if folder else PS_FILE
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
 def pick_command(want, title, start, name=None, tool=None):
-    """(argv, extra environment) for the system's window choosing a folder (want "folder") or a file (want "file",
-    name: the program looked for), or None when there is none."""
+    """Return argv and extra environment, or None if this desktop has no supported dialog."""
     start = start if start and os.path.isdir(start) else os.path.expanduser("~")
+    script = None
     if IS_WIN:
-        ps = shutil.which("powershell") or shutil.which("powershell.exe")
-        if not ps:
+        tool = tool or _powershell()
+        if not tool:
             return None
-        flt = (f"{name}|{name}|Programs (*.exe)|*.exe|All files|*.*" if name else "All files|*.*")
-        script = PS_FOLDER if want == "folder" else PS_FILE
-        enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")     # (no quoting through the command line)
-        return ([ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc],
-                {"BNGE_PICK_TITLE": title, "BNGE_PICK_START": start, "BNGE_PICK_FILTER": flt})
-    tool = tool or _linux_tool()
-    if tool == "zenity":
-        argv = ["zenity", "--file-selection", "--title", title, "--filename", start.rstrip("/") + "/"]
-        return (argv + (["--directory"] if want == "folder" else []), {})
-    if tool == "kdialog":
-        flag = "--getexistingdirectory" if want == "folder" else "--getopenfilename"
-        return ([tool, flag, start, "--title", title], {})
-    return None
+        if ntpath.basename(tool) != PICKER_EXE:
+            script = _dialog_script(want == "folder")
+    elif not tool:
+        tool = next(iter(_linux_tools()), None)
+    return _picker_kernel().app_picker_command(IS_WIN, want, title, os.fspath(start), name or "", tool or "", script)
+
+
+def _picker_answer(code, out):
+    """What earth-picker.exe's exit code and output mean: ("ok", path), ("cancel", None), or None when it could not ask
+    or its answer makes no sense."""
+    if code == 1 and not out:
+        return "cancel", None
+    try:
+        path = out.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return ("ok", path) if code == 0 and ntpath.isabs(path) and not any(c < " " for c in path) else None
 
 
 def pick(want, title, start=None, name=None, run=None):
@@ -322,25 +413,326 @@ def pick(want, title, start=None, name=None, run=None):
     there is no such window here (the caller asks for the path as text)."""
     if IS_WIN and os.environ.get("WINEPREFIX"):
         return "none", None
-    cmd = pick_command(want, title, start, name)
-    if not cmd:
-        return "none", None
-    argv, extra = cmd
-    env = dict(_env(), **extra)
+    helper = windows_helper(PICKER_EXE) if IS_WIN else None
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
-    try:
-        r = run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=PICK_S, **kw)
-    except (OSError, subprocess.SubprocessError):
-        return "none", None
-    out = (r.stdout or b"").decode("utf-8", "replace").strip().splitlines()
-    path = out[-1].strip() if out else ""
-    if r.returncode == 0 and path:
-        return "ok", path
-    if r.returncode in (0, 1) or r.returncode < 0:      # cancelled (zenity / kdialog: 1; PowerShell: nothing
-        return "cancel", None                           # written) or the window closed from outside
+    for tool in (helper, None) if helper else (None,):      # (None: PowerShell, or the Linux desktop's own program)
+        cmd = pick_command(want, title, start, name, tool)
+        if not cmd:
+            break
+        argv, extra = cmd
+        try:
+            r = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, timeout=PICK_S, **kw)
+        except subprocess.TimeoutExpired:       # (a window nobody answered: not opened a second time)
+            break
+        except (OSError, subprocess.SubprocessError):
+            continue
+        out = r.stdout or b""
+        if not tool:
+            return _native().app_dialog_result(r.returncode, out.decode("utf-8", "replace"))
+        got = _picker_answer(r.returncode, out)
+        if got:
+            return got
     return "none", None
+
+
+# --- a yes / no question outside the game -----------------------------------------------------------
+
+# Windows: earth-consent.exe (native/consent) asks. Without it this PowerShell window does, by the same rules.
+# Allow needs its box ticked first, and nothing in the window works for the first CONFIRM_HOLD_S. The box is not beside
+# the buttons in one panel, so the arrow keys do not reach it from them. The window closes by itself at the time limit
+# and when the server that asked is gone.
+PS_ASK = r"""
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$hold, $limit, $server = [double]$env:BNGE_ASK_HOLD, [double]$env:BNGE_ASK_LIMIT, [int]$env:BNGE_ASK_SERVER
+$a = @{got = "Timeout"; clock = [Diagnostics.Stopwatch]::StartNew()}
+$form = New-Object System.Windows.Forms.Form -Property @{Text = $env:BNGE_ASK_TITLE; TopMost = $true; AutoSize = $true
+    AutoSizeMode = "GrowAndShrink"; StartPosition = "CenterScreen"; FormBorderStyle = "FixedDialog"
+    MinimizeBox = $false; MaximizeBox = $false}
+$page = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{FlowDirection = "TopDown"; WrapContents = $false
+    AutoSize = $true; AutoSizeMode = "GrowAndShrink"; Padding = (New-Object System.Windows.Forms.Padding 12)}
+$row = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{AutoSize = $true; AutoSizeMode = "GrowAndShrink"}
+$text = New-Object System.Windows.Forms.Label -Property @{Text = $env:BNGE_ASK_TEXT; UseMnemonic = $false
+    AutoSize = $true; MaximumSize = (New-Object System.Drawing.Size 520, 0)}
+$sure = New-Object System.Windows.Forms.CheckBox -Property @{Text = $env:BNGE_ASK_SURE; UseMnemonic = $false
+    AutoSize = $true; Enabled = $false; Margin = (New-Object System.Windows.Forms.Padding 3, 14, 3, 10)}
+$no = New-Object System.Windows.Forms.Button -Property @{Text = $env:BNGE_ASK_NO; UseMnemonic = $false
+    AutoSize = $true; Enabled = $false; DialogResult = "Cancel"}
+$yes = New-Object System.Windows.Forms.Button -Property @{Text = $env:BNGE_ASK_YES; UseMnemonic = $false
+    AutoSize = $true; Enabled = $false}
+$row.Controls.AddRange(@($no, $yes))
+$page.Controls.AddRange(@($text, $sure, $row))
+$form.Controls.Add($page)
+$form.CancelButton = $no
+$sure.Add_CheckedChanged({ $yes.Enabled = $sure.Checked })
+$yes.Add_Click({ if ($sure.Checked) { $a.got = "Yes"; $form.Close() } })
+$timer = New-Object System.Windows.Forms.Timer -Property @{Interval = 250}
+$timer.Add_Tick({
+    $s = $a.clock.Elapsed.TotalSeconds
+    if ($s -ge $limit -or -not (Get-Process -Id $server -ErrorAction SilentlyContinue)) {
+        $a.got = "Timeout"
+        $form.Close()
+    } elseif ($s -ge $hold -and -not $no.Enabled) {
+        $a.got = "No"
+        $no.Enabled = $true
+        $sure.Enabled = $true
+        [void]$no.Focus()
+    }
+})
+$form.Add_Shown({ $a.clock.Restart(); $timer.Start(); $form.Activate() })
+[void]$form.ShowDialog()
+$timer.Stop()
+[Console]::Out.Write($a.got)
+"""
+SURE = "I asked for this myself"        # the box to tick before Allow (Windows)
+ALLOW_WORD = "allow"                    # the word to type for a Yes (Linux): the driving keys do not spell it
+TYPE_IT = f"To allow it, type the word {ALLOW_WORD} below and press Enter. Anything else, or nothing, means no."
+
+def _confirm_commands(title, text, yes, no):
+    """[(tool, argv, extra environment)] that ask it here, in the order to try; each opens with No as its answer."""
+    if IS_WIN:
+        if os.environ.get("WINEPREFIX"):
+            return []
+        helper = windows_helper(CONSENT_EXE)
+        if helper:              # (alone: when it fails or its answer makes no sense, that is no permission)
+            argv = [helper]
+        else:
+            ps = _powershell()
+            if not ps:
+                return []
+            enc = base64.b64encode(PS_ASK.encode("utf-16-le")).decode("ascii")
+            argv = [ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc]
+        # ("powershell" names the way both answer: exit code 0 and exactly Yes, No or Timeout)
+        return [("powershell", argv,
+                 {"BNGE_ASK_TITLE": title, "BNGE_ASK_TEXT": text, "BNGE_ASK_YES": yes, "BNGE_ASK_NO": no,
+                  "BNGE_ASK_SURE": SURE, "BNGE_ASK_HOLD": str(CONFIRM_HOLD_S), "BNGE_ASK_LIMIT": str(CONFIRM_S),
+                  "BNGE_ASK_SERVER": str(os.getpid())})]
+    # (an empty text box, not buttons or a list: there arrows, Space and Enter could choose Allow. Both programs read \n
+    # and \\ in their text. zenity's entry takes it as plain text, no markup, with _ marking a shortcut key; kdialog's
+    # takes & as that mark and a text with a tag as rich text)
+    kernel = launcher_kernel("APP_LINUX_QUESTION_ABI", "Linux permission prompt", version=2)
+    # (UTF-32 both ways: a path in the text can hold surrogate-escaped bytes)
+    body, order = kernel.app_question_text(f"{text}\n\n{TYPE_IT}".encode("utf-32-le", "surrogatepass"))
+    timeout = bool(shutil.which("timeout"))
+    commands = kernel.app_linux_question(title, body, str(CONFIRM_S), timeout, _linux_tools(order))
+    return [(tool, [a.decode("utf-32-le", "surrogatepass") if isinstance(a, bytes) else a for a in argv], extra)
+            for tool, argv, extra in commands]
+
+
+def confirm(title, text, yes, no, run=None):
+    """Ask the player in a window of the system's, outside the game: "yes", "no", "timeout" (closed after CONFIRM_S) or
+    "none" (no such window here). yes, no: the buttons' texts on Windows; on Linux only ALLOW_WORD typed gives "yes"."""
+    run = run or subprocess.run
+    kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
+    kernel = launcher_kernel("APP_CONFIRM_ABI", "permission dialog")
+    for tool, argv, extra in _confirm_commands(title, text, yes, no):
+        try:
+            r = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, timeout=CONFIRM_S + 5, **kw)
+        except subprocess.TimeoutExpired:
+            return "timeout"
+        except (OSError, subprocess.SubprocessError):
+            continue
+        got = kernel.app_confirm_answer(tool, r.returncode, r.stdout or b"", r.stderr or b"", ALLOW_WORD)
+        if got:
+            return got
+    return "none"
+
+
+def _permission():
+    return launcher_kernel("APP_PERMISSION_VALUES_ABI", "program permissions")
+
+
+def addon_key(repo):
+    """The permission key for this literal GitHub repository, or None for an invalid name."""
+    # Non-ASCII names (including unpaired filesystem surrogates) cannot be GitHub keys.
+    return _permission().app_addon_key(repo if isinstance(repo, str) and repo.isascii() else "")
+
+
+ASK_BEAMMP = ("The game wants BeamNG.Earth to use this program as your BeamMP launcher, and to run it at every start:"
+              "\n\n{path}\n\nOnly allow it if you chose this file yourself.")
+ASK_CACHE = ("The game wants BeamNG.Earth to keep its downloads in this folder from the next start:"
+             "\n\n{path}\n\nOnly allow it if you typed this yourself.")
+WAITING = "Waiting for your answer: BeamNG.Earth has opened a window outside the game (Alt+Tab)."
+
+
+@functools.cache
+def _answers():
+    return dict(_permission().app_answer_templates())
+
+
+def answer_text(answer, option):
+    """Format the answer in Python, including arbitrary path arguments and invalid keys."""
+    messages = _answers()
+    return messages.get(answer, messages["no"]).format(option=option)
+
+
+def _approvals():
+    return launcher_kernel("APP_APPROVAL_DECISIONS_ABI", "permission decisions")
+
+
+_window = threading.Lock()          # one question at a time
+_file = threading.RLock()           # approvals.json's reads and writes in this process (_locked: every process's)
+LOCK_S = 10                         # another process's lock waited for this long, then done without it
+
+
+def _try_lock(fd, on):
+    """Lock (on) or unlock the open file fd; the lock ends with its process. BlockingIOError / PermissionError: another
+    process has it."""
+    if os.name == "nt":
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK if on else msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB if on else fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def _locked(path):
+    """One reader or writer of path at a time, in this process and the others (the launcher and the world server both
+    keep answers), by a lock on path.lock. Without it where there can be none (a read-only folder)."""
+    with _file:
+        fd, locked = None, False
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+            end = time.monotonic() + LOCK_S
+            while not locked:
+                try:
+                    _try_lock(fd, True)
+                    locked = True
+                except (BlockingIOError, PermissionError):
+                    if time.monotonic() >= end:
+                        break
+                    time.sleep(0.02)
+        except OSError:
+            pass
+        try:
+            yield
+        finally:
+            if fd is not None:
+                if locked:
+                    with contextlib.suppress(OSError):
+                        _try_lock(fd, False)
+                os.close(fd)
+
+
+class Approvals:
+    """The player's answers given outside the game, in <dd>/approvals.json: {allowed: {key: date}, refused: {run,
+    items: {key: ["no" | "timeout", ...]}}}. Written only for an answer in confirm()'s window or an option of the app
+    itself, never for anything the game sends. run: this run of the app (the launcher's pid: a restarted world server
+    is the same run); the refusals of another run are forgotten. A file that cannot be read allows nothing."""
+
+    def __init__(self, dd=None, confirm=confirm, run=None):
+        self.path = os.path.join(dd or data_dir(), APPROVALS)
+        self.confirm = confirm
+        self.run = str(run or os.environ.get("BNGEARTH_PARENT") or os.getpid())
+        self._unsaved = None        # this run's refusals when the file could not be written
+        self._forgets = {}          # key -> how often forget() was called for it (forgets)
+
+    def _read(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = None
+        d = d if isinstance(d, dict) else {}
+        allowed, refused = d.get("allowed"), d.get("refused")
+        items = refused.get("items") if isinstance(refused, dict) and refused.get("run") == self.run else None
+        items = {k: v for k, v in items.items() if isinstance(v, list)} if isinstance(items, dict) else {}
+        return allowed if isinstance(allowed, dict) else {}, items if self._unsaved is None else self._unsaved
+
+    def _write(self, allowed, items):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = f"{self.path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"allowed": allowed, "refused": {"run": self.run, "items": items}}, f, indent=2)
+        os.replace(tmp, self.path)
+        self._unsaved = None
+
+    def allowed(self, key):
+        with _locked(self.path):
+            return bool(key) and key in self._read()[0]
+
+    def forgets(self, key):
+        """How often key was forgotten here: a Yes asked for before the last time does not count (allow, ask: since)."""
+        return self._forgets.get(key, 0)
+
+    def allow(self, key, since=None):
+        """Keep a Yes (OSError when it cannot be written). since: forgets(key) when it was asked for; False, and
+        nothing kept, when key was forgotten after that."""
+        with _locked(self.path):
+            if since is not None and self.forgets(key) != since:
+                return False
+            allowed, items = self._read()
+            allowed[key] = time.strftime("%Y-%m-%d")
+            items.pop(key, None)
+            self._write(allowed, items)
+            return True
+
+    def forget(self, key):
+        """Take a Yes back (OSError when the file cannot be read or written: the Yes may still be there)."""
+        with _locked(self.path):
+            self._forgets[key] = self.forgets(key) + 1      # (first: a question open now is over either way)
+            with contextlib.suppress(FileNotFoundError):
+                open(self.path, "rb").close()       # (_read takes a file it cannot open for an empty one)
+            allowed, items = self._read()
+            if allowed.pop(key, None) is not None:
+                self._write(allowed, items)
+
+    def _refuse(self, key, answer):
+        with _locked(self.path):
+            allowed, items = self._read()
+            items.setdefault(key, []).append(answer)
+            try:
+                self._write(allowed, items)
+            except OSError:
+                self._unsaved = items
+
+    def ask(self, key, text, keep=True, opening=None, since=None):
+        """The player's answer to text: "yes" at once when key is allowed already, else from the window (opening():
+        called just before it opens). keep: a Yes holds from then on, unless key was forgotten after since
+        (forgets(key), by default as it is now). Otherwise "no", "timeout" (may be asked once more), "limit" (asked
+        enough in this run), "busy" (another question is open), "none" (no window here), "unsaved" or "removed"
+        (forgotten meanwhile)."""
+        if since is None:
+            since = self.forgets(key)
+        if keep and self.allowed(key):
+            return "yes"
+        if not _window.acquire(blocking=False):
+            return "busy"
+        try:
+            with _locked(self.path):
+                allowed, items = self._read()
+            before = items.get(key, [])
+            # File and window operations run entirely in Python. Only the
+            # snapshot needed to decide whether to prompt crosses the boundary.
+            decision = _approvals().approval_decision(bool(keep and key in allowed), "no" in before,
+                                                       len(before), sum(len(v) for v in items.values()))
+            if decision is not None:
+                return decision
+            if keep and self.forgets(key) != since:
+                return "removed"
+            if opening:
+                opening()
+            got = self.confirm("BeamNG.Earth", text, "Allow", "Don't allow")
+            if got == "yes" and keep:
+                try:
+                    if not self.allow(key, since):
+                        return "removed"
+                except OSError:
+                    return "unsaved"
+            elif got in ("no", "timeout"):
+                self._refuse(key, got)
+                if got == "timeout" and _approvals().approval_timeout_limit(len(before)):
+                    return "limit"
+            return got
+        finally:
+            _window.release()
 
 
 def ask_path(question, want, accept, ask=None, say=print, name=None, start=None, tries=3):
@@ -350,20 +742,18 @@ def ask_path(question, want, accept, ask=None, say=print, name=None, start=None,
     from localization import t
 
     ask = ask or input
+    kernel = _picker_kernel()
     window = True
     for _ in range(tries):
-        hint = t("launcher.path.window") if window else \
-            t("launcher.path.type")
+        hint = t("launcher.path.window") if window else t("launcher.path.type")
         try:
-            answer = ask(f"  {question}\n  {hint}")
+            typed = ask(f"  {question}\n  {hint}") or ""
         except (EOFError, OSError):
             return None
-        answer = (answer or "").strip()
-        if answer.lower() in ("s", "skip"):
+        path = kernel.app_path_entry(typed, window)
+        if path is None:
             return None
-        if not answer:
-            if not window:
-                return None
+        if not path:
             state, path = pick(want, question, start=start, name=name)
             if state == "none":
                 say(t("launcher.path.noWindow"))
@@ -372,9 +762,9 @@ def ask_path(question, want, accept, ask=None, say=print, name=None, start=None,
             if state == "cancel":
                 say(t("launcher.path.cancelled"))
                 continue
-            answer = path
-        value = accept(answer)
+            path = path or ""
+        value = accept(path)
         if value:
             return value
-        say(t("launcher.path.missing", path=answer))
+        say(t("launcher.path.missing", path=path))
     return None

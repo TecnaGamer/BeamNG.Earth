@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import time
+import types
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -188,6 +189,38 @@ class FarFirstTest(unittest.TestCase):
             earthd.FIRST_RAMP = old
         self.assertIsNone(c.first_ramp)
         self.assertEqual(min(t.level for t in c.desired.values()), self.s.min_level)
+
+    def test_cover_stays_waited_for_through_the_commit(self):
+        """BNE_FIRST_GROUND: at no step of a commit (each attribute the connection sets) does the new place's coarse cover
+        look left by its player: its threads look at any time and would not build it (Server.cover_waited)."""
+        seen = []
+
+        class Watched(earthd.Connection):
+            def __setattr__(self, name, value):
+                super().__setattr__(name, value)
+                if self.__dict__.get("watching") is not None:
+                    seen.append((name, self.s.cover_waited(self.__dict__["watching"])))
+
+        async def go():
+            c = Watched(self.s, None, _Writer())
+            c.global_far = True
+            self.s.connections = [c]
+            for lat in (LAT, LAT + 1.0):        # (the session's first place, then a teleport from it)
+                a = self.s.new_anchor(lat, LON)
+                a.first_terrain = (0.0, 0.0)
+                a.ramp = True
+                self.s.anchors[a.id] = a
+                c.preparing_aid, c.teleport_pending = a.id, True
+                tile = types.SimpleNamespace(key=("cover", a.id))
+                self.s.cover_jobs[tile.key] = a.id
+                c.watching = tile
+                c.commit_anchor(a.id)
+                c.watching = None
+                self.assertEqual(c.active, a.id)
+                self.assertIsNone(c.preparing_aid)
+        asyncio.run(go())
+        self.assertGreater(sum(n == "active" for n, _ in seen), 1)
+        self.assertEqual([n for n, waited in seen if not waited], [])
 
     def test_teleport_commit_starts_it_once(self):
         async def go():
