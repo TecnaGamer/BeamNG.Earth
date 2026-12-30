@@ -418,8 +418,13 @@ def restore_batches(server, /, *args):
             return
 
 
-# Preserve the server's existing call sites and the injectable executor seam.
+def _register_host(executor):
+    # Install only the host entries. The shared native module also serves
+    # road planning, which has no dependency on imagery or restore policy.
+    executor.restore_batches = restore_batches
+    executor.restore_publish = restore_publish
+    executor.restore_finished = restore_finished
+
+
 if _Plan is not None:
-    fast._ef.restore_batches = restore_batches
-    fast._ef.restore_publish = restore_publish
-    fast._ef.restore_finished = restore_finished
+    _register_host(fast._ef)
