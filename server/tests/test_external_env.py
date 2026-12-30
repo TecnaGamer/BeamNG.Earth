@@ -30,6 +30,17 @@ class ExternalEnvTest(unittest.TestCase):
         self.assertEqual(env["LD_LIBRARY_PATH"], "/app/lib")
         self.assertEqual(bmplaunch.child_env(env, False)["LD_LIBRARY_PATH"], "/app/lib")
 
+    def test_the_plain_copy_has_the_same_rules(self):
+        """launcher.plain_clean_env (used where the native module may be missing) against the native clean_env."""
+        base = {"APPDIR": "/b", "APPIMAGE": "/b.AppImage", "ARGV0": "x", "OWD": "/old", "HOME": "/home/雪", "AppDir": "keep"}
+        for extra in ({}, {"LD_LIBRARY_PATH": "/app/lib"}, {"LD_LIBRARY_PATH_ORIG": "/saved"},
+                      {"LD_LIBRARY_PATH": "/app/lib", "LD_LIBRARY_PATH_ORIG": ""},
+                      {"LD_LIBRARY_PATH": "/app/lib", "LD_LIBRARY_PATH_ORIG": "/saved"}):
+            for frozen in (True, False):
+                with self.subTest(extra=extra, frozen=frozen), patch.object(os, "environ", dict(base, **extra)), \
+                        patch.object(launcher, "FROZEN", frozen):
+                    self.assertEqual(launcher.plain_clean_env(), launcher.clean_env())
+
     def test_audio_consumes_saved_path_only_on_packaged_unix(self):
         env = {"LD_LIBRARY_PATH_ORIG": "", "LD_LIBRARY_PATH": "/app/lib",
                "bnge_dem_ledger_key": "dummy", "Ö": "\udc80"}

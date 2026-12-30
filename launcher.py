@@ -1316,6 +1316,21 @@ def clean_env():
     return native.child_external(os.environ, "game", bool(FROZEN), IS_WIN)
 
 
+def plain_clean_env():
+    """clean_env() without the native module, for the two places that must work when it is missing or damaged: the
+    newer copy beside this one (hand_over) and the window that says so (stop_without_native). Same rules as
+    native/launcher/src/childenv.rs (test_external_env compares them)."""
+    env = dict(os.environ)
+    orig = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    if FROZEN:
+        env.pop("LD_LIBRARY_PATH", None)
+        if orig is not None:
+            env["LD_LIBRARY_PATH"] = orig
+    for k in ("APPDIR", "APPIMAGE", "ARGV0", "OWD"):      # AppImage runtime variables
+        env.pop(k, None)
+    return env
+
+
 def steam_launch(game_args=()):
     """Through Steam, with game_args for the game (the Windows build's launcher skips its renderer dialog when
     given -gfx)."""
@@ -2164,7 +2179,7 @@ def stop_without_native(why):
         for argv in (["kdialog", "--error", text], ["zenity", "--error", "--text", text]):
             if shutil.which(argv[0]):
                 try:
-                    subprocess.run(argv, env=clean_env(), timeout=600)
+                    subprocess.run(argv, env=plain_clean_env(), timeout=600)
                 except (OSError, subprocess.SubprocessError):
                     continue
                 break
@@ -2268,7 +2283,7 @@ def hand_over():
         return False
     if not new:
         return False
-    env = clean_env()                   # (the new copy without this one's AppImage variables and library path)
+    env = plain_clean_env()             # (the new copy without this one's AppImage variables and library path)
     old = selfupdate.packaged_path()
     if old:                             # (the new copy keeps this file: the player's shortcut starts it, GitHub #900)
         env[selfupdate.HANDED_OVER_FROM] = old

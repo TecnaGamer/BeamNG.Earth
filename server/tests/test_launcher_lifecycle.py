@@ -2333,7 +2333,6 @@ class NativeModuleMissingTest(unittest.TestCase):
         import fast
         import selfupdate
         with mock.patch.object(fast, "_ef", None), mock.patch.object(launcher, "FROZEN", True), \
-                mock.patch.object(launcher, "clean_env", return_value={}), \
                 mock.patch.object(launcher, "smart_app_control_on", return_value=False), \
                 mock.patch.object(selfupdate, "staged", return_value="/new/BeamNG.Earth"), \
                 mock.patch.object(selfupdate, "packaged_path", return_value=None), \
@@ -2343,6 +2342,33 @@ class NativeModuleMissingTest(unittest.TestCase):
             self.assertFalse(launcher.hand_over())
         self.assertIn("closed right after starting (blocked)", out.call_args[0][0])
         drop.assert_called_once()
+
+    def test_a_newer_copy_beside_it_starts_without_the_module(self):
+        """A packaged copy whose module is damaged still hands over: the newer copy beside it is the way out."""
+        import fast
+        import selfupdate
+        env = {"HOME": "/h", "APPIMAGE": "/old.AppImage", "LD_LIBRARY_PATH": "/app/lib", "LD_LIBRARY_PATH_ORIG": "/sys"}
+        proc = mock.Mock()
+        proc.wait.side_effect = launcher.subprocess.TimeoutExpired("x", 5)
+        with mock.patch.object(fast, "_ef", None), mock.patch.object(launcher, "FROZEN", True), \
+                mock.patch.object(os, "environ", env), \
+                mock.patch.object(selfupdate, "staged", return_value="/new/BeamNG.Earth"), \
+                mock.patch.object(selfupdate, "packaged_path", return_value=None), \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=proc) as popen:
+            self.assertTrue(launcher.hand_over())
+        self.assertEqual(popen.call_args[1]["env"], {"HOME": "/h", "LD_LIBRARY_PATH": "/sys"})
+
+    def test_the_window_that_says_so_opens_without_the_module(self):
+        import fast
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fast, "_ef", None), \
+                mock.patch.object(launcher, "IS_WIN", False), mock.patch.object(launcher, "FROZEN", True), \
+                mock.patch.object(launcher, "data_dir", return_value=d), mock.patch.object(launcher, "_out"), \
+                mock.patch.object(sys, "stdout", None), \
+                mock.patch.object(launcher.shutil, "which", lambda name: name if name == "zenity" else None), \
+                mock.patch.object(launcher.subprocess, "run") as run:
+            with self.assertRaises(SystemExit):
+                launcher.stop_without_native("why")
+        self.assertEqual(run.call_args[0][0][0], "zenity")
 
 
 class SpawnSitesTest(unittest.TestCase):
