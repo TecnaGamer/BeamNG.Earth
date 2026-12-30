@@ -94,7 +94,7 @@ if __name__ == "__main__":
 """
 GOLDEN = Path(__file__).parent / "golden" / "smooth_roads.json"
 GOLDEN_SITES = ("riva_gardesana", "vienna_mooslacken_1083", "a5_underpass", "torbole_adige_tunnel", "vienna_a23_1083", "casagranda_bridge",
-                "boston_bowker", "boston_storrow_massave", "paris_maillot_ax_1083")
+                "boston_bowker", "boston_storrow_massave", "paris_maillot_ax_1083", "italy_967")
 
 
 def run(args, **env):
