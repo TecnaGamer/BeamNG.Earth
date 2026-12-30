@@ -21,6 +21,7 @@
 -- car through it beyond ~0.15 m (probe P6 on Windows): models any mesh uses stay at MESH_DEPTH_MAX.
 local M = {}
 local i18n = require('beamngEarth/i18n')
+local city = require('beamngEarth/wintercity')
 
 M.INTERVAL_S = 1.0          -- the check (class, reload, apply): once a second
 M.CLASS_DWELL_S = 2.0       -- a new road class holds this long before the slots follow it (a road crossed does not)
@@ -341,6 +342,7 @@ local function rows()
     road = M.stableRow(state.roads, cls)
     deck = type(state.bridges) == 'table' and M.stableRow(state.bridges, cls) or nil
     if not M.serverWet() then road, deck = M.dryFilm(road), M.dryFilm(deck) end
+    if city.city then road, deck = city.treat(road), city.treat(deck) end
   end
   if shown then
     road = M.mergeShown(road, shown)
@@ -662,6 +664,7 @@ function M.place() return place end
 -- 17fb1d0e: a 5-25 km teleport's dry destination kept the origin's place and dried slowly from its wet road).
 function M.onTeleport()
   teleported = true
+  city.reset()
   if state == nil then return end
   state = nil                     -- (W3's road materials keep their look until the destination's: winterroad.lua)
   if shown or forced then
@@ -737,12 +740,15 @@ function M.setShown(cond)
 end
 function M.shown() return shown end
 
-local function roadClassUnderCar()
-  local ng = package.loaded['beamngEarth/navgraph']
+local function carPosition()
   local id = be and be.getPlayerVehicleID and be:getPlayerVehicleID(0) or -1
   local obj = id and id >= 0 and getObjectByID(id) or nil
-  if not (ng and ng.speedProfileAt and obj) then return nil end
-  local p = obj:getPosition()
+  return obj and obj:getPosition() or nil
+end
+
+local function roadClassAt(p)
+  local ng = package.loaded['beamngEarth/navgraph']
+  if not (ng and ng.speedProfileAt and p) then return nil end
   local ok, r = pcall(ng.speedProfileAt, p.x, p.y, p.z)
   if not ok or type(r) ~= 'table' or (r.distance or 99) > 12 then return nil end
   return M.classOf(r.drivability, r.posted or r.target)
@@ -773,7 +779,9 @@ function M.update(dt)
     applied, keep = {}, {}
   end
   if not (state or forced or shown or next(applied) or M._road) then return end   -- (loaded, nothing to do: dry)
-  local c = state and roadClassUnderCar() or nil     -- (the shown weather's row is the same on every class)
+  local p = state and carPosition() or nil
+  local c = roadClassAt(p)                           -- (the shown weather's row is the same on every class)
+  if p then city.update(state, p.x, p.y, clock) end
   if c and c ~= cls then
     if c ~= clsCand then clsCand, clsSince = c, clock end
     if clock - clsSince >= M.CLASS_DWELL_S then cls, clsCand = c, nil end
@@ -794,6 +802,7 @@ function M.reset()
   state, forced, shown, pendingSince, readoutText = nil, nil, nil, nil, ''
   gmTable, gmProbe, cls, clsCand = nil, nil, 2, nil
   placeAt = nil
+  city.reset()
 end
 
 function M._state() return state, cls, applied end     -- (tests)
