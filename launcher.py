@@ -920,7 +920,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
 
 
 def _launch_monitor():
-    return apppaths.launcher_kernel("LAUNCH_MONITOR_ABI", "server startup monitoring")
+    return apppaths.launcher_kernel("LAUNCH_MONITOR_ABI", "server startup monitoring", 2)
 
 
 def echo_lines(lines, state):
@@ -991,9 +991,24 @@ def server_start_diagnostic(proc, log_path):
 
 def wait_server_ready(proc, log_path, port=SERVER_PORT, timeout=SERVER_START_S):
     """Wait for the owned child's post-bind marker. A connection probe would create a fake game session."""
-    return _launch_monitor().launch_wait_ready(
-        proc, log_path, port, timeout, time.monotonic, time.sleep, _startup_tail,
-        lambda phase: row(t("launcher.label.worldServer"), phase))
+    monitor = _launch_monitor()
+    watch = monitor.LaunchWatch(time.monotonic(), timeout, port)
+    while watch.pending(time.monotonic()):
+        if proc.poll() is not None:
+            return False
+        try:
+            tail = _startup_tail(log_path)
+            phase, ready = watch.inspect(tail, False)
+            if phase is not None:
+                row(t("launcher.label.worldServer"), phase)
+                # Acknowledge only a successful report, using the same snapshot.
+                _, ready = watch.inspect(tail, True)
+            if ready:
+                return proc.poll() is None
+        except OSError:
+            pass
+        time.sleep(0.25)
+    return False
 
 
 # The game is started before the world server is waited for (run): BNGE_GAME_FIRST=off waits for the server first, as
@@ -1139,7 +1154,7 @@ def linux_game_exe():
 
 
 def _game_lifecycle():
-    return apppaths.launcher_kernel("GAME_LIFECYCLE_ABI", "game lifecycle")
+    return apppaths.launcher_kernel("GAME_LIFECYCLE_ABI", "game lifecycle", 2)
 
 
 _broken_helpers = set()     # our small Windows programs that failed in this run: not tried again
@@ -1196,7 +1211,21 @@ def game_pids():
             return None
         return windows_game_main_pids(_game_lifecycle().game_tasklist(r.stdout or b"", GAME_EXE_WIN))
     names = (os.path.basename(GAME_EXE_LINUX), GAME_EXE_WIN)
-    return _game_lifecycle().game_linux_pids(names, os.listdir("/proc"), _read_game_command, os.readlink)
+    native = _game_lifecycle()
+    found = []
+    for name in os.listdir("/proc"):
+        if not (name.isascii() and name.isdigit()):
+            continue
+        try:
+            cmd = _read_game_command(f"/proc/{name}/cmdline")
+            match = native.game_command(names, cmd, None)
+            if match is None:
+                match = native.game_command(names, cmd, os.readlink(f"/proc/{name}/exe"))
+        except OSError:  # A process can disappear between any two observations.
+            continue
+        if match:
+            found.append(int(name))
+    return found
 
 
 def _read_game_command(path):
@@ -1223,8 +1252,20 @@ STUCK_GAME_S = 15.0     # a game "already running" without a window this long af
 def windowless_game(pids_fn=None, window_fn=None, wait_s=STUCK_GAME_S, sleep=time.sleep):
     """True when the game seen running has no visible window now and still none wait_s later (a game process left
     hanging in the background); False / None (it could not be told) otherwise."""
-    return _game_lifecycle().game_windowless(
-        pids_fn or game_pids, window_fn or windows_visible_window, wait_s, sleep)
+    native = _game_lifecycle()
+    pids_fn = pids_fn or game_pids
+    window_fn = window_fn or windows_visible_window
+
+    def check(recheck):
+        pids = pids_fn()
+        running = bool(pids)
+        return native.game_windowless(recheck, running, running and window_fn(pids) is False)
+
+    first = check(False)
+    if first:
+        sleep(wait_s)
+        return check(True)
+    return first
 
 
 def _read_game_connections(path):
@@ -1234,12 +1275,25 @@ def _read_game_connections(path):
 
 def game_connected():
     """An established connection to the world server also identifies a sandboxed Linux game."""
-    return _game_lifecycle().game_connected(IS_WIN, SERVER_PORT, _read_game_connections)
+    native = _game_lifecycle()
+    if IS_WIN:
+        return False
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            rows = _read_game_connections(path)
+        except OSError:
+            continue
+        if native.game_connected(rows, SERVER_PORT):
+            return True
+    return False
 
 
 def game_alive():
     """A failed process query leaves the game state unknown unless the mod is connected."""
-    return _game_lifecycle().game_alive(game_pids(), game_connected)
+    native = _game_lifecycle()
+    pids = game_pids()
+    found = bool(pids)
+    return native.game_alive(found, pids is not None, not found and bool(game_connected()))
 
 
 GAME_CLOSING_S = 8.0            # game_still_running: a game seen at the start is watched this long for closing
@@ -1249,7 +1303,15 @@ def game_still_running(alive=None, wait_s=GAME_CLOSING_S, step_s=1.5, sleep=time
     """A game running when the launcher starts, still running a moment later: one that was closing (the app
     started again right after the game was closed) is not "already running" (the launcher then waited for a game
     that never came, telling the player to start it from Steam; seen 2026-11-05)."""
-    return _game_lifecycle().game_still_running(alive or game_alive, wait_s, step_s, sleep)
+    native = _game_lifecycle()
+    alive = alive or game_alive
+    elapsed = 0.0
+    while True:
+        result = native.game_running_step(bool(alive()), elapsed, wait_s)
+        if result is not None:
+            return result
+        sleep(step_s)
+        elapsed += float(step_s)
 
 
 def _steam_runtime_kernel():
@@ -1390,7 +1452,7 @@ def windows_steam_running():
 
 
 def _steam_watch_kernel():
-    return apppaths.launcher_kernel("STEAM_ECHO_ABI", "Steam startup")
+    return apppaths.launcher_kernel("STEAM_ECHO_ABI", "Steam startup", 2)
 
 
 def _steam_times():
@@ -1445,8 +1507,31 @@ def steam_handoff(ask, retry, direct, alive, steam_log, steam_up=None, clock=tim
     2026-11-12). Returns (how, proc): "started" (the game or its launcher runs), "steam" (Steam is on it), "direct"
     (proc: the direct start), "none" (nothing worked: the player is told what to do)."""
     report = report or (lambda text: row("Steam", text))
-    return _steam_watch_kernel().steam_watch(APP_ID, _steam_times(), steam_log, alive, clock, sleep, report,
-                                              (ask, retry, direct), steam_up, meanwhile, say)
+    native = _steam_watch_kernel()
+    times = _steam_times()
+    cold = bool(steam_up) and steam_up() is False
+    if cold:
+        say("  (Steam is not running: it starts first, then the game)")
+    watch = native.SteamWatch(APP_ID, times, cold)
+    start = clock()
+    ask()
+    if meanwhile:
+        meanwhile()
+    while True:
+        elapsed = clock() - start
+        if alive():
+            return "started", None
+        for action, text in watch.poll(elapsed, steam_log.read()):
+            if action == "say":
+                report(text)
+            elif action == "retry":
+                retry()
+            elif action == "direct":
+                proc = direct()
+                return ("direct", proc) if proc is not None else ("none", None)
+            else:
+                return action, None
+        sleep(0.5)
 
 
 def steam_echo(steam_log, alive, until_s=STEAM_WATCH_S, clock=time.monotonic, sleep=time.sleep, report=None):
@@ -2075,9 +2160,30 @@ def server_stopped_text(server, code):
 def wait_for_game(proc, server=None):
     """Follow the actual game, with bounded failed startup and cleanup when our server exits."""
     timing = GAME_START_S, GAME_GONE_S, WINDOWS_GAME_GONE_S, GAME_RESTART_WINDOW_S, GAME_CLOSED_S
-    return _game_lifecycle().game_wait(
-        proc, server, IS_WIN, timing, time.monotonic, time.sleep, game_alive, game_launcher_running,
-        server_stopped_text, say)
+    native = _game_lifecycle()
+    watch = native.GameWatch(time.monotonic(), IS_WIN, timing)
+    while True:
+        if server is not None:
+            code = server.poll()
+            if code is not None:
+                say(server_stopped_text(server, code))
+                return False
+        stamp = time.monotonic()
+        direct = proc is not None and proc.poll() is None
+        seen = game_alive()
+        alive = None if seen is None else bool(seen)
+        action = watch.poll(stamp, direct, alive, None)
+        if action == "dialog":
+            action = watch.poll(stamp, direct, alive, bool(game_launcher_running()))
+        if action == "closed":
+            return True
+        if action == "cancelled":
+            say("The BeamNG launch window closed without starting the game; stopping the world server.")
+            return False
+        if action == "remind":
+            say("the game has not started yet (no BeamNG.drive process): start it from Steam; "
+                "the server keeps running for it, Ctrl+C stops it")
+        time.sleep(watch.interval)
 
 
 # --- the console window ---------------------------------------------------------------------------

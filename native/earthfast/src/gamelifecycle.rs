@@ -2,9 +2,9 @@
 //! filtering and timing follow the Rust lifecycle policy.
 mod core;
 use core::Action;
-use pyo3::exceptions::{PyIndexError, PyOSError};
+use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PySet, PyString};
+use pyo3::types::{PyDict, PyInt, PySet, PyString};
 
 #[pyfunction]
 fn game_tasklist(py: Python<'_>, raw: &[u8], exe: &str) -> Vec<Py<PyAny>> {
@@ -45,189 +45,109 @@ fn game_main_pids<'py>(
     Ok(out)
 }
 
+/// None requests the executable link, only if argv[0] was inconclusive.
 #[pyfunction]
-fn game_linux_pids(
+fn game_command(
     names: (&str, &str),
-    entries: &Bound<'_, PyAny>,
-    read: &Bound<'_, PyAny>,
-    readlink: &Bound<'_, PyAny>,
-) -> PyResult<Vec<u64>> {
-    let py = entries.py();
-    let mut out = Vec::new();
-    for entry in entries.try_iter()? {
-        let entry = entry?;
-        let name = entry.cast::<PyString>()?.to_str()?;
-        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_digit()) {
-            continue;
-        }
-        let check = || -> PyResult<bool> {
-            let cmd = read.call1((format!("/proc/{name}/cmdline"),))?;
-            core::game_command(
-                cmd.cast::<PyBytes>()?.as_bytes(),
-                [names.0, names.1],
-                || {
-                    // Unix links can contain non-UTF-8 bytes. The two game names
-                    // are ASCII, so a lossy parent path cannot hide a match.
-                    let link = readlink.call1((format!("/proc/{name}/exe"),))?;
-                    Ok(link.cast::<PyString>()?.to_string_lossy().into_owned())
-                },
-            )
-        };
-        match check() {
-            Ok(true) => out.push(py.get_type::<PyInt>().call1((name,))?.extract()?),
-            Ok(false) => (),
-            Err(e) if e.is_instance_of::<PyOSError>(py) => (),
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(out)
+    cmd: &[u8],
+    link: Option<&Bound<'_, PyString>>,
+) -> Option<bool> {
+    core::game_command(cmd, [names.0, names.1], || {
+        link.map(|s| s.to_string_lossy().into_owned()).ok_or(())
+    })
+    .ok()
 }
 
 #[pyfunction]
-fn game_connected(windows: bool, port: u16, read: &Bound<'_, PyAny>) -> PyResult<bool> {
-    if windows {
-        return Ok(false);
-    }
-    let py = read.py();
-    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let rows = match read.call1((path,)) {
-            Ok(s) => s,
-            Err(e) if e.is_instance_of::<PyOSError>(py) => continue,
-            Err(e) => return Err(e),
-        };
-        let found = core::connected(rows.cast::<PyString>()?.to_str()?, port, |local| {
-            let (_, digits) = local
-                .rsplit_once(':')
-                .ok_or_else(|| PyIndexError::new_err("list index out of range"))?;
-            py.get_type::<PyInt>().call1((digits, 16))?.eq(port)
-        })?;
-        if found {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+fn game_connected(py: Python<'_>, rows: &str, port: u16) -> PyResult<bool> {
+    core::connected(rows, port, |local| {
+        let (_, digits) = local
+            .rsplit_once(':')
+            .ok_or_else(|| PyIndexError::new_err("list index out of range"))?;
+        py.get_type::<PyInt>().call1((digits, 16))?.eq(port)
+    })
 }
 
 #[pyfunction]
-fn game_alive(pids: &Bound<'_, PyAny>, connected: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
-    if pids.is_truthy()? || connected.call0()?.is_truthy()? {
-        return Ok(Some(true));
-    }
+fn game_alive(found: bool, known: bool, connected: bool) -> Option<bool> {
     // A query timeout doesn't imply that a running process has disappeared.
-    Ok((!pids.is_none()).then_some(false))
+    if found || connected {
+        Some(true)
+    } else {
+        known.then_some(false)
+    }
 }
 
 #[pyfunction]
-fn game_windowless(
-    pids: &Bound<'_, PyAny>,
-    window: &Bound<'_, PyAny>,
-    wait: &Bound<'_, PyAny>,
-    sleep: &Bound<'_, PyAny>,
-) -> PyResult<Option<bool>> {
-    let check = || -> PyResult<Option<bool>> {
-        let current = pids.call0()?;
-        if !current.is_truthy()? {
-            return Ok(None);
-        }
-        let visible = window.call1((current,))?;
-        Ok(Some(
-            visible.is_instance_of::<PyBool>() && !visible.is_truthy()?,
+fn game_windowless(recheck: bool, running: bool, hidden: bool) -> Option<bool> {
+    if !running && !recheck {
+        None
+    } else {
+        Some(running && hidden)
+    }
+}
+
+#[pyfunction]
+fn game_running_step(alive: bool, elapsed: f64, wait: f64) -> Option<bool> {
+    if alive && elapsed < wait {
+        None
+    } else {
+        Some(alive)
+    }
+}
+
+#[pyclass]
+struct GameWatch(core::Watch);
+
+#[pymethods]
+impl GameWatch {
+    #[new]
+    fn new(now: f64, windows: bool, times: (f64, f64, f64, f64, f64)) -> Self {
+        let (start, gone, windows_gone, restart_window, closed) = times;
+        Self(core::Watch::new(
+            now,
+            windows,
+            core::Timing {
+                start,
+                gone: if windows { windows_gone } else { gone },
+                restart_window,
+                closed,
+            },
         ))
-    };
-    match check()? {
-        Some(true) => {
-            sleep.call1((wait,))?;
-            Ok(Some(check()? == Some(true)))
-        }
-        other => Ok(other),
     }
-}
 
-#[pyfunction]
-fn game_still_running(
-    alive: &Bound<'_, PyAny>,
-    wait: f64,
-    step: &Bound<'_, PyAny>,
-    sleep: &Bound<'_, PyAny>,
-) -> PyResult<bool> {
-    let mut elapsed = 0.;
-    loop {
-        if !alive.call0()?.is_truthy()? {
-            return Ok(false);
-        }
-        if !(elapsed < wait) {
-            return Ok(true);
-        }
-        sleep.call1((step,))?;
-        elapsed += step.extract::<f64>()?;
+    #[getter]
+    fn interval(&self) -> u8 {
+        self.0.interval()
     }
-}
 
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-fn game_wait(
-    proc: &Bound<'_, PyAny>,
-    server: &Bound<'_, PyAny>,
-    windows: bool,
-    times: (f64, f64, f64, f64, f64),
-    clock: &Bound<'_, PyAny>,
-    sleep: &Bound<'_, PyAny>,
-    alive: &Bound<'_, PyAny>,
-    dialog: &Bound<'_, PyAny>,
-    stopped: &Bound<'_, PyAny>,
-    say: &Bound<'_, PyAny>,
-) -> PyResult<bool> {
-    let (start, gone, windows_gone, restart_window, closed) = times;
-    let timing = core::Timing {
-        start,
-        gone: if windows { windows_gone } else { gone },
-        restart_window,
-        closed,
-    };
-    let now = || clock.call0()?.extract::<f64>();
-    let mut watch = core::Watch::new(now()?, windows, timing);
-    loop {
-        // Poll the owned server before either game process, including when
-        // Windows cannot report game state for a prolonged period.
-        if !server.is_none() {
-            let code = server.call_method0("poll")?;
-            if !code.is_none() {
-                say.call1((stopped.call1((server, code))?,))?;
-                return Ok(false);
-            }
+    fn poll(
+        &mut self,
+        stamp: f64,
+        direct: bool,
+        alive: Option<bool>,
+        dialog: Option<bool>,
+    ) -> &'static str {
+        // The dialog branch has not changed state when it requests an observation.
+        match self.0.step(stamp, direct, alive, || dialog.ok_or(())) {
+            Err(()) => "dialog",
+            Ok(Action::Wait) => "wait",
+            Ok(Action::Closed) => "closed",
+            Ok(Action::Cancelled) => "cancelled",
+            Ok(Action::Remind) => "remind",
         }
-        let stamp = now()?;
-        let direct = !proc.is_none() && proc.call_method0("poll")?.is_none();
-        let seen = alive.call0()?;
-        let state = if seen.is_none() {
-            None
-        } else {
-            Some(seen.is_truthy()?)
-        };
-        match watch.step(stamp, direct, state, || dialog.call0()?.is_truthy())? {
-            Action::Wait => (),
-            Action::Closed => return Ok(true),
-            Action::Cancelled => {
-                say.call1(("The BeamNG launch window closed without starting the game; stopping the world server.",))?;
-                return Ok(false);
-            }
-            Action::Remind => {
-                say.call1(("the game has not started yet (no BeamNG.drive process): start it from Steam; the server keeps running for it, Ctrl+C stops it",))?;
-            }
-        }
-        sleep.call1((watch.interval(),))?;
     }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("GAME_LIFECYCLE_ABI", 1)?;
+    m.add("GAME_LIFECYCLE_ABI", 2)?;
     m.add_function(wrap_pyfunction!(game_main_pids, m)?)?;
     m.add_function(wrap_pyfunction!(game_tasklist, m)?)?;
-    m.add_function(wrap_pyfunction!(game_linux_pids, m)?)?;
+    m.add_function(wrap_pyfunction!(game_command, m)?)?;
     m.add_function(wrap_pyfunction!(game_connected, m)?)?;
     m.add_function(wrap_pyfunction!(game_alive, m)?)?;
     m.add_function(wrap_pyfunction!(game_windowless, m)?)?;
-    m.add_function(wrap_pyfunction!(game_still_running, m)?)?;
-    m.add_function(wrap_pyfunction!(game_wait, m)?)?;
+    m.add_function(wrap_pyfunction!(game_running_step, m)?)?;
+    m.add_class::<GameWatch>()?;
     Ok(())
 }
