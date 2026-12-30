@@ -88,6 +88,7 @@ mod polyproject;
 mod lanesections;
 mod manifest;
 mod s3url;
+mod netblock;
 mod netfetch;
 mod countrymap;
 mod carriageway_solver;
@@ -7533,6 +7534,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     report_counts::register(m)?;
     host::register(m)?;
     server_flags::register(m)?;
+    netblock::register(m)?;
     netfetch::register(m)?;
     // 307: gen_ground(..., gr, gc): its sampling lattices on the global texel grid, the caller's square with a halo
     // (Codex review of 306: overlapping blocks drew the same ground in other colours)

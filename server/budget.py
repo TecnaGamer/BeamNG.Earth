@@ -1038,51 +1038,49 @@ def shed_asked(mb):
     return f"the server over its memory limit, this process over {target:.0f} MB"
 
 
+def _memory_blocks():
+    import fast
+    fast.require(726, "worker memory table")
+    fast.require_abi("MEM_BLOCK_ABI", 1, "worker memory table")
+    if fast._ef.MEM_BLOCK_BYTES != (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size:
+        raise fast.NativeMissing("Incompatible worker memory table. " + fast.REBUILD)
+    return fast._ef
+
+
 def tree_init():
-    """The server's process, before its workers start: the shared block made and named for them (the slots and the
-    watchdog's header). Returns its name."""
+    """Create the readings, watchdog header and retirement slots before starting workers."""
     global _tree_shm, _tree_owner
+    native = _memory_blocks()
+    tree_close()
     try:
-        from multiprocessing import shared_memory
-        size = (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size
-        _tree_shm = shared_memory.SharedMemory(create=True, size=size)
-        _tree_shm.buf[:size] = bytes(size)
+        _tree_shm = native.memory_block()
         _tree_owner = True
         os.environ[TREE_ENV] = _tree_shm.name
         return _tree_shm.name
     except Exception:
-        _tree_shm = None
+        tree_close()
         return None
 
 
 def tree_close():
-    global _tree_shm
+    global _tree_shm, _tree_owner, _tree_slot
     if _tree_shm is not None:
         try:
             _tree_shm.close()
-            if _tree_owner:
-                _tree_shm.unlink()
-        except Exception:
+        except OSError:
             pass
-        _tree_shm = None
+        _tree_shm = _tree_slot = None
+        _tree_owner = False
 
 
 def _tree_attach():
     global _tree_shm
     if _tree_shm is None and os.environ.get(TREE_ENV):
+        native = _memory_blocks()
         try:
-            from multiprocessing import shared_memory
-            try:        # (3.13+: not handed to the resource tracker, which would unlink the server's block at our exit)
-                _tree_shm = shared_memory.SharedMemory(name=os.environ[TREE_ENV], track=False)
-            except TypeError:
-                _tree_shm = shared_memory.SharedMemory(name=os.environ[TREE_ENV])
-                try:
-                    from multiprocessing import resource_tracker
-                    resource_tracker.unregister(_tree_shm._name, "shared_memory")
-                except Exception:
-                    pass
-        except Exception:
-            os.environ.pop(TREE_ENV, None)      # (not again)
+            _tree_shm = native.memory_block(os.environ[TREE_ENV])
+        except (OSError, ValueError):
+            os.environ.pop(TREE_ENV, None)
     return _tree_shm
 
 
