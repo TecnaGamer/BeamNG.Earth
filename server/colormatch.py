@@ -142,10 +142,23 @@ _LUT16 = to_srgb(np.arange(65536) / 65535.0)     # linear (16 bit) -> sRGB
 
 
 # --- filters -----------------------------------------------------------------------------------
+def _colour_jobs():
+    fast.require(738, "colour filters")
+    fast.require_abi("COLOUR_BATCH_ABI", 1, "colour filters")
+    return fast._ef
+
+
+def _run(job):
+    # A pace can sleep. Release all native frames and array borrows first.
+    while job.pending():
+        pacer.pace()
+        job.advance()
+    return job
+
+
 def dt_blur(X, sigma, cut=None, iters=3):
     """Recursive edge-aware blur. Each cut cell blocks propagation through its links."""
-    fast.require(563, "colour_blur")
-    return fast._ef.colour_blur(np.asarray(X, np.float32), sigma, iters, pacer.pace, cut)
+    return _run(_colour_jobs().ColourBlur(np.asarray(X, np.float32), sigma, iters, cut)).finish()
 
 
 def dilate(m, r=1):
@@ -202,8 +215,14 @@ def smooth_ratio(U, S, w0, sigma, cut=None, robust=2, tau=0.25, usgs=False):
     """(Lsm, w): log ratio USGS / S2 of edge-aware weighted blurs, with IRLS outlier rejection
     (residuals against the blur, tau in log units). usgs: also the log of the weighted USGS blur
     alone, (Lsm, w, Lu) (the weight blurred as one more channel: the others are unchanged)."""
-    fast.require(563, "colour_ratio")
-    sm, w, lu = fast._ef.colour_ratio(U, S, w0, sigma, robust, tau, EPS, usgs, pacer.pace, cut)
+    job = _colour_jobs().ColourRatio(U, S, w0, sigma, robust, tau, EPS, usgs, cut)
+    while job.pending():
+        pacer.pace()
+        job.begin(U, S)
+        while job.filtering():
+            pacer.pace()
+            job.advance(w0)
+    sm, w, lu = job.finish()
     return (sm, w, lu) if usgs else (sm, w)
 
 
@@ -323,8 +342,7 @@ def _hysteresis(weak, strong):
 
 def _components(mask):
     """(ys, xs, root per cell) of the 8-connected components of mask (union-find)."""
-    fast.require(563, "seam_components")
-    return fast._ef.seam_components(mask, pacer.pace)
+    return _run(_colour_jobs().SeamComponents(mask)).finish()
 
 
 def _drop_small(mask, min_cells, score, min_score, D, max_incons):
@@ -332,29 +350,22 @@ def _drop_small(mask, min_cells, score, min_score, D, max_incons):
     min_score and a consistent step vector along their length (median |D - median D| / |median D|
     <= max_incons: a flight seam has the same gain ratio everywhere, crop-change field edges do
     not). Returns (mask, [stats of the kept components])."""
-    ys, xs, roots = _components(mask)
+    ys, xs, groups = _run(_colour_jobs().SeamComponents(mask)).groups()
     out = np.zeros_like(mask)
     stats = []
-    if len(ys) == 0:
-        return out, stats
-    u, inv = np.unique(roots, return_inverse=True)
-    keep = np.zeros(len(u), bool)
-    for k in range(len(u)):
+    for start, end, ext in groups:
         pacer.pace()
-        m = inv == k
-        ext = max(ys[m].max() - ys[m].min(), xs[m].max() - xs[m].min()) + 1
         if ext < min_cells:
             continue
-        ms = float(score[ys[m], xs[m]].mean())
-        Dc = D[ys[m], xs[m]]
+        cells = ys[start:end], xs[start:end]
+        ms = float(score[cells].mean())
+        Dc = D[cells]
         md = np.median(Dc, 0)
         inc = float(np.median(dnp.norm(Dc - md, axis=1)) / max(float(dnp.norm(md)), 1e-6))
         if ms >= min_score and inc <= max_incons:
-            keep[k] = True
-            stats.append(dict(cells=int(m.sum()), extent=int(ext), score=round(ms, 3), incons=round(inc, 2),
+            out[cells] = True
+            stats.append(dict(cells=end - start, extent=ext, score=round(ms, 3), incons=round(inc, 2),
                               D=[round(float(v), 3) for v in md]))
-    sel = keep[inv]
-    out[ys[sel], xs[sel]] = True
     return out, stats
 
 

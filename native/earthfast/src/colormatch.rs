@@ -1,6 +1,5 @@
 //! Regional flight-seam analysis. The worker's duty cycle is observed between filter passes.
-use crate::dm::Dm;
-use numpy::ndarray::{s, Array2, Array3, ArrayView2, ArrayViewMut3};
+use numpy::ndarray::{Array2, Array3, ArrayView2, ArrayViewMut3};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
@@ -24,158 +23,6 @@ pub(crate) fn rf_pass(mut x: ArrayViewMut3<f32>, cut: ArrayView2<bool>, a: f32) 
     }
 }
 
-struct Cuts {
-    horizontal: Array2<bool>,
-    vertical: Array2<bool>,
-}
-
-impl Cuts {
-    fn new(h: usize, w: usize, cut: Option<ArrayView2<bool>>) -> PyResult<Self> {
-        if cut.is_some_and(|m| m.dim() != (h, w)) {
-            return Err(PyValueError::new_err("cut shape differs from image"));
-        }
-        let horizontal = Array2::from_shape_fn((h, w), |(y, x)| {
-            x > 0 && cut.is_some_and(|m| m[[y, x]] || m[[y, x - 1]])
-        });
-        let vertical = Array2::from_shape_fn((w, h), |(x, y)| {
-            y > 0 && cut.is_some_and(|m| m[[y, x]] || m[[y - 1, x]])
-        });
-        Ok(Self {
-            horizontal,
-            vertical,
-        })
-    }
-
-    fn blur(
-        &self,
-        py: Python<'_>,
-        mut image: Array3<f32>,
-        sigma: f64,
-        iters: i32,
-        pace: &Bound<'_, PyAny>,
-    ) -> PyResult<Array3<f32>> {
-        if sigma == 0. && iters > 0 {
-            return Err(pyo3::exceptions::PyZeroDivisionError::new_err(
-                "sigma is zero",
-            ));
-        }
-        for i in 0..iters {
-            let s = sigma * 3f64.sqrt() * 2f64.dpowf((iters - i - 1) as f64)
-                / (4f64.dpowf(iters as f64) - 1.).sqrt();
-            let a = (-2f64.sqrt() / s).dexp() as f32;
-            for (axis, cut) in [&self.horizontal, &self.vertical].into_iter().enumerate() {
-                pace.call0()?;
-                // Traverse short row groups so large cut fields still honour the worker's duty cycle.
-                let mut view = if axis == 0 {
-                    image.view_mut()
-                } else {
-                    image.view_mut().permuted_axes([1, 0, 2])
-                };
-                for r in (0..view.dim().0).step_by(64) {
-                    let end = (r + 64).min(view.dim().0);
-                    py.detach(|| {
-                        rf_pass(
-                            view.slice_mut(s![r..end, .., ..]),
-                            cut.slice(s![r..end, ..]),
-                            a,
-                        )
-                    });
-                    pace.call0()?;
-                }
-            }
-        }
-        Ok(image)
-    }
-}
-
-#[pyfunction]
-pub fn colour_blur<'py>(
-    py: Python<'py>,
-    image: PyReadonlyArray3<'py, f32>,
-    sigma: f64,
-    iters: i32,
-    pace: &Bound<'py, PyAny>,
-    cut: Option<PyReadonlyArray2<'py, bool>>,
-) -> PyResult<Bound<'py, PyArray3<f32>>> {
-    let a = image.as_array();
-    let cut = cut.as_ref().map(|m| m.as_array());
-    let (h, w, _) = a.dim();
-    let (cuts, data) = py.detach(|| (Cuts::new(h, w, cut), a.as_standard_layout().into_owned()));
-    Ok(cuts?.blur(py, data, sigma, iters, pace)?.into_pyarray(py))
-}
-
-#[pyfunction]
-pub fn colour_ratio<'py>(
-    py: Python<'py>,
-    u: PyReadonlyArray3<'py, f32>,
-    s2: PyReadonlyArray3<'py, f32>,
-    weights: PyReadonlyArray2<'py, f32>,
-    sigma: f64,
-    robust: usize,
-    tau: f32,
-    eps: f32,
-    usgs: bool,
-    pace: &Bound<'py, PyAny>,
-    cut: Option<PyReadonlyArray2<'py, bool>>,
-) -> PyResult<(
-    Bound<'py, PyArray3<f32>>,
-    Bound<'py, PyArray2<f32>>,
-    Option<Bound<'py, PyArray3<f32>>>,
-)> {
-    let (u, s2, w0) = (u.as_array(), s2.as_array(), weights.as_array());
-    let cut = cut.as_ref().map(|m| m.as_array());
-    let (h, w, c) = u.dim();
-    if c != 3 || s2.dim() != u.dim() || w0.dim() != (h, w) {
-        return Err(PyValueError::new_err("invalid colour-ratio inputs"));
-    }
-    let log = |x: f32| (x as f64).dln() as f32;
-    let cuts = py.detach(|| Cuts::new(h, w, cut))?;
-    let raw = py.detach(|| Array3::from_shape_fn(u.dim(), |i| log(u[i] + eps) - log(s2[i] + eps)));
-    let mut weight = w0.to_owned();
-    for i in 0..=robust {
-        pace.call0()?;
-        let last = usgs && i == robust;
-        let x = py.detach(|| {
-            Array3::from_shape_fn((h, w, if last { 7 } else { 6 }), |(r, c, k)| match k {
-                0..3 => u[[r, c, k]] * weight[[r, c]],
-                3..6 => s2[[r, c, k - 3]] * weight[[r, c]],
-                _ => weight[[r, c]],
-            })
-        });
-        let b = cuts.blur(py, x, sigma, 3, pace)?;
-        let sm = py.detach(|| {
-            Array3::from_shape_fn(u.dim(), |(r, c, k)| {
-                log(b[[r, c, k]] + eps * 0.25) - log(b[[r, c, k + 3]] + eps * 0.25)
-            })
-        });
-        if i == robust {
-            let lu = last.then(|| {
-                py.detach(|| {
-                    Array3::from_shape_fn(u.dim(), |(r, c, k)| {
-                        log(b[[r, c, k]] / b[[r, c, 6]].max(1e-6) + eps)
-                    })
-                })
-            });
-            return Ok((
-                sm.into_pyarray(py),
-                weight.into_pyarray(py),
-                lu.map(|a| a.into_pyarray(py)),
-            ));
-        }
-        py.detach(|| {
-            for ((r, c), v) in weight.indexed_iter_mut() {
-                let d = |k| {
-                    let e: f32 = raw[[r, c, k]] - sm[[r, c, k]];
-                    e * e
-                };
-                let q = ((d(0) + d(1) + d(2)) / 3.0).sqrt() / tau;
-                *v = w0[[r, c]] * ((-0.5f32 * (q * q)) as f64).dexp() as f32;
-            }
-        });
-    }
-    unreachable!()
-}
-
 fn dilate(mask: ArrayView2<bool>) -> Array2<bool> {
     let (h, w) = mask.dim();
     Array2::from_shape_fn((h, w), |(r, c)| {
@@ -195,65 +42,248 @@ pub fn colour_dilate<'py>(
         .into_pyarray(py)
 }
 
-// Each component is identified by the index of its first cell in row-major nonzero order.
-#[pyfunction]
-pub fn seam_components<'py>(
-    py: Python<'py>,
-    mask: PyReadonlyArray2<'py, bool>,
-    pace: &Bound<'py, PyAny>,
-) -> PyResult<(
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<i64>>,
-)> {
-    let m = mask.as_array();
-    let (h, w) = m.dim();
-    let (ys, xs, indices) = py.detach(|| {
-        let (mut ys, mut xs) = (Vec::new(), Vec::new());
-        let indices = Array2::from_shape_fn((h, w), |(r, c)| {
-            if !m[[r, c]] {
-                return usize::MAX;
-            }
-            let k = ys.len();
-            ys.push(r as i64);
-            xs.push(c as i64);
-            k
-        });
-        (ys, xs, indices)
-    });
-    fn root(p: &mut [usize], mut i: usize) -> usize {
-        while p[i] != i {
-            p[i] = p[p[i]];
-            i = p[i];
-        }
-        i
+#[path = "../../world-server/src/colour.rs"]
+mod core;
+
+use pyo3::exceptions::PyZeroDivisionError;
+
+fn mask(h: usize, w: usize, cut: Option<ArrayView2<bool>>) -> PyResult<core::Mask> {
+    if cut.is_some_and(|m| m.dim() != (h, w)) {
+        return Err(PyValueError::new_err("cut shape differs from image"));
     }
-    let mut parent: Vec<_> = (0..ys.len()).collect();
-    for start in (0..ys.len()).step_by(4096) {
-        pace.call0()?;
+    Ok(cut.map(|m| m.iter().copied().collect()))
+}
+
+fn invalid() -> PyErr {
+    PyValueError::new_err("invalid colour filter state")
+}
+
+#[pyclass]
+struct ColourBlur(Option<core::Blur>);
+
+#[pymethods]
+impl ColourBlur {
+    #[new]
+    fn new(
+        py: Python<'_>,
+        image: PyReadonlyArray3<'_, f32>,
+        sigma: f64,
+        iters: i32,
+        cut: Option<PyReadonlyArray2<'_, bool>>,
+    ) -> PyResult<Self> {
+        let a = image.as_array();
+        let (h, w, _) = a.dim();
+        let cut = cut.as_ref().map(|m| m.as_array());
         py.detach(|| {
-            for i in start..(start + 4096).min(ys.len()) {
-                let (r, c) = (ys[i], xs[i]);
-                for (dy, dx) in [(0, 1), (1, -1), (1, 0), (1, 1)] {
-                    if let Some(&j) = indices.get([(r + dy) as usize, (c + dx) as usize]) {
-                        if j == usize::MAX {
-                            continue;
-                        }
-                        let (a, b) = (root(&mut parent, i), root(&mut parent, j));
-                        parent[a.max(b)] = a.min(b);
-                    }
-                }
-            }
-        });
+            let cut = mask(h, w, cut)?;
+            let b = core::Blur::new(a.dim(), a.iter().copied().collect(), cut, sigma, iters)
+                .map_err(PyZeroDivisionError::new_err)?;
+            Ok(Self(Some(b)))
+        })
     }
-    let roots = py.detach(|| {
-        (0..parent.len())
-            .map(|i| root(&mut parent, i) as i64)
-            .collect::<Vec<_>>()
-    });
-    Ok((
-        ys.into_pyarray(py),
-        xs.into_pyarray(py),
-        roots.into_pyarray(py),
-    ))
+    fn pending(&self) -> bool {
+        self.0.as_ref().is_some_and(core::Blur::pending)
+    }
+    fn advance(&mut self, py: Python<'_>) -> PyResult<()> {
+        let b = self
+            .0
+            .as_mut()
+            .filter(|b| b.pending())
+            .ok_or_else(invalid)?;
+        py.detach(|| b.advance());
+        Ok(())
+    }
+    fn finish<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f32>>> {
+        if self.pending() {
+            return Err(invalid());
+        }
+        let b = self.0.take().ok_or_else(invalid)?;
+        Ok(Array3::from_shape_vec(b.shape, b.finish())
+            .unwrap()
+            .into_pyarray(py))
+    }
+}
+
+#[pyclass]
+struct ColourRatio(Option<core::Ratio>);
+
+#[pymethods]
+impl ColourRatio {
+    #[new]
+    fn new(
+        py: Python<'_>,
+        u: PyReadonlyArray3<'_, f32>,
+        s2: PyReadonlyArray3<'_, f32>,
+        weights: PyReadonlyArray2<'_, f32>,
+        sigma: f64,
+        robust: usize,
+        tau: f32,
+        eps: f32,
+        usgs: bool,
+        cut: Option<PyReadonlyArray2<'_, bool>>,
+    ) -> PyResult<Self> {
+        let shape = u.as_array().dim();
+        let (h, w, c) = shape;
+        let w0 = weights.as_array();
+        if c != 3 || s2.as_array().dim() != shape || w0.dim() != (h, w) {
+            return Err(PyValueError::new_err("invalid colour-ratio inputs"));
+        }
+        let cut = cut.as_ref().map(|m| m.as_array());
+        py.detach(|| {
+            let a = core::Ratio::new(
+                shape,
+                mask(h, w, cut)?,
+                w0.iter().copied().collect(),
+                sigma,
+                robust,
+                tau,
+                eps,
+                usgs,
+            );
+            Ok(Self(Some(a)))
+        })
+    }
+    fn pending(&self) -> bool {
+        self.0.as_ref().is_some_and(|r| !r.done())
+    }
+    fn filtering(&self) -> bool {
+        self.0.as_ref().is_some_and(core::Ratio::filtering)
+    }
+    fn begin(
+        &mut self,
+        py: Python<'_>,
+        u: PyReadonlyArray3<'_, f32>,
+        s2: PyReadonlyArray3<'_, f32>,
+    ) -> PyResult<()> {
+        let a = self
+            .0
+            .as_mut()
+            .filter(|a| !a.done() && !a.filtering())
+            .ok_or_else(invalid)?;
+        let (u, s) = (u.as_array(), s2.as_array());
+        if a.shape != u.dim() || a.shape != s.dim() {
+            return Err(invalid());
+        }
+        py.detach(|| {
+            a.begin(
+                u.as_standard_layout().as_slice().unwrap(),
+                s.as_standard_layout().as_slice().unwrap(),
+            )
+        })
+        .map_err(PyZeroDivisionError::new_err)
+    }
+    fn advance(&mut self, py: Python<'_>, weights: PyReadonlyArray2<'_, f32>) -> PyResult<()> {
+        let a = self
+            .0
+            .as_mut()
+            .filter(|a| a.filtering())
+            .ok_or_else(invalid)?;
+        let w0 = weights.as_array();
+        if w0.dim() != (a.shape.0, a.shape.1) {
+            return Err(invalid());
+        }
+        py.detach(|| a.advance(w0.iter().copied()));
+        Ok(())
+    }
+    fn finish<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<(
+        Bound<'py, PyArray3<f32>>,
+        Bound<'py, PyArray2<f32>>,
+        Option<Bound<'py, PyArray3<f32>>>,
+    )> {
+        if self.pending() {
+            return Err(invalid());
+        }
+        let a = self.0.take().ok_or_else(invalid)?;
+        let shape = a.shape;
+        let (sm, w, lu) = a.finish();
+        let rgb = |data| {
+            Array3::from_shape_vec(shape, data)
+                .unwrap()
+                .into_pyarray(py)
+        };
+        Ok((
+            rgb(sm),
+            Array2::from_shape_vec((shape.0, shape.1), w)
+                .unwrap()
+                .into_pyarray(py),
+            lu.map(rgb),
+        ))
+    }
+}
+
+type Indices<'py> = Bound<'py, PyArray1<i64>>;
+
+#[pyclass]
+struct SeamComponents(Option<core::Components>);
+
+#[pymethods]
+impl SeamComponents {
+    #[new]
+    fn new(py: Python<'_>, mask: PyReadonlyArray2<'_, bool>) -> Self {
+        let m = mask.as_array();
+        Self(Some(py.detach(|| {
+            core::Components::new(m.ncols(), m.iter().copied())
+        })))
+    }
+    fn pending(&self) -> bool {
+        self.0.as_ref().is_some_and(core::Components::pending)
+    }
+    fn advance(&mut self, py: Python<'_>) -> PyResult<()> {
+        let a = self
+            .0
+            .as_mut()
+            .filter(|a| a.pending())
+            .ok_or_else(invalid)?;
+        py.detach(|| a.advance());
+        Ok(())
+    }
+    fn finish<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<(Indices<'py>, Indices<'py>, Indices<'py>)> {
+        if self.pending() {
+            return Err(invalid());
+        }
+        let a = self.0.take().ok_or_else(invalid)?;
+        let (ys, xs, roots) = py.detach(|| a.finish());
+        Ok((
+            ys.into_pyarray(py),
+            xs.into_pyarray(py),
+            roots.into_pyarray(py),
+        ))
+    }
+    fn groups<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<(Indices<'py>, Indices<'py>, Vec<(usize, usize, i64)>)> {
+        if self.pending() {
+            return Err(invalid());
+        }
+        let a = self.0.take().ok_or_else(invalid)?;
+        let (ys, xs, ranges) = py.detach(|| a.groups());
+        Ok((ys.into_pyarray(py), xs.into_pyarray(py), ranges))
+    }
+}
+
+#[pyfunction]
+fn seam_components<'py>(
+    py: Python<'py>,
+    mask: PyReadonlyArray2<'_, bool>,
+) -> PyResult<(Indices<'py>, Indices<'py>, Indices<'py>)> {
+    let mut a = SeamComponents::new(py, mask);
+    while a.pending() {
+        a.advance(py)?;
+    }
+    a.finish(py)
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("COLOUR_BATCH_ABI", 1)?;
+    m.add_class::<ColourBlur>()?;
+    m.add_class::<ColourRatio>()?;
+    m.add_class::<SeamComponents>()?;
+    m.add_function(wrap_pyfunction!(seam_components, m)?)
 }

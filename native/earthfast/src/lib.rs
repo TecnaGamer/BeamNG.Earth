@@ -6897,10 +6897,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gpu_trim, m)?)?;
     m.add_function(wrap_pyfunction!(seam_detect_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(bc1_encode_gpu, m)?)?;
-    m.add_function(wrap_pyfunction!(colormatch::colour_blur, m)?)?;
-    m.add_function(wrap_pyfunction!(colormatch::colour_ratio, m)?)?;
+    colormatch::register(m)?;
     m.add_function(wrap_pyfunction!(colormatch::colour_dilate, m)?)?;
-    m.add_function(wrap_pyfunction!(colormatch::seam_components, m)?)?;
     m.add_function(wrap_pyfunction!(rf_pass, m)?)?;
     m.add_function(wrap_pyfunction!(vmedian, m)?)?;
     m.add_function(wrap_pyfunction!(bc1_encode, m)?)?;
