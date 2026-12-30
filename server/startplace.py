@@ -39,8 +39,7 @@ def _resolve(user_dir, preload):
         return None
     import fast
     fast.require(726, "level start place")
-    if getattr(fast._ef, "START_PLACE_ABI", None) != 2:
-        raise fast.NativeMissing(f"level start needs START_PLACE_ABI 2: {fast.REBUILD}")
+    fast.require_abi("START_PLACE_ABI", 2, "level start place")
     plan = fast._ef.start_place(_read(user_dir, GAME_STATE))
     # Selected place first, then last position, then recent. A missed
     # selection already captured the recent point from that same file.

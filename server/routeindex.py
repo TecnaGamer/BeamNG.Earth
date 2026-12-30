@@ -179,8 +179,7 @@ def index_records(ways, coords, relations=None):
 
 def spacing_kernel():
     fast.require(735, "route shield spacing")
-    if getattr(fast._ef, "SHIELD_SPACING_ABI", None) != 1:
-        raise fast.NativeMissing(f"route shield spacing needs SHIELD_SPACING_ABI 1: {fast.REBUILD}")
+    fast.require_abi("SHIELD_SPACING_ABI", 1, "route shield spacing")
     return fast._ef
 
 
