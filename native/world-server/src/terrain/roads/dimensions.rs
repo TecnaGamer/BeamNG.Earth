@@ -16,9 +16,8 @@ const NONE: f64 = f64::NAN;
 /// A class with its width, its one-way width, the width of a lane, the width
 /// of an untagged two-way road in town, and its paved edge strips.
 type Class = (&'static str, f64, f64, f64, f64, f64);
-// The motorway's lane is still the older 4 m; roads.py has 3.7 since #1785.
 const CLASSES: [Class; 14] = [
-    ("motorway", 11., NONE, 4., NONE, NONE),
+    ("motorway", 11., NONE, 3.7, NONE, NONE),
     ("trunk", 9., NONE, 3.8, 13.2, NONE),
     ("primary", 8., 6.5, 3.3, NONE, NONE),
     ("secondary", 7.5, 6.5, 3.3, NONE, 0.25),
@@ -304,7 +303,7 @@ mod tests {
             oneway: true,
             ..road("motorway")
         };
-        assert_eq!(highway.carriageway_source(Some(8.)), (14., false));
+        assert_eq!(highway.carriageway_source(Some(8.)), (13.4, false));
         assert_eq!(highway.carriageway_source(Some(14.)), (14., true));
         let ramp = Road {
             link: true,

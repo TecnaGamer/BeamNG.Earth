@@ -157,7 +157,7 @@ native/world-server/src/terrain/roads/dimensions.rs server/roads.py:DUAL_MIN_W a
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:EDGE_STRIP_CLASS_M aea47108eaf0
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:EDGE_STRIP_M e2a57ba6b084
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:LANED_PARKING_CLASSES 98418c8e26a9
-native/world-server/src/terrain/roads/dimensions.rs server/roads.py:LANE_W 4df5e9fb6e4f
+native/world-server/src/terrain/roads/dimensions.rs server/roads.py:LANE_W 668f3ba213d5
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:LANE_W_DEFAULT 4dcdc0354e48
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:LINK_LANE_M 1bfeaa211073
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:LINK_M 975821c86ead
