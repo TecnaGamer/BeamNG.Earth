@@ -10,6 +10,8 @@ in the Rust.
 import contextlib
 import os
 
+import fast
+
 ON = os.environ.get("BNE_V2_HOST", "").strip().lower() in ("on", "1", "true")
 
 P0, P1, P2, P3, P4, P5 = range(6)       # safety, drivable, visible, far, speculative, late (sched.rs DUE_S)
@@ -19,7 +21,6 @@ _sched = None
 
 
 def _control():
-    import fast
     fast.require(726, "host scheduling and road prefetch")
     if getattr(fast._ef, "HOST_CONTROL_ABI", None) != 1:
         raise fast.NativeMissing(f"host controls need HOST_CONTROL_ABI 1: {fast.REBUILD}")
@@ -37,7 +38,6 @@ def sched():
     if not ON:
         return None
     if _sched is None:
-        import fast
         import pools
         import xproc
         _scheduler()
@@ -120,7 +120,6 @@ def read_warm(path, seen):
 # The host keeps futures and Python calls, keyed by the IDs in the native
 # queue. No call, completion callback or wait runs under a scheduler frame.
 def _scheduler():
-    import fast
     fast.require(SCHED_VERSION, "the v2 scheduler (BNE_V2_HOST)")
     if getattr(fast._ef, "SCHED_ABI", None) != 1:
         raise fast.NativeMissing(f"v2 scheduling needs SCHED_ABI 1: {fast.REBUILD}")
@@ -407,3 +406,9 @@ class Lane:
         if wait:
             while w.core.lane_live(self._lane):
                 time.sleep(0.02)
+
+
+# The client-mod container imports fast without the world server. Register the
+# executor aliases only when this host is loaded, in either import order.
+if getattr(fast._ef, "SCHED_ABI", None) == 1:
+    fast._ef.Sched, fast._ef.Lane = Sched, Lane
