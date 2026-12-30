@@ -734,7 +734,7 @@ class FarPhoto:
 
 
 def require_warm_policy():
-    fast.require(742, "background imagery")
+    fast.require(744, "background imagery")
     fast.require_abi("WARM_POLICY_ABI", 1, "background imagery")
     if not all(callable(getattr(fast._ef, name, None))
                for name in ("warm_order", "warm_evict", "warm_failure", "warm_not_before")):
@@ -2811,7 +2811,7 @@ class MercSquare:
 # --- texture gutter ----------------------------------------------------------------------
 def require_texture_gutter():
     """Reject an incomplete install before creating workers or generating textures."""
-    fast.require(742, "terrain texture gutter")
+    fast.require(744, "terrain texture gutter")
     fast.require_abi("TEXTURE_GUTTER_ABI", 1, "terrain texture gutter")
     if not all(callable(getattr(fast._ef, name, None)) for name in ("texture_gutter", "gutter_square", "gutter_uv")):
         raise fast.NativeMissing(f"Missing terrain texture gutter kernels. {fast.REBUILD}")

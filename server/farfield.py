@@ -1041,7 +1041,7 @@ def _skirt_uvs(built, uv, detail):
     """Apply the native strip updates, preserving the original planar coordinates."""
     if built.grid is None:
         return uv, detail
-    fast.require(742, "terrain skirt UVs")
+    fast.require(744, "terrain skirt UVs")
     fast.require_abi("SKIRT_UV_ABI", 1, "terrain skirt UVs")
     writes = fast._ef.skirt_uvs(
         np.require(built.positions, np.float64, "CA"), np.require(built.tris, np.int64, "CA"),

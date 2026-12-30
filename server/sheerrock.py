@@ -45,7 +45,7 @@ log = logging.getLogger('earthd.sheerrock')
 
 def _rock_native():
     import fast
-    fast.require(742, "wall detection")
+    fast.require(744, "wall detection")
     fast.require_abi("ROCK_MASK_ABI", 1, "wall detection")
     return fast._ef
 
