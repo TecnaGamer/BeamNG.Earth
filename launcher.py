@@ -1142,25 +1142,40 @@ def _game_lifecycle():
     return apppaths.launcher_kernel("GAME_LIFECYCLE_ABI", "game lifecycle")
 
 
+_broken_helpers = set()     # our small Windows programs that failed in this run: not tried again
+
+
 def windows_game_main_pids(pids):
-    """Exclude only confirmed CEF helpers; inaccessible command lines remain game candidates."""
+    """Exclude only confirmed CEF helpers; inaccessible command lines remain game candidates. Asks
+    earth-game-query.exe (native/gamequery); PowerShell when it is not there or failed."""
     if not pids:
         return pids
     import json
+    helper = None if apppaths.GAME_QUERY_EXE in _broken_helpers else apppaths.windows_helper(apppaths.GAME_QUERY_EXE)
     command = ("Get-CimInstance -ClassName Win32_Process -Filter \"Name='BeamNG.drive.x64.exe'\" "
                "-Property ProcessId,CommandLine -ErrorAction Stop | "
                "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress")
-    try:
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                                capture_output=True, timeout=PROCESS_QUERY_S,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if result.returncode != 0:
-            return pids
-        data = json.loads((result.stdout or b"").decode("utf-8", errors="replace"))
-        rows = data if isinstance(data, list) else [data]
-        return _game_lifecycle().game_main_pids(pids, rows)
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        return pids
+    powershell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+    for argv in ([helper], powershell) if helper else (powershell,):
+        try:
+            result = subprocess.run(argv, capture_output=True, timeout=PROCESS_QUERY_S,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode == 0:
+                data = json.loads((result.stdout or b"").decode("utf-8", errors="replace"))
+                rows = data if isinstance(data, list) else [data]
+                if argv is powershell or _game_query_rows(data):
+                    return _game_lifecycle().game_main_pids(pids, rows)
+        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+            pass
+        if argv is not powershell:
+            _broken_helpers.add(apppaths.GAME_QUERY_EXE)
+    return pids
+
+
+def _game_query_rows(data):
+    """Is data an answer of earth-game-query.exe: a list of {"ProcessId": number, "CommandLine": text}?"""
+    return isinstance(data, list) and all(
+        isinstance(r, dict) and type(r.get("ProcessId")) is int and isinstance(r.get("CommandLine"), str) for r in data)
 
 
 def game_pids():

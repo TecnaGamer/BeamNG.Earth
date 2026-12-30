@@ -2,9 +2,9 @@
 
 The console launcher and settings page need the player's interactive desktop to select an existing local or network path. A short-lived process owns the Explorer dialog, COM apartment and invisible topmost owner. The parent can end it on the existing 900-second deadline even if a shell extension stalls. It has no file-writing, approval, installation or network-client logic. Windows itself can of course access network drives while browsing.
 
-The launcher invokes the absolute path to earth-picker.exe with no arguments and passes BNGE_PICK_KIND (file or folder), BNGE_PICK_TITLE, BNGE_PICK_START and BNGE_PICK_FILTER (alternating labels and patterns separated by pipes) in the child environment. Exit 0 carries one UTF-8 path on stdout, 1 means cancellation and 2 means no selection UI was available. A missing or failed helper leaves manual path entry available. This helper never authorizes a typed path or answers an approval prompt.
+The launcher invokes the absolute path to earth-picker.exe with no arguments and passes BNGE_PICK_KIND (file or folder), BNGE_PICK_TITLE, BNGE_PICK_START and BNGE_PICK_FILTER (alternating labels and patterns separated by pipes) in the child environment. Exit 0 carries one UTF-8 path on stdout, 1 means cancellation and 2 means no selection UI was available. Where the helper is missing or fails, apppaths.pick opens PowerShell's window instead, and manual path entry stays available. This helper never authorizes a typed path or answers an approval prompt.
 
-Build with tools/build_native.py on Windows. The Windows release signs the helper when signing is enabled, then checks its bytes inside the one-file download. The Linux package excludes this binary and uses system zenity or kdialog only on supported desktops. They translate requests into the desktop's own UI. The separate Windows consent prompt still uses PowerShell.
+Build with tools/build_native.py --windows-helpers. The Windows release signs the helper when signing is enabled, then checks its bytes inside the one-file download. The Linux package excludes this binary and uses system zenity or kdialog only on supported desktops. They translate requests into the desktop's own UI. The permission question is a program of its own (native/consent).
 
 ## Dependencies
 

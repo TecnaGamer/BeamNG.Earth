@@ -206,6 +206,7 @@ class ConfirmTest(unittest.TestCase):
                 raise got
             return subprocess.CompletedProcess(argv, got[0], stdout=got[1], stderr=got[2])
         with mock.patch.object(apppaths, "IS_WIN", windows), \
+                mock.patch.object(apppaths, "windows_helper", return_value=None), \
                 mock.patch.object(apppaths.shutil, "which", side_effect=lambda n: n if windows or n in tools else None), \
                 mock.patch.dict(os.environ, {"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "KDE", "WINEPREFIX": "",
                                              "GAMESCOPE_WAYLAND_DISPLAY": ""}):

@@ -105,26 +105,34 @@ pub struct Command {
     pub env: Vec<(&'static str, String)>,
 }
 
-pub fn windows_command(ps: &str, title: &str, start: &str, name: &str, script: String) -> Command {
+/// The Windows file or folder window: program is our own picker, or PowerShell with its encoded script (static; the
+/// player's data reaches either one only through the environment).
+pub fn windows_command(
+    program: &str,
+    title: &str,
+    start: &str,
+    name: &str,
+    folder: bool,
+    script: Option<String>,
+) -> Command {
     let filter = if name.is_empty() {
         "All files|*.*".to_string()
     } else {
         format!("{name}|{name}|Programs (*.exe)|*.exe|All files|*.*")
     };
-    // The script is static. User data reaches the dialog only via its environment.
+    let mut argv = vec![program.to_string()];
+    if let Some(script) = script {
+        argv.extend(["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand"].map(String::from));
+        argv.push(script);
+    }
+    let kind = if folder { "folder" } else { "file" };
     Command {
-        argv: vec![
-            ps.into(),
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-STA".into(),
-            "-EncodedCommand".into(),
-            script,
-        ],
+        argv,
         env: vec![
             ("BNGE_PICK_TITLE", title.into()),
             ("BNGE_PICK_START", start.into()),
             ("BNGE_PICK_FILTER", filter),
+            ("BNGE_PICK_KIND", kind.into()),
         ],
     }
 }
@@ -189,51 +197,12 @@ pub fn result(code: i64, output: &str) -> (&'static str, Option<&str>) {
     }
 }
 
-/// A skipped question, missing window and cancelled window are distinct.
-/// Only a missing window switches subsequent attempts to text entry.
-pub trait Console {
-    type Error;
-    type Value;
-    fn read(&mut self, window: bool) -> Result<Option<String>, Self::Error>;
-    fn browse(&mut self) -> Result<(String, Option<String>), Self::Error>;
-    fn notice(&mut self, index: usize, path: Option<&str>) -> Result<(), Self::Error>;
-    fn accept(&mut self, path: &str) -> Result<Option<Self::Value>, Self::Error>;
-}
-
-pub fn prompt<C: Console>(ui: &mut C, tries: i64) -> Result<Option<C::Value>, C::Error> {
-    let mut window = true;
-    for _ in 0..tries {
-        let Some(input) = ui.read(window)? else { break };
-        let answer = input.trim_matches(space);
-        if answer.eq_ignore_ascii_case("s") || answer.eq_ignore_ascii_case("skip") {
-            break;
-        }
-        let picked;
-        let path = if answer.is_empty() {
-            if !window {
-                break;
-            }
-            let (state, value) = ui.browse()?;
-            if state == "none" {
-                ui.notice(0, None)?;
-                window = false;
-                continue;
-            }
-            if state == "cancel" {
-                ui.notice(1, None)?;
-                continue;
-            }
-            picked = value.unwrap_or_default();
-            &picked
-        } else {
-            answer
-        };
-        if let Some(value) = ui.accept(path)? {
-            return Ok(Some(value));
-        }
-        ui.notice(2, Some(path))?;
-    }
-    Ok(None)
+/// What the player typed at the console's path question: None ends it (skipped, or nothing typed where no window can
+/// open), "" asks for the system's window, anything else is the path.
+pub fn path_entry(input: &str, window: bool) -> Option<&str> {
+    let answer = input.trim_matches(space);
+    let skip = answer.eq_ignore_ascii_case("s") || answer.eq_ignore_ascii_case("skip");
+    (!skip && (window || !answer.is_empty())).then_some(answer)
 }
 
 #[cfg(test)]
@@ -251,15 +220,53 @@ mod tests {
     }
     #[test]
     fn windows_title_is_never_code() {
-        let cmd = windows_command(
+        let ps = windows_command(
             "powershell.exe",
             "$title",
             "C:\\Games",
             "Game.exe",
-            "static".into(),
+            false,
+            Some("static".into()),
         );
-        assert!(!cmd.argv.iter().any(|a| a.contains("$title")));
-        assert_eq!(cmd.env[0], ("BNGE_PICK_TITLE", "$title".into()));
+        assert_eq!(
+            ps.argv,
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-STA",
+                "-EncodedCommand",
+                "static"
+            ]
+        );
+        assert_eq!(
+            ps.env,
+            [
+                ("BNGE_PICK_TITLE", "$title".to_string()),
+                ("BNGE_PICK_START", "C:\\Games".into()),
+                (
+                    "BNGE_PICK_FILTER",
+                    "Game.exe|Game.exe|Programs (*.exe)|*.exe|All files|*.*".into()
+                ),
+                ("BNGE_PICK_KIND", "file".into()),
+            ]
+        );
+        let exe = r"C:\BeamNG Earth\earth-picker.exe";
+        let own = windows_command(exe, "$title", "", "", true, None);
+        assert_eq!(own.argv, [exe]);
+        assert_eq!(own.env[2].1, "All files|*.*");
+        assert_eq!(own.env[3].1, "folder");
+    }
+    #[test]
+    fn typed_answers() {
+        assert_eq!(path_entry(" /games/x \n", true), Some("/games/x"));
+        assert_eq!(path_entry(" ", true), Some(""));
+        assert_eq!(path_entry(" ", false), None);
+        for skip in ["s", " Skip "] {
+            assert_eq!(path_entry(skip, true), None);
+            assert_eq!(path_entry(skip, false), None);
+        }
+        assert_eq!(path_entry("/x", false), Some("/x"));
     }
     #[test]
     fn no_desktop_or_cancel() {
@@ -268,7 +275,10 @@ mod tests {
         assert!(tools(false, false, "").is_empty());
         let zenity_first = || Some(vec!["zenity".to_string(), "kdialog".to_string()]);
         assert_eq!(tools_in_order(true, false, "KDE", None)[0], "kdialog");
-        assert_eq!(tools_in_order(true, false, "KDE", zenity_first())[0], "zenity");
+        assert_eq!(
+            tools_in_order(true, false, "KDE", zenity_first())[0],
+            "zenity"
+        );
         assert!(tools_in_order(true, true, "KDE", zenity_first()).is_empty());
         assert!(tools_in_order(false, false, "KDE", zenity_first()).is_empty());
         assert_eq!(result(-1, "old data"), ("cancel", None));

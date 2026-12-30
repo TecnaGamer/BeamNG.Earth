@@ -6,15 +6,16 @@ fallback"): the game's folder, the download cache's folder (GitHub #254) and the
 The launcher's remembered choices are app.json in data_dir() ({"cacheDir": ..., "gameDir": ..., "launchMode": ...}:
 launchMode is written by the launcher only, gameinstall.py); the launcher reads
 them at its start, the world server writes them from the settings page (they apply at the next start). pick() opens
-the system's own file or folder window: PowerShell's dialogs on Windows, kdialog or zenity on Linux; ("none", None) when
-there is none (Wine, Steam's Game Mode, no desktop), and the caller asks for the path as text (ask_path in a console,
-the settings page's text box in the game). confirm() asks a yes / no question in a window of the system's, and
-Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md, "Permission to run a program"). Beside
-launcher.py (the server imports it from one folder up)."""
+the system's own file or folder window: earth-picker.exe (native/picker) or else PowerShell's dialogs on Windows,
+kdialog or zenity on Linux; ("none", None) when there is none (Wine, Steam's Game Mode, no desktop), and the caller
+asks for the path as text (ask_path in a console, the settings page's text box in the game). confirm() asks a yes / no
+question in a window of the system's, and Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md,
+"Permission to run a program"). Beside launcher.py (the server imports it from one folder up)."""
 import base64
 import contextlib
 import functools
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -31,6 +32,9 @@ CONFIRM_S = 75                  # a question left open this long is closed: no a
 CONFIRM_HOLD_S = 3              # its buttons work from this long after it opened (Windows)
 SHOWN_MAX = 300                 # a longer path is not asked about: the window shows all of it
 GAME_WIN = "BeamNG.drive.exe"
+PICKER_EXE = "earth-picker.exe"         # our small Windows programs (windows_helper): the file and folder window
+CONSENT_EXE = "earth-consent.exe"       # the permission question
+GAME_QUERY_EXE = "earth-game-query.exe"     # the game's processes and their command lines (launcher.py)
 GAME_LINUX = os.path.join("BinLinux", "BeamNG.drive.x64")
 
 
@@ -63,6 +67,20 @@ def _native_kernel(what, *markers, version=1):
 def launcher_kernel(abi, what, version=1):
     """_native_kernel for the launcher's own process, checked once per interface."""
     return _native_kernel(what, abi, version=version)
+
+
+def windows_helper(name):
+    """The full path of one of our small Windows programs (native/picker, native/consent, native/gamequery), or None: a
+    source checkout has them only after tools/build_native.py --windows-helpers, and PowerShell does the same work
+    without them. Looked for in the packaged app or this checkout's build folder only, never on PATH."""
+    root = getattr(sys, "_MEIPASS", None) or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                          "build", "winhelpers")
+    exe = os.path.join(root, name)
+    return exe if os.path.isfile(exe) else None
+
+
+def _powershell():
+    return shutil.which("powershell") or shutil.which("powershell.exe")
 
 
 def data_dir():
@@ -273,11 +291,17 @@ def _linux_tools(order=None):
     """The dialog programs on this desktop, the one to use first (order: else the desktop's own first); none without a
     desktop or in Steam's Game Mode (no windows to show)."""
     env = os.environ
-    return _native().app_dialog_tools(bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")),
-                                      bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")),
-                                      env.get("XDG_CURRENT_DESKTOP", ""), order, shutil.which)
+    names = _picker_kernel().app_dialog_candidates(
+        bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")), bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")),
+        env.get("XDG_CURRENT_DESKTOP", ""), order)
+    return [name for name in names if shutil.which(name)]
 
 
+def _picker_kernel():
+    return launcher_kernel("APP_PICKER_ABI", "file picker")
+
+
+# The PowerShell windows, for when earth-picker.exe is not there or does not work.
 # Windows' own folder window (the Explorer-style one: IFileOpenDialog with FOS_PICKFOLDERS; WinForms'
 # FolderBrowserDialog is the old tree, 2026-10-25), owned by a hidden topmost window so it opens in front
 PS_FOLDER = r"""
@@ -360,10 +384,28 @@ def _dialog_script(folder):
 def pick_command(want, title, start, name=None, tool=None):
     """Return argv and extra environment, or None if this desktop has no supported dialog."""
     start = start if start and os.path.isdir(start) else os.path.expanduser("~")
-    if not IS_WIN and not tool:
+    script = None
+    if IS_WIN:
+        tool = tool or _powershell()
+        if not tool:
+            return None
+        if ntpath.basename(tool) != PICKER_EXE:
+            script = _dialog_script(want == "folder")
+    elif not tool:
         tool = next(iter(_linux_tools()), None)
-    return _native().app_dialog_command(IS_WIN, want, title, os.fspath(start), name or "", tool or "",
-                                        shutil.which, _dialog_script)
+    return _picker_kernel().app_picker_command(IS_WIN, want, title, os.fspath(start), name or "", tool or "", script)
+
+
+def _picker_answer(code, out):
+    """What earth-picker.exe's exit code and output mean: ("ok", path), ("cancel", None), or None when it could not ask
+    or its answer makes no sense."""
+    if code == 1 and not out:
+        return "cancel", None
+    try:
+        path = out.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return ("ok", path) if code == 0 and ntpath.isabs(path) and not any(c < " " for c in path) else None
 
 
 def pick(want, title, start=None, name=None, run=None):
@@ -371,23 +413,33 @@ def pick(want, title, start=None, name=None, run=None):
     there is no such window here (the caller asks for the path as text)."""
     if IS_WIN and os.environ.get("WINEPREFIX"):
         return "none", None
-    cmd = pick_command(want, title, start, name)
-    if not cmd:
-        return "none", None
-    argv, extra = cmd
-    env = dict(_env(), **extra)
+    helper = windows_helper(PICKER_EXE) if IS_WIN else None
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
-    try:
-        r = run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=PICK_S, **kw)
-    except (OSError, subprocess.SubprocessError):
-        return "none", None
-    return _native().app_dialog_result(r.returncode, (r.stdout or b"").decode("utf-8", "replace"))
+    for tool in (helper, None) if helper else (None,):      # (None: PowerShell, or the Linux desktop's own program)
+        cmd = pick_command(want, title, start, name, tool)
+        if not cmd:
+            break
+        argv, extra = cmd
+        try:
+            r = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, timeout=PICK_S, **kw)
+        except subprocess.TimeoutExpired:       # (a window nobody answered: not opened a second time)
+            break
+        except (OSError, subprocess.SubprocessError):
+            continue
+        out = r.stdout or b""
+        if not tool:
+            return _native().app_dialog_result(r.returncode, out.decode("utf-8", "replace"))
+        got = _picker_answer(r.returncode, out)
+        if got:
+            return got
+    return "none", None
 
 
 # --- a yes / no question outside the game -----------------------------------------------------------
 
+# Windows: earth-consent.exe (native/consent) asks. Without it this PowerShell window does, by the same rules.
 # Allow needs its box ticked first, and nothing in the window works for the first CONFIRM_HOLD_S. The box is not beside
 # the buttons in one panel, so the arrow keys do not reach it from them. The window closes by itself at the time limit
 # and when the server that asked is gone.
@@ -442,11 +494,19 @@ TYPE_IT = f"To allow it, type the word {ALLOW_WORD} below and press Enter. Anyth
 def _confirm_commands(title, text, yes, no):
     """[(tool, argv, extra environment)] that ask it here, in the order to try; each opens with No as its answer."""
     if IS_WIN:
-        ps = shutil.which("powershell") or shutil.which("powershell.exe")
-        if os.environ.get("WINEPREFIX") or not ps:
+        if os.environ.get("WINEPREFIX"):
             return []
-        enc = base64.b64encode(PS_ASK.encode("utf-16-le")).decode("ascii")
-        return [("powershell", [ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc],
+        helper = windows_helper(CONSENT_EXE)
+        if helper:              # (alone: when it fails or its answer makes no sense, that is no permission)
+            argv = [helper]
+        else:
+            ps = _powershell()
+            if not ps:
+                return []
+            enc = base64.b64encode(PS_ASK.encode("utf-16-le")).decode("ascii")
+            argv = [ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc]
+        # ("powershell" names the way both answer: exit code 0 and exactly Yes, No or Timeout)
+        return [("powershell", argv,
                  {"BNGE_ASK_TITLE": title, "BNGE_ASK_TEXT": text, "BNGE_ASK_YES": yes, "BNGE_ASK_NO": no,
                   "BNGE_ASK_SURE": SURE, "BNGE_ASK_HOLD": str(CONFIRM_HOLD_S), "BNGE_ASK_LIMIT": str(CONFIRM_S),
                   "BNGE_ASK_SERVER": str(os.getpid())})]
@@ -677,19 +737,29 @@ def ask_path(question, want, accept, ask=None, say=print, name=None, start=None,
     from localization import t
 
     ask = ask or input
-
-    def read(window):
+    kernel = _picker_kernel()
+    window = True
+    for _ in range(tries):
         hint = t("launcher.path.window") if window else t("launcher.path.type")
         try:
-            return ask(f"  {question}\n  {hint}") or ""
+            typed = ask(f"  {question}\n  {hint}") or ""
         except (EOFError, OSError):
             return None
-
-    def browse():
-        return pick(want, question, start=start, name=name)
-
-    def notice(index, path):
-        keys = ("launcher.path.noWindow", "launcher.path.cancelled", "launcher.path.missing")
-        say(t(keys[index], path=path) if path is not None else t(keys[index]))
-
-    return _native().app_path_prompt(tries, read, browse, notice, accept)
+        path = kernel.app_path_entry(typed, window)
+        if path is None:
+            return None
+        if not path:
+            state, path = pick(want, question, start=start, name=name)
+            if state == "none":
+                say(t("launcher.path.noWindow"))
+                window = False
+                continue
+            if state == "cancel":
+                say(t("launcher.path.cancelled"))
+                continue
+            path = path or ""
+        value = accept(path)
+        if value:
+            return value
+        say(t("launcher.path.missing", path=path))
+    return None
