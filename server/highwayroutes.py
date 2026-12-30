@@ -21,7 +21,7 @@ def registry():
 @lru_cache(maxsize=1)
 def _kernel():
     import fast
-    fast.require(739, 'highway routes')
+    fast.require(742, 'highway routes')
     fast.require_abi('HIGHWAY_ROUTES_ABI', 1, 'highway routes')
     return fast._ef.HighwayRoutes
 

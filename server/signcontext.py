@@ -15,7 +15,7 @@ MAX_BYTES = 64 * 1024 * 1024
 
 
 def native():
-    fast.require(739, "sign pavement")
+    fast.require(742, "sign pavement")
     fast.require_abi("SIGN_PAVEMENT_ABI", 1, "sign pavement")
     return fast._ef
 

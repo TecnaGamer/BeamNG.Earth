@@ -8,7 +8,7 @@ MARGIN = 100.                 # contains neighbouring panels, supports and fallb
 
 def _native():
     import fast
-    fast.require(739, 'guide sign placement')
+    fast.require(742, 'guide sign placement')
     fast.require_abi('SIGN_LAYOUT_ABI', 1, 'guide sign placement')
     return fast._ef
 

@@ -55,7 +55,7 @@ def posted_direction(tags, relations, direction, route, axis):
     return ('NORTH' if axis[1] >= 0 else 'SOUTH') if ns else ('EAST' if axis[0] >= 0 else 'WEST')
 
 def station_kernel():
-    fast.require(739, "route stations")
+    fast.require(742, "route stations")
     fast.require_abi("ROUTE_STATIONS_ABI", 1, "route stations")
     return fast._ef
 

@@ -11,7 +11,7 @@ QUERY_MARGIN = 100.
 
 def _native():
     import fast
-    fast.require(739, 'route markers')
+    fast.require(742, 'route markers')
     fast.require_abi('ROUTE_MARKER_ABI', 1, 'route markers')
     return fast._ef
 

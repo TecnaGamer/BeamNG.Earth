@@ -89,7 +89,7 @@ MIN_Z, MAX_Z = 12, 16               # source zooms relit (coarser tiles span sev
 EXT = 32                            # grid cells kept around the region: the margin of a z12 tile
 M = 8                               # px of neighbouring tiles around a tile (filter support)
 PAD_M = 1500.0                      # horizon march distance (m): cast shadows of a ~1000 m ridge
-fast.require(735, "terrain shadow analysis")
+fast.require(742, "terrain shadow analysis")
 fast.require_abi("SHADOW_BATCH_ABI", 1, "terrain shadow analysis")
 FIT_F, EL_MIN, EL_MAX = fast._ef.SUN_SEARCH
 
