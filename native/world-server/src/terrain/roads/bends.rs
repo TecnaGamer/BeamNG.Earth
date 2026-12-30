@@ -1,13 +1,13 @@
 //! Pass-road and winding-road width adjustments. Apply after carriageway
 //! pairing and urban corrections using only the first ring of a feature.
+#[cfg(test)]
+use super::surfaces::Kind;
 use super::{
     dimensions::Road,
     levels::{np_sum, Ring},
     locations::Region,
     passes::{self, Bends, Pass, Winding},
 };
-#[cfg(test)]
-use super::surfaces::Kind;
 
 #[path = "../../../../earthfast/src/specs/bends.rs"]
 pub(super) mod kernel;
@@ -69,7 +69,13 @@ impl Options {
             max_lanes: 2.,
         };
         let mut sp = passes::plain(road, width, median);
-        sp.bends(&passes::rules(), &bends, mapped, cap.unwrap_or(f64::NAN), || first);
+        sp.bends(
+            &passes::rules(),
+            &bends,
+            mapped,
+            cap.unwrap_or(f64::NAN),
+            || first,
+        );
         Adjustment {
             width: sp.width,
             mountain: sp.mountain,

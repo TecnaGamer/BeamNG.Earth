@@ -39,6 +39,7 @@ class NativeRoadWidthsTest(unittest.TestCase):
         cls.classes = re.search(r"const CLASSES: [^=]*= \[(.*?)\n\];", text, re.S)[1]
         cls.measured = re.search(r"const MEASURED: [^=]*= \[(.*?)\n\];", text, re.S)[1]
         cls.rules = re.search(r"let rules = WidthRules \{(.*?)\n        \};", text, re.S)[1]
+        cls.sets = re.search(r"fn sets\(.*?match class \{(.*?)_ => 0", text, re.S)[1]
         cls.parks = re.search(r"fn parks\(.*?matches!\((.*?)\)\n", text, re.S)[1]
 
     def numbers(self, text):
@@ -72,6 +73,14 @@ class NativeRoadWidthsTest(unittest.TestCase):
         self.assertTrue(same(self.numbers(other), [roads.STYLE["unknown"][0]] + [NAN] * 4))
         self.assertEqual(self.consts["PLATFORM_X"], roads.WIDTH_PLATFORM_X)
         self.assertEqual(set(re.findall(r'"(\w+)"', self.parks)), set(roads.PARKING_CLASSES))
+
+    def test_class_sets(self):
+        got = {"F_MTN": set(), "F_SEG": set(), "F_SENS": set()}
+        for names, flags in re.findall(r"([^,]+) => ([^,]+),", self.sets):
+            for flag in flags.split("|"):
+                got[flag.strip()] |= set(re.findall(r'"(\w+)"', names))
+        self.assertEqual(got, {"F_MTN": set(roads.MOUNTAIN_CLASSES), "F_SEG": set(roads.SE_GRAVEL_CLASSES),
+                               "F_SENS": set(roads.SE_NO_STRIPS)})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 //! Carriageway dimensions before street layout and wall clearance. Inputs
 //! use the resolved lane count and the surface after regional corrections.
-use super::{locations::Region, surfaces::Kind, widths::Values};
+use super::{locations::Region, surfaces::Kind};
 use std::sync::OnceLock;
 
 // The Python server's own formulas.
@@ -145,16 +145,6 @@ pub struct Road<'a> {
     pub oneway: bool,
     pub lanes: Option<u8>,
     pub link: bool,
-}
-
-/// Use the numeric width if within the spec kernel's limits, then the
-/// already range-checked OSM width. Keep the original Values for later
-/// decisions based on rule presence, even when its value was invalid.
-pub fn mapped_width(values: Values) -> Option<f64> {
-    values
-        .width
-        .filter(|v| (1.0..=40.0).contains(v))
-        .or_else(|| values.osm_width.is_finite().then_some(values.osm_width))
 }
 
 /// The widest a mapped width can be and still be the carriageway's. Without a

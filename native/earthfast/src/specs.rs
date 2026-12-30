@@ -173,10 +173,10 @@ impl<'a> Layer<'a> {
         (b > a).then(|| [self.pt(a), self.pt(b - 1)])
     }
 
-    /// The points of feature i's first ring.
+    /// The points of feature i's first part.
     fn first_line(&self, i: usize) -> Vec<P> {
-        let p = self.ro[self.po[i]];
-        (self.co[p]..self.co[p + 1]).map(|k| self.pt(k)).collect()
+        let p = self.po[i];
+        (self.co[self.ro[p]]..self.co[self.ro[p + 1]]).map(|k| self.pt(k)).collect()
     }
 
     fn dir(&self, i: usize) -> i64 {

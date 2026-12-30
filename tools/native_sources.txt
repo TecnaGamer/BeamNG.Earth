@@ -150,7 +150,6 @@ native/world-server/src/terrain/roads.rs server/l0roads.py:MARGIN_M 23b3230f05b0
 native/world-server/src/terrain/roads.rs server/l0roads.py:corridors dbfad1dc2506
 native/world-server/src/terrain/roads/bends.rs server/roads.py:HAIRPIN_SPAN_M 1960a5d82fc2
 native/world-server/src/terrain/roads/bends.rs server/roads.py:HAIRPIN_WIDEN_M 39d154f51305
-native/world-server/src/terrain/roads/bends.rs server/roads.py:MOUNTAIN_CLASSES 0433d5ef2eff
 native/world-server/src/terrain/roads/bends.rs server/roads.py:hairpin_tapers f1dade1361b5
 native/world-server/src/terrain/roads/dimensions.rs server/roadlanes.py:HIGHWAYS d7ca1ad15060
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:DUAL_MIN_MEDIAN_M ba42d8d59a0d
@@ -164,6 +163,7 @@ native/world-server/src/terrain/roads/dimensions.rs server/roads.py:LINK_LANE_M 
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:LINK_M 975821c86ead
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:LINK_SHOULDER_M a6f80e27546e
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:MOTORWAY_RURAL_M e043bd513bb0
+native/world-server/src/terrain/roads/dimensions.rs server/roads.py:MOUNTAIN_CLASSES 0433d5ef2eff
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:ONEWAY_DECK_M 5b69b9c61ff9
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:ONEWAY_DECK_TERTIARY_M 90d3cea170b5
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:ONEWAY_STYLE dc3c4ff58e92
@@ -175,6 +175,8 @@ native/world-server/src/terrain/roads/dimensions.rs server/roads.py:RING_LANE_M 
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:RING_SMALL_MAX_M 1d84da76d1a4
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:RING_SMALL_PER_M 2c37baf03975
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:RING_SMALL_R_M 8ae444dd842a
+native/world-server/src/terrain/roads/dimensions.rs server/roads.py:SE_GRAVEL_CLASSES 447772c63633
+native/world-server/src/terrain/roads/dimensions.rs server/roads.py:SE_NO_STRIPS 63719f1dab19
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:SHOULDER_M ece6cab08bff
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:SHOULDER_WIDE_LANES a3b628ea98ca
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:SHOULDER_WIDE_M a0ddd7a02562
@@ -251,8 +253,6 @@ native/world-server/src/terrain/roads/regional.rs server/roads.py:REGIONAL_SHARE
 native/world-server/src/terrain/roads/regional.rs server/roads.py:REGIONAL_US_TAGGED 3c5011ef9bc4
 native/world-server/src/terrain/roads/regional.rs server/roads.py:_regional_unpaved_made e86c2db58d9a
 native/world-server/src/terrain/roads/regional.rs server/roads.py:regional_unpaved ae1468f8bc1d
-native/world-server/src/terrain/roads/specs.rs server/roads.py:SE_GRAVEL_CLASSES 447772c63633
-native/world-server/src/terrain/roads/specs.rs server/roads.py:SE_NO_STRIPS 63719f1dab19
 native/world-server/src/terrain/roads/surfaces.rs server/roads.py:REGIONAL_CLASSES 24f0f5d18dac
 native/world-server/src/terrain/roads/urban.rs server/roads.py:REGIONAL_BESIDE_SHARE a37e03cdb160
 native/world-server/src/terrain/roads/urban.rs server/roads.py:SPEC_EDGE_M 188b68542e08

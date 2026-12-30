@@ -31,7 +31,7 @@ impl Values {
     }
 }
 
-/// A rural-looking spec with nothing but the road's own values.
+/// A spec with nothing but the road's own values.
 pub(super) fn plain(road: Road<'_>, width: f64, median: Option<f64>) -> Sp {
     Sp {
         width,

@@ -15,6 +15,9 @@ fn ends(line: Ring<'_>) -> Option<[Point; 2]> {
 }
 
 pub(super) fn apply(features: &[Feature<'_>], ground: &mut [Option<Ground<'_>>]) {
+    if !(ground.iter().flatten()).any(|g| g.spec.road.link && g.spec.road.urban) {
+        return;
+    }
     let rules = passes::rules();
     let specs: Vec<_> = (ground.iter())
         .map(|g| g.as_ref().map(|g| g.spec.shared()))

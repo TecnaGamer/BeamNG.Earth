@@ -147,7 +147,9 @@ impl<'a> Feature<'a> {
         let rules = passes::rules();
         let table = model.then_some(&dimensions::rules().1);
         let region = (table, dimensions::place(self.location.region));
-        let mut sp = self.base(lanes, vote.kind).ground(&rules, vote.urban, region);
+        let mut sp = self
+            .base(lanes, vote.kind)
+            .ground(&rules, vote.urban, region);
         sp.kmh = passes::speed(self.values.speed_kmh, self.values.osm_maxspeed);
         sp.gap = passes::junction_gap(self.connectors as i64, self.geometry.length);
         self.swedish(&mut sp, false);
