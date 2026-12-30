@@ -212,7 +212,7 @@ def region(px, py, vx, vy):
 
 
 def require_sizing():
-    fast.require(739, "far texture sizing")
+    fast.require(743, "far texture sizing")
     fast.require_abi("FAR_SIZING_ABI", 1, "far texture sizing")
     if not callable(getattr(fast._ef, "far_pvs_region_top", None)):
         raise fast.NativeMissing(f"Missing far texture sizing kernel. {fast.REBUILD}")
@@ -318,7 +318,7 @@ def eye_class_for(clear, previous=None):
 
 
 def require_camera():
-    fast.require(739, "far visibility camera")
+    fast.require(743, "far visibility camera")
     fast.require_abi("FAR_CAMERA_ABI", 1, "far visibility camera")
     for name in ("far_pvs_region", "far_pvs_class", "far_pvs_ppr"):
         if not callable(getattr(fast._ef, name, None)):

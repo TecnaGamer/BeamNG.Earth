@@ -20,6 +20,19 @@ class CameraTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             pv.region(float("nan"), 0., 1., 0.)
 
+    def test_class_kept_only_for_the_same_anchor(self):
+        field = SimpleNamespace(rings=SimpleNamespace(ground_hi=lambda x, y: 100.))
+        s = SimpleNamespace(anchors={"a": SimpleNamespace(id="a")}, pvs_on=True, imagery=object(), horizon=False,
+                            pvs_fields={}, pvs_field=lambda a, r: field, radius=1.)
+        for aid, previous in (("a", 2), ("b", None)):
+            held = SimpleNamespace(aid=aid, eye_class=2, valid_at=lambda *a: True)
+            c = SimpleNamespace(s=s, active="a", map_view=False, map_open=False, eye_now=105., first_ramp=None,
+                                radius=1., view_focus=(0., 0.), pvs=held, vel=(0., 0.), pvs_key=None,
+                                pvs_job=object(), pvs_ppr=lambda: 1024.)
+            with patch.object(pv, "eye_class_for", wraps=pv.eye_class_for) as f:
+                earthd.Connection.pvs_tick(c)
+            f.assert_called_once_with(5., previous)
+
     def test_camera_class(self):
         self.assertEqual(pv.eye_class_for(4., 2), 0)
         self.assertEqual(pv.eye_class_for(4.001, 2), 2)

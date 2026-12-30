@@ -8378,7 +8378,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // they are, single precision too (PR #2441), FAR_DELTA_ABI 1 (far_group_deltas_f32); the horizon's distance, extent and
     // radius (PR #2442), FAR_SIGHT_ABI 1; the build pump's calls into the server in earthd.py (PR #2447), FAR_PUMP_ABI 1
     // (FarState.pump is set from there); the rebase cover's boxes indexed (PR #2448, the same results, no new name);
-    // the far ground's cut mixes each source row once (cut_ground, PR #2446, the same bytes, no new name). The
+    // the far ground's cut mixes each source row once (cut_ground, PR #2446, the same bytes, no new name); the far textures'
+    // sizes and the viewing square's highest ground (PR #2456), FAR_SIZING_ABI 1 (far_pvs_region_top); the far visibility's
+    // camera decisions (PR #2457), FAR_CAMERA_ABI 1 (far_pvs_region, far_pvs_class, far_pvs_ppr). The
     // mod's bridge decks (deckspans.py's numpy, the same results): BRIDGE_STEPS_ABI 1 (bridge_step_tiles, PR #2452),
     // DECK_SPANS_ABI 1 (deck_chains, deck_indices, deck_line_dist, deck_message, PR #2450) and BRIDGE_LANE_ABI 1
     // (bridge_lane_pick, bridge_on_path, PR #2449).
