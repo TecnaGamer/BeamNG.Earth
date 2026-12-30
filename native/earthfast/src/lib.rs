@@ -254,6 +254,7 @@ mod host;
 mod server_flags;
 mod perfclean;
 mod privacyregion;
+mod telemetry;
 mod launchcrash;
 mod membudget;
 mod cpu_detection;
@@ -7045,6 +7046,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("PRIVACY_REGION_ABI", 1)?;
     m.add_function(wrap_pyfunction!(privacyregion::privacy_region, m)?)?;
     m.add_function(wrap_pyfunction!(privacyregion::privacy_decide, m)?)?;
+    telemetry::register(m)?;
     steamoptions::register(m)?;
     steamlaunch::register(m)?;
     // the launcher's -noLoadShaderCache rule (tq 781): its own ABI constant; without it the launcher passes the flag
