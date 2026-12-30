@@ -1,5 +1,7 @@
 //! World session policies shared with the native host and the temporary extension.
 pub mod blockfiles;
+#[path = "../../earthfast/src/host/restore_tiles.rs"]
+pub mod restore_tiles;
 pub mod control;
 #[path = "../../earthfast/src/host/farstate/pump.rs"]
 pub mod far_pump;

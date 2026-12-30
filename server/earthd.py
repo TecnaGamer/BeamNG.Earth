@@ -8872,6 +8872,7 @@ class Server:
         put back in bulk (restore_far) when there are MIN_BATCH or more not tried yet; once per queue. Not with the
         3D map open (its textures follow the screen) nor for a coarse cover's or a piece's tiles."""
         fast.require_far_lease("bulk far restore")
+        farrestoremod.require_plan()
         reservation = conn.far.reserve_restore(conn, self, anchor, farrestoremod.MIN_BATCH)
         if reservation is None:
             return
@@ -8903,6 +8904,7 @@ class Server:
     def restore_far(self, anchor, tiles, loop, leases):
         """Restore executor: the batch's tiles found and written, each chunk published on the loop by _restored."""
         fast.require_far_lease("restore_batches")
+        farrestoremod.require_plan()
         publish = functools.partial(self._restored, leases)
         tiles, padded = self.restore_padless(anchor, tiles)
         if padded:          # (their leases released on the loop, as a chunk's tiles not found: the usual build)
@@ -8915,7 +8917,7 @@ class Server:
         (native restore_tiles.rs) carries no pads, so it finds only renders made with none (surface.pads_key: None
         as []); a tile with pads round it now is left to the usual build, which keys and paints the pads it has now
         (Codex r276a P2: a restored no-pad tile stood beside a fresh one with pads). The pads are looked for over the
-        widest square of the sizes the restore may publish (restore_tiles.rs prepare's: a coarser texture's gutter
+        widest square of the sizes the restore may publish (restore_tiles.rs sizes': a coarser texture's gutter
         reaches farther, ~8.5 m at 256 px of a 256 m tile, ~2 m at 1024; the squares nest), the coarsest size whose
         texels draw pads (tile_pads not None; Codex r276b P2). A global tile paints none.
         A kept tile's road mask at the revision it is restored to (a failed render's, never published: a cliff
@@ -8927,8 +8929,7 @@ class Server:
             if not isinstance(t, farfield.GTile):
                 ck = self.far_ck(anchor.id, t.key)
                 base = self.tile_tex_px(anchor, t)
-                pxs = sorted([base] + [base << k for k in (1, 2) if base << k <= farpvsmod.UP_PX_MAX]
-                             + [base >> k for k in (1, 2, 3) if base >> k >= farrestoremod.MIN_PX])
+                pxs = sorted(farrestoremod.require_plan().sizes(base, farrestoremod.MIN_PX, farpvsmod.UP_PX_MAX))
                 snap = None
                 for px in pxs:          # (coarsest first: its square holds the finer ones')
                     snap = self.tile_pads(anchor, t, px)
@@ -16023,6 +16024,7 @@ def run(ap, args):
         if active_road_tint() is not None and not getattr(getattr(fast._ef, "PaintStyle", None), "SUPPORTS_ROAD_TINT", False):
             raise fast.NativeMissing("Road appearance requires a rebuilt earthfast module.")
         fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
+        farrestoremod.require_plan()
         fast.slot_api()
         fast.rockface_api()
         fast.far_owner_api()

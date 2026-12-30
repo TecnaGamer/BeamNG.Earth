@@ -1147,7 +1147,10 @@ def road_mask_name(texture):
     far_<a>_<key>[_r<n>]_road.dds; the mod's satmat.maskOf). Each revision's own: a texture rendered again
     (Server._retexture) has its own pad snapshot and road mask, and the engine caches textures by path, so a mask
     shared by the revisions showed the earlier one's (Codex r276a P1)."""
-    return texture[:-4] + "_road.dds" if texture.endswith(".dds") else texture + "_road.dds"
+    import farrestore
+    if not isinstance(texture, str):
+        texture.endswith(".dds")  # preserve the original diagnostic for an invalid path
+    return farrestore.require_plan().prepare(texture)
 
 
 def put_road_mask(texture_path, mask):
