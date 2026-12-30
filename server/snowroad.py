@@ -207,16 +207,16 @@ def photo_mask(frame, x0, y0, size, px, surface, widths=None, pads=None):
     """The ground photo's road mask (px x px uint8: 0 none, 1 + zone * 5 + class) of [x0, x0 + size]^2: the painted
     carriageways (surface._road_segments: the same segments the photo's asphalt is painted with) by the class, lanes and
     one-way of the nearest mapped road and the zone across it; parking lots, pads and corners the paved mask's (P2
-    lanes). None: no surface, texels coarser than surface.ROAD_MASK_MAX_TEXEL, no roads. pads: the pads drawn
+    lanes). None: no surface, texels too coarse (surface.snow_texels), no roads. pads: the pads drawn
     (snowcover.masks'; None: the surface's own)."""
     import surface as surfacemod
-    if surface is None or not surfacemod.mask_texels(size, px):
+    if surface is None or not surfacemod.snow_texels(size, px):
         return None
     feats = surfacemod._square_roads(frame, x0, y0, size, surface)
     # (the junctions' curb corners too where the texels are fine (a block's photo): left out, every corner of a plowed
     # junction was a white wedge; a far tile's coarser texels go without them, their time)
     paved = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=size / max(px, 1) <= CORNER_TEXEL_M,
-                                 pads=pads)
+                                 pads=pads, max_texel=surfacemod.PHOTO_ROADS_MAX_TEXEL)
     code = None
     if feats:
         roads_of = []
