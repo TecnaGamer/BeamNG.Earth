@@ -203,7 +203,7 @@ local function route()
   local binder = dd and upv(dd.setContextBinder, 'bindContext')
   return binder and upv(binder, 'currentRoute')
 end
-M.route = route     -- (tests)
+M.route = route     -- (turnSignals.lua reads it too)
 
 -- Another car in the lane at plan node nd (lateral x, lane width w): BUSY_BACK_M behind it to BUSY_AHEAD_M ahead
 M.BUSY_BACK_M = 25

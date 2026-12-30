@@ -1911,7 +1911,7 @@ do
   check('signal: the right one', cmdAt(91, 'set_right_signal(true)') ~= nil and cmdAt(91, 'set_left_signal(true)') == nil)
   check('signal: not over hazard lights', sentCmd(91, 'hazard_enabled'))
   local function offSent(id, side)
-    for _, cmd in ipairs(cmds[id] or {}) do if cmd == 'electrics.set_' .. side .. '_signal(false)' then return true end end
+    for _, cmd in ipairs(cmds[id] or {}) do if cmd:find('turnSignals.move(0) else electrics.set_' .. side .. '_signal(false)', 1, true) then return true end end
     return false
   end
   check('signal: off first, then on (a traffic car lit only so, in game)', sentCmd(91, 'set_right_signal%(false%) electrics%.set_right_signal%(true%)'))
@@ -1929,18 +1929,18 @@ do
     if cmdAt(93, 'set_right_signal(true)') then sig93 = true break end
   end
   map.objects[94] = { pos = { x = 2600, y = -1.75, z = 0 }, vel = { x = 25, y = 0, z = 0 } }   -- (alongside on the right)
-  for _ = 1, 4 do M.onUpdate(0.5) end
+  for _ = 1, 8 do M.onUpdate(0.5) end               -- (waits SIGNAL_WAIT_S for it to clear, then gives up)
   check('signal: lane filled while signalling: no move, signal off', sig93 and lastLaneShift(93) == nil
     and offSent(93, 'right') and M.getCars()[93].sigPend == nil)
   traffic[93], map.objects[93], map.objects[94] = nil, nil, nil
-  -- a reckless one held: the signal with the move, no wait
+  -- a reckless one held: the signal half a second before the move
   st.shares = { calm = 0, normal = 0, reckless = 1 }
   M.reassign()
   lanesCar(92, 'm1', 'm2', 2200, -1.75, 25)
   map.objects[95] = { pos = { x = 2230, y = -1.75, z = 0 }, vel = { x = 15, y = 0, z = 0 } }
   cmds[92] = {}
   local s92, m92 = firstShiftTick(92, 12)
-  check('signal: reckless signals as it moves', s92 and m92 and s92 == m92 and cmdAt(92, 'set_left_signal(true)') ~= nil,
+  check('signal: reckless signals just before it moves', s92 and m92 and m92 - s92 == 1 and cmdAt(92, 'set_left_signal(true)') ~= nil,
     tostring(s92) .. ' ' .. tostring(m92))
   traffic[92], map.objects[92], map.objects[95] = nil, nil, nil
   -- held, the player just following it in its lane at its speed: it passes (the Phaeton, 2026-12-02); gaining: it waits
@@ -2368,6 +2368,37 @@ do
   -- (review of PR #1620) a car with the light hook in whose driver record is gone: still taken out on unload
   M._sigHooked()[7003] = true
   cmds[7003] = {}
+end
+
+-- the exit on its route: over to its lane in time, no move away from it
+do
+  st.on, st.lanes = true, true
+  st.shares = { calm = 0, normal = 1, reckless = 0 }
+  local function drive(id, n, side, dist)
+    for _ = 1, n do
+      M.onTurnAhead(id, side, dist, 'exit', 900)
+      M.onUpdate(0.5)
+    end
+  end
+  M.reassign()
+  lanesCar(381, 'm1', 'm2', 2100, 1.75, 25)
+  drive(381, 16, -1, 300)
+  check('a left exit ahead: a normal driver stays in the left lane', lastLaneShift(381) == nil, lastLaneShift(381))
+  traffic[381], map.objects[381] = nil, nil
+  M.reassign()
+  lanesCar(382, 'm1', 'm2', 2400, -1.75, 25)
+  M.onUpdate(0.5) cmds[382] = {}
+  drive(382, 18, -1, 300)
+  check('... from the right lane: over to the left one', lastLaneShift(382) == -3.5, lastLaneShift(382))
+  check('... signalled left, through the car\'s own signals', sentCmd(382, 'turnSignals%.move%(%-1') or sentCmd(382, 's%.move%(%-1'))
+  traffic[382], map.objects[382] = nil, nil
+  M.reassign()
+  lanesCar(383, 'm1', 'm2', 2700, -1.75, 25)
+  M.onUpdate(0.5) cmds[383] = {}
+  drive(383, 18, -1, 60)
+  check('... 60 m before it: no late move', lastLaneShift(383) == nil, lastLaneShift(383))
+  traffic[383], map.objects[383] = nil, nil
+  M.onTurnAhead(999, 1, 50)                                         -- (a car not known: nothing)
 end
 
 M.onExtensionUnloaded()

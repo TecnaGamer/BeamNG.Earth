@@ -33,7 +33,11 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   tick the car pulls out, after its signal; if anything changed, it stays in its lane. Aborts back off, wait for the
   passed car and return. This is an estimate from the road graph and the cars the AI sees, not a guarantee: head-on
   near misses are still possible and have not been measured on the built-in version.
-- **Turn signals** before every lane change, earlier for calm drivers.
+- **Turn signals** (`turnSignals`, in each car): from the car's own route, for turns, exits and lane changes; what the
+  game's AI leaves on is put out. A lane move is signalled first (2.2 s calm, 1.0 s normal, 0.4 s reckless) and made as
+  soon as the lane is free, or dropped after 3 s more.
+- **The lane for the exit.** The car tells the turn ahead on its route: it gets over in time, one lane at a time
+  (`LN.turnStep`), and makes no move away from it (`LN.turnBars`).
 - **The player.** Honk or flash and the car ahead in your lane moves right when it can (10 s memory). A reckless
   driver pushed from behind speeds up if the lane ahead is clear.
 - **Respawns.** Cars seen by the camera are held back from being taken away (for a while, not for ever). A respawned
@@ -95,7 +99,7 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
 - `beamngEarth/trafficstyles/`: the pure parts (`styles`, `lanes`, `modcars`, `obstacles`, `cameras`, `sighook`,
   `logger`, `stopline`, `seams`, `hwcompat`, `winter`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.
 - `lua/vehicle/extensions/beamngEarth/trafficstyles/`: the in-car helpers (`launchGear`, `revGuard`, `turnLanes`,
-  `warmEngine`, `winterDrive`), loaded into a car by the commands it is sent while it is one of ours, unloaded when it
+  `turnSignals`, `warmEngine`, `winterDrive`), loaded into a car by the commands it is sent while it is one of ours, unloaded when it
   is given back, handed to hwTraffic, or the setting goes off.
 - The window: **Ctrl+Alt+D** (`beamngEarth_trafficStylesWindow`, Options → Controls → Gameplay; free in the stock
   keyboard map and BeamNG.Earth's, checked by `test_keybinds`), imgui, as the add-on had it; only while the setting is
@@ -148,7 +152,7 @@ python tools/run_lua_tests.py test_trafficstyles test_trafficstyles_styles test_
   test_trafficstyles_modcars test_trafficstyles_obstacles test_trafficstyles_cameras test_trafficstyles_logger \
   test_trafficstyles_sighook test_trafficstyles_onoff test_trafficstyles_hwcompat test_trafficstyles_launchgear \
   test_trafficstyles_revguard test_trafficstyles_seams test_trafficstyles_stopline test_trafficstyles_turnlanes \
-  test_trafficstyles_warmengine test_trafficstyles_winter test_scoping test_settings test_keybinds
+  test_trafficstyles_turnsignals test_trafficstyles_warmengine test_trafficstyles_winter test_scoping test_settings test_keybinds
 ```
 
 On 2026-12-19 (dev merged, second stage) these all passed under LuaJIT 2.1 (Lupa): 1,166 checks in the 17

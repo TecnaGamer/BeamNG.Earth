@@ -116,7 +116,7 @@ check('signal side: left for a shift left, none for a small correction', L.signa
   and L.signalSide(3.5) == 'right' and L.signalSide(0.5) == nil and L.signalSide(-0.9) == nil)
 check('signal time: the move (4 s) and a second after; at most 8 s', math.abs(L.signalFor(25) - 5) < 0.01
   and L.signalFor(2) == L.SIGNAL_MAX_S)
-check('signal lead: calm longest, reckless none', L.signalLead('calm') > L.signalLead('normal') and L.signalLead('reckless') == 0)
+check('signal lead: calm longest, reckless shortest', L.signalLead('calm') > L.signalLead('normal') and L.signalLead('normal') > L.signalLead('reckless') and L.signalLead('reckless') > 0)
 -- pushed from behind
 check('pusher: 12 m behind in its lane keeping up', L.pusher(f, { { id = 5, ahead = -12, lat = 1.75, v = 25 } }, 2, 25) ~= nil)
 check('pusher: 1 s gap at 30 m/s counts (28 m)', L.pusher(f, { { ahead = -28, lat = 1.75, v = 30 } }, 2, 30) ~= nil)
@@ -265,6 +265,22 @@ do
   check('yield cue: player standing, no', L.playerBehindIn(g, pl(-1.75, -30, 0), 1, 90, false) == nil)
   check('yield cue: left-hand traffic, the right lane is the inner one', L.playerBehindIn(g, pl(1.75), 2, 90, true) ~= nil
     and L.playerBehindIn(g, pl(-1.75), 1, 90, true) == nil)
+end
+
+-- the turn or exit ahead on its route, and no weaving
+do
+  local f = L.frame('+++', 0, 5.4)                                  -- (three lanes of 3.6 m, in the middle one)
+  check('turn: as told, less the way driven since', (function() local s, d = L.turnNow({ side = 1, dist = 400, at = 10 }, 12, 30) return s == 1 and d == 340 end)())
+  check('turn: none, the route known free', (function() local s, d = L.turnNow({ side = 0, look = 300, at = 10 }, 11, 30) return s == 0 and d == 270 end)())
+  check('turn: an old word counts for nothing', L.turnNow({ side = 1, dist = 400, at = 10 }, 15, 30) == nil and L.turnNow(nil, 1, 1) == nil)
+  check('turn lane: a right exit, the lane to the right', L.turnStep(f, 1, 300, 30) == 3 and L.turnStep(f, -1, 300, 30) == 1)
+  check('turn lane: not yet, too late, none', L.turnStep(f, 1, 500, 30) == nil and L.turnStep(f, 1, 90, 30) == nil and L.turnStep(f, 0, 300, 30) == nil)
+  check('turn lane: there already', L.turnStep(L.frame('+++', 3.6, 5.4), 1, 300, 30) == nil)
+  check('turn: no move away from it', L.turnBars(2, 1, 1, 500, 30) and not L.turnBars(2, 3, 1, 500, 30) and not L.turnBars(2, 1, 1, 900, 30)
+    and not L.turnBars(2, 1, 0, 100, 30) and not L.turnBars(2, 1, nil, nil, 30))
+  check('go: lane free / one alongside / one just behind (a reckless one cuts in)', L.goAhead(f, {}, 3, 30, 'normal')
+    and not L.goAhead(f, { { ahead = 2, lat = 3.6, v = 30 } }, 3, 30, 'reckless')
+    and not L.goAhead(f, { { ahead = -16, lat = 3.6, v = 28 } }, 3, 30, 'normal') and L.goAhead(f, { { ahead = -16, lat = 3.6, v = 28 } }, 3, 30, 'reckless'))
 end
 
 print(string.format('%d passed, %d failed', passed, failed))

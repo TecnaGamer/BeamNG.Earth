@@ -213,8 +213,18 @@ function L.moveDist(v) return math.max(L.MOVE_MIN_M, (tonumber(v) or 0) * L.MOVE
 L.SIGNAL_MIN_M = 1.0
 L.SIGNAL_TAIL_S = 1.0
 L.SIGNAL_MAX_S = 8
-L.SIGNAL_WAIT_S = 2.5
-L.SIGNAL_LEAD_S = { calm = 1.8, normal = 0.9, reckless = 0 }   -- (lanes looked at about every 0.95 s: two looks, one, none)
+L.SIGNAL_WAIT_S = 3
+L.SIGNAL_LEAD_S = { calm = 2.2, normal = 1.0, reckless = 0.4 }   -- (looked at every half second while signalling)
+-- (once signalled, the move is made as soon as it is safe: only the lane itself, the player, the bend ahead and the turn
+-- on its route are looked at again, L.goAhead. All the reasons to begin one were asked again at every look, 87 of 382
+-- signals in the logs of 23-28 December 2026 went off with no move made.)
+L.GO_BACK_M = 24
+L.GO_AHEAD_M = 22
+-- Pure: may a signalled move into lane i go now?
+function L.goAhead(f, others, i, myV, style)
+  return L.laneClear(f, others, i, myV, style == 'reckless' and L.RECKLESS_CLEAR_BACK_M or L.GO_BACK_M, L.GO_AHEAD_M) and not L.moveThreat(f, others, i, myV)
+    and not L.playerNear(f, others, f.idx, i, myV, true)
+end
 -- Pure: the side to signal for a shift (m, right of the car positive) -> 'left' | 'right' | nil
 function L.signalSide(shift)
   shift = tonumber(shift) or 0
@@ -240,6 +250,35 @@ L.REVERT_MAX_S = 240
 -- Pure: how long to leave a car alone after its n-th going back (n >= 1).
 function L.revertBackoff(n)
   return math.min(L.REVERT_MAX_S, L.REVERT_BACKOFF_S * 2 ^ math.max(0, (n or 1) - 1))
+end
+
+-- The turn or exit ahead on the car's own route (the car tells: turnSignals.lua report -> M.onTurnAhead): { side (1 right,
+-- -1 left, 0 none), dist, look (how far the route is known), at }. Until 2026-12-28 lane moves did not know of it: a car
+-- was moved off the lane it needed for its exit, and the AI took it back ("the lane changes are still weird").
+L.TURN_KNOWN_S = 4         -- the last word from the car counts this long
+L.TURN_LANE_S = 15         -- in the lane for it from this many seconds before ...
+L.TURN_LANE_MIN_M, L.TURN_LANE_MAX_M = 200, 600
+L.TURN_STAY_M = 200        -- ... and no move away from it from this much earlier on
+L.TURN_LAST_S = 3.5        -- no move for it any later than this before it
+-- Pure: -> side, metres to it | 0, metres of route known free of one | nil (not known)
+function L.turnNow(turn, clock, v)
+  if type(turn) ~= 'table' or clock - (turn.at or -1e9) > L.TURN_KNOWN_S then return nil end
+  local gone = (clock - turn.at) * (tonumber(v) or 0)
+  if (turn.side or 0) == 0 then return 0, (turn.look or 0) - gone end
+  return turn.side, turn.dist - gone
+end
+-- Pure: from how far before a turn its lane is taken, at v m/s
+function L.turnLaneM(v) return math.max(L.TURN_LANE_MIN_M, math.min(L.TURN_LANE_MAX_M, (tonumber(v) or 0) * L.TURN_LANE_S)) end
+-- Pure: is a move from lane i to lane j away from the turn side, dist m ahead?
+function L.turnBars(i, j, side, dist, v)
+  if not side or side == 0 then return false end
+  return (j - i) * side < 0 and dist < L.turnLaneM(v) + L.TURN_STAY_M
+end
+-- Pure: the lane one step nearer the one for that turn, while there is still time | nil
+function L.turnStep(f, side, dist, v)
+  if not side or side == 0 or #f.mine < 2 then return nil end
+  if dist > L.turnLaneM(v) or dist < math.max(40, (tonumber(v) or 0) * L.TURN_LAST_S) then return nil end
+  return L.stepTowards(f, f.idx, side > 0 and f.mine[#f.mine] or f.mine[1])
 end
 
 L.KEEP_JUNCTION_M = 400

@@ -1272,13 +1272,13 @@ end
 -- (off first, then on: set_X_signal(true) alone left a traffic car's signal dark in game, its electrics value 0 from the
 -- first frame on, while off-then-on lit it and it stayed lit, 2026-12-02. Already on for this move: not sent again, the
 -- blink not restarted.)
-local function signalOn(id, c, shift, forS)
+local function signalOn(id, c, shift, forS, moving)
   local side = c and LN.signalSide(shift)
   if not side then return nil end
-  if c.sig ~= side or clock >= (c.sigOff or 0) then
-    send(id, string.format('local h = electrics.values.hazard_enabled if h ~= true and h ~= 1 then '
-      .. 'electrics.set_%s_signal(false) electrics.set_%s_signal(true) end', side, side))
-  end
+  -- (lit by the car's own turnSignals.lua, which also puts out what the AI left on; without it, straight away)
+  send(id, string.format('local s, h = beamngEarth_trafficstyles_turnSignals, electrics.values.hazard_enabled '
+    .. 'if s then s.move(%d, %.1f, %.2f) elseif h ~= true and h ~= 1 then '
+    .. 'electrics.set_%s_signal(false) electrics.set_%s_signal(true) end', side == 'left' and -1 or 1, forS, moving or 0, side, side))
   c.sig, c.sigOff = side, math.max(c.sig == side and c.sigOff or 0, clock + forS)
   return side
 end
@@ -1286,24 +1286,19 @@ end
 local function signalOff(id, c)
   c.sigPend = nil
   if not c.sig then return end
-  send(id, string.format('electrics.set_%s_signal(false)', c.sig))
+  send(id, string.format('if beamngEarth_trafficstyles_turnSignals then beamngEarth_trafficstyles_turnSignals.move(0) else electrics.set_%s_signal(false) end', c.sig))
   c.sig, c.sigOff = nil, nil
 end
 M._signalOff = signalOff     -- (tests)
 
--- A keep or pass move signalled first, LN.signalLead by style (from, to: lanes; shift: m): true when it goes now. Asked
--- again at each look while the move still stands; a pending one not asked again is dropped by the tick (c.sigPend.seen).
-local function signalFirst(id, c, from, to, shift)
+-- A keep, pass or exit move signalled first, LN.signalLead by style (from, to: lanes; shift: m; move: what M._goMove
+-- makes of it): true when it goes now. Else it is pending (c.sigPend), looked at by M._pendingMove until it goes or is
+-- dropped.
+local function signalFirst(id, c, from, to, shift, move)
   local lead = LN.signalLead(c.d.style)
-  local p = c.sigPend
-  if p and p.from == from and p.to == to and clock - p.at <= lead + LN.SIGNAL_WAIT_S then
-    p.seen = clock
-    if clock - p.at >= lead then c.sigPend = nil return true end
-    return false
-  end
   if lead <= 0 or not LN.signalSide(shift) then c.sigPend = nil return true end
   signalOn(id, c, shift, lead + LN.SIGNAL_WAIT_S)
-  c.sigPend = { from = from, to = to, at = clock, seen = clock }
+  c.sigPend = { from = from, to = to, at = clock, seen = clock, lead = lead, move = move }
   if st.log then pcall(LOG.note, id, 'signal', { from = from, to = to, side = c.sig, leadS = lead }) end
   return false
 end
@@ -1335,14 +1330,64 @@ M._cue = function() return cue end     -- (tests)
 -- c given: the turn signal on for the move (none for a correction under LN.SIGNAL_MIN_M)
 local function laneShift(id, v, shift, c)
   local dist = LN.moveDist(v.speed)
-  signalOn(id, c, shift, LN.signalFor(v.speed))
+  signalOn(id, c, shift, LN.signalFor(v.speed), shift)
   return send(id, string.format('ai.laneChange(nil, %.1f, %.2f)', dist, shift))
+end
+
+-- The turn or exit ahead on the car's own route (in the car: turnSignals.lua): LN.turnNow
+function M.onTurnAhead(id, side, dist, kind, look)
+  local c = cars[id]
+  if c then c.turn = { side = tonumber(side) or 0, dist = tonumber(dist) or 0, kind = kind, look = tonumber(look) or 0, at = clock } end
+end
+
+-- A lane move made, over to lane `to` (mt: { why = 'keep' | 'pass' | 'stopped' | 'exit', ... for the log })
+function M._goMove(id, v, c, f, tr, to, mt)
+  local myV = tonumber(v.speed) or 0
+  laneShift(id, v, LN.center(f, to) - f.lat, c)
+  noteMove(tr.pos, to)
+  c.sigPend = nil
+  c.moving = { from = f.idx, to = to, untilT = clock + LN.MOVE_S, at = clock, plan = LN.center(f, to), planAt = clock }
+  c.keepCheck = { at = clock + LN.checkAfter(myV), from = f.idx, to = to, lat = f.lat, kind = mt.why == 'keep' and 'keep' or 'pass' }
+  if mt.why == 'pass' or mt.why == 'stopped' then
+    c.laneCd = clock + LN.MULTI_PASS_COOLDOWN_S
+    c.heldSince, c.slowSince = nil, nil
+  else
+    c.keepNext = clock + (mt.why == 'exit' and LN.MOVE_S + 1 or LN.KEEP_AGAIN_S)
+  end
+  if st.log then
+    pcall(LOG.note, id, 'lane', { why = mt.why, from = f.idx, to = to, target = mt.target, lanes = f.o, outer = mt.outer,
+      lat = math.floor(f.lat * 100) / 100, w = math.floor(f.w * 100) / 100, sty = c.d.style, lead = mt.lead, gap = mt.gap,
+      turnM = mt.turnM, kmh = math.floor(myV * 3.6) })
+  end
+end
+
+-- The signalled move: made as soon as its signal has been on long enough and the lane is free, dropped when that lane
+-- is no longer to be had (LN.SIGNAL_WAIT_S), or the route turns off the other way. -> true while it is the car's business
+function M._pendingMove(id, v, c, f, tr, nodes, others)
+  local p = c.sigPend
+  if not (p and p.move) then return false end
+  local myV = tonumber(v.speed) or 0
+  local mine = false
+  for _, i in ipairs(f.mine) do if i == p.to then mine = true end end
+  local side, dist = LN.turnNow(c.turn, clock, myV)
+  if not mine or f.idx ~= p.from or clock - p.at > p.lead + LN.SIGNAL_WAIT_S
+      or p.move.why ~= 'exit' and LN.turnBars(p.from, p.to, side, dist, myV) then
+    return false                                   -- (not seen: the tick puts the signal out)
+  end
+  if p.move.why == 'pass' then                     -- (the one it meant to pass sped away: nothing to pass)
+    for _, o in ipairs(others) do if o.id == p.move.lead and (o.v or 0) > myV + 2 then return false end end
+  end
+  p.seen = clock
+  if clock - p.at < p.lead then return true end
+  local b = bendAhead(nodes, tr.pos, tr.n1, tr.n2, LN.moveLook(myV))
+  if b and b <= LN.YIELD_STRAIGHT_DEG and LN.goAhead(f, others, p.to, myV, c.d.style) then M._goMove(id, v, c, f, tr, p.to, p.move) end
+  return true
 end
 
 -- The pass over: its own lane on again and the plan reset (the car back in its lane by then, or an abort).
 local function finishPass(id, c)
   send(id, 'ai.driveInLane("on") ai.reset()')
-  c.sig, c.sigOff = nil, nil           -- (the reset turned it off)
+  signalOff(id, c)
   local cd = c.pass and c.pass.cd or LN.PASS_COOLDOWN_S      -- (a stuck pass: its long rest from back in its lane)
   c.pass = nil
   c.laneCd = math.max(c.laneCd or 0, clock + cd)
@@ -1369,7 +1414,7 @@ local function endPass(id, c, why, v, f)
     local spd = math.max(1, tonumber(v.speed) or 0)
     local dist = LN.returnDist(spd)
     local back = LN.center(f, p.home) - f.lat
-    signalOn(id, c, back, math.min(LN.SIGNAL_MAX_S, dist / spd + LN.SIGNAL_TAIL_S))
+    signalOn(id, c, back, math.min(LN.SIGNAL_MAX_S, dist / spd + LN.SIGNAL_TAIL_S), back)
     send(id, string.format('ai.laneChange(nil, %.1f, %.2f)', dist, back))
     p.stage, p.backAt = 'back', clock + dist / spd + 0.5
     c.laneCd = clock + LN.PASS_COOLDOWN_S
@@ -1576,7 +1621,10 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
   if mv and clock < mv.untilT then
     local th = LN.moveThreat(f, others, mv.to, myV)
     if th and math.abs(f.lat - LN.center(f, mv.from)) < math.abs(f.lat - LN.center(f, mv.to)) + f.w * 0.25 then
-      laneShift(id, v, LN.center(f, mv.from) - planLat(), c)
+      -- (hardly begun: the signal just goes out, none the other way)
+      local over = math.abs(f.lat - LN.center(f, mv.from)) > f.w * 0.35
+      if not over then signalOff(id, c) end
+      laneShift(id, v, LN.center(f, mv.from) - planLat(), over and c or nil)
       c.moving, c.keepCheck = nil, nil
       c.keepNext = clock + LN.KEEP_AGAIN_S
       c.laneCd = math.max(c.laneCd or 0, clock + LN.PASS_COOLDOWN_S)
@@ -1599,7 +1647,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       c.noEffects = 0
       if st.log then pcall(LOG.note, id, 'laneOk', { lane = kc.to, lat = math.floor(f.lat * 100) / 100, fixed = kc.fixed }) end
     elseif where == 'between' and not kc.fixed then
-      laneShift(id, v, LN.center(f, nearer) - f.lat, c)
+      laneShift(id, v, LN.center(f, nearer) - f.lat, nearer == kc.to and c or nil)
       c.keepCheck = { at = clock + LN.checkAfter(myV), from = kc.from, to = kc.to, lat = f.lat, kind = kc.kind, fixed = true }
       if st.log then pcall(LOG.note, id, 'laneSettle', { from = kc.from, to = kc.to, into = nearer,
         lat = math.floor(f.lat * 100) / 100, w = math.floor(f.w * 100) / 100 }) end
@@ -1650,6 +1698,21 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       c.heldSince, c.slowSince = nil, nil
       if st.log then pcall(LOG.note, id, 'yield', { from = f.idx, to = out, back = math.floor(-pl.ahead), sty = c.d.style, flashBy = cueBy }) end
       return
+    end
+  end
+  local tSide, tDist = LN.turnNow(c.turn, clock, myV)
+  if st.lanes and not (mv and clock < mv.untilT) then
+    if M._pendingMove(id, v, c, f, tr, nodes, others) then return end
+    -- the lane for the turn or exit on its route, one lane at a time, whatever the style (LN.turnStep)
+    local step = myV >= LN.MIN_MS and clock >= (c.exitNext or 0) and LN.turnStep(f, tSide, tDist, myV) or nil
+    if step and LN.goAhead(f, others, step, myV, c.d.style) and not recentMoveNear(tr.pos, step) then
+      local b = bendAhead(nodes, tr.pos, tr.n1, tr.n2, LN.moveDist(myV))
+      if b and b <= LN.YIELD_STRAIGHT_DEG then
+        local mt = { why = 'exit', turnM = math.floor(tDist) }
+        c.exitNext = clock + LN.MOVE_S + 2
+        if signalFirst(id, c, f.idx, step, LN.center(f, step) - f.lat, mt) then M._goMove(id, v, c, f, tr, step, mt) end
+        return
+      end
     end
   end
   local want = c.cap or (limit and (c.d.style == 'reckless' and LN.recklessWant(limit) or limit * 1.3)) or (myV + 5)
@@ -1734,7 +1797,10 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
     if st.lanes and straight and not held and not crawl and not c.keepCheck and clock >= (c.keepNext or 0) then
       local target = LN.keepLane(f, c.d.style, leftHand, c.d.keepLeft, c.d.lanePref)
       local step = LN.stepTowards(f, f.idx, target)
-      if step and not junctionAhead(nodes, tr, LN.KEEP_JUNCTION_M)
+      -- (its route known to go straight on past the junctions near: moves right up to JUNCTION_M before one)
+      local junc = tSide == 0 and tDist >= LN.KEEP_JUNCTION_M * 0.5 and LN.JUNCTION_M or LN.KEEP_JUNCTION_M
+      if step and not LN.turnBars(f.idx, step, tSide, tDist, myV)
+          and not junctionAhead(nodes, tr, junc)
           and LN.laneClear(f, others, step, myV, LN.PASS_CLEAR_BACK_M, LN.KEEP_CLEAR_AHEAD_M)
           and not LN.fastBehind(f, others, f.idx, myV)
           and not LN.playerNear(f, others, f.idx, step, myV, true)
@@ -1742,17 +1808,9 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
         -- (calm / normal: not in front of a slower car in that lane: it would only have to pass it again)
         local l3 = LN.leadIn(f, others, step, 60)
         if c.d.style == 'reckless' or not (l3 and l3.v < myV - 2) then
-          -- (signalling first: the move at a later look, if it still stands then)
-          if not signalFirst(id, c, f.idx, step, LN.center(f, step) - f.lat) then return end
-          laneShift(id, v, LN.center(f, step) - f.lat, c)
-          noteMove(tr.pos, step)
-          c.moving = { from = f.idx, to = step, untilT = clock + LN.MOVE_S, at = clock, plan = LN.center(f, step), planAt = clock }
-          c.keepCheck = { at = clock + LN.checkAfter(myV), from = f.idx, to = step, lat = f.lat, kind = 'keep' }
-          c.keepNext = clock + LN.KEEP_AGAIN_S
-          if st.log then
-            pcall(LOG.note, id, 'lane', { why = 'keep', from = f.idx, to = step, target = target, lanes = f.o,
-              lat = math.floor(f.lat * 100) / 100, w = math.floor(f.w * 100) / 100, sty = c.d.style })
-          end
+          -- (signalling first: the move at a later look, M._pendingMove)
+          local mt = { why = 'keep', target = target }
+          if signalFirst(id, c, f.idx, step, LN.center(f, step) - f.lat, mt) then M._goMove(id, v, c, f, tr, step, mt) end
           return
         end
       end
@@ -1776,17 +1834,11 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       -- (and not with one coming up fast behind it in its own lane: that one is about to pull out to pass, LN.fastBehind)
       if mine and LN.laneClear(f, others, side, myV, LN.passBack(c.d.style), LN.PASS_CLEAR_AHEAD_M, crawl)
           and (side == inner or wreck or LN.outerFree(f, others, side, lead))
+          and not LN.turnBars(f.idx, side, tSide, tDist, myV)
           and not LN.fastBehind(f, others, f.idx, myV) and not LN.playerNear(f, others, f.idx, side, myV, true)
           and not recentMoveNear(tr.pos, side) then
-        if not signalFirst(id, c, f.idx, side, LN.center(f, side) - f.lat) then return end
-        laneShift(id, v, LN.center(f, side) - f.lat, c)
-        noteMove(tr.pos, side)
-        c.moving = { from = f.idx, to = side, untilT = clock + LN.MOVE_S, at = clock, plan = LN.center(f, side), planAt = clock }
-        c.keepCheck = { at = clock + LN.checkAfter(myV), from = f.idx, to = side, lat = f.lat, kind = 'pass' }
-        c.laneCd = clock + LN.MULTI_PASS_COOLDOWN_S
-        c.heldSince, c.slowSince = nil, nil
-        if st.log then pcall(LOG.note, id, 'lane', { to = side, from = f.idx, why = wreck and 'stopped' or 'pass', sty = c.d.style,
-          outer = side == outer or nil, kmh = wreck and math.floor(myV * 3.6) or nil, lead = wreck and lead.id or nil }) end
+        local mt = { why = wreck and 'stopped' or 'pass', outer = side == outer or nil, lead = lead and lead.id or nil }
+        if signalFirst(id, c, f.idx, side, LN.center(f, side) - f.lat, mt) then M._goMove(id, v, c, f, tr, side, mt) end
         return
       end
     end
@@ -1799,6 +1851,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
         whys[#whys + 1] = not mine and 'none'
           or not LN.laneClear(f, others, side, myV, LN.passBack(c.d.style), LN.PASS_CLEAR_AHEAD_M, crawl) and 'busy'
           or (side ~= inner and not wreck and not LN.outerFree(f, others, side, lead)) and 'slower'
+          or LN.turnBars(f.idx, side, tSide, tDist, myV) and 'its turn'
           or LN.fastBehind(f, others, f.idx, myV) and 'fast behind'
           or LN.playerNear(f, others, f.idx, side, myV, true) and 'player'
           or recentMoveNear(tr.pos, side) and 'recent move' or 'signal'
@@ -1833,7 +1886,6 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
   -- at the road's limit until given up as stuck)
   send(id, 'ai.reset() ai.driveInLane("off") ai.setSpeedMode("off")')
   c.pass = { lead = last.id, first = lead.id, lane = lane, at = clock, stage = 'setup', home = f.idx, qV = qV, v = plan.passV }
-  c.sig, c.sigOff = nil, nil           -- (the reset turned any off)
   c.pass.outSide = signalOn(id, c, LN.center(f, lane) - f.lat, math.max(0.4, LN.signalLead(c.d.style)) + LN.signalFor(myV))
   c.sent, c.sentMode = nil, nil
   c.resendUntil = clock + RESET_RESEND_S
@@ -3607,9 +3659,10 @@ local function tick()
       if spotV then edgeV = math.min(edgeV or math.huge, spotV) end
       -- lanes: keeping to its side, passing (every second; every half second during a pass)
       if (st.lanes or st.overtake or c.pass) and tr and tr.pos and clock >= (c.laneAt or 0) then
-        c.laneAt = clock + ((c.pass or c.moving) and 0.45 or 0.95)
+        c.laneAt = clock + ((c.pass or c.moving or c.sigPend) and 0.45 or 0.95)
         local okL, errL = pcall(laneControl, id, v, c, tr, nodes, objs, leftHand, limit)
         if not okL then log('E', 'trafficDriverStyles', 'lanes: ' .. tostring(errL)) end
+        if c.sigPend or c.moving then c.laneAt = math.min(c.laneAt, clock + 0.45) end
         -- (a move signalled first and no longer standing at this look: the signal off, LN.SIGNAL_*)
         if c.sigPend and c.sigPend.seen ~= clock then
           if st.log then pcall(LOG.note, id, 'signalDrop', { from = c.sigPend.from, to = c.sigPend.to }) end

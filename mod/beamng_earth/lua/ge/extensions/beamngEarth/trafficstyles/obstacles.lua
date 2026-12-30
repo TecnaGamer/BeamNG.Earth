@@ -479,9 +479,9 @@ function O.queuedBehind(bx, by, list)
   return n
 end
 
--- (with it the turn lanes: lua/vehicle/extensions/beamngEarth/trafficstyles/turnLanes.lua, the lane for the turn ahead)
-O.REV_LOAD = ' extensions.load("beamngEarth_trafficstyles_revGuard") extensions.load("beamngEarth_trafficstyles_turnLanes")'
-O.REV_UNLOAD = 'extensions.unload("beamngEarth_trafficstyles_revGuard") extensions.unload("beamngEarth_trafficstyles_turnLanes")'
+-- (with it the turn lanes: lua/vehicle/extensions/beamngEarth/trafficstyles/turnLanes.lua, the lane for the turn ahead; turnSignals.lua, the turn signals)
+O.REV_LOAD = ' extensions.load("beamngEarth_trafficstyles_revGuard") extensions.load("beamngEarth_trafficstyles_turnLanes") extensions.load("beamngEarth_trafficstyles_turnSignals")'
+O.REV_UNLOAD = 'extensions.unload("beamngEarth_trafficstyles_revGuard") extensions.unload("beamngEarth_trafficstyles_turnSignals") extensions.unload("beamngEarth_trafficstyles_turnLanes")'
 O.REV_FRONT = 'if beamngEarth_trafficstyles_revGuard then beamngEarth_trafficstyles_revGuard.front() end'
 O.REV_RESEND_S = 30
 O.REV_FRONT_S = 4
