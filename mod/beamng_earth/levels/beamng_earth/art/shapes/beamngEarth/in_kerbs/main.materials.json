@@ -1,0 +1,23 @@
+{
+  "bne_in_kerb": {
+    "name": "bne_in_kerb",
+    "mapTo": "bne_in_kerb",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "f81bf6ee-48d7-535d-9729-873304347024",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_kerbs/kerb.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": false
+  }
+}

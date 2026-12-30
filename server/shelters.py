@@ -60,6 +60,11 @@ EUROPE = set("AD AL AM AT AX AZ BA BE BG BY CH CY CZ DE DK EE ES FI FO FR GB GE 
 def shelter_for(country, lat):
     """The stock shelter of a country (ISO alpha-2, or None: by latitude alone) at a latitude. Pure."""
     c = str(country or "").upper()
+    if c == "IN":           # (India's RCC shelter, indiascenery: BNE_IN_SCENERY)
+        import indiascenery
+        india = indiascenery.shelter()
+        if india is not None:
+            return india
     if c in NA_SHELTER:
         return SHELTERS["na"]
     if c in EUROPE:

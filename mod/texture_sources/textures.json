@@ -1040,6 +1040,26 @@
    "format": "BC7_SRGB",
    "role": "color"
   },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_kerbs/kerb.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_kerbs/kerb.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_shelters/shelter.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_shelters/shelter.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_stones/stone_nh.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_stones/stone_nh.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_stones/stone_sh.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_stones/stone_sh.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
   "levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler.color.dds": {
    "source": "levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler.color.webp",
    "format": "BC7_SRGB",

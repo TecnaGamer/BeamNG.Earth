@@ -172,7 +172,7 @@ def place(frame, box, layers, elev, props, wires, pole_profile, urban_fn=None, e
     import countrybounds
     index = countrybounds.bundled()
     skip_fr = everywhere and _french_kit(pole_profile)
-    choose = poleprofiles.selector(pole_profile, frame) if not everywhere else None
+    choose = poleprofiles.selector(None if everywhere else pole_profile, frame)
     max_span = EVERYWHERE_MAX_SPAN_M if everywhere else MAX_SPAN_M
     margin = max_span + 5.
     x0, y0, x1, y1 = box
@@ -280,8 +280,11 @@ def place(frame, box, layers, elev, props, wires, pole_profile, urban_fn=None, e
     local_rows, local_wires, context = [], [], []
     for k, key in enumerate(keys):
         xy, _, _, tags, height = unique[key]
-        # (everywhere: the game's own wooden pole, the one furniture.place guesses, at its own height for its wires)
-        style = poleprofiles.STOCK if everywhere else _style(choose(key, *xy, float(z[k])), tags, height)
+        # (everywhere: the game's own wooden pole, in India its concrete one (poleprofiles._india): the one
+        # furniture.place guesses, at its own height for its wires)
+        style = choose(key, *xy, float(z[k]))
+        if not everywhere:
+            style = _style(style, tags, height)
         pole = (*map(float, xy), float(z[k]), yaw.get(key, 0.), style)
         row = [style.group, round(pole[0], 2), round(pole[1], 2), round(pole[2], 2), round(pole[3], 1), 1.,
                style.height, 0.]
@@ -316,7 +319,8 @@ def place(frame, box, layers, elev, props, wires, pole_profile, urban_fn=None, e
         if aa is not None:
             for ac, bc in zip(aa, ab):
                 conductors.extend(furniture.wire_lines([attachment(pa, ac), attachment(pb, bc)], ((0., 0., 0.),),
-                                                       max(pa[4].wire_radius or .012, pb[4].wire_radius or .012)))
+                                                       max(pa[4].wire_radius or .012, pb[4].wire_radius or .012),
+                                                       max_span=max_span))
         span = furniture.with_ends(conductors, rows_of[a], rows_of[b], support_ids=(a, b))
         if bands is not None:
             context.extend(span)

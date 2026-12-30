@@ -1,0 +1,44 @@
+{
+  "bne_in_kmstone_nh": {
+    "name": "bne_in_kmstone_nh",
+    "mapTo": "bne_in_kmstone_nh",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "f3b918a5-13a3-5f1e-be1c-307db99e8a71",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_stones/stone_nh.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": false
+  },
+  "bne_in_kmstone_sh": {
+    "name": "bne_in_kmstone_sh",
+    "mapTo": "bne_in_kmstone_sh",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "9289fe1f-3158-5844-b9e0-226317a4d148",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_stones/stone_sh.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0.8
+      }
+    ],
+    "doubleSided": false
+  }
+}

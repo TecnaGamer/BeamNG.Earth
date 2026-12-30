@@ -798,6 +798,57 @@ def tile(frame, box, features, walks, rings, items, carriageways, driveways, dri
     return paved + marks, spots
 
 
+def india_walls(frame, tx, ty, md, walks, rings, items, carriageways, driveways, drives, z_at, bands=None, props=None):
+    """India's compound walls (indiascenery) in front of the tile's houses: fences.inferred_rows with country "IN" on
+    the inputs tile() gives the French boundaries (the houses up to three floors and 28-410 m2, the mapped barriers
+    and areas), without the rest of the European frontage pass (finish: paving, bays, widened walks), which stays off
+    outside europewalks' countries. props (the tile's prop rows, changed in place) lose the yard trees that would stand
+    in a wall or on its street side."""
+    import logging
+    import buildings
+    import fences
+    import indiascenery
+    import roads
+    from francehouses import HOUSE_CLASSES, UNTYPED
+
+    try:
+        features = [layer for key in roads.cells_of_tile(frame, tx, ty, BUILT_FRONT_M + 2.)
+                    for layer in md.cell(key, layers=("land_use", "infrastructure", "water"), kind="demand").layers.values()]
+    except (OSError, RuntimeError, ValueError) as exc:
+        logging.getLogger("earthd.roads").debug("india walls: frontage data unavailable: %s", exc)
+        return []
+    x0, y0, x1, y1 = roads.tile_bbox(tx, ty)
+    margin = BUILT_FRONT_M + 2.
+    near = (x0 - margin, y0 - margin, x1 + margin, y1 + margin)
+    origin = np.array([x0, y0])
+    yards = []
+    for spec, *_ in items:
+        if getattr(spec, "deck", None) or (spec.min_h or 0.) > .5 or spec.shop:
+            continue
+        cls = spec.cls or ""
+        if cls in HOUSE_CLASSES | UNTYPED and (spec.floors or 0) <= 3:
+            ring = buildings.drawn_ring(spec) + origin
+            minimum = 42. if cls in UNTYPED and spec.roof == "flat" and spec.floors == 1 else 28.
+            if minimum <= abs(buildings._area2(ring)) / 2 <= 410.:
+                yards.append((spec, ring))
+    # (the tile is Indian by its centre: a house of it across the border has no Indian wall)
+    inside = indiascenery.indian_points(frame, [ring.mean(0) for _, ring in yards])
+    yards = [yard for yard, ok in zip(yards, inside) if ok]
+    if not yards:
+        return []
+    areas = _areas(frame, features, near)
+    barriers = barrier_lines(frame, features, near)
+    rows = fences.inferred_rows(frame, yards, rings, walks, carriageways, barriers, areas[0], areas[1], drives, z_at,
+                                None, residential=areas[4], public=areas[3] + areas[5], driveways=driveways,
+                                bands=bands, country="IN")
+    if props is not None:
+        out = [r for spec, _ in yards for r in (getattr(spec, "in_house", None) or {}).get("trees_out", ())]
+        if out:
+            groups = {r[0] for r in out}
+            props[:] = [r for r in props if r[0] not in groups or r not in out]
+    return rows
+
+
 def finish(frame, tx, ty, md, walks, rings, items, carriageways, driveways, drives, z_at, country, left_hand,
            redrape=False, props=None, grass=None, bands=None):
     import logging
