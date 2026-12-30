@@ -655,9 +655,10 @@ def wait_module(proc, name=GAME_EXE, wait_s=MODULE_WAIT_S, stop=None):
             time.sleep(0.5)
 
 
-def read_image(proc):
-    """(base, sections, code, code_va) of the game's image in proc: its .text read once for every patch here."""
-    base = proc.module_base(GAME_EXE)
+def read_image(proc, base=None):
+    """(base, sections, code, code_va) of the game's image in proc: its .text read once for every patch here. base:
+    wait_module's, else asked for here (one look, which fails now and then while the process loads its modules)."""
+    base = base or proc.module_base(GAME_EXE)
     if not base:
         raise ValueError(f"{GAME_EXE} is not loaded in process {proc.pid}")
     sections = pe_sections(proc.read, base)
@@ -712,9 +713,12 @@ def attach(user_dir, wait_s=600.0, log=None, block=True, with_cloudctl=False, st
     except OSError as e:
         unavailable(e)
         return None
-    wait_module(proc, stop=stop)        # (read_image says why when it never shows)
+    base = wait_module(proc, stop=stop)     # (read_image says why when it never shows)
+    if stop.is_set():                   # (the launcher ends: nothing was tried, so no "not applied" either)
+        proc.close()
+        return None
     try:
-        image = read_image(proc)        # (one read of the game's code for both patches)
+        image = read_image(proc, base)  # (one read of the game's code for both patches)
     except (OSError, ValueError, struct.error) as e:
         unavailable(e)
         proc.close()

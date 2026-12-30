@@ -5,8 +5,11 @@ import hashlib
 import os
 import struct
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -173,6 +176,110 @@ class WaitModule(unittest.TestCase):
     def test_gives_up_when_the_game_is_gone_or_the_time_is_up(self):
         self.assertIsNone(ep.wait_module(self.Proc(after=99, alive=False), wait_s=5.0))
         self.assertIsNone(ep.wait_module(self.Proc(after=99), wait_s=0.0))
+
+
+class AttachWaits(unittest.TestCase):
+    """attach (dtsmooth here, terfast's too) on a stand-in process: a module that shows late, a second look at the
+    module list that fails, a stop during the wait. Nothing is written to any process."""
+
+    BASE = 0x140000000
+
+    class Proc:
+        def __init__(self, answers, on_look=None):
+            self.pid, self.answers, self.on_look = 7, list(answers), on_look
+            self.looks, self.closed, self.reads = 0, 0, []
+
+        def module_base(self, name):
+            self.looks += 1
+            if self.on_look:
+                self.on_look()
+            return self.answers.pop(0) if self.answers else None
+
+        def alive(self):
+            return True
+
+        def read(self, va, n):
+            self.reads.append(va)
+            return bytes(n)
+
+        def close(self):
+            self.closed += 1
+
+    class Stop(threading.Event):
+        """The launcher's stop event, its waits without their time."""
+
+        def wait(self, timeout=None):
+            return self.is_set()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.user = tmp.name
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for k in [k for k in os.environ if k.startswith("BNGEARTH_")]:
+            del os.environ[k]
+        sections = [(".text", 0x1000, 0x10, 0x10)]
+        for p in (mock.patch.object(ep, "game_pid", lambda: 7), mock.patch.object(ep, "keep_saying", lambda *_: None),
+                  mock.patch.object(ep, "pe_sections", lambda read, base: sections),
+                  mock.patch("time.sleep", lambda s: None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def status(self, name):
+        p = Path(self.user, "temp", name)
+        return p.read_text() if p.exists() else None
+
+    def dtsmooth(self, proc, stop=None):
+        """(attach's result, the images DtSmoothWin.apply was given)"""
+        images = []
+
+        def apply(self, params=None, image=None):
+            images.append(image)
+            self.block, self.hook = 0x1000, {"site": 0x2000}
+        with mock.patch.object(ep, "WinProcess", lambda pid: proc), \
+                mock.patch.object(ep.DtSmoothWin, "apply", apply), \
+                mock.patch.object(ep.DtSmoothWin, "follow", lambda self, cloud=None: None):
+            got = ep.attach(self.user, log=lambda s: None, stop=stop or self.Stop())
+        return got, images
+
+    def test_dtsmooth_with_a_late_module(self):
+        """Shown at the third look, and every later look fails: patched, with the base that was found."""
+        proc = self.Proc([None, None, self.BASE])
+        got, images = self.dtsmooth(proc)
+        self.assertIsNotNone(got, self.status(ep.STATUS_FILE))
+        self.assertEqual(images[0][0], self.BASE)
+        self.assertEqual(images[0][3], self.BASE + 0x1000)
+        self.assertEqual(proc.looks, 3)
+        self.assertIn("ready", self.status(ep.STATUS_FILE))
+
+    def test_dtsmooth_says_why_when_it_never_shows(self):
+        proc = self.Proc([])
+        with mock.patch.object(proc, "alive", lambda: False):
+            got, images = self.dtsmooth(proc)
+        self.assertIsNone(got)
+        self.assertEqual((images, proc.closed), ([], 1))
+        self.assertIn("is not loaded in process 7", self.status(ep.STATUS_FILE))
+
+    def test_a_stop_during_the_wait_writes_no_status(self):
+        stop = self.Stop()
+        proc = self.Proc([], on_look=stop.set)
+        got, images = self.dtsmooth(proc, stop)
+        self.assertIsNone(got)
+        self.assertEqual((images, proc.closed, proc.reads), ([], 1, []))
+        self.assertIsNone(self.status(ep.STATUS_FILE))
+
+    def test_terfast_with_a_late_module(self):
+        """The same for terfast: its apply reads the code at the base the wait found (the zeros here are no game
+        code, so it is refused for that, not for a module that is not loaded)."""
+        import enginepatch_terfast as et
+        proc = self.Proc([None, None, self.BASE])
+        with mock.patch.object(ep, "WinProcess", lambda pid: proc):
+            self.assertIsNone(et.attach(self.user, log=lambda s: None))
+        self.assertEqual((proc.looks, proc.closed), (3, 1))
+        self.assertIn(self.BASE + 0x1000, proc.reads)
+        self.assertNotIn("not loaded", self.status(et.STATUS_FILE))
 
 
 if __name__ == "__main__":

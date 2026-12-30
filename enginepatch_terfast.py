@@ -301,12 +301,13 @@ class TerFastWin:
         self.block = None
         self.stop = threading.Event()
 
-    def apply(self, check=False, tries=5):
+    def apply(self, check=False, tries=5, base=None):
+        """base: the game image's, when the caller has it (enginepatch.wait_module), else looked for here."""
         import enginepatch_terfast_code as tc
         # (the image reads fail cleanly as a refusal, as enginepatch.attach's do: a raise here ended the attach thread
         # with no status line; r290)
         try:
-            base = self.p.module_base(ep.GAME_EXE)
+            base = base or self.p.module_base(ep.GAME_EXE)
             if not base:
                 return f"{ep.GAME_EXE} is not loaded in process {self.p.pid}"
             text = [s for s in ep.pe_sections(self.p.read, base) if s[0] == ".text"]
@@ -422,9 +423,9 @@ def attach(user_dir, wait_s=600.0, log=None, block=True):
     except OSError as e:
         report_sticky(user_dir, f"not applied: {e}", log)
         return None
-    ep.wait_module(proc)    # (apply says why when it never shows)
+    base = ep.wait_module(proc)     # (apply says why when it never shows)
     t = TerFastWin(proc, user_dir, log)
-    why = t.apply(check=os.environ.get("BNGEARTH_TERFAST_CHECK", "") not in ("", "0"))
+    why = t.apply(check=os.environ.get("BNGEARTH_TERFAST_CHECK", "") not in ("", "0"), base=base)
     if why:
         report_sticky(user_dir, f"not applied: {why}; stock", log)
         proc.close()
