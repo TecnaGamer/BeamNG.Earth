@@ -1378,14 +1378,13 @@ def windows_steam():
     return kernel.launch_steam_paths(exe, root, os.path)
 
 
+def _task_kernel():
+    return apppaths.launcher_kernel("LAUNCH_TASK_ABI", "Windows startup processes")
+
+
 def windows_steam_running():
     """Is Steam's client (steam.exe) running? None when Windows could not be asked."""
-    try:
-        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq steam.exe", "/FO", "CSV", "/NH"],
-                           capture_output=True, timeout=PROCESS_QUERY_S)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return _location_kernel().launch_steam_running(r.stdout)
+    return _task_kernel().launch_probe_steam(subprocess.run, PROCESS_QUERY_S, subprocess.TimeoutExpired)
 
 
 def _steam_watch_kernel():
@@ -1963,12 +1962,7 @@ def game_launcher_running():
     starting, however long the player takes there."""
     if not IS_WIN:
         return False
-    try:
-        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq BeamNG.drive.exe", "/FO", "CSV", "/NH"],
-                           capture_output=True, timeout=PROCESS_QUERY_S)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return '"BeamNG.drive.exe"' in (r.stdout or b"").decode("utf-8", errors="replace")
+    return _task_kernel().launch_probe_launcher(subprocess.run, PROCESS_QUERY_S, subprocess.TimeoutExpired)
 
 
 # Public bound for callers checking clipped lines at the end of a server log.

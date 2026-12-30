@@ -160,8 +160,61 @@ fn launch_steam_running(output: &Obj<'_>) -> PyResult<bool> {
     Ok(output.is_truthy()? && core::steam_running(output.cast::<PyBytes>()?.as_bytes()))
 }
 
+mod tasks;
+
+fn tasklist(
+    task: tasks::Task,
+    run: &Obj<'_>,
+    seconds: &Obj<'_>,
+    expired: &Obj<'_>,
+) -> PyResult<Option<bool>> {
+    let py = run.py();
+    let args = pyo3::types::PyList::new(py, task.command())?;
+    let kw = PyDict::new(py);
+    kw.set_item("capture_output", true)?;
+    kw.set_item("timeout", seconds)?;
+    let result = match run.call((args,), Some(&kw)) {
+        Ok(result) => result,
+        Err(e)
+            if e.is_instance_of::<pyo3::exceptions::PyOSError>(py)
+                || e.is_instance(py, expired) =>
+        {
+            return Ok(task.observed(None))
+        }
+        Err(e) => return Err(e),
+    };
+    let out = result.getattr("stdout")?;
+    let bytes = if out.is_none() {
+        &[][..]
+    } else {
+        out.cast::<PyBytes>()?.as_bytes()
+    };
+    Ok(task.observed(Some(bytes)))
+}
+
+#[pyfunction]
+fn launch_probe_steam(
+    run: &Obj<'_>,
+    seconds: &Obj<'_>,
+    expired: &Obj<'_>,
+) -> PyResult<Option<bool>> {
+    tasklist(tasks::Task::Steam, run, seconds, expired)
+}
+
+#[pyfunction]
+fn launch_probe_launcher(
+    run: &Obj<'_>,
+    seconds: &Obj<'_>,
+    expired: &Obj<'_>,
+) -> PyResult<Option<bool>> {
+    tasklist(tasks::Task::Launcher, run, seconds, expired)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LAUNCH_LOCATION_ABI", 1)?;
+    m.add("LAUNCH_TASK_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(launch_probe_steam, m)?)?;
+    m.add_function(wrap_pyfunction!(launch_probe_launcher, m)?)?;
     m.add_function(wrap_pyfunction!(launch_read_ini, m)?)?;
     m.add_function(wrap_pyfunction!(launch_beamng_ini, m)?)?;
     m.add_function(wrap_pyfunction!(launch_windows_installs, m)?)?;
