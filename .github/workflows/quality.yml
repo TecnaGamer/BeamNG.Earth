@@ -125,7 +125,7 @@ jobs:
       matrix:
         os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 75      # (Windows: 45 with the module compiled anew and the small programs, Dec 30)
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
