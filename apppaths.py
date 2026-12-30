@@ -278,9 +278,12 @@ def _linux_tools(order=None):
     """The dialog programs on this desktop, the one to use first (order: else the desktop's own first); none without a
     desktop or in Steam's Game Mode (no windows to show)."""
     env = os.environ
-    return _native().app_dialog_tools(bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")),
-                                      bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")),
-                                      env.get("XDG_CURRENT_DESKTOP", ""), order, shutil.which)
+    kernel = launcher_kernel("APP_DIALOG_ORDER_ABI", "desktop dialog order")
+    names = kernel.app_dialog_candidates(
+        bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")),
+        bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")), env.get("XDG_CURRENT_DESKTOP", ""), order)
+    # PATH may include network mounts. Probe it only after the native call returns.
+    return [name for name in names if shutil.which(name)]
 
 
 # Windows' own folder window (the Explorer-style one: IFileOpenDialog with FOS_PICKFOLDERS; WinForms'
@@ -463,8 +466,18 @@ def _confirm_commands(title, text, yes, no):
     # (an empty text box, not buttons or a list: there arrows, Space and Enter could choose Allow. Both programs read \n
     # and \\ in their text. zenity's entry takes it as plain text, no markup, with _ marking a shortcut key; kdialog's
     # takes & as that mark and a text with a tag as rich text)
-    return launcher_kernel("APP_LINUX_QUESTION_ABI", "Linux permission prompt").app_linux_question(
-        title, f"{text}\n\n{TYPE_IT}", str(CONFIRM_S), shutil.which, _linux_tools)
+    kernel = launcher_kernel("APP_LINUX_PROMPT_ABI", "Linux permission prompt")
+    # Preserve surrogate-escaped path bytes in both directions.
+    text = f"{text}\n\n{TYPE_IT}".encode("utf-32-le", "surrogatepass")
+    body, order = kernel.app_question_text(text)
+    timeout = bool(shutil.which("timeout"))
+    tools = _linux_tools(order)
+    commands = kernel.app_linux_question(title, body, str(CONFIRM_S), timeout, tools)
+    for _, argv, _ in commands:
+        for i, arg in enumerate(argv):
+            if isinstance(arg, bytes):
+                argv[i] = arg.decode("utf-32-le", "surrogatepass")
+    return commands
 
 
 def confirm(title, text, yes, no, run=None):
