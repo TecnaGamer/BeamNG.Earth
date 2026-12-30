@@ -353,8 +353,10 @@ loco2.x, wagon.x, tail.x = 0, 24.8, 12.4
 loco2.y, wagon.y, tail.y, loco2.yaw, wagon.yaw, tail.yaw = 0, 0, 0, 0, 0, 0
 local round = { { veh = 1, trailer = 2, node = 11, trailerNode = 10 }, { veh = 2, trailer = 4, node = 11, trailerNode = 10 },
   { veh = 4, trailer = 1, node = 11, trailerNode = 10 } }
+for _, c in ipairs(round) do c.both = true end
 _, _, all = roads.putOnRails(round, geodesy)
 T.check(#all == 2 and all[1] ~= round[1] and all[2] ~= round[1], 'the broken coupling does not count')
+T.check(not round[2].both and round[3].both, 'only the middle car is still coupled at both ends')
 list[4] = nil
 -- rails that carry nothing yet
 loco2.moved, tile.colWant.railcol, tile.railcol = nil, true, nil
