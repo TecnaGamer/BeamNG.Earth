@@ -31,6 +31,7 @@ MODULES = (
     "test_native_stress",
     "test_bridge_level_spans",
     "test_linux_question",
+    "test_shape_river_port", "test_blockcache",
     "test_barriers", "test_boundary_rendering",
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
