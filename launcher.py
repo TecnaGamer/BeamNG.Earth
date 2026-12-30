@@ -1312,17 +1312,8 @@ def gcpatch_lib():
 
 def clean_env():
     """The environment for the game: without the frozen app's library path (PyInstaller keeps the original)."""
-    env = dict(os.environ)
-    for k in ("LD_LIBRARY_PATH",):
-        orig = env.pop(k + "_ORIG", None)
-        if FROZEN:
-            if orig is not None:
-                env[k] = orig
-            else:
-                env.pop(k, None)
-    for k in ("APPDIR", "APPIMAGE", "ARGV0", "OWD"):      # AppImage runtime variables
-        env.pop(k, None)
-    return env
+    native = apppaths.launcher_kernel("EXTERNAL_ENV_ABI", "game environment")
+    return native.child_external(os.environ, "game", bool(FROZEN), IS_WIN)
 
 
 def steam_launch(game_args=()):

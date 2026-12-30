@@ -39,3 +39,11 @@ def overlay(env, text, win=None):
 
 def canonical(mapping, win=None):
     return fast._ef.child_canonical(mapping, WIN if win is None else win)
+
+
+def external(env, program, frozen=False):
+    """A fresh environment for an external program, never a worker."""
+    fast.require(734, "external environment")
+    if getattr(fast._ef, "EXTERNAL_ENV_ABI", None) != 1:
+        raise fast.NativeMissing(f"external environment needs EXTERNAL_ENV_ABI 1: {fast.REBUILD}")
+    return fast._ef.child_external(env, program, bool(frozen), os.name == "nt")
