@@ -10,6 +10,12 @@ Status: **in use** = used by the current main branch; **branch** = on a feature 
 yet; **planned** = in the roadmap, not used yet; **reference** = consulted for research or tuning
 only, nothing redistributed. Licence notes marked *(verify)* must be re-checked before any release.
 
+## Hybrid road traffic
+
+Hybrid road traffic reads the player's installed BeamNG.drive simple_traffic assets (© BeamNG GmbH, BeamNG.drive EULA) for use inside the game. Local derivatives stay in the player's temporary folder. The source distribution includes Earth’s model preparation code and original fallback silhouettes only.
+
+Agent Traffic Mod by AgentMooshroom5 and contributors is an optional local dependency. Vehicle models, materials and configurations remain with their respective creators. Earth reads the installed ZIP locally for in-game use. No Agent Traffic content is bundled.
+
 ## Interface translations
 
 These are BeamNG.Earth translations contributed in PR #1484 and PR #1607, based on the mod's English text.

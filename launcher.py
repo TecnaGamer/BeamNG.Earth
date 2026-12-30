@@ -3326,6 +3326,10 @@ def run(args):
         # served folder's, tq259 round 7, design review r259g F2)
         first_read, plan_env = first_start(user_dir, served)     # (one cliff freeze with it: round 16, r259t P3-3)
         status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running, env=plan_env)
+        if not running:
+            import ambientstock
+            chosen = getattr(getattr(launch, "install", None), "root", None)
+            ambientstock.prepare(chosen or game_install_dir, user_dir, say)
         # the game read its mod list without this copy: its Lua is reloaded once the server runs (install.py)
         reload_game = running and status in ("updated", "installed", "enabled")
         row(t("launcher.label.mod"), {"current": t("launcher.mod.current"), "enabled": t("launcher.mod.enabled"), "updated": t("launcher.mod.updated"),
