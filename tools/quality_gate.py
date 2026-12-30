@@ -29,6 +29,7 @@ MODULES = (
     "test_plan_neutral", "test_seamprobe", "test_ground_rules", "test_cip_pin",
     "test_prefetch_chain", "test_preload_place", "test_demand", "test_roadwidth", "test_roadcorners",
     "test_sketchfab_assets", "test_subsea_tunnels", "test_tunnels",
+    "test_map_screen",
     "test_host_package", "test_carriageway_solver",
     "test_portugal_imagery",
     "test_tile_votes",

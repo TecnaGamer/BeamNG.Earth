@@ -8,6 +8,8 @@ pub mod cover;
 #[path = "../../earthfast/src/farcover/core.rs"]
 pub mod far_overlap;
 pub mod fold;
+#[path = "../../earthfast/src/mapscreen/core.rs"]
+pub mod mapscreen;
 pub mod lattice;
 #[path = "../../earthfast/src/tilevotes/core.rs"]
 pub mod tilevotes;

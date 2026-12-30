@@ -69,6 +69,7 @@ mod pyin;   // (species.rs' validated-input layer: the only reader of its caller
 mod devctx;
 mod reach;
 mod imagerymask;
+mod mapscreen;
 mod devraster;
 mod cog;
 mod roofs;
@@ -7232,6 +7233,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(layerfold::layer_fold, m)?)?;
     // 221: the stations' small geometry (busstations.contains / dist_to_path, railstations._crossings): stationgeom (that branch's 222)
     imagerymask::register(m)?;
+    mapscreen::register(m)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_contains, m)?)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_path_dist, m)?)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_crossings, m)?)?;
