@@ -137,6 +137,7 @@ import roadmesh as roadmeshmod  # noqa: E402
 import roadwear  # noqa: E402
 import roadwidth as roadwidthmod  # noqa: E402
 import revisit as revisitmod  # noqa: E402
+import lateground  # noqa: E402
 import latework  # noqa: E402
 import farrestore as farrestoremod  # noqa: E402
 import signstream  # noqa: E402
@@ -589,6 +590,17 @@ BASE_SIZES = (1024, 2048, 4096)
 def base_ao_vfs(px):
     """The level's flat AO map of ground photo size px (every surface layer's aoBaseTex at that size)."""
     return BASE_AO_VFS if px == BASE_PX else f"{BASE_AO_VFS[:-4]}_{px}.png"
+
+
+@functools.lru_cache(maxsize=16384)
+def global_edge(z, x, y):
+    """A global far tile's edge (m) in its own frame, whatever the anchor: bit for bit the Built.size of its geometry
+    (farfield.build_global), over which blockworker.far_global_tile draws its texture. The same kernel's size, asked for
+    on the smallest mesh it takes (2 x 2 cells at height 0, some microseconds): it is of the tile's corners at h = 0, no
+    height and no cell count in it. GTile.size is the edge in the selecting anchor's plane (the selection's, tq792)."""
+    return float(fast._ef.far_global_mesh(z, x, y, np.zeros((3, 3)), np.zeros((5, 5)), 0.0)[9])
+
+
 # The kept base photos' own version (base_revisit_key): earthd.py is not in the revisit code key (revisit.source_closure
 # takes the modules that call revisit.key / load / store, and this one calls them as revisitmod), so a change here to how
 # a block's photo is made (write_base, write_quick_base's overlap, _base_in's arguments, BASE_SHIFT_M) bumps it, or a
@@ -1495,9 +1507,11 @@ class _SentLog(deque):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.ever = set()
+        self.last = {}          # anchor id -> its last ones (another game's do not push them out: Server.late_blocks)
 
     def append(self, key):
         self.ever.add(key)
+        self.last.setdefault(key[0], deque(maxlen=self.maxlen)).append(key)
         super().append(key)
 
 
@@ -1563,9 +1577,16 @@ class Server:
         # on disk, the 'wet_packs' message / hello.wetPacks; the 2026-11-28 lag hunt: the game packing them itself at
         # the first damp and wet steps froze it 12.4 s on a Steam Deck)
         self.wet_ready = {}                 # ground photo size -> the paved layers ready (None: all, no gate)
+        self.snow_ready = None              # the snow look's packs verified (Winter on: its word in the same messages)
         self.wet_version = 0                # (bumped at each change: a connection that missed one gets it at a pose)
         self.wet_lock = threading.Lock()
         self.ground_dirs = (user_dir, os.environ.get("BNGEARTH_GAME_DIR"))
+        self.ground_lock = threading.Lock()     # (one prefill at a time)
+        self.ground_packs = {}              # the packs made: key -> terrainprefill.Made, None: could not be written
+        self.ground_asked = False           # a game connected since a running prefill last looked at them
+        self.ground_waits = False           # (a check waits already)
+        self.ground_back = False            # a look's word was taken back since the prefill last began
+        self.ground_first = frozenset()     # the materials of the blocks sent so far: their packs next (ground_listed)
         self.base_px = BASE_PX
         threading.Thread(target=self._ground_textures, args=self.ground_dirs, name="terraintex", daemon=True).start()
         self.out_dir = os.path.join(root, self.sid)
@@ -1696,7 +1717,16 @@ class Server:
         self.degraded_fails = {}            # ck -> consecutive failure count (for per-tile backoff)
         self.degraded_retry = {}            # ck -> next monotonic time to retry retexturing
         if self.net is not None:
-            self.net.on_circuit_closed = self._on_circuit_closed
+            # Shared data sources may keep the fetcher past the server's lifetime.
+            import weakref
+            owner = weakref.WeakMethod(self._on_circuit_closed)
+
+            def recovered(host_name):
+                callback = owner()
+                if callback is not None:
+                    callback(host_name)
+
+            self.net.on_circuit_closed = recovered
         # Heightmap workers: with the block processes they mostly wait on a process, and with two a
         # request queued behind a prefetch and an earlier request (3.5 s at 90 m/s, 2026-10-12)
         self.hm_pool = ThreadPoolExecutor(HM_THREADS, thread_name_prefix="heightmap")
@@ -1984,9 +2014,20 @@ class Server:
         self.make_fast_pool = None      # n -> such a pool (main_async: the road pool's initializer), or None
         self.models_ahead = None        # threedmr.Ahead (main: the 3dmr models' outlines asked for ahead of the tiles)
         self.models_looked = -math.inf  # time.monotonic() of models_look's last look
+        self.late_log = []              # [lateground.entry]: those the processes are not told of yet (late_look)
+        self.late_lock = threading.Lock()       # (late_build's appends to it)
+        self.late_look_at = -math.inf   # time.monotonic() before which late_look does not look again
+        self.late_task = None           # the last late_switch's
+        self.late_switching = None      # while one publishes cells and their road tiles are built again: its boxes
+        #                                 (degrees), until (time.monotonic(): no block waits longer), told (late_wait)
+        self.late_old = set()           # keys of blocks started while one published: maybe of the old plans (terrain)
+        self.late_short = (-math.inf, frozenset())      # (when, the run's cells planned short: late_waits)
+        self.late_at = {}               # anchor id -> (frame, x, y): the place it is prepared for (late_focus, late_m)
         self.rock_heal = None           # rockheal.RockHeal, from the first rock built without its photo (rock_wait)
         self.late = None                # latework.LateWork (start_late: road content built short, built again later)
         self.late_pool = None
+        self.make_late_pool = None      # () -> a late pool of one process, where none is kept (main_async: compact)
+        self.late_own = None            # that pool while one runs (late_open): the late builds' alone, no live job's
         # the settings page's "Restart world server" (srvrestart.py): the start-time values of the settings read only
         # at a start (hello.startSettings; main), whether a supervisor starts this server again (hello.restartable), and
         # main_async's stop (set by request_restart)
@@ -2258,12 +2299,104 @@ class Server:
         return streamleases.sweeper().claimed_sessions(self)
 
     def _ground_textures(self, user_dir, game_dir):
-        """(a thread) the wet look's packs at the photo size in use (terrainprefill.prefill only_wet: level files only),
-        then terraintex.ensure and the rest: the squares' PNGs exist before their packs."""
-        px = getattr(self, "base_px", BASE_PX)
-        terrainprefill.prefill(user_dir, game_dir, active_px=px, on_wet_ready=self.wet_packs_ready, only_wet=True)
-        terraintexmod.ensure(user_dir, game_dir)
-        terrainprefill.prefill(user_dir, game_dir, active_px=getattr(self, "base_px", px))
+        """(a thread) The ground's packed textures made (_ground_make), one prefill at a time; nothing when no word is
+        due any more (set_base_px: a running prefill took the new size up itself)."""
+        with self.ground_lock:
+            if self._ground_due():
+                self._ground_make(user_dir, game_dir)
+
+    def _ground_make(self, user_dir, game_dir):
+        """(ground_lock held) the wet look's packs at the photo size in use (terrainprefill.prefill only_wet: level
+        files only), then terraintex.ensure and the rest, the snow look's first: the squares' PNGs exist before their
+        packs, and before the seconds the snow look's take (the mod looks for them once). From the start again when the
+        photo size changed, or when a game connected and packs made by then are gone or a word was taken back
+        (_ground_stop)."""
+        cut = True
+        while cut:
+            px = getattr(self, "base_px", BASE_PX)
+            self.ground_back = False        # (both words come again from here on)
+            kw = dict(active_px=px, on_wet_ready=self.wet_packs_ready, made=self.ground_packs,
+                      stop=lambda px=px: self._ground_stop(px))
+            cut = terrainprefill.prefill(user_dir, game_dir, only_wet=True, **kw)["cut"]
+            if not cut:
+                terraintexmod.ensure(user_dir, game_dir)
+                cut = terrainprefill.prefill(user_dir, game_dir, on_snow_ready=self.snow_packs_ready,
+                                             first=lambda: self.ground_first, **kw)["cut"]
+
+    def _ground_stop(self, px):
+        """(a running prefill for photo size px, before each pack) Must it begin again?"""
+        if getattr(self, "base_px", px) != px:
+            return True
+        if not self.ground_asked:
+            return False
+        self.ground_asked = False
+        return self._ground_forget(self._ground_lost()) or self.ground_back
+
+    def _ground_due(self):
+        """Is a look's word not given that should be: no paved layer's at the photo size in use, or with Winter on the
+        snow look's? Asked behind every hello's look (_ground_recheck) and at a new photo size (set_base_px,
+        _ground_textures), whoever took the word back or never gave it: then one more run, which ends in the word or in
+        the log's reason (terrainprefill.prefill: "left to the game", "could not be written", "off"), and no other
+        before the next hello or size. An empty list is no word (one failed look leaves it), None is one: no gate."""
+        return self.wet_ready.get(self.base_px, []) == [] or snowcovermod.ON and self.snow_ready is not True
+
+    def _ground_forget(self, lost):
+        """(the prefill's thread) These packs are to be made again. Returns whether there are any."""
+        for k in lost:
+            self.ground_packs.pop(k, None)
+        if lost:
+            log.info("terrain prefill: %d packed ground textures are not in the game's cache: made again", len(lost))
+        return bool(lost)
+
+    def _ground_lost(self, looks_only=False):
+        """The packs made that the game would not take any more (terrainprefill.stands; looks_only: of the wet and the
+        snow look, a few files). A look that lost one is not ready from here on, until a run says so again: the
+        prefill's thread begins one for what it finds lost itself, and for a word another look took back (ground_back,
+        _ground_due), for that file may be readable again by then."""
+        user_dir = self.ground_dirs[0]
+        lost = {k: m.look for k, m in list(self.ground_packs.items())
+                if m is not None and (m.look or not looks_only) and not terrainprefill.stands(user_dir, k, m)}
+        wet, snow = "wet" in lost.values(), "snow" in lost.values()
+        if wet or snow:
+            with self.wet_lock:
+                changed = bool(wet and self.wet_ready or snow and self.snow_ready)
+                self.wet_ready = {} if wet else self.wet_ready
+                self.snow_ready = False if snow else self.snow_ready
+                self.wet_version += changed
+                self.ground_back = self.ground_back or changed
+            if changed:
+                Server._tell_wet_ready(self)
+        return list(lost)
+
+    def ground_packs_check(self):
+        """(event loop, a game's hello, before the answer) Are the ground's packs still there? At its first start after
+        an update the game moves its user folder's content away, seconds after this server began to write them: what was
+        written by then was gone and the game packed it itself (28 s, tq547run 2026-12-15). The wet and the snow look's
+        few files now, so that this hello says what is true; all of them on the prefill's thread: before its next pack
+        when one runs (_ground_stop), else on one of their own."""
+        if getattr(self, "ground_lock", None) is None:
+            return
+        Server._ground_lost(self, looks_only=True)
+        self.ground_asked = True
+        if not self.ground_waits:
+            self.ground_waits = True
+            threading.Thread(target=self._ground_recheck, args=self.ground_dirs, name="groundcheck", daemon=True).start()
+
+    def _ground_recheck(self, user_dir, game_dir):
+        """(a thread, behind a prefill still running) The prefill once more when a pack it made is gone, one could not
+        be written or a look has no word (_ground_due): once a hello, so a folder that stays unwritable is no loop."""
+        with self.ground_lock:
+            self.ground_waits = self.ground_asked = False       # (a hello from here on may see another folder)
+            if self._ground_forget(self._ground_lost()) or None in self.ground_packs.values() or self._ground_due():
+                self._ground_make(user_dir, game_dir)
+
+    def ground_listed(self, materials):
+        """(event loop) A block that goes to a game lists these materials ([[name, ground model]]): the packs of theirs
+        that are still missing are made next (terrainprefill.prefill first)."""
+        have = getattr(self, "ground_first", None)
+        names = {m[0] for m in materials or ()}
+        if have is not None and not names <= have:
+            self.ground_first = have | names
 
     def wet_packs_ready(self, px, layers=None):
         """(any thread) The wet look's packs of ground photo size px are done: layers = the paved layers whose packs
@@ -2281,15 +2414,36 @@ class Server:
             self.wet_version += 1
         log.info("terrain prefill: the wet look's packs at %d px ready (%s)", px,
                  "no gate" if val is None else ", ".join(val) or "no paved layer verified: they stay dry")
+        Server._tell_wet_ready(self)
+
+    def snow_packs_ready(self, ok):
+        """(the prefill's thread) The snow look's packs are all verified on disk, or not (terrainprefill.prefill): the mod
+        puts the stock snow on the snow layer only with this word. Told as the wet look's."""
+        if not snowcovermod.ON:
+            return
+        with self.wet_lock:
+            if self.snow_ready == ok:
+                return
+            self.snow_ready = ok
+            self.wet_version += 1
+        log.info("terrain prefill: the snow look's packs %s", "ready" if ok else
+                 "not ready: the snow ground keeps its own grain")
+        Server._tell_wet_ready(self)
+
+    def _tell_wet_ready(self):
         loop = getattr(self, "loop", None)
         if loop is not None and not loop.is_closed():
             loop.call_soon_threadsafe(self._send_wet_ready)
 
     def wet_packs_msg(self):
-        """(version, the 'wet_packs' message) of the readiness now: ready = {photo size: [layers] or "all"}."""
+        """(version, the 'wet_packs' message) of the readiness now: ready = {photo size: [layers] or "all"}; while
+        Winter is on, snow = the snow look's packs are verified."""
         with self.wet_lock:
             ready = {str(px): ("all" if v is None else list(v)) for px, v in sorted(self.wet_ready.items())}
-            return self.wet_version, {"type": "wet_packs", "ready": ready}
+            out = {"type": "wet_packs", "ready": ready}
+            if snowcovermod.ON:
+                out["snow"] = getattr(self, "snow_ready", None) is True
+            return self.wet_version, out
 
     def _send_wet_ready(self):
         for c in list(getattr(self, "connections", ()) or ()):
@@ -3002,12 +3156,10 @@ class Server:
             return g.apply(la_, lo_, z, gradingmod.ROAD_LIFT) if g is not None else z
         decks = {}
         try:            # the bridges' deck heights (the road tiles' BridgeProfiles, one per anchor)
-            with self.grader_lock:
-                if anchor.bridges is None:
-                    anchor.bridges = self.chain_view(anchor, "bridges", elev)
-            for fid, _spec, xy, z, _lon in anchor.bridges.parts(feats, (x - w, y - w, x + w, y + w)):
+            bridges = Server.bridges_of(self, anchor, elev, g)
+            for fid, _spec, xy, z, _lon in bridges.parts(feats, (x - w, y - w, x + w, y + w)):
                 decks.setdefault(fid, []).append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
-                                                  anchor.bridges.depth_of(fid)))
+                                                  bridges.depth_of(fid)))
         except Exception as e:          # no decks: the graph follows the ground under bridges
             log.debug("navgraph decks: %s: %s", type(e).__name__, e)
         # (Germany's mapped nodes too: its junction signs on, the graph's window in Germany)
@@ -3018,10 +3170,7 @@ class Server:
         de_routes = blockworker._de_routes(self.mapdata, keys) if de_nodes else ()
         tun, open_tun = {}, {}
         try:
-            with self.grader_lock:
-                if anchor.tunnels is None:
-                    anchor.tunnels = self.chain_view(anchor, "tunnels", elev, g)
-            tun, open_tun = navgraphmod.tunnel_floors(anchor.tunnels, feats, (x - w, y - w, x + w, y + w))
+            tun, open_tun = navgraphmod.tunnel_floors(Server.tunnels_of(self, anchor, elev, g), feats, (x - w, y - w, x + w, y + w))
         except Exception as e:
             log.debug("navgraph tunnels: %s: %s", type(e).__name__, e)
         graph = navgraphmod.build(anchor.frame, feats, elev, (x, y), urban, decks=decks, tunnels=tun, open_tunnels=open_tun,
@@ -3743,12 +3892,180 @@ class Server:
 
     def start_late(self, pool):
         """What a session built short (road geotiles' content, map cells' plans) built again in pool once its lidar is
-        in (latework.py)."""
+        in (latework.py). pool None: a process started for it when needed (make_late_pool, late_open)."""
         import roadz
         self.late_pool = pool
         self.late = latework.LateWork(self.late_build, self.late_kept, Server.late_cells, roadz.PROVIDER,
-                                      getattr(pool, "workers", 1), self.late_scan, self.late_idle)
+                                      getattr(pool, "workers", 1), self.late_scan, self.late_idle,
+                                      rest=None if pool is not None else self.late_close, blind_ok=pool is not None)
+        if roadz.PROVIDER is not None:
+            roadz.PROVIDER.lidar_in = self.late.lidar_in
         self.late.start()
+
+    def late_open(self):
+        """The late builds' pool: the one kept, else its own (make_late_pool), started now when the server's memory
+        limit and the computer's free memory leave room; None: not now. The late-work thread (one without a kept pool)."""
+        if self.late_pool is not None or self.late_own is not None or self.make_late_pool is None:
+            return self.late_pool or self.late_own
+        import budget
+        free = budget.free_gb()
+        if not poolsmod.burst_fits("late", 1) or (free is not None and free < LATE_FREE_GB):
+            log.debug("late work: no room for its process (%s GB free)", free)
+            return None
+        self.late_own = self.make_late_pool()
+        log.info("late work: its process started")
+        return self.late_own
+
+    def late_close(self):
+        """Nothing was built for latework.LATE_CLOSE_S: late_open's process goes, its memory with it."""
+        pool, self.late_own = self.late_own, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+            log.info("late work: its process closed")
+
+    def late_blocks(self):
+        """The keys of the blocks in use, of every connection: the one each game stands on, those committed and handed out
+        last, those being built or painted again. No late plans are published near them (late_clear), so that none of
+        them is ever built again for late data."""
+        last = getattr(self.hm_sent, "last", {})
+        return ({k for aid in Server.late_aids(self) for k in last.get(aid, ())}
+                | {c.hm_key for c in list(self.connections) if c.hm_key is not None} | set(self.hm_committed)
+                | set(self.hm_sent) | set(self.hm_inflight) | set(getattr(self, "hm_repainting", ())))
+
+    def late_aids(self):
+        """The ids of the anchors the connected games are on or being prepared for."""
+        return {a for c in list(self.connections) for a in (c.active, getattr(c, "preparing_aid", None))
+                if a is not None}
+
+    def late_clear(self, boxes, blocks=None):
+        """Is every block in use lateground.LATE_PAD_M from the degree boxes? (One of an anchor gone: no car is there.)"""
+        near = {}
+        for key in Server.late_blocks(self) if blocks is None else blocks:
+            anchor = self.anchors.get(key[0])
+            if anchor is None:
+                continue
+            if key[0] not in near:
+                near[key[0]] = lateground.frame_boxes(anchor.frame, boxes, lateground.LATE_PAD_M)
+            if lateground.on_block(near[key[0]], lateground.block_box(key, self.layout.block)):
+                return False
+        return True
+
+    def late_look(self, now=None):
+        """The event loop, at a pose, once a cell came late: late_switch, one at a time, every lateground.LOOK_S."""
+        now = time.monotonic() if now is None else now
+        if lateground.ON and self.late_log and now >= self.late_look_at and (
+                self.late_task is None or self.late_task.done()):
+            self.late_look_at = now + lateground.LOOK_S
+            self.late_task = asyncio.ensure_future(Server.late_switch(self))
+
+    async def late_switch(self):
+        """late_log's areas with no block in use near them (late_clear) made the session's: the blocks cached on them go,
+        the processes are told, and every game's road geotiles there are built again at once. Until those are out (at
+        most lateground.SWITCH_S) no block on the areas is started (late_wait), so a new block's ground and its roads
+        are of the same plans. The server's own task: a game gone meanwhile stops nothing."""
+        # (an older version shown counts until its first swap failed (stale_held: it may stay for good) or its game left;
+        # an anchor's first block, a rebase's, is built before the anchor joins self.anchors: late_clear cannot place it)
+        used = Server.late_aids(self)
+        if (any(getattr(a, "swap_gate", None) is not None
+                or getattr(a, "stale", ()) and not getattr(a, "stale_held", False) and aid in used
+                for aid, a in self.anchors.items())
+                or any(k[0] not in self.anchors for k in self.hm_inflight)
+                or any(c.terrain_wait > 0 for c in self.connections)):
+            return                          # (a version's swap, or a block being handed out: looked at again)
+        blocks = Server.late_blocks(self)
+        go = [e for area in lateground.areas(list(self.late_log))
+              if Server.late_clear(self, np.concatenate([b for _c, b, _l in area]), blocks) for e in area]
+        if not go:
+            return
+        boxes = np.concatenate([b for _c, b, _l in go])
+        until = time.monotonic() + lateground.SWITCH_S
+        try:
+            self.late_switching = SimpleNamespace(boxes=boxes, until=until, told=False)     # (in the check's own step)
+            for key in [k for k in self.hm if Server.late_over(self, self.anchors.get(k[0]), k)]:
+                # (its files a while later: an answer being made may still name them)
+                asyncio.get_running_loop().call_later(PROVISIONAL_KEEP_S, self.retire_terrain,
+                                                      block_files(self.hm.pop(key)))
+            # (on the map's threads: the default pool is full of road builds after a teleport)
+            await asyncio.get_running_loop().run_in_executor(getattr(self, "ui_pool", None), self.late_publish,
+                                                             {c for c, _b, _l in go})
+            gone = {id(e) for e in go}
+            self.late_log[:] = [e for e in self.late_log if id(e) not in gone]
+            self.late_switching.told = True
+            # (started meanwhile for a car in a hurry (late_hurry), maybe on the old plans: built again when asked for
+            # again. The next block on this ground is of the new ones)
+            self.late_old |= {k for k in (*self.hm, *self.hm_inflight)
+                              if Server.late_over(self, self.anchors.get(k[0]), k)}
+            Server.seat_input(self)         # (a short deck seat may read them now)
+            left = []
+            for c in list(self.connections):
+                if isinstance(c.roads, roadsmod.GeoTracker):
+                    tiles = lateground.tiles_on(c.roads.sent | c.roads.building, boxes)
+                    c.roads.compare(tiles)
+                    left.append((c, c.active, tiles))
+            log.info("late cells: %d published, %d changed areas, %d road tiles built again", len(go), len(boxes),
+                     sum(len(tiles) for _c, _a, tiles in left))
+            while time.monotonic() < until and any(     # (a game that left or teleported is not waited for)
+                    c in self.connections and c.active == aid and tiles & (c.roads.redo | c.roads.building)
+                    for c, aid, tiles in left):
+                await asyncio.sleep(lateground.POLL_S)
+        except Exception:
+            log.exception("late cells: the processes not told")
+            self.late_look_at = time.monotonic() + lateground.FAILED_S
+        finally:
+            self.late_switching = None
+
+    def late_over(self, anchor, key):
+        """Is block key on the ground late_switch is changing now?"""
+        sw = getattr(self, "late_switching", None)
+        return sw is not None and anchor is not None and lateground.on_block(
+            lateground.frame_boxes(anchor.frame, sw.boxes, lateground.BOX_PAD_M),
+            lateground.block_box(key, self.layout.block))
+
+    def late_hurry(self):
+        """Is a car (any game's) near the edge of its block: nearer than it drives while a block is built, and
+        lateground.EDGE_M? Or its place on it not known? Then no block waits for late_switch."""
+        half = self.layout.block * heightmap.SQUARE / 2
+        for c in list(self.connections):
+            key = c.hm_key
+            if key is None:                 # (on no ground of ours)
+                continue
+            if c.active != key[0] or c.pose_aid != c.active or half - max(
+                    abs(c.focus[0] - key[1]), abs(c.focus[1] - key[2])) < (
+                    math.hypot(*c.vel) * lateground.BUILD_S + lateground.EDGE_M):
+                return True
+        return False
+
+    async def late_wait(self, anchor, key, first=False):
+        """Before block key is started: until late_switch is done with the ground under it, no longer than its time and
+        never while a car needs ground soon (late_hurry). first: an anchor's first block, the car not on it yet: only
+        until the processes are told. A cached block, and one being built, is not waited for."""
+        while (Server.late_over(self, anchor, key) and time.monotonic() < self.late_switching.until
+               and not (first and self.late_switching.told) and key not in self.hm and key not in self.hm_inflight
+               and not Server.late_hurry(self)):
+            await asyncio.sleep(lateground.POLL_S)
+
+    def late_publish(self, cells):
+        """The cells named in the run's late file: each block and road process lets go of what it planned short before
+        its next job (blockworker.late_refresh), this process here. A worker thread."""
+        p = blockworker.late_file(self.cache_dir)
+        if p:
+            plancachemod.late_append(p, cells)
+            plancachemod.published_look(p)
+        blockworker._forget_short(self.mapdata)
+        with self.grader_lock:
+            if getattr(self, "plan_store", None) is None:
+                return                              # (nothing planned here)
+            # (whole before any reader finds it: a job takes the store, the grader and the chains once each)
+            store = Server._new_plan_store(self, active=False)
+            new = [(a, Server._new_grader(self, a, store)) for a in list(self.anchors.values())
+                   if a.grader is not None]
+            self.plan_store = store
+            store.activate()
+            self.__dict__.pop("chain_stores", None)
+            for a, g in new:
+                a.grader = g
+                a.bridges = a.tunnels = None
+                a.chunks = heightmap.ChunkCache()       # (its blocks built here: heights on the short plans, _chunks_of)
 
     def late_idle(self):
         """Room for the late work: no anchor's first block building, the road processes not all busy (a cold visit's
@@ -3790,55 +4107,109 @@ class Server:
             out.append(("c", z, x, y))
         return out
 
+    def late_unpublished(self, short):
+        """Those of the map cells short (z, x, y; planned short in this run) the processes still read so."""
+        if not short:
+            return frozenset()
+        done = plancachemod.published(blockworker.late_file(self.cache_dir))
+        return frozenset(k for k in short if "%d_%d_%d" % k not in done)
+
+    def late_waits(self, item):
+        """Does a geotile stand on a cell the session still reads short plans of? Its content, kept, would go to the
+        game on ground built from those (the late-work thread; the run's folder looked at every LOOK_S at most)."""
+        if not lateground.ON:               # (nothing is published: nothing to wait for)
+            return False
+        now = time.monotonic()
+        if now - self.late_short[0] >= lateground.LOOK_S:
+            self.late_short = (now, frozenset(c[1:] for c in self.late_scan()))
+        short = Server.late_unpublished(self, self.late_short[1])
+        return bool(short) and not short.isdisjoint(Server.late_cells(item))
+
+    def late_under(self, key):
+        """Does block key read a cell the session still reads short plans of? The late pool reads the complete ones
+        already: a block from there would stand beside road tiles of the short ones. (The run's folder looked at now.)"""
+        if not lateground.ON:
+            return False
+        short = Server.late_unpublished(self, {c[1:] for c in self.late_scan()})
+        anchor = self.anchors.get(key[0]) if short else None
+        if anchor is None:
+            return False
+        half = self.layout.block * heightmap.SQUARE / 2 + latework.LATE_PAD_M
+        la, lo, _ = anchor.frame.enu_to_geodetic(key[1] + np.array([-half, half, -half, half]),
+                                                 key[2] + np.array([-half, -half, half, half]), 0.0)
+        return not short.isdisjoint(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)),
+                                                            float(np.max(lo))))
+
     def late_build(self, item):
         """latework's build of an item in the late pool (its own plan and lidar-decision run, the lidar waited for):
-        True when kept, False when still short, None when it could not run."""
-        if self.late_pool is None or self.mapdata is None:
+        True when kept, False when still short, None when it could not run, latework.WAITS when not yet (late_waits)."""
+        if self.mapdata is None:
+            return None
+        if item[0] == "g" and Server.late_waits(self, item):
+            return latework.WAITS
+        pool = Server.late_open(self)
+        if pool is None:
             return None
         if item[0] == "g":
             gx, gy = item[1], item[2]
             lh, mph, buried, lamps, country, gzoom = self.geo_rules(gx, gy)
-            fut = self.late_pool.submit(
+            fut = pool.submit(
                 blockworker.prebuild_geo, gx, gy, gzoom, os.path.join(self.root, "late_scratch"), self.buildings, lh,
                 mph, self.gas_stations, buried, lamps, country, "/temp/beamngEarth/late_scratch",
                 pole_profile=Server.pole_profile(self), wait_gaps=True, de_junctions=designsmod.enabled(self.dej_on),
                 towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self))
         else:
-            fut = self.late_pool.submit(blockworker.late_plan, *item[1:4])
+            fut = pool.submit(blockworker.late_plan, *item[1:4])
         try:
             got = poolsmod.result_running(fut, self.LATE_TIMEOUT_S)
         except concurrent.futures.TimeoutError:
             log.warning("late work: %s: no answer in %.0f s", latework._name(item), self.LATE_TIMEOUT_S)
-            if hasattr(self.late_pool, "recycle"):
-                self.late_pool.recycle(f"late {latework._name(item)} hung", fut=fut)
+            if hasattr(pool, "recycle"):
+                pool.recycle(f"late {latework._name(item)} hung", fut=fut)
             return None
         except Exception as e:
             log.info("late work: %s: %s: %s", latework._name(item), type(e).__name__, e)
             return None
-        if got:
+        kept = bool(got) or isinstance(got, list)       # (a cell's: its changed boxes, none of them maybe: late_plan)
+        if kept and item[0] == "c" and lateground.ON:
+            with self.late_lock:
+                self.late_log.append(lateground.entry(item[1:4], got, list(self.late_log)))
+        elif kept:
             self.seat_input()           # (kept: a short deck seat may read it now)
-        return None if got is None and item[0] == "c" else bool(got)
+        return None if got is None and item[0] == "c" else kept
 
     def late_focus(self, anchor, x, y):
         """The player's place (anchor frame x, y) for the lidar prefetch and the late work: nearest first. Returns
         the prefetch's cell -> m."""
-        import geotiles
         frame = anchor.frame
 
         def cell_m(k, frame=frame, x=x, y=y):
             la, lo = k.center()
             e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
             return math.hypot(float(e) - x, float(n) - y)
-
-        def item_m(item):
-            if item[0] == "g":
-                la, lo = geotiles.centre(item[1], item[2])
-                e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
-                return math.hypot(float(e) - x, float(n) - y)
-            return cell_m(mapcells.CellKey(*item[1:4]))
         if self.late is not None:
-            self.late.where = item_m
+            used = Server.late_aids(self)
+            self.late_at = {**{k: v for k, v in self.late_at.items() if k in used}, anchor.id: (frame, x, y)}
+            self.late.where = self.late_m
         return cell_m
+
+    def late_m(self, item):
+        """m from the nearest connected game to a late item: where its car is, and the place it is being prepared for
+        (late_focus). No game: 0 (nothing is dropped)."""
+        import geotiles
+        la, lo = geotiles.centre(item[1], item[2]) if item[0] == "g" else mapcells.CellKey(*item[1:4]).center()
+        at, places = self.late_at, []
+        for c in list(self.connections):
+            a, p = self.anchors.get(c.active), getattr(c, "preparing_aid", None)
+            if a is not None:
+                places.append((a.frame, *c.focus))
+            if p in at:
+                places.append(at[p])
+        got = []
+        for frame, x, y in places:
+            e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
+            got.append(math.hypot(float(e) - x, float(n) - y))
+        return min(got, default=0.0)
 
     def build_roads_tile(self, aid, tx, ty):
         """roads.py: one road tile of anchor aid, written to the session folder. Returns (vfs path,
@@ -3898,11 +4269,7 @@ class Server:
             z = self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, zoom), g)
             return g.apply(la, lo, z, gradingmod.ROAD_LIFT) if g is not None else z
         walks = []
-        with self.grader_lock:
-            if anchor.bridges is None:
-                anchor.bridges = self.chain_view(anchor, "bridges", elev)
-            if anchor.tunnels is None:
-                anchor.tunnels = self.chain_view(anchor, "tunnels", elev, g)
+        bridges, tunnels = Server.bridges_of(self, anchor, elev, g), Server.tunnels_of(self, anchor, elev, g)
         fuel, skip, fuel_cuts, fuel_pads, fuel_tried = [], frozenset(), [], [], []
         if self.gas_stations:       # pumps and refuel areas; their canopy outlines left out of the buildings
             fuel, skip = gasstationsmod.tile_sites(anchor.frame, tx, ty, self.mapdata, elev, cuts=fuel_cuts,
@@ -3938,18 +4305,18 @@ class Server:
                 wrows, mapped_lamps = [], None
             # (on the graded ground, as blockworker.roads_tile)
             items, _custom = buildingsmod.road_tile_items(anchor.frame, tx, ty, self.mapdata, elev,
-                                                 decks=blockworker._tile_decks(anchor.bridges, cells, tx, ty)
-                                                 + blockworker._tile_decks(anchor.tunnels, cells, tx, ty), skip=skip,
+                                                 decks=blockworker._tile_decks(bridges, cells, tx, ty)
+                                                 + blockworker._tile_decks(tunnels, cells, tx, ty), skip=skip,
                                                  cache_dir=os.path.dirname(self.out_dir), urban_fn=urban,
                                                  widths=self.road_widths, left_hand=self.left_hand(anchor))
             _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
                 anchor.frame, tx, ty, os.path.dirname(self.out_dir),
                 cell_fn=lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
             _custom = buildingsmod.place_bridge_models(_custom, _bridge_fps)
-            if anchor.bridges is not None and any(m in {c["id"] for c in _custom} for _fp, _c, m in _bridge_fps):
+            if bridges is not None and any(m in {c["id"] for c in _custom} for _fp, _c, m in _bridge_fps):
                 try:
                     _bridge_ends = buildingsmod.bridge_road_ends(
-                        _bridge_fps, anchor.bridges, cells, anchor.frame,
+                        _bridge_fps, bridges, cells, anchor.frame,
                         lambda x, y: elev(*anchor.frame.enu_to_geodetic(x, y, np.zeros(len(x)))[:2]))
                 except Exception as ex:
                     log.warning("3dmr: mapped bridge ends: %s: %s", type(ex).__name__, ex)
@@ -3972,9 +4339,9 @@ class Server:
         cell_fn = lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads")  # noqa: E731
 
         def drawn(la, lo):      # the block's ground: raised over the low arches as the terrain is (_make_heightmap_here)
-            return roadsmod.block_arch_raise(anchor.tunnels, cell_fn, anchor.frame, la, lo, elev(la, lo),
+            return roadsmod.block_arch_raise(tunnels, cell_fn, anchor.frame, la, lo, elev(la, lo),
                                              (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8), elev)
-        elev.seat = self.seat_for(anchor, cell_fn, anchor.tunnels, elev, (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8),
+        elev.seat = self.seat_for(anchor, cell_fn, tunnels, elev, (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8),
                                   self.anchor_q(anchor))     # (666: the abutment's seat, as the terrain has it)
         cover = []                      # the ground carriageways for the decks' parapets (roadmesh.deck ground=)
         marks = []                  # stall lines along parking aisles (parking.finish_markings adds the lot polygons')
@@ -4005,7 +4372,7 @@ class Server:
         import roadsurf3
         import nvdb_markings
         survey = nvdb_markings.Source(self.mapdata) if nvdb_markings.enabled(self.country(anchor)) else None
-        chunks = roadsmod.build_tile(anchor.frame, tx, ty, cells, elev, urban, walks=walks, deck_context=ctx, bridges=anchor.bridges,
+        chunks = roadsmod.build_tile(anchor.frame, tx, ty, cells, elev, urban, walks=walks, deck_context=ctx, bridges=bridges,
                                      survey_markings=survey,
                                      sign_obstacles=sign_obstacles, sheet_marks=sheet_marks,
                                      v3=({"cell_fn": lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand")
@@ -4015,7 +4382,7 @@ class Server:
                                      left_hand=self.left_hand(anchor), mph=self.mph(anchor), buried=self.buried(anchor),
                                      lamp_region=self.lamp_region(anchor), country=self.country(anchor), pole_profile=Server.pole_profile(self, anchor), signs=signs,
                                      structures=buildingsmod.centres(items, tx, ty) if items else (),
-                                     tunnels=anchor.tunnels, walls=rwalls,
+                                     tunnels=tunnels, walls=rwalls,
                                      ground=lambda x, y: roadmeshmod.drawn_ground(anchor.frame, drawn, np.c_[x, y],
                                                                                   self.anchor_q(anchor)),
                                      terrain_paint=self.surface is not None, cover_out=cover, marks=marks,
@@ -4102,14 +4469,14 @@ class Server:
         # Share the bridge mesh's exact parapet geometry with the tile builder.
         # Mapped rails on a deck are replaced by guardrails.bridge_rows(); the parapet runs also feed the fallback matching.
         pads_near = []
-        if anchor.bridges is not None:  # (the junction pads round the tile: roads.deck_pads)
+        if bridges is not None:  # (the junction pads round the tile: roads.deck_pads)
             try:
-                pad_parts = list(anchor.bridges.parts(cells, (box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40)))
+                pad_parts = list(bridges.parts(cells, (box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40)))
                 pad_parts = roadsmod.shifted_parts(pad_parts, roadsmod.deck_shift_fn(
                     anchor.frame, cells, urban, self.road_widths, self.left_hand(anchor)))
                 pad_parts = buildingsmod.bridge_stub_parts(_bridge_fps, pad_parts)
                 pads_near = roadsmod.deck_pads([(f, sp, xy, z) for f, sp, xy, z, _lon in pad_parts], near_roads, box,
-                                               anchor.bridges._ground, own=False,
+                                               bridges._ground, own=False,
                                                skip=sheet_marks)     # (P2b: roads.deck_pads)
             except Exception as ex:
                 log.warning("deck pads: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
@@ -4124,7 +4491,7 @@ class Server:
         guardrail_decks = []
         rail_decks = []                 # railways.tile_mesh fills these in below (fences.py stands walls on them)
         try:
-            deck_parts = list(anchor.bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
+            deck_parts = list(bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
             deck_parts = buildingsmod.bridge_stub_parts(_bridge_fps, deck_parts)
             guardrail_decks = [{"n": np.column_stack((xy, z)), "w": spec.width}
                                for _fid, spec, xy, z, _lon in deck_parts]
@@ -4167,8 +4534,8 @@ class Server:
                                             self.surface)
         _piers, _beams = buildingsmod.bridge_stub_piers(
             _bridge_fps,
-            anchor.bridges.piers_in(roadsmod.tile_bbox(tx, ty)) if anchor.bridges is not None else (),
-            anchor.bridges.beams_in(roadsmod.tile_bbox(tx, ty)) if anchor.bridges is not None else ())
+            bridges.piers_in(roadsmod.tile_bbox(tx, ty)) if bridges is not None else (),
+            bridges.beams_in(roadsmod.tile_bbox(tx, ty)) if bridges is not None else ())
         dmesh = roadmeshmod.deck(chunks, (x0, y0, 0.0), _piers, ctx, _beams,
                                  ground=cover, parapets=parapets,
                                  low_parapet_decks=low_parapet_decks, pads=pads,
@@ -4288,6 +4655,7 @@ class Server:
             try:       # (solar farms, container terminals, marinas, trailer parks, construction sites)
                 props.extend(places.tile_rows(anchor.frame, box, self.mapdata, elev, near_roads, self.country(anchor),
                                               clearance=clearance[0] if clearance else None))
+                props[:] = places.clear_of_tubes(props, chunks, box)     # (none stands in a tunnel's lanes)
             except fast.NativeMissing:
                 raise
             except Exception as ex:
@@ -4490,10 +4858,9 @@ class Server:
         if px not in BASE_SIZES or px == self.base_px:
             return False
         self.base_px = px
-        if getattr(self, "wet_lock", None) is not None and px not in self.wet_ready:
+        if getattr(self, "wet_lock", None) is not None and self._ground_due():
             # (the wet look's packs at this size, off the event loop; the mod keeps the terrain dry until then)
-            threading.Thread(target=terrainprefill.prefill, args=self.ground_dirs, daemon=True, name="wetpacks",
-                             kwargs=dict(active_px=px, on_wet_ready=self.wet_packs_ready, only_wet=True)).start()
+            threading.Thread(target=self._ground_textures, args=self.ground_dirs, daemon=True, name="wetpacks").start()
         if self.near_visual == "detail":
             self.base_stale.update(k for k in self.hm if k[0] in self.anchors)
         log.info("ground photo %d px (settings)", px)
@@ -4704,23 +5071,31 @@ class Server:
             if anchor.grader is None:
                 # (every anchor's view of one store: the plans are the planning regions', whatever the anchor)
                 if getattr(self, "plan_store", None) is None:
-                    self.plan_store = gradingmod.PlanStore(
-                        self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
-                        else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths)
-                    if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
-                        self.plan_store.delegate = self.plan_elsewhere
+                    self.plan_store = Server._new_plan_store(self)
                 # (plan_elsewhere: an anchor for the worker's store settings)
                 self._plan_anchor = tuple(getattr(anchor, n, None) for n in ("id", "lat", "lon"))
-                grader = gradingmod.Grader(anchor.frame, self.mapdata, self.plan_store.elev, self.road_widths,
-                                          store=self.plan_store)
-                grader.wet = self.sea.depth if self.sea is not None else None    # (no dams: underwater tunnels)
-                grader.water = self.sea.water if self.sea is not None else None
-                grader.tunnel_raw = lambda la, lo: self.ground(None, la, lo,
-                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False)
-                grader.dem = self.dem                # (its urgent lane: _plan_missing)
-                grader.shared = plancachemod.for_grader(self.cache_dir, grader, self.road_widths, grader.wet)
-                anchor.grader = grader       # publish only after a pinned bundle passed compatibility checks
+                # publish only after a pinned bundle passed compatibility checks
+                anchor.grader = Server._new_grader(self, anchor, self.plan_store)
             return anchor.grader
+
+    def _new_plan_store(self, active=True):
+        store = gradingmod.PlanStore(
+            self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
+            else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths, active=active)
+        if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
+            store.delegate = self.plan_elsewhere
+        return store
+
+    def _new_grader(self, anchor, store):
+        """anchor's Grader on store, set up whole."""
+        grader = gradingmod.Grader(anchor.frame, self.mapdata, store.elev, self.road_widths, store=store)
+        grader.wet = self.sea.depth if self.sea is not None else None    # (no dams: underwater tunnels)
+        grader.water = self.sea.water if self.sea is not None else None
+        grader.tunnel_raw = lambda la, lo: self.ground(None, la, lo,
+            self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False)
+        grader.dem = self.dem                # (its urgent lane: _plan_missing)
+        grader.shared = plancachemod.for_grader(self.cache_dir, grader, self.road_widths, grader.wet)
+        return grader
 
     def plan_elsewhere(self, key):
         """grading.PlanStore.delegate of this process: cell key's plans made by the prefetch lane's block process
@@ -5279,10 +5654,11 @@ class Server:
         to the late pool, its lidar waited for; never a block the mod asks for, which waited 38-72 s there behind the
         late work (tq187). Decided on the cached block itself (a short seat in hm now), not on roads_need, which outlives
         the block (eviction, an anchor's pruning, a swap's pops): a first build or a swap's rebuild of a block once short
-        went to the late pool, and a request for it then waited there (Codex r294-livelate P2 #2)."""
+        went to the late pool, and a request for it then waited there (Codex r294-livelate P2 #2). Nor one on short plans
+        not published yet (late_under)."""
         cached = getattr(self, "hm", {}).get(key) if lane != LANE_REQUEST and progress is None else None
         if (cached is not None and cached.get("seatComplete") is False
-                and getattr(self, "late_pool", None) is not None):
+                and getattr(self, "late_pool", None) is not None and not Server.late_under(self, key)):
             return self.late_pool
         return self.block_pools[lane][0] if self.block_pools and progress is None else None
 
@@ -5559,7 +5935,7 @@ class Server:
             return z
         import deckseat
         seat = tun = None
-        chunks = None if provisional else anchor.chunks
+        chunks = None if provisional else Server._chunks_of(self, anchor, g)
         import roadsys
         missed0 = roadsys.MISSED[0]
         if self.mapdata is not None and not provisional and deckseat.active():
@@ -5661,13 +6037,32 @@ class Server:
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)
 
+    def bridges_of(self, anchor, elev, g):
+        """anchor.bridges (roads.BridgeProfiles), as tunnels_of."""
+        return Server._chains_of(self, anchor, "bridges", elev, g)
+
     def tunnels_of(self, anchor, elev, g):
         """anchor.tunnels (roads.TunnelProfiles), made now if not yet (elev: the caller's ground; g: the anchor's
         Grader or None, taken before: grader_for takes grader_lock)."""
+        return Server._chains_of(self, anchor, "tunnels", elev, g)
+
+    def _chains_of(self, anchor, kind, elev, g):
+        """Taken once by a caller, not read from the anchor again: late_publish exchanges the anchor's plans meanwhile.
+        A caller still on the grader from before that gets chains of its own on it, kept nowhere."""
         with self.grader_lock:
-            if anchor.tunnels is None:
-                anchor.tunnels = self.chain_view(anchor, "tunnels", elev, g)
-            return anchor.tunnels
+            if g is not None and anchor.grader is not None and g is not anchor.grader:
+                return self.chain_view(anchor, kind, elev, g, stores={})
+            got = getattr(anchor, kind)
+            if got is None:
+                got = self.chain_view(anchor, kind, elev, g if kind == "tunnels" else None)
+                setattr(anchor, kind, got)
+            return got
+
+    def _chunks_of(self, anchor, g):
+        """anchor's chunk memory for a build on its Grader g (or None), taken before; None for one still on the grader
+        from before late_publish: its heights are of the short plans, and no later block may take them."""
+        with self.grader_lock:
+            return anchor.chunks if g is anchor.grader else None
 
     def tunnel_floor(self, anchor, e=0.0, n=0.0):
         """The floor of a tunnel tube at (e, n) of the anchor's frame (roads.tunnel_floor_at), or None: a teleport into a
@@ -5688,9 +6083,9 @@ class Server:
             def elev(la, lo):
                 z = self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), g)
                 return g.apply(la, lo, z, gradingmod.ROAD_LIFT) if g is not None else z
-            self.tunnels_of(anchor, elev, g)
+            tunnels = self.tunnels_of(anchor, elev, g)
             box = (e - r, n - r, e + r, n + r)
-            return roadsmod.tunnel_floor_at(anchor.tunnels.parts(cells, box), e, n)
+            return roadsmod.tunnel_floor_at(tunnels.parts(cells, box), e, n)
         except Exception:
             log.exception("tunnel floor at anchor %s", anchor.id)
             return None
@@ -5700,11 +6095,11 @@ class Server:
             return None
         return blockworker._seat_for(anchor.frame, cell_fn, tunnels, elev, box, q)
 
-    def chain_view(self, anchor, kind, elev, g=None):
+    def chain_view(self, anchor, kind, elev, g=None, stores=None):
         """anchor's roads.ChainView of the server's bridge ("bridges") or tunnel ("tunnels") chains: one
         roads.ChainStore each for every anchor (its ground elev's values are the same whatever the anchor; the tunnels'
-        raw / ends at grading.PROFILE_ZOOM, as in the block workers; g: a Grader or None). Under grader_lock."""
-        stores = self.__dict__.setdefault("chain_stores", {})
+        raw / ends at grading.PROFILE_ZOOM, as in the block workers; g: a Grader or None; stores: where they are kept, the server's). Under grader_lock."""
+        stores = self.__dict__.setdefault("chain_stores", {}) if stores is None else stores
         cs = stores.get(kind)
         if cs is None:
             cell_fn = lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads")  # noqa: E731
@@ -5738,10 +6133,10 @@ class Server:
             return idx
         cell_fn = lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads")   # noqa: E731
         try:
-            self.tunnels_of(anchor, elev, g)
+            tunnels = self.tunnels_of(anchor, elev, g)
             import railways
             holes = roadsmod.block_tunnel_holes(
-                anchor.tunnels, cell_fn, anchor.frame, keep, cx, cy, heightmap.SQUARE,
+                tunnels, cell_fn, anchor.frame, keep, cx, cy, heightmap.SQUARE,
                 rail_parts=((lambda box: railways.tunnel_hole_parts(anchor.frame, cell_fn, self.plan_store.elev, box))
                             if railways.TUNNELS_ON and getattr(self, "plan_store", None) is not None else None))
         except Exception:
@@ -5824,7 +6219,8 @@ class Server:
         return name, photo, time.perf_counter() - t1, snow
 
     # A block's finished base photo kept in the revisit cache (kind "basephoto": the photo file and the game's packed
-    # copy, linked in): a place loaded again in a fresh server process took it from there instead of painting it again.
+    # copy, copied in and out, _base_keep): a place loaded again in a fresh server process took it from there instead of
+    # painting it again.
     # Its first block waited 12.7 s (Windows) / 12.6-47.6 s (Steam Deck) for the roofs' mask alone (the buildings
     # stage: the map cells read cold), 14-58 s for the whole photo, and the BC7 pack of a Deck's CPU after it (game perf
     # report 2026-11-12, #6). Kept only when final: nothing still to come (base_pending), not stale, every map cell
@@ -6166,7 +6562,7 @@ class Server:
                 rgb = np.asarray(im.convert("RGB"), np.uint8)
             if rgb.shape[:2] != (self.base_px, self.base_px):
                 return None
-            revisitmod.place(ph, path)              # (a Side hard-linked: the game only reads it)
+            revisitmod.place(data, path)            # (a copy: a link's time would move at the next load, _base_keep)
             canopy = CanopyLater.of(rgb, blobs)
             if "base.dds" in blobs:         # (after the photo: the cache entry must be the newer file; its own copy)
                 b = blobs["base.dds"]
@@ -6228,21 +6624,24 @@ class Server:
         size = self.layout.block * heightmap.SQUARE
         if not self._photo_data_cached(anchor, cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M, size):
             return
-        path = os.path.join(self.out_dir, name)
-        blobs = {"photo": revisitmod.Side(path)}
-        if not terraincache.NO_PACK:
-            pack = self._base_pack_path(name)
-            if not os.path.exists(pack):
-                return
-            with open(pack, "rb") as f:     # (bytes: a file of its own in the revisit cache, not a link)
-                blobs["base.dds"] = f.read()
+        # (bytes: files of their own in the revisit cache, never links. A load dates the kept files anew, their age in
+        # the cache; through a link the photo on screen got that time too, newer than its pack: the game packed it
+        # again on its main thread, 7.9 s, 2026-12-15)
+        blobs = {}
+        try:
+            with open(os.path.join(self.out_dir, name), "rb") as f:
+                blobs["photo"] = f.read()
+            if not terraincache.NO_PACK:
+                with open(self._base_pack_path(name), "rb") as f:
+                    blobs["base.dds"] = f.read()
+        except OSError:             # (gone with its block meanwhile, or held by another program: not kept)
+            return
         if canopy is not None and np.shape(canopy[0]) == np.shape(canopy[1]):
             try:
                 blobs.update(Server._canopy_blobs(*canopy))
             except Exception as e:      # (kept without it: its stand-ins unfaded)
                 log.debug("revisit: canopy version of %s: %s: %s", key, type(e).__name__, e)
-        if os.path.exists(path):
-            revisitmod.store(self.cache_dir, "basephoto", bk, blobs)
+        revisitmod.store(self.cache_dir, "basephoto", bk, blobs)
 
     def _base_elsewhere(self, anchor, cx, cy, pool, photo, plain=False, rev=0, canopy_out=None, snow=SNOW_LIVE):
         """write_base in a block process (blockworker.base_photo): the file name, or None when it lacked an imagery
@@ -7008,19 +7407,27 @@ class Server:
         the cached revision stays for every other caller until the new one replaces it in _hm_done). why: the reason it
         is built again, for the log."""
         key = (anchor.id, cx, cy)
+        if getattr(self, "late_switching", None) is not None:
+            await Server.late_wait(self, anchor, key, first=progress is not None)
         cached = self.hm.get(key)
+        # (one that may stand on plans replaced while it was built (late_switch): not where a game stands on it, nor
+        # while a car needs ground soon)
+        old = (cached is not None and key in getattr(self, "late_old", ())
+               and all(c.hm_key != key for c in list(self.connections)) and not Server.late_hurry(self))
         # (a block built with a short deck seat: kept until its retry is due (seat_retry_due), and always for a block
         # the mod asks for, which never waits behind a rebuild in the late pool; the block in use is built again by
         # roads_refresh, tq187)
-        if cached is not None and not force and (cached.get("seatComplete") is not False or lane == LANE_REQUEST
-                                                 or not Server.seat_retry_due(self, key, cached)):
+        if cached is not None and not force and not old and (
+                cached.get("seatComplete") is not False or lane == LANE_REQUEST
+                or not Server.seat_retry_due(self, key, cached)):
             self.hm.move_to_end(key)
             return cached
         fut = self.hm_inflight.get(key)
         if cached is not None or (force and fut is not None):   # (one line for each block built again, and why)
             log.info("block %s: built again%s: %s", key, "" if fut is None else " asked, the build under way taken",
-                     why or Server.rebuild_why(self, key))
+                     why or ("its cells were planned again meanwhile" if old else Server.rebuild_why(self, key)))
         if fut is None:
+            getattr(self, "late_old", set()).discard(key)
             loop = asyncio.get_running_loop()
             pool = self.hm_req_pool if lane == LANE_REQUEST and progress is None and self.block_pools else self.hm_pool
             if progress is not None and getattr(self, "hm_first_pool", None) is not None:
@@ -7767,11 +8174,13 @@ class Server:
 
     def tile_where(self, anchor, tile):
         """(frame, x0, y0, size) of the square a tile's texture is rendered over in that frame: the node's for a piece;
-        a global tile's own frame and its (Mercator) square, about [-s/2, s/2]^2 there."""
+        a global tile's own frame and its (Mercator) square, about [-s/2, s/2]^2 there: global_edge, never the
+        anchor's tile.size (its texture and its key are every anchor's, and the far-tile processes')."""
         if isinstance(tile, farfield.GTile):
             f = geotilesmod.frame(tile.x, tile.y, tile.z)
             f.merc = (tile.z, tile.x, tile.y)   # (imagery: its exact Mercator square for a gutter's fetches, Imagery.square)
-            return f, -tile.size / 2, -tile.size / 2, tile.size
+            s = global_edge(tile.z, tile.x, tile.y)
+            return f, -s / 2, -s / 2, s
         node = tile.base if isinstance(tile, farfield.Piece) else tile
         x0, y0, _, _ = node.bbox
         return anchor.frame, x0, y0, node.size
@@ -8250,6 +8659,9 @@ class Server:
             return revisitmod.key("fartex", "m", farfield.GLOBAL_GEO_VERSION, tile.key, px, chain,
                                   self.tone, im.leaf_on, sk, self.tex_modes, self.layout.cells,
                                   farfield.global_dem_zoom(tile.z, self.layout.cells), *sn,
+                                  # (the edge its rock and snow are drawn over: without this part, a texture kept
+                                  # before tq792 may be drawn over some anchor's)
+                                  ("edge", global_edge(tile.z, tile.x, tile.y)),
                                   *self._far_tex_tag(anchor, tile))
         if isinstance(tile, farfield.Piece):
             tile = tile.base
@@ -9652,6 +10064,7 @@ class Server:
                 self.cm_waiting[rk] = {ck for ck in self.cm_waiting[rk] if ck[0] != aid}
                 if not self.cm_waiting[rk]:
                     del self.cm_waiting[rk]
+            getattr(self.hm_sent, "last", {}).pop(aid, None)
             for key in [k for k in self.hm if k[0] == aid]:
                 if key not in self.hm_committed and key not in self.hm_sent:
                     del self.hm[key]
@@ -9981,6 +10394,8 @@ class Connection:
         self.sea_checked = None                 # (anchor id, 512 m square, monotonic, complete) of the last plan
         self.sea_sent = None                    # (anchor id, tiles) of the last "sea" message
         self.base_busy = False                  # a base photo refresh is running (base_refresh)
+        self.pose_aid = None                    # the active anchor once a pose came in it: focus is the car's place
+        self.hm_key = None                      # the block this game stands on (_set_block)
         self.pads_busy = False                  # a block is being built again with its new pads (pads_refresh)
         self.roads_busy = False                 # ... with the roads of map cells that came after it (roads_refresh)
         self.swap_gen = False                   # the mod has the generation swap's commit barrier (hello.swapGen)
@@ -11206,7 +11621,9 @@ class Connection:
     def _delta_waker(self):
         """The swap deltas' done callback (FarState: from the delta pool's thread): the streamer woken."""
         loop = asyncio.get_running_loop()
-        return lambda _f: loop.is_closed() or loop.call_soon_threadsafe(self.wake.set)
+        # A completed future may outlive the connection that asked for a delta.
+        wake = self.wake
+        return lambda _f: loop.is_closed() or loop.call_soon_threadsafe(wake.set)
 
     def _fartrace(self, t, info):
         log.info("fartrace %.2f s L%d %s build %.0f ms tex %.0f ms quick %s", time.perf_counter() - self.far.batch[0],
@@ -11318,7 +11735,8 @@ class Connection:
             self.closing = True
             self.route_dl_version += 1          # (a running route_download stops: no one to show its bar to)
             self.s.connections.discard(self)
-            self.__dict__.get("anchor_pins", {}).clear()    # (its prepare requests' anchors: no reply is committed now)
+            for aid in list(self.__dict__.get("anchor_pins", ())):  # (its prepare requests': no reply is committed now)
+                self._unpin(aid)
             if getattr(self.s, "roadstate", None) is not None:
                 self.s.roadstate.drop_connection(self)
             if self.radio is not None:
@@ -11558,6 +11976,7 @@ class Connection:
             if first:
                 terrain_lease_kernel().terrain_lease_hello(self, msg, lease_id)
             self.s.check_user_dir(self, msg.get("userPath"))
+            Server.ground_packs_check(self.s)
             lay = self.s.layout
             fmt = msg.get("format", lay.format)
             if msg.get("protocol") != PROTOCOL:
@@ -11591,6 +12010,8 @@ class Connection:
                 # server without the key: no wait, as before)
                 self.wet_sent, wm = Server.wet_packs_msg(self.s)
                 m["wetPacks"] = wm["ready"]
+                if "snow" in wm:                # (Winter on: the snow look's; without the key: not ready)
+                    m["snowPacks"] = wm["snow"]
             import budget
             from cliffsettings import SETTINGS as cliff_settings
             from cliffsettings import available as cliffs_available
@@ -12067,6 +12488,7 @@ class Connection:
         fast.require(578, "terrain message")
         out = fast._ef.terrain_message(self, key, info, heightmap.SQUARE,
                                        surfacemod.message_materials(info.get("layers")))
+        Server.ground_listed(self.s, out.get("materials"))
         if getattr(self, "rim_skirt", False):
             if "cutBanks" not in info:  # (built before the setting was turned on: the ground now, its rock after it)
                 self.banks_later(key, info)
@@ -12313,6 +12735,9 @@ class Connection:
                           if q is not None and isinstance(r, (int, float, str))}
         self.__dict__.setdefault("_prep_running", set()).add(self._prep_seq)
         self._unpin_stale()
+        for aid, seq in self.anchor_pins.items():       # (an older one still running keeps its anchor, not its snow)
+            if not self._prep_wanted(seq):
+                self._snow_end(aid)
         return self._prep_seq
 
     def _prep_end(self, progress):
@@ -12325,7 +12750,17 @@ class Connection:
         aid = progress.get("aid")
         pins = self.__dict__.setdefault("anchor_pins", {})
         if aid is not None and (not progress["done"] or not self._prep_wanted(seq)) and pins.get(aid) == seq:
-            del pins[aid]
+            self._unpin(aid)
+
+    def _unpin(self, aid, committed=False):
+        """The pin of an anchor goes, and with it the snow prepared for its place (committed: the player's from now)."""
+        self.__dict__.setdefault("anchor_pins", {}).pop(aid, None)
+        self._snow_end(aid, committed)
+
+    def _snow_end(self, aid, committed=False):
+        snow = getattr(self.s, "snow", None)
+        if snow is not None:
+            snow.anchor_end(self, aid, committed)
 
     def _prep_wanted(self, seq):
         """May the mod still commit the anchor of prepare request seq (the newest, or the one it asks again for)?"""
@@ -12339,14 +12774,14 @@ class Connection:
 
     def _commit_unpin(self, aid):
         """A commit's handoff done (aid active from here on, or unknown): its pin and the finished older ones go."""
-        self.__dict__.setdefault("anchor_pins", {}).pop(aid, None)
+        self._unpin(aid, True)
         self._prep_kept = None              # (one of the two answers is in use: the other's not wanted)
         self._unpin_stale()
 
     def _unpin_stale(self):
         pins, running = self.__dict__.setdefault("anchor_pins", {}), self.__dict__.get("_prep_running", ())
         for aid in [aid for aid, seq in pins.items() if seq not in running and not self._prep_wanted(seq)]:
-            del pins[aid]
+            self._unpin(aid)
 
     async def _prepare_anchor(self, msg, progress):
         req = msg.get("requestId")
@@ -12432,7 +12867,8 @@ class Connection:
                     pass
         self.preparing_aid = anchor.id
         if msg.get("purpose") != "view" and snow is not None and snow.pack is not None:
-            await snow.prepare_pack(self, lat, lon)
+            at = (lat, lon) if place is None else anchor.frame.enu_to_geodetic(*place, 0.0)[:2]
+            await snow.prepare_pack(self, float(at[0]), float(at[1]), anchor.id)
         if getattr(self, "road_geo", False) and getattr(self, "swap_gen", False) and Server.stale_allowed(self.s):
             # (its last version shown while this one is built, when this one has no first block yet: stale_run)
             self.veg.digests = True
@@ -12603,6 +13039,8 @@ class Connection:
         gate = getattr(anchor, "swap_gate", None)
         if gate is not None:            # (a generation swap is being staged: no other block until it is committed)
             await gate.wait()
+        if getattr(self.s, "late_switching", None) is not None:
+            await Server.late_wait(self.s, anchor, (aid, cx, cy))
         t0 = time.perf_counter()
         self.terrain_wait += 1
         try:
@@ -12772,7 +13210,7 @@ class Connection:
         # Tiles sent but not swapped in are dropped by the mod at the anchor switch, but for the global ones (any
         # anchor's: the mod keeps them loading, placed into the new anchor; not after a resync, old is None)
         self.far.commit(self.active, old is not None)
-        self.active = aid
+        self.active, self.pose_aid = aid, None
         # (after `active`: a cover tile's thread that looked in between found nobody waiting for it, Server.cover_waited)
         if getattr(self, "preparing_aid", None) == aid:
             self.preparing_aid = None
@@ -12814,6 +13252,7 @@ class Connection:
         if key in self.s.hm_committed:
             self.s.hm_committed.remove(key)
         self.s.hm_committed.append(key)
+        self.hm_key = key
         self.s.evict_heightmaps()
 
     def behind(self):
@@ -12957,6 +13396,8 @@ class Connection:
         self.send(msg)
 
     def _pose_ground(self, aid, x, y, vx, vy, msg):
+        if aid == self.active:
+            self.pose_aid = aid
         self._lane_msg = msg            # (this pose's message: bridge_lane, in _pose_refresh of the same pose)
         self.wet_packs_due()
         self.gravity.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
@@ -12986,6 +13427,8 @@ class Connection:
             self.s.bake_sync(self.s.anchors[aid], *self.focus)
             self.s.models_look(self.s.anchors[aid], *self.focus)
             self.base_refresh(aid)
+            if self.s.late_log:
+                self.s.late_look()
             self.pads_refresh(aid)
             self.roads_refresh(aid)
             self.prov_refresh(aid)
@@ -13571,6 +14014,8 @@ class Connection:
         need = s.roads_need.get(key, "landcover")
         if need == "seat" and not Server.seat_retry_due(s, key):
             return                          # (backing off: _hm_done)
+        if getattr(s, "late_switching", None) is not None:
+            return                          # (its cells may be told of now: late_switch)
         if need != "seat" and not all(s.mapdata.has(k, "roads") and (need == "roads" or s.surface is None or s.mapdata.has(k, "landcover"))
                    for k in cells):
             return                          # (not here yet: asked again at the next pose)
@@ -13680,6 +14125,8 @@ class Connection:
         if (not Server.repaint_due(s, key, now) or Server.repainting(s, key)
                 or (getattr(self, "roads_busy", False) and getattr(self, "roads_key", None) == key)):
             return                          # (its last repaint failed: cooling down, repaint_failed; or one under way)
+        if getattr(s, "late_switching", None) is not None:
+            return                          # (its cells may be told of now: late_switch)
         self.pads_busy, self.pads_key = True, key
         s.pads_rebuild.discard(key)
         why = "new pads on it (%s)" % (", ".join(sorted(getattr(s, "pads_why", {}).pop(key, ()))) or "kind unknown")
@@ -14008,7 +14455,7 @@ class Connection:
             if len(busy) >= PREFETCH_PARALLEL:
                 return
             key = (anchor.id, b.cx, b.cy)
-            if key in busy or self.s.terrain_cached(key):
+            if key in busy or self.s.terrain_cached(key) or Server.late_over(self.s, anchor, key):
                 continue
             if self.ready_will_do(anchor, b, at.get((b.cx, b.cy)), busy):
                 continue
@@ -14597,15 +15044,18 @@ async def main_async(args, restart=None):
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       airports_run, args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
-    late_pool = None
-    if road_pool is not None and not compact and latework.ON and revisitmod.ON:
+    late_pool = make_late_pool = None
+    if road_pool is not None and late_builds(compact):
         # road content built short, built again once its lidar is in (latework.py): the lowest priority
-        late_pool = poolsmod.RespawningPool(
-            "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late,
-            initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
-                      args.surface == "on", None, logging.getLogger().level,
-                      airports_run, args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
-                      args.gas_stations == "on", args.regional_poles))
+        def make_late_pool(n=1):
+            return poolsmod.RespawningPool(
+                "late", n, mp_context=ctx, initializer=blockworker.init_late,
+                initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
+                          args.surface == "on", None, logging.getLogger().level,
+                          airports_run, args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
+                          args.gas_stations == "on", args.regional_poles))
+        if not compact:             # (compact: one process, only while it has something to build: Server.late_open)
+            late_pool = make_late_pool(latework.processes())
     log.info("startup: preparing world folders and services")
     server = Server(args.user_dir, args.cache_dir, max(args.workers, getattr(args, "far_max", args.workers)), kfun, args.hysteresis,
                     args.far_radius, fmt,
@@ -14644,7 +15094,8 @@ async def main_async(args, restart=None):
         if roadstatemod.enabled():      # (the local road state L1: the road skins' snow and wet look per road geotile)
             server.roadstate = roadstatemod.RoadState(server.snow, server.dem, surface=server.surface)
             log.info("local road state on (field %s)", roadstatemod.FIELD or "real")
-    if late_pool is not None:
+    if make_late_pool is not None:
+        server.make_late_pool = make_late_pool
         server.start_late(late_pool)
     if budget.TREE_MB or budget.LOW_FREE_GB:    # (this process's own caches: dropped by the free memory / the budget)
         import rangeread
@@ -15228,6 +15679,15 @@ FAST_POOL_FREE_GB = 1.5     # ... and one per this much of the memory free when 
                             # could be pushed into swap: PR #773's merge review, 2026-11-06)
 
 
+LATE_FREE_GB = 2.0          # GB free on the computer below which no late process is started (Server.late_open)
+
+
+def late_builds(compact):
+    """Does this server build late data again (latework)? With little memory (compact) only for lateground.ON, in a
+    process that is there while it has something to build (Server.late_open)."""
+    return latework.ON and revisitmod.ON and (lateground.ON or not compact)
+
+
 def fast_pool_size(cpus=None, gb=None, free=None):
     """The road processes of the saved areas' fast mode on this computer (FAST_POOL_*): by its CPU threads, its memory
     and the memory free now. Pure given its arguments."""
@@ -15370,6 +15830,8 @@ def run(ap, args):
         fast.slot_api()
         fast.rockface_api()
         fast.far_owner_api()
+        import bridgetypes
+        bridgetypes.supports_api("the world server")    # (without it every bridge stood without its piers)
         import threedmr                     # (binds its kernels)
         fast.model_shape_api(threedmr)
         fast.model_yaw_api(threedmr)

@@ -754,7 +754,7 @@ class SliceRuleKeyTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
         # (FACTS_FORMAT 64 and PLANS_FORMAT 187: a merged road's own lanes, GitHub #1768, motorway lanes 3.7 m wide,
-        # GitHub #1785, and roads through a lowered junction and ramps' mapped widths; the archives made before them are
+        # GitHub #1785, the fourth tunnel batch (185), the eighth bridge batch (186), and roads through a lowered junction and ramps' mapped widths; the archives made before them are
         # not read)
         self.assertEqual((rule2["plans"], rule2["facts"]), ("114.35", 35))
         live = dict(rule2, plans="187.64", facts=64)

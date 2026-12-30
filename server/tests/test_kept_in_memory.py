@@ -113,7 +113,8 @@ class PlanStoreLetGo(unittest.TestCase):
         import types
         st = blockworker._State.__new__(blockworker._State)
         store = types.SimpleNamespace()
-        st.__dict__.update(lock=threading.RLock(), plan_store=store, graders={}, chunks={}, chain_stores={})
+        st.__dict__.update(lock=threading.RLock(), plan_store=store, graders={}, chunks={}, chain_stores={},
+                           md=types.SimpleNamespace())      # (late_reset lets go of the map layers' memory too)
         with mock.patch.object(grading, "_ACTIVE_STORE", store):
             st.late_reset()
             self.assertIsNone(grading._ACTIVE_STORE)

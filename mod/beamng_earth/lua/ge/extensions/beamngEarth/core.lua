@@ -1733,7 +1733,7 @@ local function onMessage(msg)
       pcall(beamngEarth_settings.serverPrivacy, msg.privacyRegion, msg.telemetryConsent)
     end
     st.sessionId = msg.sessionId
-    terrain.setWetReady(msg.wetPacks)     -- (the wet terrain packs the server has: dry until they are there)
+    terrain.setWetReady(msg.wetPacks, msg.snowPacks)     -- (the wet and the snow look's packs the server has)
     -- the start-time values of the settings the server reads only at its start, and whether its launcher starts it
     -- again (the settings page's "Restart world server": srvrestart.lua); a restart under way: the new server
     st.startSettings = type(msg.startSettings) == 'table' and msg.startSettings or nil
@@ -2099,7 +2099,7 @@ local function onMessage(msg)
   elseif t == 'audio_state' then
     require('beamngEarth/liveaudio').onAudioState(msg) -- live weather sounds (server liveaudio.py): the synth's state
   elseif t == 'wet_packs' then
-    terrain.setWetReady(msg.ready)        -- (the wet terrain packs now on disk: the wanted wet step from the next swap)
+    terrain.setWetReady(msg.ready, msg.snow)     -- (the packs now on disk: the wanted looks from the next swap)
   elseif t == 'roadpatch' then
     -- the local road state (server roadstate.py, BNE_ROAD_STATE=local only): loaded with the first one
     if st.roadPatch and msg.v == 1 then
@@ -3113,7 +3113,7 @@ local function hudTexts()
   hudInput.credits = st.active and credits.enabled and credits.text(creditsFallback) or ''
   hudInput.banner = (st.inOurLevel or st.active) and banner.enabled and banner.current() or nil
   hudInput.hidden = credits.hiddenByUi()
-  hudInput.place = shown and hudapps.placeLabel(statusbar.location()) or ''
+  hudInput.place = shown and hudapps.placeLabel(statusbar.location(), statusbar.enabled) or ''
   hudInput.nav = M._navhud.current()
   return hudInput
 end

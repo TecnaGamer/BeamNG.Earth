@@ -91,6 +91,20 @@ class GradeMatchTest(unittest.TestCase):
         g.elev = elev
         return g
 
+    def test_a_tram_bridge_down_its_embankment_is_level_with_its_top(self):
+        # (Prague: the ground at the bridge's west end 196.5 m, its embankment's top, 27 m on, 201.4, the east end's)
+        bank = [196.5, 196.5, 196.4, 196.5, 196.6, 196.8, 197.0, 197.3, 197.6, 198.0, 198.2, 199.1, 199.4, 199.9, 200.3, 200.6, 200.9,
+                201.1, 201.3, 201.4]
+        for cls, level in (("busway", True), ("tertiary", False)):
+            g = self.planner(0.0, 0.0, length=40.0, cls=cls)
+
+            def elev(lat, lon, g=g):
+                x = g.frame.geodetic_to_enu(np.asarray(lat, float), np.asarray(lon, float), 0.0)[0]
+                return np.interp(-np.asarray(x), 1.71 * np.arange(len(bank)), bank) * (np.asarray(x) < 20.0) + 201.4 * (np.asarray(x) >= 20.0)
+            g.elev = elev
+            got = [g._grade_match(np.array([x, 0.0])) for x in (0.0, 40.0)]
+            self.assertEqual(got == [None, None], level, (cls, got))
+
     def test_steep_difference_is_shared(self):
         g = self.planner(398.1, 401.3)
         a = g._grade_match(np.array([0.0, 0.0]))
@@ -213,7 +227,11 @@ class GradeMatchBankEndTest(unittest.TestCase):
         from unittest import mock
         g = self.planner(hill)
         line = np.array([[0.0, 0.0], [16.0, 0.0]])
-        self.assertGreater(g._end_filled(line, False), hill(np.array([16.0]))[0] + 1.0)     # (the bare fill: over the top)
+        # (the bare fill: over the top; since ABUT_CLIMB so steep a climb is no longer carried on at all, a gentler one is)
+        with mock.patch.object(grading, "ABUT_CLIMB", np.inf):
+            self.assertGreater(g._end_filled(line, False), hill(np.array([16.0]))[0] + 1.0)
+            self.assertAlmostEqual(g._end_filled(line, False, past=True), 195.0, places=3)
+        self.assertAlmostEqual(g._end_filled(line, False), 195.0, places=3)
         self.assertAlmostEqual(g._end_filled(line, False, past=True), 195.0, places=3)
         a = g._grade_match(np.array([0.0, 0.0]))
         b = g._grade_match(np.array([16.0, 0.0]))

@@ -1,5 +1,6 @@
 // BeamNG.Earth: the city and region you are in, over the minimap's coordinates (GitHub #2235), as a UI app
-// (lua/ge/extensions/beamngEarth/hudapps.lua placeLabel). A name longer than the app ends in "...".
+// (lua/ge/extensions/beamngEarth/hudapps.lua placeLabel), while the status bar, which says it too, is off. A name
+// longer than the app ends in "...".
 angular.module('beamng.apps')
 .directive('beamngEarthPlace', [function () {
   return {

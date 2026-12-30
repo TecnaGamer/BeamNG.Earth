@@ -156,6 +156,38 @@ class SourcesTest(unittest.TestCase):
         geocode._cache.clear()
         geocode._skip.clear()
 
+    def test_provider_cache_keys(self):
+        self.assertEqual(geocode.url(" Café 1+2/3 ", -0.0, 1.125),
+                         geocode.PHOTON_URL + "?q=Caf%C3%A9+1%2B2%2F3&limit=7&lang=en&lat=-0.0000&lon=1.1250")
+        self.assertNotIn("bounded", geocode.nominatim_url("Street", 10, None, near=True))
+        self.assertTrue(geocode.nominatim_url("Street", 10, -20, near=True).endswith(
+            "&viewbox=-20.750%2C10.750%2C-19.250%2C9.250&bounded=1"))
+
+    def test_provider_ranks_after_a_malformed_coordinate(self):
+        data = {"features": [{"geometry": {"coordinates": [0, "bad"]}},
+                             {"geometry": {"coordinates": [2, 1]}, "properties": {"name": "Station"}}]}
+        self.assertNotIn("rank", geocode.parse(data)[0])
+        net = Answers({"photon": json.dumps(data).encode()})
+        self.assertEqual(geocode._photon(net, "Station", None, None, "en")[0]["rank"], 1)
+        rows = geocode.parse_nominatim([{"lat": "bad"}, {"lat": "1.2", "lon": "2.3", "display_name": "Town, Country"}])
+        self.assertEqual((rows[0]["name"], rows[0]["rank"]), ("Town", 2))
+
+    def test_wikipedia_keeps_equal_indices_stable(self):
+        page = {"coordinates": [{"lat": 0.0, "lon": 1.0}]}
+        pages = [dict(page, title="Other"), dict(page, title="First", index=2), dict(page, title="Next", index=2)]
+        rows = geocode.parse_wikipedia({"query": {"pages": pages}})
+        self.assertEqual([(r["name"], r["rank"]) for r in rows], [("First", 2), ("Next", 2), ("Other", 9)])
+        self.assertEqual(pages[0]["title"], "Other")
+
+    def test_category_limits_and_untranslated_wikidata_items(self):
+        cat = {"name": "bridge"}
+        self.assertIsNone(geocode._category_result("  ", cat, 1, 2))
+        self.assertIsNone(geocode._category_result("Outside", cat, 91, 2))
+        expected = geocode._category_result("Bridge", cat, 46.3, 8.05, source="wikidata", links=30)
+        bindings = [{"itemLabel": {"value": title}, "coord": {"value": "Point(8.05 4.63e1)"},
+                     "links": {"value": "30"}} for title in ("Q102", " Bridge ")]
+        self.assertEqual(geocode.parse_category_wikidata({"results": {"bindings": bindings}}, cat), [expected])
+
     def test_wikipedia_keeps_only_places_on_earth(self):
         r = geocode.parse_wikipedia({"query": {"pages": [
             {"title": "List of bridges", "index": 1},
@@ -247,6 +279,27 @@ class RankingTest(unittest.TestCase):
         for a, b in (("Ganterbrücke", "Ganterbruecke"), ("Straße", "STRASSE"), ("Transfăgărășan", "Transfagarasan"),
                      ("Hauptstr.", "Hauptstrasse")):
             self.assertEqual(geocode.fold(a), geocode.fold(b))
+
+    def test_fuzzy_match_keeps_block_ties_and_popular_letter_cutoff(self):
+        self.assertEqual(geocode.match("tide", "diet"), 0.85 * 0.25 * 0.25)
+        self.assertEqual(geocode.match("diet", "tide"), 0.85 * 0.5 * 0.5)
+        self.assertEqual(geocode.match("a" * 201, "b" + "a" * 200), 0.0)
+
+    def test_unicode_address_is_not_an_automatic_choice(self):
+        row = {"name": "新宿 １２", "kind": "house", "lat": 35.69, "lon": 139.7}
+        self.assertEqual(geocode.fold(row["name"]), "新宿 12")
+        result = geocode.merge("新宿 １２", [row])[0]
+        self.assertEqual(result["result_type"], "address")
+        self.assertNotIn("sure", result)
+
+    def test_tied_results_merge_details_without_mutating_provider_rows(self):
+        a = {"name": "Café", "detail": "", "lat": 1.0, "lon": 1.0}
+        b = dict(a, name="Cafe", detail="First", lat=1.001)
+        c = dict(a, name="Cafe", detail="Second", lat=1.002)
+        result = geocode.merge("Cafe", [a, b, c])
+        self.assertEqual([(r["name"], r["detail"]) for r in result], [("Café", "First")])
+        self.assertEqual(a["detail"], "")
+        self.assertNotIn("score", a)
 
     def test_the_named_place_beats_the_near_one(self):
         far = {"name": "Ganterbrücke", "detail": "", "lat": 46.3, "lon": 8.05, "rank": 5}
@@ -350,6 +403,13 @@ class StatusBarRoadTest(unittest.TestCase):
         self.assertEqual(geocode.route_label("e-road", "E 45"), "E 45")
         self.assertEqual(geocode.road_route("us:us|212|0.0|1.0;us:i|94|0.0|1.0"), "I-94")
         self.assertEqual(geocode.road_route(""), "")
+
+    def test_distance_ties_keep_first_named_road_across_layers(self):
+        line = [(-0.1, 0.0), (0.1, 0.0)]
+        a = self.roads([("x", "residential", None, line), ("a", "residential", "First", line)])
+        b = self.roads([("b", "trunk", "Second", line)])
+        self.assertEqual(geocode.nearest_street([a, None, b], 0.0, 0.0), "First")
+        self.assertEqual(geocode.nearest_street([a], 0.0, 0.0, max_m=0.0), "")
 
     def test_an_interstate_without_a_name_is_called_by_its_number(self):
         lat, lon = 45.87295, -108.33252

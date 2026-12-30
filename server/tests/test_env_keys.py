@@ -374,6 +374,7 @@ ENV_INVENTORY = {
     "BNGE_L0_REFRESH": (KEYED, "earthd: provisional blocks refreshed; keyed as in 1.11.0"),
     "BNGE_L0_ROADS": (KEYED, "l0roads: the provisional block's roads"),
     "BNGE_LATE": (KEYED, _KEPT + ": the late pool there or not (what gets kept)"),
+    "BNGE_LATE_GROUND": (KEYED, _KEPT + ": late ground published into the session (lateground.ON)"),
     "BNGE_LEAFTYPE": (KEYED, "winterpacks: the leaf-type pack version (output)"),
     "BNGE_LIDARZ": (KEYED, _KEPT + ": CDN lidar answers or local point clouds"),
     "BNGE_LIDARZ_URL": (KEYED, _KEPT + ": which published lidar answers"),
