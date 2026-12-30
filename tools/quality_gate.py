@@ -31,6 +31,7 @@ MODULES = (
     "test_sketchfab_assets", "test_subsea_tunnels", "test_tunnels",
     "test_map_screen",
     "test_host_package", "test_carriageway_solver",
+    "test_far_reveal",
     "test_portugal_imagery",
     "test_tile_votes",
     "test_rail_crossing_assets",

@@ -1,4 +1,6 @@
 //! World session policies shared with the native host and the temporary extension.
+#[path = "../../earthfast/src/host/reveal.rs"]
+pub mod reveal;
 pub mod blockfiles;
 #[path = "../../earthfast/src/host/restore_tiles.rs"]
 pub mod restore_tiles;
