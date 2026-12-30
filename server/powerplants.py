@@ -44,16 +44,9 @@ KIND_NAMES = {KIND_COOLING: "tower", KIND_CHIMNEY: "stack", KIND_COOLING_CELLS: 
 NEED = 663
 MAP_MAX = 300               # the map layer's most plants at once (the largest first)
 MAP_R_KM_MAX = 2500.0
-# the generic kit (the add-on's thresholds: smaller plants get no kit, only their map icon)
-KIT_MIN_MW = {"C": 100, "N": 0, "G": 400, "O": 300, "B": 100, "T": 50}
-# (only fuels whose sites have a current status source: GEM for coal, GeoNuclearData for reactors; GPPD alone stopped
-# in 2021 and lists retired gas and oil plants as running: Mystic, Porcheville)
-KIT_FUELS = ("C", "N")
-KIT_FLUE = {"C", "O", "B"}  # chimneys that smoke (gas stacks: vapour only in the cold; nuclear vent stacks: none)
+PLANT_STREAM_ABI = 1
 STACK_DEFAULT_D = 8.0       # m: a mapped chimney with no footprint or diameter
 STACK_D_PER_H = 1 / 16.0
-CELLS_MOUTH_R = 14.0        # m: a mechanical-draft cell bank's plume radius when its size is unknown
-CELLS_H = 18.0
 
 ENV = "BNGE_POWERPLANTS"      # "off": the bundled index only; "vN": that published version
 LOCAL_ENV = "BNGE_POWERPLANTS_DIR"
@@ -345,33 +338,20 @@ def structures_xy(frame, x0, y0, x1, y1, margin=60.0):
 
 
 # --- the plant stream -------------------------------------------------------------------------------------------------
+def _stream():
+    fast.require(NEED, "power plant stream")
+    fast.require_abi("PLANT_STREAM_ABI", PLANT_STREAM_ABI, "power plant stream")
+    return fast._ef
+
+
 def kit_eligible(p):
-    """Whether a plant gets the generic kit: nothing of it mapped (no OSM area, no mapped towers or chimneys), big
-    enough for its fuel (KIT_MIN_MW)."""
-    mw = p["mw"] if p["mw"] is not None else 0
-    return not p["osmArea"] and p["fuel"] in KIT_FUELS and mw >= KIT_MIN_MW[p["fuel"]]
+    """Whether an unmapped plant qualifies for the generic kit."""
+    return _stream().pp_kit_eligible(p["osmArea"], p["fuel"], p["mw"] or 0)
 
 
 def kit(p):
-    """The generic kit of plant p (a plant() dict): (solids [(shape, x east, y north, z over its ground, yaw deg,
-    sx, sy, sz)], sources [(kind, x, y, z mouth, r)], lights [(x, y, z)]) in metres round its point, rotated by the
-    site's yaw (earthfast pp_layout; deterministic)."""
-    fast.require(NEED, "pp_layout")
-    solids, sources, lights, _reach, yaw = fast._ef.pp_layout(fast._ef.pp_seed(p["id"]), p["fuel"],
-                                                              float(p["mw"] or 0), bool(p["closed"]),
-                                                              bool(p["towersGone"]))
-    import dmath
-    c, s = dmath.cos(math.radians(yaw)), dmath.sin(math.radians(yaw))
-
-    def rot(x, y):
-        return x * c - y * s, x * s + y * c
-    out_s = []
-    for shape, x, y, z, yw, sx, sy, sz in solids:
-        rx, ry = rot(x, y)
-        out_s.append((shape, rx, ry, z, (yw + yaw) % 360.0, sx, sy, sz))
-    out_src = [(k, *rot(x, y), z, r) for k, x, y, z, r in sources]
-    out_l = [(*rot(x, y), z) for x, y, z in lights]
-    return out_s, out_src, out_l
+    """The site's rotated solids, plume sources and aviation lights."""
+    return _stream().pp_kit(p["id"], p["fuel"], p["mw"] or 0, bool(p["closed"]), bool(p["towersGone"]))
 
 
 def stream_plants(la0, lo0, la1, lo1, owns=None):
@@ -394,29 +374,8 @@ def stream_plants(la0, lo0, la1, lo1, owns=None):
 
 
 def plume_source(s, fuel):
-    """A mapped structure's plume source (kind, mouth height over its ground, mouth radius[, base radius]) or None (no
-    plume: a chimney of a nuclear plant; a gas plant's stack is the plume module's cold-only vapour)."""
-    import fast as _f
-    kind = s["kind"]
-    if kind == KIND_COOLING_CELLS:
-        d = s["diam"] or 2 * CELLS_MOUTH_R
-        return "cells", (s["height"] or CELLS_H) + 0.5, min(max(d / 2, 6.0), 40.0)
-    _f.require(NEED, "pp_structure")
-    d = s["diam"]
-    if kind == KIND_COOLING:
-        got = _f._ef.pp_structure(0, float(d if d is not None else 90.0), 1.0, float(s["height"] or float("nan")))
-        if got is None:
-            return "cells", (s["height"] or CELLS_H) + 0.5, min(max((d or 28.0) / 2, 6.0), 40.0)
-        _k, h, rb, _rt, _zt, rtop = got
-        return "tower", h + 1.0, rtop, rb
-    if fuel == "N":
-        return None
-    dd = d if d is not None else (STACK_DEFAULT_D if s["height"] is None else max(s["height"] * STACK_D_PER_H, 2.0))
-    got = _f._ef.pp_structure(1, float(min(max(dd, 1.5), 40.0)), 1.0, float(s["height"] or float("nan")))
-    if got is None:
-        return None
-    _k, h, rb, _rt, _zt, rtop = got
-    return "stack", h + 1.0, rtop, rb
+    """Mapped plume kind, height, radius and optional base radius, or None."""
+    return _stream().pp_plume(s["kind"], s["diam"], s["height"], fuel)
 
 
 def geotile_rows(frame, plants, elev):
@@ -426,61 +385,15 @@ def geotile_rows(frame, plants, elev):
     chimneys' stand-ins for far views)}]. elev(lat_array, lon_array): ground heights (geodetic, metres). Plants whose
     ground is unknown are left out (None: the caller retries)."""
     import geotiles
-    out = []
-    lat_l, lon_l, tags = [], [], []
-    plan = []
-    for i, p, st in plants:
-        entry = {"p": p, "st": st, "kit": None}
-        lat_l.append(p["lat"])
-        lon_l.append(p["lon"])
-        tags.append(("p", len(plan), None))
-        if not st and kit_eligible(p):
-            entry["kit"] = kit(p)
-        for k, s in enumerate(st):
-            lat_l.append(s["lat"])
-            lon_l.append(s["lon"])
-            tags.append(("s", len(plan), k))
-        plan.append(entry)
-    if not plan:
+    if type(plants) is not list:
+        plants = list(plants)
+    if not plants:
         return []
-    g = np.asarray(elev(np.array(lat_l, np.float64), np.array(lon_l, np.float64)), np.float64)
+    plan, lat, lon = _stream().pp_stream_plan(plants)
+    # Ground sampling can wait. Give the provider its own arrays and
+    # retain the original coordinates for projection.
+    g = np.asarray(elev(lat.copy(), lon.copy()), np.float64)
     if not np.isfinite(g).all():
         return None
-    x, y, z = geotiles.geodetic_to_world(frame, np.array(lat_l), np.array(lon_l), g)
-    x, y, z = np.asarray(x, np.float64), np.asarray(y, np.float64), np.asarray(z, np.float64)
-    at = {}
-    for j, t in enumerate(tags):
-        at[t] = (float(x[j]), float(y[j]), float(z[j]))
-    for pi, entry in enumerate(plan):
-        p = entry["p"]
-        px, py, pz = at[("p", pi, None)]
-        row = {"id": p["id"], "name": p["name"], "fuel": p["fuel"], "mw": p["mw"], "closed": p["closed"],
-               "x": round(px, 2), "y": round(py, 2), "z": round(pz, 2), "sources": [], "solids": [], "lights": [],
-               "stands": []}
-        for k, s in enumerate(entry["st"]):
-            sx, sy, sz = at[("s", pi, k)]
-            if p["towersGone"] and s["kind"] != KIND_CHIMNEY:
-                continue
-            src = plume_source(s, p["fuel"])
-            sid = "osm:" + s["osm"]
-            if src is not None and not p["closed"]:
-                kind, mh, r = src[:3]
-                row["sources"].append({"id": sid, "kind": kind, "x": round(sx, 2), "y": round(sy, 2),
-                                       "z": round(sz + mh, 2), "r": round(r, 2), "h": round(mh, 2)})
-            if src is not None and src[0] in ("tower", "stack"):
-                row["stands"].append({"id": sid, "kind": src[0], "x": round(sx, 2), "y": round(sy, 2),
-                                      "z": round(sz, 2), "h": round(src[1] - 1.0, 2), "r": round(src[3], 2)})
-        if entry["kit"] is not None:
-            solids, sources, lights = entry["kit"]
-            # (the kit's pieces on the plant's own ground: its point's height; the shapes reach 60 m under it)
-            for shape, kx, ky, kz, yaw, a, b, c in solids:
-                row["solids"].append({"shape": shape, "x": round(px + kx, 2), "y": round(py + ky, 2),
-                                      "z": round(pz + kz, 2), "yaw": round(yaw, 2), "sx": round(a, 4),
-                                      "sy": round(b, 4), "sz": round(c, 4)})
-            for n_, (kind, kx, ky, kz, r) in enumerate(sources):
-                row["sources"].append({"id": f"{p['id']}:k{n_}", "kind": kind, "x": round(px + kx, 2),
-                                       "y": round(py + ky, 2), "z": round(pz + kz, 2), "r": round(r, 2),
-                                       "h": round(kz, 2)})
-            row["lights"] = [[round(px + lx, 2), round(py + ly, 2), round(pz + lz, 2)] for lx, ly, lz in lights]
-        out.append(row)
-    return out
+    x, y, z = geotiles.geodetic_to_world(frame, lat, lon, g)
+    return plan.rows(np.asarray(x, np.float64), np.asarray(y, np.float64), np.asarray(z, np.float64))
