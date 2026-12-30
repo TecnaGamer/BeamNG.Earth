@@ -64,7 +64,7 @@ class Mesh:
                              f'<p>{" ".join(map(str, indices))}</p></triangles>')
             bindings.append(f'<instance_material symbol="{key}" target="#{key}"/>')
         count = len(self.points)
-        node = 'ambient_' + name + '_1'
+        node = 'ambient_' + name + '_L1'
         xml = f'''<?xml version="1.0" encoding="utf-8"?>
 <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
 <asset><created>2026-12-28T00:00:00Z</created><modified>2026-12-28T00:00:00Z</modified>
