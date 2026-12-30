@@ -6,13 +6,17 @@
 //! The same numbers as the Python: tile_xy's formula with the deterministic libm (dnp / dmath), the edge rules' own
 //! scalar arithmetic.
 
+mod bindings;
+mod coverage;
+pub use bindings::register;
+
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 mod grid;
-pub(crate) use grid::tile_xy;
-use grid::{cell_xy, exact_col, exact_row, MAX_LAT};
+pub(crate) use grid::{tile_xy, MAX_LAT};
+use grid::{cell_xy, exact_col, exact_row};
 
 /// mapcells.cell_of(lat, lon, z) as (x, y): ValueError beyond MAX_LAT. wrap false: the column before it wraps
 /// (mapcells.owner's: a point at 180 E has column 2^z there, the last column's).

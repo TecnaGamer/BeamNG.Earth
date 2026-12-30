@@ -104,12 +104,7 @@ def records(om):
 
 def hour_index(times, now):
     """The row of the UTC hour that holds `now` (the last row at or before it; 0 before the window)."""
-    h = int(now // 3600) * 3600
-    best = 0
-    for i, t in enumerate(times):
-        if t <= h:
-            best = i
-    return best
+    return fast.snow_clock().snow_hour_index(times, now)
 
 
 def regime_at(lat, lon):
@@ -222,20 +217,7 @@ def w2_table(raw, prev_bins):
     ground's cover a P0..P4 road keeps (by its condition). raw["relief"] (the cell's highest ground, m: Service's
     cell_relief), when there: no row above it (snow.rs band_table_relief: the kernel's bands past the cell's real
     ground are extrapolated, and the photos hold the top row for every higher mountain in view)."""
-    bands = [list(b) for b in raw["bands"]]
-    relief = raw.get("relief")
-    if relief is None:
-        rows, road = fast._ef.snow_band_table(bands, list(prev_bins), raw["conds"])
-        bins = [int(r[2]) for r in rows]
-    else:
-        fast.require(NATIVE_RELIEF, "the snow bands cut to the relief")
-        rows, road, bins = fast._ef.snow_band_table_relief(bands, list(prev_bins), raw["conds"], int(relief))
-        bins = [int(b) for b in bins]
-    rows = tuple(tuple(int(v) for v in r) for r in rows)
-    look = raw.get("look")
-    if look:        # (W3: the lanes', wheel tracks' and edges' shares per class)
-        road = tuple(int(look["shares"][c][z]) for z in range(3) for c in range(5))
-    return rows, tuple(int(v) for v in road), bins
+    return fast.snow_tables().snow_w2_table(raw, prev_bins)
 
 
 def cell_relief(dem, lat, lon):
@@ -411,7 +393,7 @@ class Service:
 
     def backoff(self, fails):
         """Seconds before another try after `fails` failed fetches in a row: retry_fast_s doubling, at most retry_s."""
-        return min(float(self.retry_s), float(self.retry_fast_s) * 2.0 ** min(max(0, int(fails) - 1), 60))
+        return fast.snow_clock().snow_retry(fails, float(self.retry_fast_s), float(self.retry_s), True)
 
     def commit(self, conn, raw):
         """(event loop) The W2 table of a new state: when it differs from the last, the provider's Field changes, the

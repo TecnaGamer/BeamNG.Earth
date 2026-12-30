@@ -3,7 +3,8 @@
 //!
 //! approach_add: m to add to a road plan rising to `lift` at one end (a bridge's abutment, a raised junction), a
 //! cosine ramp along the road whose steepest grade is `grade`, at most what keeps the fill slope (side_run x the height)
-//! clear of the other roads beside it (gap to spare), a cap falling off at cap_grade along the road. fill_z (the plan's
+//! clear of the other roads beside it (gap to spare), a cap falling off at cap_grade along the road; where the raised end
+//! itself is capped, the ramp up to what is left there. fill_z (the plan's
 //! own heights, optional): the ramp is a surface, not an offset: where the road climbs above its own height at the
 //! raised end, the add is less by that climb (a junction raised 9.9 m over a pond stood its arm, which climbs 8.6 m to
 //! the next junction of a diverging diamond, 18 m over the ground there: Wesley Chapel's SR 56 over I-75, GitHub #1043).
@@ -45,12 +46,13 @@ pub fn approach_add_core(xy: &[[f64; 2]], at_end: bool, lift: f64, half: f64, ot
     let total = s[n - 1];
     let g = grade.unwrap_or(base_grade);
     let hi = max_run * grade.map_or(1.0, |gr| base_grade / gr);
-    let run = (lift * std::f64::consts::PI / (2.0 * g)).max(min_run).min(hi);
-    let mut add: Vec<f64> = (0..n).map(|i| {
+    let ramp = |lift: f64, i: usize| {
+        let run = (lift * std::f64::consts::PI / (2.0 * g)).max(min_run).min(hi);
         let d = if at_end { total - s[i] } else { s[i] };
         let u = (d / run).clamp(0.0, 1.0);
         lift * 0.5 * (1.0 + (std::f64::consts::PI * u).dcos())
-    }).collect();
+    };
+    let mut add: Vec<f64> = (0..n).map(|i| ramp(lift, i)).collect();
     let on: Vec<usize> = (0..n).filter(|&i| add[i] > 1e-3).collect();
     if on.is_empty() {
         return None;
@@ -98,6 +100,14 @@ pub fn approach_add_core(xy: &[[f64; 2]], at_end: bool, lift: f64, half: f64, ot
     }
     for i in (0..n - 1).rev() {
         add[i] = add[i].min(add[i + 1] + cap_grade * (s[i + 1] - s[i]));
+    }
+    // (the raised end itself capped: the ramp of what is left of its raise. The whole one stood 0.5 m higher 6 m before
+    // the end than at it, a hump before the bridge: the Bowker Overpass in Boston)
+    let top = add[if at_end { n - 1 } else { 0 }];
+    if top < lift {
+        for i in 0..n {
+            add[i] = add[i].min(ramp(top, i));
+        }
     }
     if let Some(z) = fill_z {
         let z0 = if at_end { z[n - 1] } else { z[0] };
@@ -255,6 +265,21 @@ mod tests {
         let a = ramp(10.0).expect("2 m left for a 2:1 fill slope");
         assert!((a[0] - 1.0).abs() < 1e-9);
         assert!(a.iter().all(|&v| v <= 1.0 + 1e-9));
+    }
+
+    /// (Bowker Overpass, Boston) A road that comes nearer towards the raised end caps it to 1.5 m there: the ramp climbs to
+    /// that end, no hump of up to 3 m before it.
+    #[test]
+    fn a_capped_end_has_no_hump_before_it() {
+        let xy = line(41, 5.0);
+        let beside = [[-40.0, 9.0], [200.0, 45.0]];
+        let a = approach_add_core(&xy, false, 6.0, 4.0, &[(&beside, 3.0)], 2.0, None, 0.5, 0.05, 30.0, 320.0, 1.0, 0.1, None)
+            .unwrap();
+        assert!(a[0] > 1.0 && a[0] < 6.0, "{}", a[0]);
+        assert!(a.windows(2).all(|w| w[1] <= w[0] + 1e-9), "{a:?}");
+        let r = approach_add_core(&xy.iter().rev().copied().collect::<Vec<_>>(), true, 6.0, 4.0, &[(&beside, 3.0)], 2.0, None,
+                                  0.5, 0.05, 30.0, 320.0, 1.0, 0.1, None).unwrap();
+        assert!(r.windows(2).all(|w| w[1] >= w[0] - 1e-9), "{r:?}");
     }
 
     #[test]

@@ -1,7 +1,10 @@
 //! Launcher logic shared by the source and packaged startup paths.
 //! The caller supplies the platform's clock, process actions and UI.
 pub mod app_paths;
+#[cfg(all(unix, feature = "shader-stamp"))] // (only the native Linux start asks)
+pub mod shader_stamp;
 pub mod steam;
+pub mod approvals;
 
 #[cfg(feature = "app")]
 pub mod app_settings;
@@ -12,8 +15,6 @@ pub mod arguments;
 pub mod cache;
 #[cfg(feature = "app")]
 pub mod checks;
-#[cfg(feature = "app")]
-#[path = "../../earthfast/src/childenv/core.rs"]
 pub mod childenv;
 #[cfg(feature = "app")]
 pub mod cli;
@@ -42,7 +43,6 @@ pub mod game_log;
 #[cfg(feature = "app")]
 pub mod generation;
 #[cfg(feature = "app")]
-#[path = "../../earthfast/src/launchgpu/core.rs"]
 pub mod gpu;
 #[cfg(feature = "app")]
 pub mod handoff;

@@ -7,6 +7,48 @@ use pyo3::types::PyString;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+#[cfg(windows)]
+mod desktop;
+
+#[pyfunction]
+fn desktop_console_count() -> Option<i32> {
+    #[cfg(windows)]
+    return Some(desktop::console_count());
+    #[cfg(not(windows))]
+    None
+}
+
+#[pyfunction]
+fn desktop_wine() -> bool {
+    #[cfg(windows)]
+    return desktop::wine();
+    #[cfg(not(windows))]
+    false
+}
+
+#[pyfunction]
+fn desktop_visible(py: Python<'_>, pids: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
+    #[cfg(windows)]
+    {
+        let int = py.get_type::<pyo3::types::PyInt>();
+        let mut candidates = Vec::new();
+        for pid in pids.try_iter()? {
+            // As in the launcher, apply int() first. Negative or oversized
+            // integers are valid input but can never match a DWORD.
+            let value = int.call1((pid?,))?;
+            if let Ok(n) = value.extract::<u32>() {
+                candidates.push(n);
+            }
+        }
+        Ok(Some(py.detach(|| desktop::visible(&candidates))))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (py, pids);
+        Ok(None)
+    }
+}
+
 #[pyfunction]
 fn launch_console_open(
     env: &Bound<'_, PyAny>,
@@ -123,6 +165,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(launch_console_open, m)?)?;
     m.add_function(wrap_pyfunction!(launch_console_owned, m)?)?;
     m.add_function(wrap_pyfunction!(launch_console_trim, m)?)?;
+    m.add("LAUNCH_DESKTOP_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(desktop_console_count, m)?)?;
+    m.add_function(wrap_pyfunction!(desktop_wine, m)?)?;
+    m.add_function(wrap_pyfunction!(desktop_visible, m)?)?;
     m.add_class::<LauncherTee>()?;
     Ok(())
 }

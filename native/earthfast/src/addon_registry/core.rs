@@ -22,19 +22,7 @@ fn name(s: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-pub fn repo(s: &str) -> bool {
-    let Some((owner, project)) = s.split_once('/') else {
-        return false;
-    };
-    (1..=39).contains(&owner.len())
-        && !owner.starts_with('-')
-        && owner
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && (1..=100).contains(&project.len())
-        && name(project)
-        && !project.contains("..")
-}
+pub use earth_launcher::app_paths::permission::repo;
 
 /// Keep plain owner/name separate from GitHub web links. Only links may
 /// include a path, a query or a fragment after the project.

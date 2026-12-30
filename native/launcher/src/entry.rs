@@ -30,6 +30,8 @@ pub struct Options {
     pub cache_dir: Option<PathBuf>,
     pub clear_cache: bool,
     pub beammp_launcher: Option<PathBuf>,
+    #[cfg(feature = "cached-world")]
+    pub allow_addon: Option<OsString>,
     pub game_dir: Option<PathBuf>,
     pub choose_game: bool,
     pub launch: Option<&'static str>,
@@ -67,6 +69,8 @@ impl Default for Options {
             cache_dir: None,
             clear_cache: false,
             beammp_launcher: None,
+            #[cfg(feature = "cached-world")]
+            allow_addon: None,
             game_dir: None,
             choose_game: false,
             launch: None,
@@ -99,9 +103,7 @@ fn option_like(arg: &OsStr) -> bool {
         };
         return name.starts_with("--")
             && ("--help".starts_with(name)
-                || cli::ARGUMENTS
-                    .iter()
-                    .any(|(key, _, _)| key.starts_with(name)));
+                || cli::arguments().any(|(key, _, _)| key.starts_with(name)));
     }
     if bytes[1] == b'-' {
         return true;
@@ -146,9 +148,7 @@ fn resolve(name: &str, full: &str) -> Result<Option<(&'static str, &'static Kind
     if !name.starts_with("--") {
         return Ok(None);
     }
-    let mut matches = cli::ARGUMENTS
-        .iter()
-        .filter(|(key, _, _)| key.starts_with(name));
+    let mut matches = cli::arguments().filter(|(key, _, _)| key.starts_with(name));
     let Some((first, kind, _)) = matches.next() else {
         return Ok(None);
     };
@@ -266,6 +266,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, String
             }
             "--cache-dir" => config.cache_dir = Some(value.into()),
             "--beammp-launcher" => config.beammp_launcher = Some(value.into()),
+            #[cfg(feature = "cached-world")]
+            "--allow-addon" => config.allow_addon = Some(value),
             "--game-dir" => config.game_dir = Some(value.into()),
             "--user-dir" => config.user_dir = Some(value.into()),
             "--launch" => config.launch = Some(choice(flag, &value, cli::LAUNCH)?),

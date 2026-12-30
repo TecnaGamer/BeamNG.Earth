@@ -1,7 +1,50 @@
 //! Process lifetime and session names shared with the existing supervisor.
-use std::io;
+use earth_world::server_flags::lexical::numeric;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 pub(super) use os::Shutdown;
+
+pub(super) fn local_date() -> io::Result<String> {
+    let stamp = os::timestamp()?;
+    Ok(format!("{}-{}-{}", &stamp[..4], &stamp[4..6], &stamp[6..8]))
+}
+
+/// The machine's RAM in decimal GB as the Python server counts it
+/// (budget.total_gb), or None if unknown. BNGE_TOTAL_GB takes its place in
+/// tests. A container's memory limit counts when it is the smaller.
+pub(super) fn installed_gb() -> Option<f64> {
+    let text = |key| std::env::var(key).unwrap_or_default();
+    if let Some(gb) = numeric(&text("BNGE_TOTAL_GB")).and_then(|v| v.parse().ok()) {
+        return Some(gb);
+    }
+    let physical = os::physical_bytes()? as f64 / 1e9;
+    let mode = text("BNGE_CGROUP_MEM").to_ascii_lowercase();
+    let limit = if cfg!(windows) || matches!(mode.as_str(), "off" | "0" | "false" | "no") {
+        None
+    } else {
+        let root = Path::new("/sys/fs/cgroup");
+        fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|own| group_limit(&own, root))
+    };
+    Some(limit.map_or(physical, |bytes| physical.min(bytes as f64 / 1e9)))
+}
+
+/// The smallest memory.max of this process's cgroup v2 folder and its parents.
+fn group_limit(own: &str, root: &Path) -> Option<u64> {
+    let own = own.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let folder: PathBuf = root.join(own.trim().trim_start_matches('/'));
+    folder
+        .ancestors()
+        .take_while(|dir| *dir != root && dir.starts_with(root))
+        .filter_map(|dir| fs::read_to_string(dir.join("memory.max")).ok())
+        .filter_map(|text| text.trim().parse().ok())
+        .filter(|&bytes| bytes > 0)
+        .min()
+}
 
 fn parent_id() -> Option<u32> {
     std::env::var("BNGEARTH_PARENT")
@@ -100,6 +143,19 @@ mod os {
         }
     }
 
+    pub(super) fn physical_bytes() -> Option<u64> {
+        // SAFETY: sysconf takes no pointers. It returns -1 if unknown.
+        let (page, pages) = unsafe {
+            (
+                libc::sysconf(libc::_SC_PAGESIZE),
+                libc::sysconf(libc::_SC_PHYS_PAGES),
+            )
+        };
+        u64::try_from(page)
+            .ok()?
+            .checked_mul(u64::try_from(pages).ok()?)
+    }
+
     pub(super) fn timestamp() -> io::Result<String> {
         // SAFETY: time accepts null. localtime_r writes to our own tm
         // buffer and only initializes it on a non-null return.
@@ -146,8 +202,19 @@ mod os {
         _millis: u16,
     }
 
+    // MEMORYSTATUSEX from sysinfoapi.h.
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatus {
+        size: u32,
+        _load: u32,
+        total_physical: u64,
+        _others: [u64; 6],
+    }
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
         fn GetLocalTime(time: *mut LocalTime);
         fn CreateEventW(
             attrs: *mut std::ffi::c_void,
@@ -234,6 +301,16 @@ mod os {
         }
     }
 
+    pub(super) fn physical_bytes() -> Option<u64> {
+        let mut status = MemoryStatus {
+            size: std::mem::size_of::<MemoryStatus>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The call writes only to this struct of the size it states.
+        let known = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+        known.then_some(status.total_physical)
+    }
+
     pub(super) fn timestamp() -> io::Result<String> {
         let mut t = LocalTime::default();
         // SAFETY: LocalTime is the eight WORD fields of Win32 SYSTEMTIME.
@@ -247,6 +324,41 @@ mod os {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_memory_is_known_and_matches_the_kernel() {
+        let bytes = os::physical_bytes().unwrap();
+        assert!(bytes > 1 << 29);
+        #[cfg(target_os = "linux")]
+        {
+            let text = fs::read_to_string("/proc/meminfo").unwrap();
+            let line = text.lines().find(|l| l.starts_with("MemTotal:")).unwrap();
+            let kib: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+            assert_eq!(bytes, kib * 1024);
+        }
+    }
+
+    #[test]
+    fn the_tightest_limit_of_the_control_group_counts() {
+        let root = std::env::temp_dir().join(format!("earth-cgroup-{}", std::process::id()));
+        fs::create_dir_all(root.join("app/game/server")).unwrap();
+        let own = "9:name=systemd:/x\n0::/app/game/server\n";
+        assert_eq!(group_limit(own, &root), None);
+        for (folder, limit) in [
+            (".", "1000"), // Python never reads the root folder's either.
+            ("app", "6000000000\n"),
+            ("app/game", "max\n"),
+            ("app/game/server", "8000000000\n"),
+        ] {
+            fs::write(root.join(folder).join("memory.max"), limit).unwrap();
+        }
+        assert_eq!(group_limit(own, &root), Some(6_000_000_000));
+        assert_eq!(group_limit("0::/\n", &root), None);
+        assert_eq!(group_limit("8:pids:/app\n", &root), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn session_name_matches_the_game_and_sweeper() {
         let name = super::session_id().unwrap();

@@ -430,6 +430,34 @@ class RepaintKeepsRevisionTest(unittest.TestCase):
             asyncio.run(earthd.Connection.prepare_terrain(c, {"requestId": 1}))
         self.assertEqual(got, [new])
 
+    def test_a_request_whose_place_was_left_is_no_failure_in_the_log(self):
+        """A teleport's old request (pools.Abandoned) is one info line. Any other end keeps its error and traceback.
+        The mod gets its terrain_error both times, and the request is over."""
+        import logging
+        import pools
+        anchor = types.SimpleNamespace(id=KEY[0], swap_gate=None)
+        ef = types.SimpleNamespace(terrain_start=lambda c, m, n, l: (KEY[0], anchor, KEY[1], KEY[2]),
+                                   provisional_eligible=lambda *a: False,
+                                   terrain_failed=earthd.fast._ef.terrain_failed)
+        for error, level, text in ((pools.Abandoned(), logging.INFO, "terrain request 7 dropped: its place was left"),
+                                   (RuntimeError("no heights"), logging.ERROR, "terrain request 7 failed")):
+            async def terrain(anchor, cx, cy, **kw):
+                raise error
+            s, sent = _server(), []
+            s.terrain = terrain
+            c = types.SimpleNamespace(s=s, terrain_wait=0, active=None, send=sent.append)
+            c.provisional_follow = lambda *a: earthd.Connection.provisional_follow(c, *a)
+            with self.subTest(error=error), patch.object(earthd.fast, "_ef", ef), \
+                    patch.object(earthd.fast, "require", lambda *a: None), \
+                    self.assertLogs(earthd.log, logging.INFO) as logs:
+                asyncio.run(earthd.Connection.prepare_terrain(c, {"requestId": 7}))
+                (line,) = logs.records
+                self.assertEqual((line.levelno, line.getMessage()), (level, text))
+                self.assertEqual(bool(line.exc_info), level == logging.ERROR)
+                self.assertEqual(sent, [{"type": "terrain_error", "requestId": 7, "anchorId": KEY[0],
+                                         "error": f"{type(error).__name__}: {error}"}])
+                self.assertEqual(c.terrain_wait, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

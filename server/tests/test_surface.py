@@ -590,6 +590,45 @@ class RollbackTest(unittest.TestCase):
             self.assertEqual(revisit.READ_FORMAT[kind], self.dev_rv.READ_FORMAT[kind], kind)
 
 
+class ReadTerTest(unittest.TestCase):
+    def _ter(self, d, name, q, lay, names):
+        n = len(q)
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(struct.pack("<BI", 9, n) + q.astype("<u2").tobytes() + lay.tobytes()
+                    + struct.pack("<I", len(names)) + b"".join(bytes([len(s)]) + s.encode() for s in names))
+
+    def test_layers_and_heights(self):
+        """The layer map in MATERIALS' indices (an unknown name: DIRT; a repeated one: its last place; an index past
+        the list: a hole), the file's own bytes, writable; every step-th height as the engine computes it."""
+        order = [m for m, _ in sf.MATERIALS]
+        names = [order[3], "no such material", order[0], order[3]]
+        n = 32
+        q = (np.arange(n * n, dtype=np.uint32) * 2654435761 >> 7).astype(np.uint16).reshape(n, n)
+        lay = (np.arange(n * n) % 5).astype(np.uint8).reshape(n, n)
+        lay[0, 0] = heightmap.TER_HOLE
+        with tempfile.TemporaryDirectory() as d:
+            self._ter(d, "a.ter", q, lay, names)
+            with open(os.path.join(d, "a.ter"), "rb") as f:
+                raw = f.read()
+            data, side, off, got, local = sf._read_ter(os.path.join(d, "a.ter"))
+            self.assertEqual((type(data), bytes(data), side, off), (bytearray, raw, n, 5 + 2 * n * n))
+            want = np.full(256, heightmap.TER_HOLE, np.uint8)
+            want[:4] = [3, sf.DIRT, 0, 3]
+            np.testing.assert_array_equal(got, want[lay])
+            self.assertTrue(got.dtype == np.uint8 and got.flags.writeable)
+            back = np.full(256, heightmap.TER_HOLE, np.uint8)
+            for i, g in enumerate(want[:4]):
+                back[g] = i
+            np.testing.assert_array_equal(local, back)
+            for step in (1, 5, 16):
+                u, side, idx = sf.ter_heights(d, "a.ter", -12.7, 301.3, step)
+                np.testing.assert_array_equal(idx, np.arange(0, n, step))
+                w = heightmap.heights(q[np.ix_(idx, idx)], -12.7, 301.3)
+                self.assertEqual((side, u.dtype, u.tobytes()), (n, w.dtype, w.tobytes()))
+            with self.assertRaises(FileNotFoundError):
+                sf.ter_heights(d, "none.ter", 0.0, 1.0)
+
+
 class CompactTerTest(unittest.TestCase):
     def test_the_ter_lists_only_the_materials_used(self):
         # each material a .ter lists costs the swap's first draw ~20 ms (in-game probes 2026-10-18)

@@ -2,17 +2,69 @@
 //! The session owner supplies a root specific to the release and filters.
 //! Endpoint sessions that require an answer ledger must skip this source.
 mod ancestor;
+mod download;
 mod local;
 mod miss;
 mod surface;
 pub mod terrain;
 
+// What the reader accepts is what a download has to leave on disk.
+#[cfg(feature = "map-tiles")]
+pub(super) use {
+    local::{raw_file, MAX_BODY},
+    miss::offline as recorded_miss,
+};
+
 use earth_world::terrain::resident::{Error, TileSource, Tiles};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
+
+/// Zoom, x and y of a tile.
+pub type Key = (u32, i64, i64);
+
+/// Why a supply did not bring the tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    Cancelled,
+    /// Regional lidar covers the place, and the supply does not have it.
+    /// Never show the coarser heights instead.
+    Regional,
+    Failed,
+}
+
+/// Puts original tiles on disk. The reader stays the only judge of what a tile
+/// is.
+pub trait Supply: Send + Sync {
+    /// True only if a loaded file list proves that this tile of zoom 13 or
+    /// more does not exist. No I/O.
+    fn unlisted(&self, key: Key) -> bool;
+    /// Bring these tiles of zoom 13 or more. In place of an absent one bring the
+    /// nearest one above it, down to zoom 13, and the records of the absent ones.
+    /// Ok means that all of this is on disk, or that the file list proves it.
+    /// After an error never show coarser heights. `wanted` is false for a tile
+    /// that the reader never reads from its original, or that it has without it:
+    /// the way up ends there. Give all tiles of a job at once: neighbours are one
+    /// request. Name only tiles that are not on disk: a ground question counts
+    /// as a waiting one meanwhile, and only some may wait.
+    fn deeper(
+        &self,
+        _keys: &[Key],
+        _wanted: &dyn Fn(Key) -> bool,
+        _cancel: &dyn Fn() -> bool,
+    ) -> Result<(), Refused> {
+        Ok(())
+    }
+    /// Return when these tiles of zoom 0 to 12, or the records of their absence,
+    /// are on disk. With `list` the file list is loaded too. A first key of zoom 12
+    /// is then the tile, or the ancestor of the tile, whose heights are
+    /// wanted: it decides about `Regional`.
+    fn prepare(&self, keys: &[Key], list: bool, cancel: &dyn Fn() -> bool) -> Result<(), Refused>;
+    /// Log that this processed tile is too old or damaged and hides its original.
+    fn blocked(&self, key: Key);
+}
 
 /// Select the filter-specific directory for one validated tile. Freeze the
 /// mapping when opening the session. Terrain, reuse validation and ground
@@ -37,6 +89,10 @@ pub trait Roots: Sync {
     fn raw_directory(&self, _zoom: u32, _x: i64, _y: i64) -> Option<&Path> {
         None
     }
+    /// Brings originals that are not on disk yet. None reads only the disk.
+    fn supply(&self) -> Option<&Arc<dyn Supply>> {
+        None
+    }
 }
 
 impl Roots for Path {
@@ -53,15 +109,16 @@ impl Roots for PathBuf {
 
 struct Cached {
     files: local::Files,
+    /// Only as proof of absence. A lookup has no cancel for a download.
+    supply: Option<Arc<dyn Supply>>,
     now: f64,
     pixels: OnceLock<Option<Vec<f32>>>,
 }
 
 impl TileSource for Cached {
     fn heights(&self) -> Option<&[f32]> {
-        self.pixels
-            .get_or_init(|| self.files.read(self.now)?.decode())
-            .as_deref()
+        let body = || self.files.read_with(self.now, self.supply.as_ref());
+        self.pixels.get_or_init(|| body()?.decode()).as_deref()
     }
 }
 
@@ -83,6 +140,16 @@ pub fn points(
     }
     let plan = Tiles::new(zoom)?.plan_points(lat, lon, &cancel)?;
     let window = Window::pinned(root, zoom, plan.cells(), budget_mib, now)?;
+    let keys = || window.cells.keys().map(|&(x, y)| (zoom, x, y));
+    if root.supply().is_some() && download::deeper(root, keys(), &cancel).is_ok() {
+        for key in keys() {
+            // The sampler needs every one of these. After a tile that does not
+            // come, do not wait for the next one: others wait for this worker.
+            if download::read(root, key, now, &cancel).is_none() {
+                break;
+            }
+        }
+    }
     plan.sample(&window.tiles()?, cancel)
 }
 
@@ -119,6 +186,7 @@ impl Window {
                 }
                 e.insert(Cached {
                     files: local::Files::new(root, zoom, x, y),
+                    supply: root.supply().cloned(),
                     now,
                     pixels: OnceLock::new(),
                 });

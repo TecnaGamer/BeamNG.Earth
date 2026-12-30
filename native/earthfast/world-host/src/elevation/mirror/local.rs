@@ -1,16 +1,20 @@
 //! Offline snapshots. A processed tile always takes precedence. Read a
 //! pinned raw tile only when the processed file is absent and its provider
 //! does not need an additional regional layer.
-use super::{ancestor::Plan, Roots};
+use super::{ancestor::Plan, surface::NEAR, Key, Roots, Supply};
 use std::{
     fs::{self, File},
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub(super) const SIDE: usize = 512;
-const MAX_BODY: u64 = 2 * 1024 * 1024;
+pub(in crate::elevation) const MAX_BODY: u64 = 2 * 1024 * 1024;
 const AGE: f64 = 30. * 86400.;
+
+/// Here only asked for what its file list proves.
+type Source<'a> = Option<&'a Arc<dyn Supply>>;
 
 pub(super) struct Files {
     processed: PathBuf,
@@ -30,13 +34,20 @@ struct Probe {
 }
 
 impl Probe {
-    fn find(&self) -> Option<u8> {
-        lidar(&self.root, 4 * self.x + 2, 4 * self.y + 2)
-            .map(|fill| if fill { self.radius } else { 0 })
+    fn find(&self, supply: Source<'_>) -> Option<u8> {
+        let fill = lidar(&self.root, 4 * self.x + 2, 4 * self.y + 2, supply)?;
+        Some(if fill { self.radius } else { 0 })
     }
 }
 
-fn lidar(root: &std::path::Path, x: i64, y: i64) -> Option<bool> {
+/// Recorded as missing, or not in the release's file list. A file that is
+/// there but cannot be read is never absent.
+pub(super) fn proven(root: &Path, path: &Path, key: Key, supply: Source<'_>) -> bool {
+    super::miss::offline(root, path, key.2)
+        || (supply.is_some_and(|s| s.unlisted(key)) && matches!(path.try_exists(), Ok(false)))
+}
+
+fn lidar(root: &Path, x: i64, y: i64, supply: Source<'_>) -> Option<bool> {
     // dem_lidar looks at two diagonal children of the centre z12
     // tile. A local miss cannot establish absence from the release.
     let mut absent = true;
@@ -51,10 +62,24 @@ fn lidar(root: &std::path::Path, x: i64, y: i64) -> Option<bool> {
             }
             absent = false;
         } else {
-            absent &= super::miss::offline(root, &path, 2 * y + offset);
+            absent &= proven(root, &path, (13, 2 * x + offset, 2 * y + offset), supply);
         }
     }
     absent.then_some(false)
+}
+
+/// The fill radius of a tile row, 600 m in its own pixels (dem.hole_px).
+fn rounds(zoom: u32, y: i64) -> u8 {
+    let n = f64::from(1u32 << zoom);
+    let turn = std::f64::consts::PI * (1. - 2. * (y as f64 + 0.5) / n);
+    let metres = 40075016.686 * libm::cos(libm::atan(libm::sinh(turn))) / n / SIDE as f64;
+    (600. / metres).round_ties_even().clamp(2., 24.) as u8
+}
+
+/// Zooms 0 to 9 and 11. One zoom 12 tile decides about all of their pixels.
+/// Zoom 10, the survey, has tables of its own.
+fn coarse(zoom: u32) -> bool {
+    zoom < 12 && zoom != 10
 }
 
 #[derive(PartialEq)]
@@ -73,6 +98,8 @@ impl Files {
         // wide, so the 600 m radius always hits its 24 round cap.
         let rounds = if zoom == 10 {
             root.survey_rounds(x, y).filter(|&r| r <= 24)
+        } else if coarse(zoom) {
+            Some(rounds(zoom, y))
         } else {
             Some(24)
         };
@@ -103,6 +130,11 @@ impl Files {
         let model = if raw.is_some() && (12..=16).contains(&zoom) {
             let (mx, my) = (x >> (zoom - 12), y >> (zoom - 12));
             (root.raw_directory(12, mx, my) == raw).then(|| (mx, my, root.lidar12(mx, my)))
+        } else if raw.is_some() && coarse(zoom) {
+            // The one in the middle, as in the Python server.
+            let (up, half) = (12 - zoom, (1 << (12 - zoom)) / 2);
+            let (mx, my) = ((x << up) + half, (y << up) + half);
+            Some((mx, my, root.lidar12(mx, my)))
         } else {
             None
         };
@@ -117,33 +149,48 @@ impl Files {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn read(&self, now: f64) -> Option<Body> {
+        self.read_with(now, None)
+    }
+
+    pub(super) fn read_with(&self, now: f64, supply: Source<'_>) -> Option<Body> {
         if let Some(bytes) = earth_float_cache::read_encoded_tile(&self.processed, SIDE, now, AGE) {
             return Some(Body::Processed(bytes));
         }
         // Do not disguise expired, unreadable or damaged processed files.
         let path = self.original.as_ref()?;
-        if !now.is_finite()
-            || self.processed.try_exists().ok()?
-            || !matches!(self.zoom, 10 | 12..=16)
-        {
+        if !now.is_finite() || self.processed.try_exists().ok()? || self.zoom > 16 {
             return None;
         }
         let Some(raw) = raw_file(path) else {
-            return self.read_parent(now);
+            return self.read_parent(now, supply);
         };
         if self.zoom == 12 {
-            return self.ground(path.ancestors().nth(3)?, raw);
+            return self.ground_with(path.ancestors().nth(3)?, raw, supply);
+        }
+        if coarse(self.zoom) {
+            let (mx, my, kind) = self.model?;
+            let root = path.ancestors().nth(3)?;
+            let lidar = kind.or_else(|| lidar(root, mx, my, supply));
+            // Without a class a tile that mixes heights and holes has no answer.
+            let rounds = lidar.and_then(|fill| if fill { self.rounds } else { Some(0) });
+            return Some(Body::Original(raw, rounds));
         }
         // Recheck the probe outcome alongside source bytes when validating
         // overlap. It is the decision, not the child's heights, that matters.
-        let rounds = self.rounds.or_else(|| self.probe.as_ref()?.find());
+        let rounds = self.rounds.or_else(|| self.probe.as_ref()?.find(supply));
         Some(Body::Original(raw, rounds))
     }
 
+    #[cfg(test)]
     fn ground(&self, root: &std::path::Path, bytes: Vec<u8>) -> Option<Body> {
+        self.ground_with(root, bytes, None)
+    }
+
+    fn ground_with(&self, root: &Path, bytes: Vec<u8>, supply: Source<'_>) -> Option<Body> {
         let (x, y, kind) = self.model?;
-        if kind.or_else(|| lidar(root, x, y))? {
+        if kind.or_else(|| lidar(root, x, y, supply))? {
             // At z12 even an equatorial pixel is under 20 m wide.
             Some(Body::Original(bytes, Some(24)))
         } else {
@@ -153,11 +200,11 @@ impl Files {
         }
     }
 
-    fn read_parent(&self, now: f64) -> Option<Body> {
+    fn read_parent(&self, now: f64, supply: Source<'_>) -> Option<Body> {
         let (x, y) = self.lineage?;
         let path = self.original.as_ref()?;
         let raw = path.ancestors().nth(3)?;
-        if !super::miss::offline(raw, path, y) {
+        if !proven(raw, path, (self.zoom, x, y), supply) {
             return None;
         }
         let processed = self.processed.ancestors().nth(3)?;
@@ -191,27 +238,78 @@ impl Files {
                     return None;
                 }
                 if source == 12 {
-                    return derived(self.ground(raw, raw_file(&original)?)?);
+                    return derived(self.ground_with(raw, raw_file(&original)?, supply)?);
                 }
                 if let Some(bytes) = raw_file(&original) {
                     return derived(Body::Original(bytes, Some(24)));
                 }
             }
-            if !super::miss::offline(raw, &original, py) {
+            if !proven(raw, &original, (source, px, py), supply) {
                 return None;
             }
         }
         None
     }
+
+    /// The two tiles that `lidar` looks at, with the folder of the originals, if
+    /// no table says what this tile is made from.
+    pub(super) fn children(&self) -> Option<[(&Path, Key); 2]> {
+        let (x, y) = match (&self.probe, self.model) {
+            (Some(probe), _) => (4 * probe.x + 2, 4 * probe.y + 2),
+            (None, Some((x, y, None))) => (x, y),
+            _ => return None,
+        };
+        let root = self.original.as_ref()?.ancestors().nth(3)?;
+        Some([0, 1].map(|i| (root, (13, 2 * x + i, 2 * y + i))))
+    }
+
+    /// The keys that a supply has to bring when `read_with` has no answer, and
+    /// whether it needs the file list. Err: a processed file that is too old or
+    /// damaged hides the original. None: a region with another source.
+    pub(super) fn needs(&self, x: i64, y: i64, now: f64) -> Option<Result<(Vec<Key>, bool), Key>> {
+        self.original.as_ref()?;
+        let mut above = false;
+        // `read_parent` takes a processed zoom 15 or 12 without looking further.
+        for zoom in [self.zoom, 15, 12].into_iter().filter(|&z| z <= self.zoom) {
+            let key = (zoom, x >> (self.zoom - zoom), y >> (self.zoom - zoom));
+            let mirror = self.processed.ancestors().nth(3)?;
+            let mirror = mirror.join(format!("{zoom}/{}/{}.f32z", key.1, key.2));
+            if matches!(mirror.try_exists(), Ok(true)) {
+                if earth_float_cache::read_encoded_tile(&mirror, SIDE, now, AGE).is_none() {
+                    return Some(Err(key));
+                }
+                above = true;
+            }
+        }
+        if self.zoom == 10 {
+            return Some(Ok((vec![(10, x, y)], self.probe.is_some())));
+        }
+        let (mx, my, kind) = self.model?;
+        if coarse(self.zoom) {
+            return Some(Ok((vec![(self.zoom, x, y)], kind.is_none())));
+        }
+        let around = NEAR.map(|(dx, dy)| (12, (mx + dx).rem_euclid(4096), my + dy));
+        let mut keys = vec![(12, mx, my)];
+        keys.extend(around.iter().filter(|key| (0..4096).contains(&key.2)));
+        let count = if kind == Some(true) { 1 } else { 9 };
+        keys.truncate(if above { 0 } else { count });
+        let whole = self.zoom == 12 || self.lineage.is_some();
+        whole.then_some(Ok((keys, self.zoom > 12 || kind.is_none())))
+    }
 }
 
-pub(super) fn raw_file(path: &std::path::Path) -> Option<Vec<u8>> {
+/// An original that is not cut short. No proof that it can be decoded.
+pub(super) fn whole(meta: &fs::Metadata) -> bool {
+    meta.is_file() && (25..=MAX_BODY).contains(&meta.len())
+}
+
+pub(in crate::elevation) fn raw_file(path: &std::path::Path) -> Option<Vec<u8>> {
     if !fs::metadata(path).ok()?.is_file() {
         return None;
     }
     let file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || !(25..=MAX_BODY).contains(&meta.len()) {
+    if !whole(&meta) {
         return None;
     }
     let mut raw = vec![0; meta.len() as usize];
@@ -518,6 +616,125 @@ mod tests {
         fs::remove_file(&files.processed).unwrap();
         File::create(&path).unwrap().set_len(MAX_BODY + 1).unwrap();
         assert!(files.read(0.).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_fill_radius_matches_dev() {
+        // dem.hole_px of dev c329067d for all rows of zoom 0, then 1, up to 11.
+        let rows = (0..12).flat_map(|zoom| (0..1i64 << zoom).map(move |y| rounds(zoom, y)));
+        assert_eq!(
+            format!("{:x}", Sha256::digest(rows.collect::<Vec<_>>())),
+            "5ccf4837bd9607c08c1a83a6e285fd76f2926fc131f789eb5727a041a04c713b"
+        );
+    }
+
+    /// One folder, and the class of the zoom 12 tile in the middle. Every other
+    /// one has the opposite class.
+    struct Coarse(PathBuf, (i64, i64), Option<bool>);
+
+    impl Roots for Coarse {
+        fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+            &self.0
+        }
+        fn raw_directory(&self, _: u32, _: i64, _: i64) -> Option<&Path> {
+            Some(&self.0)
+        }
+        fn lidar12(&self, x: i64, y: i64) -> Option<bool> {
+            if (x, y) == self.1 {
+                self.2
+            } else {
+                Some(self.2 != Some(true))
+            }
+        }
+    }
+
+    /// A file list with these depths of all cells.
+    struct Depth(u32);
+
+    impl Supply for Depth {
+        fn unlisted(&self, key: Key) -> bool {
+            key.0 > self.0
+        }
+        fn prepare(
+            &self,
+            _: &[Key],
+            _: bool,
+            _: &dyn Fn() -> bool,
+        ) -> Result<(), super::super::Refused> {
+            panic!("the reader asks for nothing")
+        }
+        fn blocked(&self, _: Key) {}
+    }
+
+    #[test]
+    fn a_coarse_tile_is_filled_only_as_its_middle_says() {
+        // 100 m with three holes, 4, 32 and 36 pixels wide. The radius is 2 at
+        // zoom 3 and 16 at zoom 11: a hole fills from both sides or not at all.
+        let mut rgb = [128, 100, 0].repeat(SIDE * SIDE);
+        for (i, pixel) in rgb.chunks_mut(3).enumerate() {
+            if matches!(i % SIDE, 50..54 | 100..132 | 200..236) {
+                pixel[1] = 0;
+            }
+        }
+        let mut image = Vec::new();
+        let mut encoder = png::Encoder::new(&mut image, 512, 512);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rgb).unwrap();
+        writer.finish().unwrap();
+
+        let dir = std::env::temp_dir().join(format!("earth-coarse-{}", std::process::id()));
+        // Left by a failed run of the same id, its zoom 13 would decide here.
+        let _ = fs::remove_dir_all(&dir);
+        let put = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        for ((zoom, x, y), middle, filled) in [
+            ((11, 1100, 1023), (2201, 2047), [100., 100., 0.]),
+            ((3, 5, 4), (2816, 2304), [100., 0., 0.]),
+        ] {
+            put(&format!("{zoom}/{x}/{y}.webp"), &image);
+            let read = |class, list: Option<u32>| {
+                let list = list.map(|depth| Arc::new(Depth(depth)) as Arc<dyn Supply>);
+                let files = Files::new(&Coarse(dir.clone(), middle, class), zoom, x, y);
+                let tile = files.read_with(0., list.as_ref()).unwrap().decode();
+                tile.map(|t| [t[52], t[116], t[218]])
+            };
+            let (raw, filled) = (Some([0.; 3]), Some(filled));
+            let child = |i: i64| {
+                let (cx, cy) = (2 * middle.0 + i, 2 * middle.1 + i);
+                (
+                    format!("13/{cx}/{cy}.webp"),
+                    format!("13/{cx}/_misses"),
+                    format!("{cy} 1\n"),
+                )
+            };
+            let ((first, misses, row), (second, misses2, row2)) = (child(0), child(1));
+            // Not known, or a list says that finer tiles exist: no answer.
+            assert_eq!(read(None, None), None);
+            assert_eq!(read(None, Some(13)), None);
+            assert_eq!(read(None, Some(12)), raw);
+            put(&misses, row.as_bytes());
+            assert_eq!(read(None, None), None, "one of two");
+            put(&misses2, row2.as_bytes());
+            assert_eq!(read(None, None), raw);
+            // A damaged one is neither there nor absent.
+            put(&second, b"damaged");
+            assert_eq!(read(None, None), None);
+            assert_eq!(read(None, Some(12)), None);
+            put(&second, &image);
+            assert_eq!(read(None, None), filled);
+            fs::remove_file(dir.join(&second)).unwrap();
+            put(&first, &image);
+            assert_eq!(read(None, None), filled);
+            // The class counts more than what is on disk.
+            assert_eq!(read(Some(false), None), raw);
+            fs::remove_file(dir.join(&first)).unwrap();
+            assert_eq!(read(Some(true), Some(12)), filled);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

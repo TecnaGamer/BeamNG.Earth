@@ -137,65 +137,24 @@ def _workers():
 
 
 def _pss_mb(pid):
-    """A Linux process's proportional memory (Pss + SwapPss, MB: shared pages split between the processes sharing them,
-    so the tree's sum is what it really holds, not RSS's double count), or None."""
+    """Total Pss and SwapPss in MB for the process tree report."""
     try:
-        total = 0
-        with open(f"/proc/{pid}/smaps_rollup") as f:
-            for line in f:
-                if line.startswith("Pss:") or line.startswith("SwapPss:"):
-                    total += int(line.split()[1])
-        return total / 1024.0
-    except (OSError, ValueError, IndexError):
+        return fast.process_api().process_pss(int(pid))
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
 def _pss_parts(pid):
-    """(Pss, SwapPss) of a Linux process in MB (memwatch: the swapped share counted at the RAM it holds), or None."""
+    """The two shares separately, so the watchdog can weight swap."""
     try:
-        pss = swp = 0
-        with open(f"/proc/{pid}/smaps_rollup") as f:
-            for line in f:
-                if line.startswith("Pss:"):
-                    pss = int(line.split()[1])
-                elif line.startswith("SwapPss:"):
-                    swp = int(line.split()[1])
-        return pss / 1024.0, swp / 1024.0
-    except (OSError, ValueError, IndexError):
+        return fast.process_api().process_pss_parts(int(pid))
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
 def _win_proc(pid):
-    """(CPU seconds, private MB) of a Windows process, or None."""
-    import ctypes
-    from ctypes import wintypes
-
-    class PMC(ctypes.Structure):
-        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
-            (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-                                           "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
-                                           "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
-                                           "PrivateUsage")]
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.OpenProcess.restype = wintypes.HANDLE
-    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-    k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD)
-    h = k32.OpenProcess(0x1000 | 0x0010, False, int(pid))      # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
-    if not h:
-        return None
-    try:
-        t = [wintypes.FILETIME() for _ in range(4)]
-        cpu = None
-        if k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
-            cpu = sum((x.dwHighDateTime << 32 | x.dwLowDateTime) for x in t[2:]) / 1e7     # kernel + user, 100 ns
-        c = PMC()
-        c.cb = ctypes.sizeof(c)
-        mem = c.PrivateUsage / 2 ** 20 if k32.K32GetProcessMemoryInfo(h, ctypes.byref(c), c.cb) else None
-        return cpu, mem
-    finally:
-        k32.CloseHandle(h)
+    """Windows CPU seconds and private MB. Either reading may fail independently."""
+    return fast.process_api().process_win_usage(int(pid))
 
 
 def tree_stats():

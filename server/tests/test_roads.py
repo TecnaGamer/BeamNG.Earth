@@ -1627,6 +1627,26 @@ class UrbanBesideTest(unittest.TestCase):
 
 
 class TileNeedsTest(unittest.TestCase):
+    def test_geotile_on_the_equator_keeps_both_rows_and_columns(self):
+        import geotiles
+        import mapcells
+        tile = geotiles.GeoBox(*geotiles.tile_of(0., 0.))
+        self.assertEqual(roads.cells_of_tile(tile.frame, tile, None, 0.),
+                         [mapcells.CellKey(14, x, y) for y in (8191, 8192) for x in (8191, 8192)])
+
+    def test_water_without_buildings_and_polar_coverage(self):
+        import mapcells
+        frame = geodesy.EnuFrame(43.2965, 5.3698)
+        own = roads.cells_of_tile(frame, 0, 0)
+        needs = roads.tile_needs(frame, 0, 0, buildings=False, widths=False, water_ring=1)
+        water = [key for key, layer in needs if layer == "water"]
+        self.assertTrue(own)
+        self.assertTrue(set(own).issubset(water))
+        self.assertEqual(needs[-len(water):], [(key, "water") for key in water])
+        self.assertEqual(roads.tile_needs(geodesy.EnuFrame(89., 0.), 0, 0), [])
+        with self.assertRaises(mapcells.CellBudgetExceeded):
+            roads.cells_of_tile(geodesy.EnuFrame(0., 179.999), 0, 0)
+
     def test_the_cells_a_tile_asks_for(self):
         frame = geodesy.EnuFrame(43.2965, 5.3698)
         own = set(roads.cells_of_tile(frame, 0, 0))
@@ -2981,6 +3001,81 @@ class MergedSurfaceTest(unittest.TestCase):
         self.assertIs(roads.osm_surface_column(f), col)
         self.assertEqual(str(col[0]), "gravel")
         self.assertEqual(str(f.attrs["osm_surface"][0]), "grass", "the layer's own column unchanged")
+
+
+class PiersOverOpenTunnelsTest(unittest.TestCase):
+    """A bridge's piers off a road the map calls a tunnel where it lies open (Washington, E Street over I-395)."""
+
+    def _piers(self, ground, cell_fn=None, flags=((0, "is_tunnel", 0.45, 0.9),), mid=20.0, wet=None,
+                split=False):
+        """The bridge's piers, its open tunnels and whether all was read: a motorway along x = mid from y = -200 to 200,
+        in a tunnel over the bridge's crossing at y = 0 (split: its ground part there another road); ground(x, y) m."""
+        from types import SimpleNamespace
+        import geodesy
+        import revisit
+        feats = features([[(mid, -200), (mid, 200)]], ["motorway"], flags=list(flags)) if not split else \
+            features([[(mid, -200), (mid, -20)], [(mid, -20), (mid, 60)]], ["motorway"] * 2, flags=[(1, "is_tunnel")])
+        frame = geodesy.EnuFrame(LAT, LON)
+        here = roads.mapcells.cell_of(LAT, LON)
+
+        def elev(la, lo):
+            e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            return np.array([ground(float(a), float(b)) for a, b in zip(np.ravel(e), np.ravel(n))])
+        bp = roads.BridgeProfiles(frame, cell_fn or (lambda k: feats if k == here else None), elev)
+        if wet is not None:
+            def is_wet(la, lo):
+                e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+                return np.array([float(wet(float(a), float(b))) for a, b in zip(np.ravel(e), np.ravel(n))])
+            bp.wet = is_wet
+        x = np.arange(-60.0, 61.0, 4.0)
+        part = (SimpleNamespace(width=9.0), np.c_[x, np.zeros(len(x))], np.full(len(x), 24.0), LON)
+        with revisit.scope() as read:
+            got = bp._precommit("k", part, {})
+        return [p[0] for p in got], read.complete
+
+    def test_in_an_open_cut_and_buried(self):
+        half = roads.tunnel_specs(features([[(0, -200), (0, 200)]], ["motorway"], flags=[(0, "is_tunnel")]))[0].width / 2
+        cut = lambda x, y: 4.0 if abs(x - 20) < 15 and y < 60 else 12.0           # noqa: E731
+        plain, _ = self._piers(cut, flags=())
+        self.assertTrue(any(abs(x - 20) < half for x in plain), plain)
+        got, whole = self._piers(cut)
+        self.assertTrue(whole)
+        self.assertTrue(got)
+        self.assertTrue(all(abs(x - 20) >= half + roads.PIER_SIDE_M for x in got), got)
+        # buried under the bridge (its mouth in a cut south of it), whatever the bridge's own ends lie on
+        for ends in (12.0, 18.0):
+            hill = lambda x, y, ends=ends: 4.0 if abs(x - 20) < 15 and y < -18 else ends if abs(x) > 50 else 12.0  # noqa: E731
+            self.assertEqual(self._piers(hill)[0], self._piers(hill, flags=())[0])
+        # no mouth known: as before
+        whole_tube = ((0, "is_tunnel", 0.0, 1.0),)
+        self.assertEqual(self._piers(cut, flags=whole_tube)[0], plain)
+
+    def test_the_road_goes_on_as_another_one(self):
+        cut = lambda x, y: 4.0 if abs(x - 20) < 15 and y < 60 else 12.0      # noqa: E731
+        self.assertEqual(self._piers(cut, split=True), self._piers(cut))
+
+    def test_under_a_river(self):
+        # the bed lies lower than the tunnel's mouths; the tube is under it all the same
+        bed = lambda x, y: 1.0 if abs(y) < 18 else 4.0          # noqa: E731
+        river = lambda x, y: abs(y) < 18                        # noqa: E731
+        self.assertEqual(self._piers(bed, wet=river), self._piers(bed, wet=river, flags=()))
+        self.assertNotEqual(self._piers(bed), self._piers(bed, flags=()))
+
+    def test_a_failed_read_keeps_the_piers(self):
+        def broken(_key):
+            raise ValueError("no cell")
+        ground = lambda x, y: 12.0          # noqa: E731
+        got, whole = self._piers(ground, cell_fn=broken)
+        self.assertEqual(got, self._piers(ground, flags=())[0])
+        self.assertTrue(got)
+        self.assertFalse(whole, "read again, not kept")
+
+    def test_an_older_module_is_refused(self):
+        # (never piers in the tunnel's lanes for want of the kernel: not one of the reads that may fail)
+        import fast
+        cut = lambda x, y: 4.0 if abs(x - 20) < 15 and y < 60 else 12.0      # noqa: E731
+        with mock.patch.object(fast._ef, "BRIDGE_ENDS_ABI", 1), self.assertRaises(fast.NativeMissing):
+            self._piers(cut)
 
 
 if __name__ == "__main__":

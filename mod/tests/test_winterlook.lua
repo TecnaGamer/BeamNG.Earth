@@ -30,6 +30,7 @@ m:setField('normalDetailTexSize', 0, '4')
 terrain.square = 2      -- (the light 2 m ground: 4 m is 2 samples)
 local rebuilt = 0
 gc.rebuild = function() rebuilt = rebuilt + 1 end
+terrain.setWetReady(nil, true)     -- (the server's word on the snow look's packs, below)
 seasonlook.setSnow({ mode = 'heavy', cover = 8, depth = 4 })
 T.check(m.fields.baseColorDetailTex:find('t_snow_b', 1, true) ~= nil, 'winter on: the snow layer wears snow')
 T.check(m.fields.normalDetailTexSize == '2' and m.fields.normalMacroTexSize == '16', 'sizes in samples of the square')
@@ -51,5 +52,55 @@ T.check(not W.snowy({ mode = 'real' }) and not W.snowy(nil) and W.snowy({ cover 
 seasonlook.setSnow({ mode = 'heavy', cover = 8, depth = 4 })
 seasonlook.restore()
 T.check(m.fields.normalDetailTexSize == '4' and gc.snow == 1 and not W.looked, 'the level ended: restored')
+
+-- the look needs the server's word that its packed copies are verified on disk (terrain.setWetReady: hello.snowPacks,
+-- wet_packs.snow): the game packs a missing one itself, on its main thread (8.5 to 12.5 s for the four, 2026-12)
+local SNOW = { mode = 'real', cover = 8, depth = 4 }
+local function snowOn() return m.fields.baseColorDetailTex:find('t_snow_b', 1, true) ~= nil end
+local asked, clock, realTime = 0, 0, os.time
+FS.fileExists = function() asked = asked + 1; return true end
+os.time = function() return realTime() + clock end
+local function swap() terrain.applyWet({ W.MATERIAL }) end    -- (what every block swap and import does before it binds)
+local WET = { ['2048'] = 'all' }
+for _, no in ipairs({ { WET, false }, { WET }, {}, { { ['2048'] = {} }, 1 } }) do    -- (not ready; the word missing: an older server)
+  terrain.setWetReady(no[1], no[2])
+  seasonlook.setSnow(SNOW)
+  T.check(not snowOn() and not W.looked, 'no word: the ground keeps its own look')
+  T.check(gc.snow == W.GRASS[4], 'the grass thins all the same')
+  clock = clock + 100000
+  swap()
+  T.check(not snowOn(), 'however long it takes')
+end
+T.check(asked == 0, 'no file is looked for meanwhile')
+terrain.setWetReady(WET, true)
+T.check(not snowOn(), 'the word: not before a swap')
+swap()
+T.check(snowOn() and W.looked, 'the next swap wears snow')
+asked = 0
+swap()
+seasonlook.setSnow({ mode = 'real', cover = 7, depth = 4 })
+T.check(asked == 0 and snowOn(), 'and stays, nothing asked again')
+-- the packs are gone (the game's folder cleared: another hello): its own look until they are back
+terrain.setWetReady(WET, false)
+swap()
+T.check(not snowOn() and not W.looked and m.fields.normalDetailTexSize == '4', 'the word taken back: its own look')
+terrain.setWetReady(WET, true)
+swap()
+T.check(snowOn(), 'and snow again')
+-- a place without snow, then one with: at once, the word is there
+seasonlook.setSnow({ mode = 'real', cover = 0 })
+T.check(not snowOn() and terrain.beforeBind == nil, 'no snow: its own look, nothing asked at a swap')
+seasonlook.setSnow(SNOW)
+T.check(snowOn(), 'packs there: at once')
+-- the level ended, or winter went off, while it waited
+for _, stop in ipairs({ seasonlook.restore, function() seasonlook.setSnow(nil) end }) do
+  terrain.setWetReady(WET, false)
+  seasonlook.setSnow(SNOW)
+  stop()
+  terrain.setWetReady(WET, true)
+  swap()
+  T.check(not snowOn() and terrain.beforeBind == nil, 'nothing waits any more')
+end
+os.time = realTime
 
 T.done('test_winterlook')

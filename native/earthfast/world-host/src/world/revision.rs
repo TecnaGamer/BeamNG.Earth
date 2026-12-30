@@ -150,6 +150,18 @@ impl Session {
         }
     }
 
+    /// A number that no other block of this session has in its file names.
+    pub(super) fn serial(&self) -> io::Result<u64> {
+        self.next
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |i| i.checked_add(1))
+            .map_err(|_| io::Error::other("terrain revision exhausted"))
+    }
+
+    /// The game's name of a file in the session's folder.
+    pub(super) fn game_path(&self, name: &str) -> String {
+        format!("{}{name}", self.prefix)
+    }
+
     /// Only for the no-mask, single dirt material mode. Never reuse the
     /// name of an earlier revision after a failed or cancelled build.
     pub fn publish_raw(
@@ -191,10 +203,7 @@ impl Session {
         if !center.0.is_finite() || !center.1.is_finite() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let serial = self
-            .next
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |i| i.checked_add(1))
-            .map_err(|_| io::Error::other("terrain revision exhausted"))?;
+        let serial = self.serial()?;
         let stem = format!("hm_{id}_{}_{}_{serial}", center.0 as i64, center.1 as i64);
         let png = format!("{stem}.png");
         let ter = format!("{stem}.ter");
@@ -215,7 +224,7 @@ impl Session {
                 .map(|id| {
                     let name = format!("{stem}_m{id}.png");
                     paths.push(self.dir.join(&name));
-                    format!("{}{name}", self.prefix)
+                    self.game_path(&name)
                 })
                 .collect();
             Masks { layers, materials }
@@ -251,8 +260,8 @@ impl Session {
             return Err(error);
         }
         Ok(Revision {
-            heightmap: format!("{}{png}", self.prefix),
-            ter: format!("{}{ter}", self.prefix),
+            heightmap: self.game_path(&png),
+            ter: self.game_path(&ter),
             paths,
             masks,
         })

@@ -16,11 +16,14 @@ use std::{
 // Each job reserves all names until its result is delivered. Keep
 // released names charged until deletion succeeds, even after a rollback.
 pub(super) const PATH_LIMIT: usize = 256;
+// The finished blocks of a Python worker have more files each, and need room
+// for as many blocks: those the players hold and all jobs.
+const BLOCKS: usize = 17;
 
 fn available(held: usize, jobs: usize, removing: usize, per_job: usize) -> bool {
     held.saturating_add(removing)
         .saturating_add(jobs.saturating_add(1).saturating_mul(per_job))
-        <= PATH_LIMIT
+        <= PATH_LIMIT.max(BLOCKS.saturating_mul(per_job))
 }
 
 pub(super) struct Files {
@@ -172,6 +175,9 @@ mod tests {
         assert!(available(40, 60, 94));
         assert!(!available(40, 60, 95));
         assert!(!available(0, usize::MAX, 0));
+        // A block with 23 paths. The other modes, up to 15, keep the limit.
+        assert!(super::available(9 * 23, 7, 0, 23));
+        assert!(!super::available(9 * 23, 7, 1, 23));
     }
 
     #[test]

@@ -590,6 +590,17 @@ BASE_SIZES = (1024, 2048, 4096)
 def base_ao_vfs(px):
     """The level's flat AO map of ground photo size px (every surface layer's aoBaseTex at that size)."""
     return BASE_AO_VFS if px == BASE_PX else f"{BASE_AO_VFS[:-4]}_{px}.png"
+
+
+@functools.lru_cache(maxsize=16384)
+def global_edge(z, x, y):
+    """A global far tile's edge (m) in its own frame, whatever the anchor: bit for bit the Built.size of its geometry
+    (farfield.build_global), over which blockworker.far_global_tile draws its texture. The same kernel's size, asked for
+    on the smallest mesh it takes (2 x 2 cells at height 0, some microseconds): it is of the tile's corners at h = 0, no
+    height and no cell count in it. GTile.size is the edge in the selecting anchor's plane (the selection's, tq792)."""
+    return float(fast._ef.far_global_mesh(z, x, y, np.zeros((3, 3)), np.zeros((5, 5)), 0.0)[9])
+
+
 # The kept base photos' own version (base_revisit_key): earthd.py is not in the revisit code key (revisit.source_closure
 # takes the modules that call revisit.key / load / store, and this one calls them as revisitmod), so a change here to how
 # a block's photo is made (write_base, write_quick_base's overlap, _base_in's arguments, BASE_SHIFT_M) bumps it, or a
@@ -1566,9 +1577,16 @@ class Server:
         # on disk, the 'wet_packs' message / hello.wetPacks; the 2026-11-28 lag hunt: the game packing them itself at
         # the first damp and wet steps froze it 12.4 s on a Steam Deck)
         self.wet_ready = {}                 # ground photo size -> the paved layers ready (None: all, no gate)
+        self.snow_ready = None              # the snow look's packs verified (Winter on: its word in the same messages)
         self.wet_version = 0                # (bumped at each change: a connection that missed one gets it at a pose)
         self.wet_lock = threading.Lock()
         self.ground_dirs = (user_dir, os.environ.get("BNGEARTH_GAME_DIR"))
+        self.ground_lock = threading.Lock()     # (one prefill at a time)
+        self.ground_packs = {}              # the packs made: key -> terrainprefill.Made, None: could not be written
+        self.ground_asked = False           # a game connected since a running prefill last looked at them
+        self.ground_waits = False           # (a check waits already)
+        self.ground_back = False            # a look's word was taken back since the prefill last began
+        self.ground_first = frozenset()     # the materials of the blocks sent so far: their packs next (ground_listed)
         self.base_px = BASE_PX
         threading.Thread(target=self._ground_textures, args=self.ground_dirs, name="terraintex", daemon=True).start()
         self.out_dir = os.path.join(root, self.sid)
@@ -1699,7 +1717,16 @@ class Server:
         self.degraded_fails = {}            # ck -> consecutive failure count (for per-tile backoff)
         self.degraded_retry = {}            # ck -> next monotonic time to retry retexturing
         if self.net is not None:
-            self.net.on_circuit_closed = self._on_circuit_closed
+            # Shared data sources may keep the fetcher past the server's lifetime.
+            import weakref
+            owner = weakref.WeakMethod(self._on_circuit_closed)
+
+            def recovered(host_name):
+                callback = owner()
+                if callback is not None:
+                    callback(host_name)
+
+            self.net.on_circuit_closed = recovered
         # Heightmap workers: with the block processes they mostly wait on a process, and with two a
         # request queued behind a prefetch and an earlier request (3.5 s at 90 m/s, 2026-10-12)
         self.hm_pool = ThreadPoolExecutor(HM_THREADS, thread_name_prefix="heightmap")
@@ -2272,12 +2299,104 @@ class Server:
         return streamleases.sweeper().claimed_sessions(self)
 
     def _ground_textures(self, user_dir, game_dir):
-        """(a thread) the wet look's packs at the photo size in use (terrainprefill.prefill only_wet: level files only),
-        then terraintex.ensure and the rest: the squares' PNGs exist before their packs."""
-        px = getattr(self, "base_px", BASE_PX)
-        terrainprefill.prefill(user_dir, game_dir, active_px=px, on_wet_ready=self.wet_packs_ready, only_wet=True)
-        terraintexmod.ensure(user_dir, game_dir)
-        terrainprefill.prefill(user_dir, game_dir, active_px=getattr(self, "base_px", px))
+        """(a thread) The ground's packed textures made (_ground_make), one prefill at a time; nothing when no word is
+        due any more (set_base_px: a running prefill took the new size up itself)."""
+        with self.ground_lock:
+            if self._ground_due():
+                self._ground_make(user_dir, game_dir)
+
+    def _ground_make(self, user_dir, game_dir):
+        """(ground_lock held) the wet look's packs at the photo size in use (terrainprefill.prefill only_wet: level
+        files only), then terraintex.ensure and the rest, the snow look's first: the squares' PNGs exist before their
+        packs, and before the seconds the snow look's take (the mod looks for them once). From the start again when the
+        photo size changed, or when a game connected and packs made by then are gone or a word was taken back
+        (_ground_stop)."""
+        cut = True
+        while cut:
+            px = getattr(self, "base_px", BASE_PX)
+            self.ground_back = False        # (both words come again from here on)
+            kw = dict(active_px=px, on_wet_ready=self.wet_packs_ready, made=self.ground_packs,
+                      stop=lambda px=px: self._ground_stop(px))
+            cut = terrainprefill.prefill(user_dir, game_dir, only_wet=True, **kw)["cut"]
+            if not cut:
+                terraintexmod.ensure(user_dir, game_dir)
+                cut = terrainprefill.prefill(user_dir, game_dir, on_snow_ready=self.snow_packs_ready,
+                                             first=lambda: self.ground_first, **kw)["cut"]
+
+    def _ground_stop(self, px):
+        """(a running prefill for photo size px, before each pack) Must it begin again?"""
+        if getattr(self, "base_px", px) != px:
+            return True
+        if not self.ground_asked:
+            return False
+        self.ground_asked = False
+        return self._ground_forget(self._ground_lost()) or self.ground_back
+
+    def _ground_due(self):
+        """Is a look's word not given that should be: no paved layer's at the photo size in use, or with Winter on the
+        snow look's? Asked behind every hello's look (_ground_recheck) and at a new photo size (set_base_px,
+        _ground_textures), whoever took the word back or never gave it: then one more run, which ends in the word or in
+        the log's reason (terrainprefill.prefill: "left to the game", "could not be written", "off"), and no other
+        before the next hello or size. An empty list is no word (one failed look leaves it), None is one: no gate."""
+        return self.wet_ready.get(self.base_px, []) == [] or snowcovermod.ON and self.snow_ready is not True
+
+    def _ground_forget(self, lost):
+        """(the prefill's thread) These packs are to be made again. Returns whether there are any."""
+        for k in lost:
+            self.ground_packs.pop(k, None)
+        if lost:
+            log.info("terrain prefill: %d packed ground textures are not in the game's cache: made again", len(lost))
+        return bool(lost)
+
+    def _ground_lost(self, looks_only=False):
+        """The packs made that the game would not take any more (terrainprefill.stands; looks_only: of the wet and the
+        snow look, a few files). A look that lost one is not ready from here on, until a run says so again: the
+        prefill's thread begins one for what it finds lost itself, and for a word another look took back (ground_back,
+        _ground_due), for that file may be readable again by then."""
+        user_dir = self.ground_dirs[0]
+        lost = {k: m.look for k, m in list(self.ground_packs.items())
+                if m is not None and (m.look or not looks_only) and not terrainprefill.stands(user_dir, k, m)}
+        wet, snow = "wet" in lost.values(), "snow" in lost.values()
+        if wet or snow:
+            with self.wet_lock:
+                changed = bool(wet and self.wet_ready or snow and self.snow_ready)
+                self.wet_ready = {} if wet else self.wet_ready
+                self.snow_ready = False if snow else self.snow_ready
+                self.wet_version += changed
+                self.ground_back = self.ground_back or changed
+            if changed:
+                Server._tell_wet_ready(self)
+        return list(lost)
+
+    def ground_packs_check(self):
+        """(event loop, a game's hello, before the answer) Are the ground's packs still there? At its first start after
+        an update the game moves its user folder's content away, seconds after this server began to write them: what was
+        written by then was gone and the game packed it itself (28 s, tq547run 2026-12-15). The wet and the snow look's
+        few files now, so that this hello says what is true; all of them on the prefill's thread: before its next pack
+        when one runs (_ground_stop), else on one of their own."""
+        if getattr(self, "ground_lock", None) is None:
+            return
+        Server._ground_lost(self, looks_only=True)
+        self.ground_asked = True
+        if not self.ground_waits:
+            self.ground_waits = True
+            threading.Thread(target=self._ground_recheck, args=self.ground_dirs, name="groundcheck", daemon=True).start()
+
+    def _ground_recheck(self, user_dir, game_dir):
+        """(a thread, behind a prefill still running) The prefill once more when a pack it made is gone, one could not
+        be written or a look has no word (_ground_due): once a hello, so a folder that stays unwritable is no loop."""
+        with self.ground_lock:
+            self.ground_waits = self.ground_asked = False       # (a hello from here on may see another folder)
+            if self._ground_forget(self._ground_lost()) or None in self.ground_packs.values() or self._ground_due():
+                self._ground_make(user_dir, game_dir)
+
+    def ground_listed(self, materials):
+        """(event loop) A block that goes to a game lists these materials ([[name, ground model]]): the packs of theirs
+        that are still missing are made next (terrainprefill.prefill first)."""
+        have = getattr(self, "ground_first", None)
+        names = {m[0] for m in materials or ()}
+        if have is not None and not names <= have:
+            self.ground_first = have | names
 
     def wet_packs_ready(self, px, layers=None):
         """(any thread) The wet look's packs of ground photo size px are done: layers = the paved layers whose packs
@@ -2295,15 +2414,36 @@ class Server:
             self.wet_version += 1
         log.info("terrain prefill: the wet look's packs at %d px ready (%s)", px,
                  "no gate" if val is None else ", ".join(val) or "no paved layer verified: they stay dry")
+        Server._tell_wet_ready(self)
+
+    def snow_packs_ready(self, ok):
+        """(the prefill's thread) The snow look's packs are all verified on disk, or not (terrainprefill.prefill): the mod
+        puts the stock snow on the snow layer only with this word. Told as the wet look's."""
+        if not snowcovermod.ON:
+            return
+        with self.wet_lock:
+            if self.snow_ready == ok:
+                return
+            self.snow_ready = ok
+            self.wet_version += 1
+        log.info("terrain prefill: the snow look's packs %s", "ready" if ok else
+                 "not ready: the snow ground keeps its own grain")
+        Server._tell_wet_ready(self)
+
+    def _tell_wet_ready(self):
         loop = getattr(self, "loop", None)
         if loop is not None and not loop.is_closed():
             loop.call_soon_threadsafe(self._send_wet_ready)
 
     def wet_packs_msg(self):
-        """(version, the 'wet_packs' message) of the readiness now: ready = {photo size: [layers] or "all"}."""
+        """(version, the 'wet_packs' message) of the readiness now: ready = {photo size: [layers] or "all"}; while
+        Winter is on, snow = the snow look's packs are verified."""
         with self.wet_lock:
             ready = {str(px): ("all" if v is None else list(v)) for px, v in sorted(self.wet_ready.items())}
-            return self.wet_version, {"type": "wet_packs", "ready": ready}
+            out = {"type": "wet_packs", "ready": ready}
+            if snowcovermod.ON:
+                out["snow"] = getattr(self, "snow_ready", None) is True
+            return self.wet_version, out
 
     def _send_wet_ready(self):
         for c in list(getattr(self, "connections", ()) or ()):
@@ -4353,8 +4493,8 @@ class Server:
         try:
             deck_parts = list(bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
             deck_parts = buildingsmod.bridge_stub_parts(_bridge_fps, deck_parts)
-            guardrail_decks = [{"n": np.column_stack((xy, z)), "w": spec.width}
-                               for _fid, spec, xy, z, _lon in deck_parts]
+            guardrail_decks = guardrailsmod.deck_lines(deck_parts, roadsmod.deck_shift_fn(
+                anchor.frame, cells, urban, self.road_widths, self.left_hand(anchor)))
             guardrail_rows = guardrailsmod.forest_rows(anchor.frame, infra_fn, box, elev,
                                                        decks=guardrail_decks, parapets=parapets,
                                                        bridge_rails=roadmeshmod.BRIDGE_RAILS,
@@ -4718,10 +4858,9 @@ class Server:
         if px not in BASE_SIZES or px == self.base_px:
             return False
         self.base_px = px
-        if getattr(self, "wet_lock", None) is not None and px not in self.wet_ready:
+        if getattr(self, "wet_lock", None) is not None and self._ground_due():
             # (the wet look's packs at this size, off the event loop; the mod keeps the terrain dry until then)
-            threading.Thread(target=terrainprefill.prefill, args=self.ground_dirs, daemon=True, name="wetpacks",
-                             kwargs=dict(active_px=px, on_wet_ready=self.wet_packs_ready, only_wet=True)).start()
+            threading.Thread(target=self._ground_textures, args=self.ground_dirs, daemon=True, name="wetpacks").start()
         if self.near_visual == "detail":
             self.base_stale.update(k for k in self.hm if k[0] in self.anchors)
         log.info("ground photo %d px (settings)", px)
@@ -6080,7 +6219,8 @@ class Server:
         return name, photo, time.perf_counter() - t1, snow
 
     # A block's finished base photo kept in the revisit cache (kind "basephoto": the photo file and the game's packed
-    # copy, linked in): a place loaded again in a fresh server process took it from there instead of painting it again.
+    # copy, copied in and out, _base_keep): a place loaded again in a fresh server process took it from there instead of
+    # painting it again.
     # Its first block waited 12.7 s (Windows) / 12.6-47.6 s (Steam Deck) for the roofs' mask alone (the buildings
     # stage: the map cells read cold), 14-58 s for the whole photo, and the BC7 pack of a Deck's CPU after it (game perf
     # report 2026-11-12, #6). Kept only when final: nothing still to come (base_pending), not stale, every map cell
@@ -6422,7 +6562,7 @@ class Server:
                 rgb = np.asarray(im.convert("RGB"), np.uint8)
             if rgb.shape[:2] != (self.base_px, self.base_px):
                 return None
-            revisitmod.place(ph, path)              # (a Side hard-linked: the game only reads it)
+            revisitmod.place(data, path)            # (a copy: a link's time would move at the next load, _base_keep)
             canopy = CanopyLater.of(rgb, blobs)
             if "base.dds" in blobs:         # (after the photo: the cache entry must be the newer file; its own copy)
                 b = blobs["base.dds"]
@@ -6484,21 +6624,24 @@ class Server:
         size = self.layout.block * heightmap.SQUARE
         if not self._photo_data_cached(anchor, cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M, size):
             return
-        path = os.path.join(self.out_dir, name)
-        blobs = {"photo": revisitmod.Side(path)}
-        if not terraincache.NO_PACK:
-            pack = self._base_pack_path(name)
-            if not os.path.exists(pack):
-                return
-            with open(pack, "rb") as f:     # (bytes: a file of its own in the revisit cache, not a link)
-                blobs["base.dds"] = f.read()
+        # (bytes: files of their own in the revisit cache, never links. A load dates the kept files anew, their age in
+        # the cache; through a link the photo on screen got that time too, newer than its pack: the game packed it
+        # again on its main thread, 7.9 s, 2026-12-15)
+        blobs = {}
+        try:
+            with open(os.path.join(self.out_dir, name), "rb") as f:
+                blobs["photo"] = f.read()
+            if not terraincache.NO_PACK:
+                with open(self._base_pack_path(name), "rb") as f:
+                    blobs["base.dds"] = f.read()
+        except OSError:             # (gone with its block meanwhile, or held by another program: not kept)
+            return
         if canopy is not None and np.shape(canopy[0]) == np.shape(canopy[1]):
             try:
                 blobs.update(Server._canopy_blobs(*canopy))
             except Exception as e:      # (kept without it: its stand-ins unfaded)
                 log.debug("revisit: canopy version of %s: %s: %s", key, type(e).__name__, e)
-        if os.path.exists(path):
-            revisitmod.store(self.cache_dir, "basephoto", bk, blobs)
+        revisitmod.store(self.cache_dir, "basephoto", bk, blobs)
 
     def _base_elsewhere(self, anchor, cx, cy, pool, photo, plain=False, rev=0, canopy_out=None, snow=SNOW_LIVE):
         """write_base in a block process (blockworker.base_photo): the file name, or None when it lacked an imagery
@@ -7440,8 +7583,9 @@ class Server:
     def evict_heightmaps(self, fresh=None):
         """Keep at most HM_CACHE entries (HM_CACHE_TIER's on a smaller machine; the least recently used go first), never
         deleting the current terrain, the
-        last two committed ones, the last two handed to the mod, or `fresh` (the terrain
-        just built: a request about to be answered, or the prefetch the mod asks for next)."""
+        last two committed ones, the last two handed to the mod, `fresh` (the terrain
+        just built: a request about to be answered, or the prefetch the mod asks for next), or
+        the blocks a player is about to ask for."""
         keep = set(self.hm_committed) | set(self.hm_sent) | set(getattr(self, "hm_repainting", ()))
         # (and a block being built again (a short seat's retry): its cached revision stays until the new one replaces it
         # in _hm_done, as a repaint's does; evicted, a request for it joined the rebuild, in the late pool for a short
@@ -7449,6 +7593,14 @@ class Server:
         keep |= set(getattr(self, "hm_inflight", ()))
         if fresh is not None:
             keep.add(fresh)
+        # (and the blocks a player is predicted to ask for next, maybe_prefetch: never handed out yet, they went before
+        # every block already used, so a full cache dropped one built ahead as soon as the next was built, and built it
+        # again when it was asked for)
+        now = time.monotonic()
+        for c in list(self.connections):
+            if c.active is not None:
+                keep |= {(c.active, *xy) for xy, t in list(getattr(c, "chain_wanted_at", {}).items())
+                         if now - t <= reachmod.UNWANTED_GRACE_S}
         # The first terrain of an anchor no connection has committed yet: anchor_ready
         # handed it out and the rebase may commit it only after more terrain-follow requests
         # in the old frame. (Once committed it is in hm_committed while it matters; keeping
@@ -8031,11 +8183,13 @@ class Server:
 
     def tile_where(self, anchor, tile):
         """(frame, x0, y0, size) of the square a tile's texture is rendered over in that frame: the node's for a piece;
-        a global tile's own frame and its (Mercator) square, about [-s/2, s/2]^2 there."""
+        a global tile's own frame and its (Mercator) square, about [-s/2, s/2]^2 there: global_edge, never the
+        anchor's tile.size (its texture and its key are every anchor's, and the far-tile processes')."""
         if isinstance(tile, farfield.GTile):
             f = geotilesmod.frame(tile.x, tile.y, tile.z)
             f.merc = (tile.z, tile.x, tile.y)   # (imagery: its exact Mercator square for a gutter's fetches, Imagery.square)
-            return f, -tile.size / 2, -tile.size / 2, tile.size
+            s = global_edge(tile.z, tile.x, tile.y)
+            return f, -s / 2, -s / 2, s
         node = tile.base if isinstance(tile, farfield.Piece) else tile
         x0, y0, _, _ = node.bbox
         return anchor.frame, x0, y0, node.size
@@ -8514,6 +8668,9 @@ class Server:
             return revisitmod.key("fartex", "m", farfield.GLOBAL_GEO_VERSION, tile.key, px, chain,
                                   self.tone, im.leaf_on, sk, self.tex_modes, self.layout.cells,
                                   farfield.global_dem_zoom(tile.z, self.layout.cells), *sn,
+                                  # (the edge its rock and snow are drawn over: without this part, a texture kept
+                                  # before tq792 may be drawn over some anchor's)
+                                  ("edge", global_edge(tile.z, tile.x, tile.y)),
                                   *self._far_tex_tag(anchor, tile))
         if isinstance(tile, farfield.Piece):
             tile = tile.base
@@ -9783,11 +9940,16 @@ class Server:
                 self.retex_stats["sent"] += 1
             c.credits.poke(c)               # the new texture's sources (the corrected one names S2 too)
 
+    @staticmethod
+    def _retirement():
+        fast.require(738, "anchor retirement")
+        fast.require_abi("ANCHOR_RETIRE_ABI", 2, "anchor retirement")
+        return fast._ef
+
     def schedule_prune(self, keep_from):
         """prune(keep_from) after prune_delay seconds (once per keep_from), then whenever no held anchor is older
         (_prune_pass)."""
-        if keep_from in self._prune_scheduled or keep_from in self._prune_ready or \
-                not any(a < keep_from for a in self._known_anchor_ids()):
+        if not self._retirement().anchor_schedule(self, keep_from):
             return
         self._prune_scheduled.add(keep_from)
 
@@ -9820,47 +9982,23 @@ class Server:
         if self._prune_timer is not None:
             self._prune_timer.cancel()
             self._prune_timer = None
-        held = set(self.held_anchors())
-        floor = min(held) if held else None
-        runnable = [k for k in self._prune_ready if floor is None or k <= floor]
-        if runnable:
-            self._prune_ready.difference_update(runnable)
-            self.prune(max(runnable))       # (a busy anchor: _prune_again adds it back)
-        # (of two blocked values with no anchor and no held anchor between them, the larger one does all the smaller
-        # one would, as soon as it may: the set stays as small as the distinct anchors behind the held ones)
-        known = self._known_anchor_ids()
-        points = sorted(known | held)
-        keep = []
-        for k in sorted(self._prune_ready):
-            if not any(a < k for a in known):
-                continue                    # (nothing older left to forget, nor being prepared)
-            if keep and not any(keep[-1] <= a < k for a in points):
-                keep.pop()
-            keep.append(k)
-        self._prune_ready = set(keep)
+        # Run the largest unblocked cutoff, then compact the set including any busy-anchor retries.
+        # (prune() lists folders and queues deletes: two native calls with it between them, none round it)
+        kernel, held = self._retirement(), set(self.held_anchors())
+        cutoff, left = kernel.anchor_cutoff(self._prune_ready, held)
+        if cutoff is not None:
+            self._prune_ready = left
+            self.prune(cutoff)              # (a busy anchor: _prune_again adds it back)
+        if self._prune_ready:
+            self._prune_ready = kernel.anchor_compact(self._prune_ready, held, self._known_anchor_ids())
         if self._prune_ready and self._prune_timer is None:
             self._prune_timer = asyncio.get_running_loop().call_later(self.prune_recheck, self._prune_pass)
 
     def prune(self, keep_from):
         """Forget anchors older than keep_from and delete their files."""
-        # (farowner O5: a lease, a dispatched delete or a waiting request of a local slot holds its anchor; global
-        # slots' anchor id GLOBAL_AID is never an anchor's)
-        busy = {k[0] for k in self.far_owner} | {k[0] for k in self.far_deleting} | {k[0] for k in self.far_waiters}
-        busy.update(k[0] for k in self.hm_inflight)
-        busy.update(k[0] for k in self.prov_info)
-        busy.update(aid for aid, anchor in self.anchors.items() if getattr(anchor, "swap_gate", None) is not None)
-        # every connection's active anchor and the ones its prepare requests pin (Codex r259b #5, r259c S4): keep_from
-        # is one connection's far field done, and the mod's held report leaves out its own current anchor, so B's done
-        # pruned A's active anchor (A's stream then stopped serving its queue and its pose code met a missing anchor);
-        # and A's view anchor between its anchor_ready and the commit (the commit was then ignored as unknown)
-        for c in list(self.connections):
-            a = getattr(c, "active", None)
-            if a is not None:
-                busy.add(a)
-            busy.update(getattr(c, "anchor_pins", ()))
-        # (an older anchor still being prepared, pinned but not in s.anchors yet: this keep_from comes back for it once
-        # it can go, Codex r259h S5)
-        retry = any(a < keep_from for a in self._known_anchor_ids() - set(self.anchors))
+        # Retain every connection's active and preparing anchors, including pins before publication.
+        # File writers, slot owners, pending deletes, terrain jobs and swaps can all defer retirement.
+        batches, retry = self._retirement().anchor_retire(self, keep_from)
         # (the session folders listed once: a glob per anchor and file kind, ~10 each, scanned folders of thousands of
         # files on the event loop, 2 s stalls when the 3D map's view moved the origin often, 2026-11-07)
         # (and indexed once by "<kind>_<anchor id>_": a scan of every name for each anchor and kind was ~10 x anchors x
@@ -9886,27 +10024,22 @@ class Server:
 
         def listed(p):
             return os.path.basename(p) in names(os.path.dirname(p))[0]
-        for aid in [a for a in self.anchors if a < keep_from]:
-            if aid in busy:
-                # A running worker still owns its files and pooled shape slot.
-                # Its asyncio Future must not be cancelled to hurry pruning.
-                retry = True
-                continue
+        for aid, tile_keys, error_keys, texture_keys in batches:
             del self.anchors[aid]
             self.horizon_grids.pop(aid, None)
             self.horizon_failed.pop(aid, None)
             self.pvs_fields.pop(aid, None)      # (its rings and viewpoints: ~15 MB)
             self.pvs_failed.pop(aid, None)
-            for ck in [k for k in self.tiles if k[0] == aid]:
+            for ck in tile_keys:
                 del self.tiles[ck]
-            for k in [k for k in self.lod_errs if k[0] == aid]:
+            for k in error_keys:
                 del self.lod_errs[k]
             self.lod_errs_gen = getattr(self, "lod_errs_gen", 0) + 1
             for ck in [k for k in self.matslots.holders() if k[0] == aid]:
                 self.matslots.release(ck)
             for ck in [ck for ck in list(self.degraded) if ck[0] == aid]:     # list(): workers add meanwhile
                 self.degraded.discard(ck)
-            for ck in [k for k in self.tex_rev if k[0] == aid]:
+            for ck in texture_keys:
                 del self.tex_rev[ck]
             self.retex_todo = {ck for ck in self.retex_todo if ck[0] != aid}
             refused = self.__dict__.get("renew_refused", {})
@@ -11473,7 +11606,9 @@ class Connection:
     def _delta_waker(self):
         """The swap deltas' done callback (FarState: from the delta pool's thread): the streamer woken."""
         loop = asyncio.get_running_loop()
-        return lambda _f: loop.is_closed() or loop.call_soon_threadsafe(self.wake.set)
+        # A completed future may outlive the connection that asked for a delta.
+        wake = self.wake
+        return lambda _f: loop.is_closed() or loop.call_soon_threadsafe(wake.set)
 
     def _fartrace(self, t, info):
         log.info("fartrace %.2f s L%d %s build %.0f ms tex %.0f ms quick %s", time.perf_counter() - self.far.batch[0],
@@ -11826,6 +11961,7 @@ class Connection:
             if first:
                 terrain_lease_kernel().terrain_lease_hello(self, msg, lease_id)
             self.s.check_user_dir(self, msg.get("userPath"))
+            Server.ground_packs_check(self.s)
             lay = self.s.layout
             fmt = msg.get("format", lay.format)
             if msg.get("protocol") != PROTOCOL:
@@ -11859,6 +11995,8 @@ class Connection:
                 # server without the key: no wait, as before)
                 self.wet_sent, wm = Server.wet_packs_msg(self.s)
                 m["wetPacks"] = wm["ready"]
+                if "snow" in wm:                # (Winter on: the snow look's; without the key: not ready)
+                    m["snowPacks"] = wm["snow"]
             import budget
             from cliffsettings import SETTINGS as cliff_settings
             from cliffsettings import available as cliffs_available
@@ -12296,45 +12434,32 @@ class Connection:
         aid, cx, cy = key[0], float(key[1]), float(key[2])
         half = heightmap.half_extent(self.s.layout.block)
         bx0, by0, bx1, by1 = cx - half, cy - half, cx + half, cy + half
-        e = 0.01
         cands = []
-        for k, t in self.sent.items():
-            if not isinstance(t, farfield.Tile):
-                continue
-            x0, y0, x1, y1 = t.bbox
-            if not (x0 < bx1 - e and bx0 + e < x1 and y0 < by1 - e and by0 + e < y1):
-                continue        # (not over the block)
-            if x0 >= bx0 - e and y0 >= by0 - e and x1 <= bx1 + e and y1 <= by1 + e:
-                continue        # (inside it: hidden or under its floor, the mod's own rule)
+        for k, bb in farfield.cover_partials(self.sent, (bx0, by0, bx1, by1)):
             ti = self.s.tiles.get(self.s.far_ck(aid, k))
             if ti is not None and ti.grid is not None:
-                cands.append((k, t.bbox, ti.grid))
+                cands.append((k, bb, ti.grid))
         if not cands:
             return {}
         n = self.s.layout.block
-        hm = None
         try:
             ter = info.get("ter")
             if ter:
                 q = np.memmap(os.path.join(self.s.out_dir, ter), dtype="<u2", mode="r", offset=5, shape=(n, n))
             else:
                 with Image.open(os.path.join(self.s.out_dir, info["heightmap"])) as im:
-                    q = np.asarray(im).astype(np.uint16)[::-1]
-            hm = float(info["zBase"]) + q * (float(info["maxHeight"]) / 65536)
+                    q = np.asarray(im, dtype="<u2")[::-1]
+            zbase, scale = float(info["zBase"]), float(info["maxHeight"]) / 65536
         except (OSError, KeyError, ValueError) as ex:
             log.warning("far cover of block %s: no heights (%s)", key, ex)
             return {}
-        out = {}
-        for k, bb, grid in cands:
-            s = farfield.cover_sink(grid, bb, hm, bx0, by0, heightmap.SQUARE)
-            if s is not None:
-                out[k] = math.ceil(s * 100) / 100
-        return out
+        return farfield.cover_block(cands, q, (bx0, by0), heightmap.SQUARE, zbase, scale)
 
     def terrain_msg(self, key, info):
         fast.require(578, "terrain message")
         out = fast._ef.terrain_message(self, key, info, heightmap.SQUARE,
                                        surfacemod.message_materials(info.get("layers")))
+        Server.ground_listed(self.s, out.get("materials"))
         if getattr(self, "rim_skirt", False):
             if "cutBanks" not in info:  # (built before the setting was turned on: the ground now, its rock after it)
                 self.banks_later(key, info)
@@ -14181,6 +14306,10 @@ class Connection:
                         if memo is None or memo[0] != aid:
                             memo = self._sea_low_cells = (aid, {})
                         cells = memo[1]
+
+                        def raw_at(la, lo):
+                            return dem.sample(la, lo, seatilesmod.LAKE_DEM_ZOOM)
+
                         for key in keys:
                             if key in cells:
                                 continue
@@ -14192,22 +14321,12 @@ class Connection:
                                     continue
                                 lines += roadsmod.ground_parts(f, i)
                                 bores += roadsmod.tunnel_parts(f, i)
-                            pts = seatilesmod.road_points(frame, lines)
-                            under = seatilesmod.road_points(frame, bores)
-                            bore = np.r_[np.zeros(len(pts), bool), np.ones(len(under), bool)]
-                            pts = np.concatenate([pts, under])
-                            la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
-                            raw = np.asarray(dem.sample(np.asarray(la, np.float64).reshape(-1),
-                                                        np.asarray(lo, np.float64).reshape(-1),
-                                                        seatilesmod.LAKE_DEM_ZOOM), np.float64).reshape(-1)
-                            if np.isfinite(raw).all():      # (a DEM tile missing: read again next time)
-                                cells[key] = (pts, raw, bore)
+                            cell = seatilesmod.road_cell(frame, lines, raw_at, bores)
+                            if cell is not None:       # a DEM tile missing is read again next time
+                                cells[key] = cell
                         for key in [k for k in cells if k not in keys][:max(0, len(cells) - LOW_ROAD_CELLS)]:
                             del cells[key]
                         got = [cells[key] for key in keys if key in cells]
-                        pts = np.concatenate([c[0] for c in got]) if got else np.zeros((0, 2))
-                        raw = np.concatenate([c[1] for c in got]) if got else np.zeros(0)
-                        bore = np.concatenate([c[2] for c in got]) if got else np.zeros(0, bool)
 
                         def sea_at(la, lo):
                             return sea.sea_at(dem, la, lo, seatilesmod.SEA_TILE_FLOOR, False)
@@ -14218,7 +14337,12 @@ class Connection:
                             # planned for it, held it 46 s on a first visit)
                             z = dem.sample(la, lo, seatilesmod.LAKE_DEM_ZOOM)
                             return grader.apply(la, lo, z, planned_only=True) if grader is not None else z
-                        return seatilesmod.low_points(frame, x, y, pts, low_ground, sea_at, raw, tunnel=bore)
+                        return seatilesmod.low_cells(frame, x, y, got, low_ground, sea_at)
+                    except fast.NativeMissing as e:     # (raised, the water would go too, as quietly: run()'s except)
+                        if not getattr(self, "_low_roads_warned", False):
+                            self._low_roads_warned = True
+                            log.warning("sea tiles' low roads left out: %s", e)
+                        return None
                     except Exception as e:      # none: the tiles as before
                         log.debug("sea tiles' low roads: %s", e)
                         return None
@@ -15676,6 +15800,8 @@ def run(ap, args):
         fast.slot_api()
         fast.rockface_api()
         fast.far_owner_api()
+        import bridgetypes
+        bridgetypes.supports_api("the world server")    # (without it every bridge stood without its piers)
         import threedmr                     # (binds its kernels)
         fast.model_shape_api(threedmr)
         fast.model_yaw_api(threedmr)

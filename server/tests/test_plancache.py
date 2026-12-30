@@ -1,5 +1,6 @@
 """plancache: a cell's road plans shared between the server's processes: the same heights from the cache, one
 process plans a cell while the others wait (not behind a less favoured one), stale locks, old runs pruned."""
+import json
 import os
 import shutil
 import sys
@@ -35,6 +36,73 @@ class PlanCacheTest(unittest.TestCase):
         if shared:
             g.shared = plancache.for_grader(self.dir, g, None, None)
         return g
+
+    def _plan(self, i, **fields):
+        xy = np.array([[0.0, 0.0], [10.0, 1.0 + i], [20.0, -0.0]])
+        p = grading.Plan(xy, np.array([1.0, -0.0, 3.5 + i]), 3.25, (True, False), fields.pop("cut", None), 3.0 + i)
+        widen = fields.pop("widen", None)
+        for k, v in fields.items():
+            setattr(p, k, v)
+        if widen is not None:
+            grading.set_widen(p, widen)
+        return (100 + i, p)
+
+    def _plans(self):
+        cut = np.arange(6.0).reshape(3, 2)
+        return [self._plan(0), self._plan(1, tunnel_ramp=True, rid=7, rank=3, cut=cut),
+                self._plan(2, tunnel_mouth=True, open_tunnel=True, bank=np.array([0.1, -0.0, 0.2])),
+                self._plan(3, steep=True, surface_width=True, max_wall=2.5, widen=np.array([0.0, 1.5, 0.0])),
+                self._plan(4, cut=cut + 9.0, bank=np.zeros(3), widen=np.ones(3))]
+
+    def _same_plan(self, a, b):
+        for name in grading.Plan.__slots__:         # (every field: a later one cannot be lost unnoticed)
+            # (mouth has no value but while a road stage is made: grading.Plan)
+            x, y = (getattr(p, name, None) if name == "mouth" else getattr(p, name) for p in (a, b))
+            if isinstance(x, np.ndarray):
+                self.assertEqual((x.dtype, x.shape, x.tobytes()), (y.dtype, y.shape, y.tobytes()), name)
+            else:
+                self.assertEqual(x, y, name)
+
+    def test_every_plan_field_comes_back(self):
+        """Through the JSON fields and an npz as store writes them, under a prefix too."""
+        plans = self._plans()
+        flags = {n for n in grading.Plan.__slots__ if isinstance(getattr(plans[0][1], n, None), bool)}
+        for n in flags:                 # (a new flag must be set in _plans, so that its loss shows)
+            self.assertTrue(any(getattr(p, n) for _f, p in plans), n)
+        for pre in ("", "s"):
+            arrays = {}
+            plancache._pack_plans(arrays, plans, pre)
+            path = os.path.join(self.dir, "plans.npz")
+            np.savez(path, **arrays)
+            meta = json.loads(json.dumps(plancache._plans_meta(plans)))
+            with np.load(path, allow_pickle=False) as f:
+                got = plancache._plans_from(meta, f, pre)
+            self.assertEqual([f for f, _p in got], [f for f, _p in plans])
+            for (_f, a), (_g, b) in zip(plans, got):
+                self._same_plan(a, b)
+
+    def test_road_stage_fields(self):
+        """Every plan field comes back from a road stage too, the tunnel flags with them (tunnel_ramp is set while the
+        stage is made: a process that adopted one planned the cell without it), through the stage's file as well."""
+        plans = self._plans()
+        arrays = {}
+        plancache._pack_plans(arrays, plans)
+        meta = json.loads(json.dumps(plancache._plans_meta(plans)))
+        cache = plancache.PlanCache(self.dir, "s")
+        self.assertEqual(cache.stage_claim(KEY), (None, True))
+        self.assertTrue(cache.stage_store(KEY, plans, [], False))
+        cache.stage_release(KEY)
+        for got in (plancache._plans_from(meta, arrays, stage=True), cache.stage_load(KEY)[0]):
+            self.assertEqual([f for f, _p in got], [f for f, _p in plans])
+            for (_f, a), (_g, b) in zip(plans, got):
+                self._same_plan(a, b)
+
+    def test_pack_refuses_mixed_arrays(self):
+        with self.assertRaises(ValueError):
+            plancache._pack({}, "p", [np.zeros(2), np.zeros(2, np.float32)])
+        arrays = {}
+        plancache._pack(arrays, "p", [])
+        self.assertEqual((list(arrays), arrays["p_n"].dtype, len(arrays["p_n"])), (["p_n"], np.dtype(np.int64), 0))
 
     def test_delegated_cell_is_read_not_planned_here(self):
         """grading.PlanStore.delegate (the server's own process): the cell another process planned is read from the
@@ -1845,6 +1913,44 @@ class RoadStageTest(unittest.TestCase):
         self.assertEqual(grading.log.name, "earthd.grading")
         self.assertEqual(set(grading._COMPUTED), {ZeroDivisionError, FloatingPointError, OverflowError})
 
+    def test_near_points_never_share_an_answer(self):
+        """A kept answer is the asked point's own, to the bit, whichever of two points near each other was asked first:
+        kept per half metre, a road end got the lift worked out for its neighbour, if this process had asked for that one
+        before (0.28 mm in a ramp in Washington DC, planned after other cells or alone)."""
+        f = features([[(-300, 20), (300, 20)]], ["residential"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        a, b = np.array([5.0, 7.0]), np.array([5.0 + 1e-9, 7.1])
+
+        def own(planner, xy, *_a):
+            return (float(xy[0]), float(xy[1]))
+
+        def lift(planner, xy):          # (_end_lift_raw_calc's mark of a deck over a freeway, by the point)
+            if xy[1] > 7.05:
+                planner.__dict__.setdefault("_jr_ok", set()).add(grading._point_key(xy))
+            return own(planner, xy)
+        with mock.patch.object(grading._Planner, "_end_lift_calc", lift), \
+                mock.patch.object(grading._Planner, "_grade_match_calc", own), \
+                mock.patch.object(grading._Planner, "_xsolve_calc", lambda pl, ln: ln.tobytes()):
+            runs = []
+            for order in ((a, b), (b, a)):
+                g = self.grader(FakeMD(f))
+                pl = g.store.planner_of_cell(self.cells(g, la, lo)[0])
+                got = {}
+                for p in order:
+                    line = np.array([p, p + (3.0, 0.02), p + (20.0, 0.0)])
+                    got[tuple(p)] = (pl._end_lift(p), pl._jr_at(p), pl._grade_match(p), pl._xsolve(line))
+                bent = np.array([a, a + (3.0, 0.03), a + (20.0, 0.0)])     # (the same ends, another line between)
+                self.assertEqual(pl._xsolve(bent), bent.tobytes())
+                for p in order:
+                    self.assertEqual(got[tuple(p)][0], tuple(p))
+                    self.assertEqual(got[tuple(p)][2], tuple(p))
+                runs.append(got)
+            self.assertEqual(*runs)
+            self.assertEqual([runs[0][tuple(p)][1] for p in (a, b)], [False, True])
+        k = grading._Planner._junction_key
+        self.assertNotEqual(k(a, b), k(b, b))
+        self.assertNotEqual(k(a, a), k(a, b))
+
     def test_the_marks_said_are_those_of_the_entry_returned(self):
         """A reader takes a kept answer made short of something; before it has said so, the entry is put out and a
         complete one put in its place (the memory emptied at its size, the cell made again): the reader is still short
@@ -1861,7 +1967,7 @@ class RoadStageTest(unittest.TestCase):
                 revisit.fault()
             return ("lift", state["fail"])
         xy = np.array([5.0, 7.0])
-        k = (10, 14)
+        k = (5.0, 7.0)
         with mock.patch.object(grading._Planner, "_end_lift_calc", calc):
             with revisit.scope() as b0:
                 first = pl._end_lift(xy)
@@ -2528,7 +2634,7 @@ class AirportTagTest(unittest.TestCase):
     earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
     so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
     too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
-    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 185 and FACTS_FORMAT 62."""
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 187 and FACTS_FORMAT 64."""
 
     def setUp(self):
         import airportgrade
@@ -2577,12 +2683,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 185 (the fourth tunnel batch) and FACTS_FORMAT 62 (GitHub #1768, #1785), and cells keep the very key dev gave them (literals made on dev
+        """PLANS_FORMAT 187 and FACTS_FORMAT 64 (roads through a lowered junction, ramps' widths), and cells keep the very key dev gave them (literals made on dev
         d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
         formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (185, 62))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (187, 64))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))

@@ -17,6 +17,7 @@ pub struct Policy {
     pub relax_s: f64,
     pub floor_mb: f64,
     pub hard_hold_s: f64,
+    pub low_s: f64,
     pub shed_share: f64,
 }
 
@@ -27,6 +28,38 @@ pub struct Pressure {
     pub elapsed: f64,
     pub gate: (bool, bool),
     pub stop_burst: bool,
+}
+
+// This clock follows the background gate. The cache pressure clock has a
+// different release threshold and can run long after the warning clears.
+pub fn note(
+    on: bool,
+    now: f64,
+    since: Option<f64>,
+    said: bool,
+    changed: bool,
+) -> (Option<f64>, bool, f64) {
+    let start = if !on {
+        None
+    } else if changed {
+        Some(now)
+    } else {
+        Some(since.unwrap_or(now))
+    };
+    (start, said && !changed, start.map_or(0., |t| now - t))
+}
+
+#[test]
+fn setting_change_resets_warning_clock() {
+    assert_eq!(
+        note(true, 300., Some(10.), true, true),
+        (Some(300.), false, 0.)
+    );
+    assert_eq!(
+        note(true, 300., Some(10.), false, false),
+        (Some(10.), false, 290.)
+    );
+    assert_eq!(note(false, 300., Some(10.), true, false), (None, true, 0.));
 }
 
 impl Gate {
@@ -92,6 +125,10 @@ impl Gate {
 }
 
 impl Policy {
+    /// The player's "too low" note: said after low_s over the limit, kept until the gate opens (since: None).
+    pub fn warning(&self, said: bool, since: Option<f64>, elapsed: f64) -> bool {
+        elapsed >= self.low_s || (said && since.is_some())
+    }
     pub fn share(&self, effective: f64, processes: usize) -> f64 {
         self.shed_share * effective / processes.max(1) as f64
     }
@@ -221,6 +258,7 @@ mod tests {
         relax_s: 180.,
         floor_mb: 3072.,
         hard_hold_s: 20.,
+        low_s: 180.,
         shed_share: 1.25,
     };
     #[test]

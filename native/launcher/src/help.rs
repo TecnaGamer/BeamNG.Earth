@@ -5,6 +5,8 @@ fn label(flag: &str, kind: &Kind) -> String {
     let metavar = match kind {
         Kind::Switch | Kind::Build(_) | Kind::Remainder => return flag.into(),
         Kind::BeamMpWait => "SECONDS",
+        #[cfg(feature = "cached-world")]
+        Kind::Repository => "OWNER/NAME",
         Kind::Path => "PATH",
         Kind::Launch => return format!("{flag} {{{}}}", cli::LAUNCH.join(",")),
         Kind::Text => "USER_DIR",
@@ -18,8 +20,7 @@ fn label(flag: &str, kind: &Kind) -> String {
 use earth_world::server_flags::formatting::{self, paragraph, row, width};
 
 pub fn usage(program: &str, columns: usize) -> String {
-    let options = cli::ARGUMENTS
-        .iter()
+    let options = cli::arguments()
         .filter(|(_, kind, _)| !matches!(kind, Kind::Remainder))
         .map(|(flag, kind, _)| format!("[{}]", label(flag, kind)));
     formatting::usage(program, columns, options, true)
@@ -31,7 +32,7 @@ pub fn help(program: &str, columns: usize) -> String {
     out.push('\n');
     paragraph(&mut out, cli::DESCRIPTION, 0, max);
     out.push_str("\npositional arguments:\n");
-    for (flag, kind, description) in cli::ARGUMENTS {
+    for (flag, kind, description) in cli::arguments() {
         if matches!(kind, Kind::Remainder) {
             row(&mut out, flag, description, max);
         }
@@ -43,7 +44,7 @@ pub fn help(program: &str, columns: usize) -> String {
         "show this help message and exit",
         max,
     );
-    for (flag, kind, description) in cli::ARGUMENTS {
+    for (flag, kind, description) in cli::arguments() {
         if !matches!(kind, Kind::Remainder) {
             row(&mut out, &label(flag, kind), description, max);
         }

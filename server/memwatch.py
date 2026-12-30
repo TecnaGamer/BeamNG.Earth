@@ -39,7 +39,7 @@ import fast
 
 log = logging.getLogger("earthd.memwatch")
 
-MEMWATCH_KERNEL = 726       # RAM_WATCH_ABI 1, in addition to the native memory kernels
+MEMWATCH_KERNEL = 737       # and RAM_WATCH_ABI 2, in addition to the native memory kernels
 CHECK_S = float(os.environ.get("BNGE_MEMWATCH_S", "") or 5.0)
 LOG_EVERY_S = float(os.environ.get("BNGE_MEMWATCH_LOG_S", "") or 300.0)   # a summary line in the log this often
 # A shed request goes to the processes holding more than this times an equal share of the limit: a shed costs a worker
@@ -95,14 +95,14 @@ GATE_RELAX_S = TOO_LOW_S
 @functools.cache
 def _native():
     fast.require(MEMWATCH_KERNEL, "server memory watchdog")
-    if getattr(fast._ef, "RAM_WATCH_ABI", None) != 1:
-        raise fast.NativeMissing(f"memory watchdog needs RAM_WATCH_ABI 1: {fast.REBUILD}")
+    if getattr(fast._ef, "RAM_WATCH_ABI", None) != 2:
+        raise fast.NativeMissing(f"memory watchdog needs RAM_WATCH_ABI 2: {fast.REBUILD}")
     return fast._ef
 
 
 def _Gate():
     """One native pressure gate per watchdog. Creation stays lazy until the first actual check."""
-    return _native().RamGate(GATE_ENTER_N, GATE_LEAVE_FRAC, GATE_RELAX_S, FLOOR_MB, HARD_HOLD_S, SHED_SHARE)
+    return _native().RamGate(GATE_ENTER_N, GATE_LEAVE_FRAC, GATE_RELAX_S, FLOOR_MB, HARD_HOLD_S, TOO_LOW_S, SHED_SHARE)
 
 
 _lock = threading.Lock()
@@ -396,13 +396,9 @@ class _Watch:
         w_limit, w_avail = (eff, -1.0) if floor else (limit, avail)
         # (how long the player's note counts it over: the gate's time, not over_s, which runs on down to 90 % of the
         # limit, where the caches fill it to: one check over it and three minutes at 92 % said "too low")
-        if not gate[0]:
-            self.low_since = None
-        elif self.low_since is None or self.low_for != held:
-            self.low_since = now
-        if self.low_for != held:
-            self.low_for, self.too_low_said = held, False
-        low_s = now - self.low_since if self.low_since is not None else 0.0
+        self.low_since, self.too_low_said, low_s = self.gate.note(
+            gate[0], now, self.low_since, self.too_low_said, self.low_for != held)
+        self.low_for = held
         # Every decision of this sample made first, then its budget values published in ONE step (a burst's commit
         # reads them under pools._L: never the gate of this sample with the room of the last, Codex r259-ram P2 6),
         # then the actions carried out, each on what was sampled (the burst, the executor), never on what is there now
@@ -423,14 +419,14 @@ class _Watch:
                 # (a stopped burst's processes still finish their jobs: new processes beside them would add to the
                 # memory they are about to give back. Not counted as a replacement: asked again at the next check)
                 action, idx = "wait", -1
-        if low_s >= TOO_LOW_S and not self.too_low_said:
-            self.too_low_said = True
+        was_low = self.too_low_said
+        self.too_low_said = self.gate.warning(was_low, self.low_since, low_s)
+        if self.too_low_said and not was_low:
             log.warning("memory: the server over its limit of %.0f MB for %.0f s in spite of its sheds and "
                         "replacements (%.0f MB in %d processes, %s available). The player's note: %s", eff, low_s,
                         total, len(mbs), f"{avail:.0f} MB" if avail is not None and avail >= 0 else "unknown",
                         _note(held[1], limit, eff, avail))
-        elif self.low_since is None and self.too_low_said:
-            self.too_low_said = False
+        elif was_low and not self.too_low_said:
             log.info("memory: the server back under its limit (%.0f MB of %.0f)", total, eff)
         # The room a far-tile burst may take (pools.ElasticPool; native ram_burst_room_mb): under the player's own Max
         # RAM what is left under it (7 far-tile processes of ~0.7 GB each started at 21-22 GB of a 24 GB limit took the

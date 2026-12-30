@@ -25,7 +25,6 @@ import logging
 import math
 from collections import OrderedDict
 import os
-import struct
 import threading
 import time
 import weakref
@@ -154,48 +153,43 @@ def lawns(lat, lon):
     return out.reshape(lat.shape) if lat.ndim else out[0]
 
 
+def _classify_kernel():
+    fast.require(703, "terrain surface classification")
+    if getattr(fast._ef, "SURFACE_CLASS_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain surface classification needs SURFACE_CLASS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _in_nz(lat, lon):
+    """Per point, including the boundary of NZ_BOX."""
+    return _classify_kernel().landcover_in_box(lat, lon, NZ_BOX)
+
+
 def classify(classes, u, square, lat=None, lon=None):
     """WorldCover materials, including lawns, dry grass, sandy shores and steep rock."""
     import climate
-    fast.require(564, "terrain surface classification")
+    kernel = _classify_kernel()
     classes = np.asarray(classes, np.uint8)
-    grid = woody = None
+    grid = None
     if lat is not None and lon is not None:
         lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
         # (a block whose latitudes all lie north or south of the New Zealand box skips the per-sample test: most of the
         # world, at two reductions; NaN takes the per-sample path)
         if lat.size and not (np.min(lat) > NZ_BOX[2] or np.max(lat) < NZ_BOX[0]):
-            nz = _in_nz(*np.broadcast_arrays(lat, lon))
-            woody = nz & ((classes == TREE_CLASS) | (classes == SHRUB_CLASS))
-            # (New Zealand's scrub, gorse and manuka, is green and thick: drawn as its bush, by that class's rules; the
-            # shrubland's dusty layer was tan, and its stock shrubs are not New Zealand's)
-            classes = np.where(nz & (classes == SHRUB_CLASS), np.uint8(TREE_CLASS), classes)
-        if (classes == 30).any():
+            # (New Zealand's scrub, gorse and manuka, is green and thick: drawn as its bush, by that class's rules (the
+            # kernel's: up to NZ_BUSH_ROCK_DEG, no grass); the shrubland's dusty layer was tan, and its stock shrubs are
+            # not New Zealand's)
+            scrub = _in_nz(*np.broadcast_arrays(lat, lon)) & (classes == SHRUB_CLASS)
+            classes = np.where(scrub, np.uint8(TREE_CLASS), classes)
+        if kernel.landcover_needs_climate(classes):
             grid = climate._load()
     else:
         lat = lon = None
-    u = np.asarray(u, np.float64)
-
-    def materials(rock_deg):
-        return fast._ef.landcover_classify(classes, u, square, lat, lon, grid, climate.RES, _LUT,
-                                           (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN,
-                                           dmath.tan(math.radians(rock_deg)),
-                                           (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
-    out = materials(ROCK_SLOPE_DEG)
-    # (New Zealand's forest floor: its bush and scrub hold on up to NZ_BUSH_ROCK_DEG, and the bush has no grass)
-    if woody is not None:
-        steep = woody & (out == ROCK)
-        if steep.any():
-            out = np.where(steep, materials(NZ_BUSH_ROCK_DEG), out)
-        bush = (out == FOREST) & nz
-        if bush.any():
-            out = np.where(bush, np.uint8(BUSH), out)
-    return out
-
-
-def _in_nz(lat, lon):
-    """Per point: inside NZ_BOX."""
-    return (lat >= NZ_BOX[0]) & (lat <= NZ_BOX[2]) & (lon >= NZ_BOX[1]) & (lon <= NZ_BOX[3])
+    return kernel.landcover_classify(
+        classes, np.asarray(u, np.float64), square, lat, lon, grid, climate.RES, _LUT,
+        (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN, dmath.tan(math.radians(ROCK_SLOPE_DEG)),
+        (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances(),
+        (NZ_BOX, TREE_CLASS, FOREST, BUSH, dmath.tan(math.radians(NZ_BUSH_ROCK_DEG))))
 
 
 def warp(lat, lon):
@@ -936,62 +930,49 @@ GOLF_PHOTO = (
 )
 
 
-def _text_col(feats, name):
-    """Attribute `name` as lower-case strings, or None when the column is absent."""
-    a = feats.attrs.get(name)
-    if a is None:
-        return None
-    return np.array([str(v or "").strip().lower() for v in a], dtype=object)
+def _polygon_kernel():
+    fast.require(703, "mapped surface polygons")
+    if getattr(fast._ef, "SURFACE_POLYGON_ABI", None) != 1:
+        raise fast.NativeMissing(f"mapped surface polygons need SURFACE_POLYGON_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _selection(feats, rule, groups, detail=None, qualifiers=()):
+    """The native selector returns one-based layer numbers. A single layer is a boolean mask."""
+    def column(name):
+        values = feats.attrs.get(name)
+        if values is None:
+            return None
+        a = np.asarray(values)
+        if rule == "plaza" or (name == "class" and rule in ("class", "parking")):
+            a = a.astype(str, copy=False)
+        if a.dtype.kind == "U" and a.dtype.isnative and a.flags.c_contiguous:
+            return a.view(np.uint32).reshape(len(a), a.itemsize // 4)
+        return a.tolist()
+
+    levels = _polygon_kernel().surface_selection(rule, column("class"), column(detail) if detail else None,
+                                                  groups, tuple(qualifiers))
+    return levels.view(np.bool_) if levels is not None and len(groups) == 1 else levels
 
 
 def _golf_mask(feats, classes):
     """True for polygons of these land-use classes whose subtype is golf (or unset)."""
-    cls = _text_col(feats, "class")
-    if cls is None:
-        return None
-    sub = _text_col(feats, "subtype")
-    if sub is None:
-        sub = np.full(len(cls), "", dtype=object)
-    return np.isin(cls, classes) & np.isin(sub, GOLF_SUBTYPES)
+    return _selection(feats, "golf", (classes,), "subtype", GOLF_SUBTYPES)
 
 
 def _golf_rings(feats_list, classes):
     """Outer rings (lon, lat) of the golf polygons of these classes."""
-    rings = []
-    for feats in feats_list or ():
-        if feats is None or len(feats) == 0:
-            continue
-        sel = _golf_mask(feats, classes)
-        if sel is None:
-            continue
-        for i in np.flatnonzero(sel & (np.asarray(feats.kind) == 3)):
-            for part in feats.parts(int(i)):
-                if not part or len(part[0]) < 3:
-                    continue
-                rings.append(np.asarray(part[0], np.float64))
-    return rings
+    return _polygon_kernel().surface_outer_rings(feats_list or (), lambda f: _golf_mask(f, classes))
 
 
 def paint_golf(idx, lat, lon, feats_list):
-    """idx with rough, then fairway (tees and the driving range too), then greens, then bunkers.
-    A later layer covers an earlier one. Pure."""
-    cols = {}                           # (each Features' class / subtype read once, not per layer: every block)
+    """Rough, then fairway (including tees and ranges), greens and bunkers, all on a single grid."""
+    groups, materials = zip(*GOLF_LAYERS)
 
-    def mask(feats, classes):
-        k = id(feats)
-        if k not in cols:
-            cls = _text_col(feats, "class")
-            sub = _text_col(feats, "subtype") if cls is not None else None
-            golf = None if cls is None else np.isin(cls, sum((c for c, _ in GOLF_LAYERS), ())) & (
-                np.isin(sub, GOLF_SUBTYPES) if sub is not None else True)
-            cols[k] = (cls, golf)
-        cls, golf = cols[k]
-        if cls is None or not golf.any():
-            return None
-        return golf & np.isin(cls, classes)
+    def select(feats):
+        return _selection(feats, "golf", groups, "subtype", GOLF_SUBTYPES)
 
-    for classes, material in GOLF_LAYERS:
-        idx = _paint(idx, lat, lon, feats_list, lambda feats, c=classes: mask(feats, c), material)
+    idx = _paint(idx, lat, lon, feats_list, select, materials)
     # the sports pitches: turf as a fairway (mown, no 3D grass through the lines), the marked courts as asphalt
     import pitches
     for ground, material in ((pitches.TURF, GOLF_FAIRWAY), (pitches.HARD, ASPHALT)):
@@ -1239,10 +1220,8 @@ def paint_grass(idx, lat, lon, feats_list):
         return idx
 
     def select(feats):
-        cls = feats.attrs.get("class")
-        mat = feats.attrs.get("surface")
-        grass = np.isin(cls, ("grass", "grassland", "meadow", "village_green", "lawn")) if cls is not None else False
-        return grass | np.isin(mat, ("grass", "grass_paver")) if mat is not None else grass
+        return _selection(feats, "grass", (("grass", "grassland", "meadow", "village_green", "lawn"),),
+                          "surface", ("grass", "grass_paver"))
 
     grass = _paint(idx, lat, lon, feats_list, select, GRASS)
     if grass is not idx:
@@ -1535,8 +1514,7 @@ def _field_phase(fid, xy):
 
 
 def _farmland(feats):
-    cls = feats.attrs.get("class")
-    return None if cls is None else np.isin(np.asarray(cls).astype(str), list(FARM_CLASSES))
+    return _selection(feats, "class", (tuple(FARM_CLASSES),))
 
 
 LAVENDER_CLASSES = {"farmland", "orchard", "plant_nursery", "meadow", "farmyard"}
@@ -1570,28 +1548,16 @@ def lots_mask(frame, x0, y0, size, px, feats_list):
 
 
 def _parking(feats):
-    cls = feats.attrs.get("class")
-    if cls is None:
-        return None
-    sel = np.isin(cls.astype(str), list(PARKING_CLASSES))
-    surf = feats.attrs.get("surface")
-    if surf is not None:
-        import parking
-        bare = np.array([str(v or "").strip().lower() in parking.LOT_UNPAVED for v in surf], bool)
-        sel = sel & ~bare
-    return sel
+    import parking
+    return _selection(feats, "parking", (tuple(PARKING_CLASSES),), "surface", parking.LOT_UNPAVED)
 
 
 def _yards(feats):
-    cls = feats.attrs.get("class")
-    return None if cls is None else np.isin(cls.astype(str), list(YARD_CLASSES))
+    return _selection(feats, "class", (tuple(YARD_CLASSES),))
 
 
 def _plazas(feats):
-    cls, sub = feats.attrs.get("class"), feats.attrs.get("subtype")
-    if cls is None or sub is None:
-        return None
-    return (sub.astype(str) == "pedestrian") & np.isin(cls.astype(str), list(PLAZA_CLASSES))
+    return _selection(feats, "plaza", (tuple(PLAZA_CLASSES),), "subtype", ("pedestrian",))
 
 
 def paint_natural(idx, lat, lon, land):
@@ -1607,32 +1573,9 @@ def paint_natural(idx, lat, lon, land):
 
 
 def _paint(idx, lat, lon, feats_list, select, material):
-    h, w = idx.shape
-    to_px = grid_affine(lat, lon)
-    im = Image.new("L", (w, h), 0)
-    draw = ImageDraw.Draw(im)
-    n = 0
-    for feats in feats_list:
-        if feats is None or len(feats) == 0:
-            continue
-        sel = select(feats)
-        if sel is None:
-            continue
-        for i in np.flatnonzero(sel & (feats.kind == 3)):
-            for part in feats.parts(i):
-                if not part:
-                    continue
-                ring = np.asarray(part[0], np.float64)
-                c, r = to_px(ring[:, 0], ring[:, 1])
-                if c.max() < 0 or c.min() > w or r.max() < 0 or r.min() > h:
-                    continue
-                draw.polygon(list(zip(c.tolist(), r.tolist())), fill=255)
-                n += 1
-    if n == 0:
-        return idx
-    out = idx.copy()
-    out[np.asarray(im) > 0] = material
-    return out
+    layers = material if isinstance(material, tuple) else (material,)
+    out = _polygon_kernel().surface_polygons(idx, grid_affine_coef(lat, lon), feats_list, select, layers)
+    return idx if out is None else out
 
 
 def mask_names(stem):
@@ -1690,63 +1633,36 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     where the photo is not snow-white turns LOOSE scree (the Stelvio Pass's summit in late summer: the snow layer's
     white blur where the orthophoto has grey-brown gravel, the user's reports #40 / #44, 2026-10-17)."""
     path = os.path.join(out_dir, ter_name)
-    with open(path, "rb") as f:
-        data = bytearray(f.read())
-    n = struct.unpack_from("<I", data, 1)[0]
-    off = 5 + 2 * n * n
-    lay = np.frombuffer(bytes(data[off:off + n * n]), np.uint8).reshape(n, n)       # row 0 = south
-    # the .ter's layer indices are into its own material list (write_ter: only the used ones): back to MATERIALS
-    o = off + n * n + 4
-    names = []
-    for _ in range(struct.unpack_from("<I", data, off + n * n)[0]):
-        names.append(bytes(data[o + 1:o + 1 + data[o]]).decode())
-        o += 1 + data[o]
-    order = [m for m, _ in MATERIALS]
-    glob = [order.index(m) if m in order else DIRT for m in names]
-    to_glob = np.full(256, heightmap.TER_HOLE, np.uint8)
-    to_glob[:len(glob)] = glob
-    to_local = np.full(256, heightmap.TER_HOLE, np.uint8)
-    for li, gi in enumerate(glob):
-        to_local[gi] = li
-    lay = to_glob[lay]
-    lawn = lay == LAWN
-    snow = lay == SNOW
-    if not lawn.any() and not snow.any():
+    data, _, off, lay, to_local = _read_ter(path)
+    changes = _surface_kernel().surface_photo(lay, to_local, rgb, (LAWN, DIRT, SNOW, LOOSE), heightmap.TER_HOLE,
+                                              (LAWN_GREEN, SNOW_BRIGHT, SNOW_GREY))
+    return _write_changes(out_dir, path, mask_names_, data, off, lay, changes)
+
+
+def _surface_kernel():
+    fast.require(703, "terrain photo and snow layers")
+    if getattr(fast._ef, "SURFACE_PHOTO_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain photo and snow layers need SURFACE_PHOTO_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _write_changes(out_dir, path, mask_names_, data, off, lay, changes):
+    """Publish the terrain first, then only the requested masks in the kernel's order."""
+    if changes is None:
         return 0
-    px = rgb.shape[0]
-    rows = np.clip(((n - 1 - np.arange(n)) + 0.5) * px / n, 0, px - 1).astype(np.int64)
-    cols = np.clip((np.arange(n) + 0.5) * px / n, 0, px - 1).astype(np.int64)
-    c = rgb[rows[:, None], cols[None, :]].astype(np.int32)
-    exg = 2 * c[:, :, 1] - c[:, :, 0] - c[:, :, 2]
-    green = exg > LAWN_GREEN
-    bare = lawn & ~green
-    if snow.any():
-        white = (c.mean(2) >= SNOW_BRIGHT) & (c.max(2) - c.min(2) <= SNOW_GREY)
-        scree = snow & ~white
-    else:                       # (most blocks: whether a texel is white was most of this)
-        scree = np.zeros_like(snow)
-    if to_local[DIRT] == heightmap.TER_HOLE:
-        bare[:] = False
-    if to_local[LOOSE] == heightmap.TER_HOLE:
-        scree[:] = False
-    k = int(bare.sum() + scree.sum())
-    if not k:
-        return 0
-    lay = lay.copy()
-    lay[bare] = DIRT
-    lay[scree] = LOOSE
-    data[off:off + n * n] = to_local[lay].tobytes()
+    count, local, masks = changes
+    data[off:off + lay.size] = local
     tmp = staging.tmp_for(path)
     with open(tmp, "wb") as f:
         f.write(data)
     staging.replace(tmp, path)
     north = lay[::-1]
-    for i in (LAWN, DIRT, SNOW, LOOSE):
+    for i in masks:
         p = os.path.join(out_dir, mask_names_[i])
         tmp = staging.tmp_for(p)
-        Image.fromarray(np.where(north == i, 255, 0).astype(np.uint8), "L").save(tmp, format="PNG", compress_level=1)
+        Image.fromarray(fast._ef.block_mask(north, i), "L").save(tmp, format="PNG", compress_level=1)
         staging.replace(tmp, p)
-    return k
+    return count
 
 
 # Winter (snowcover.py, BNE_WINTER): a block's samples under deep snow (depth bin D3, 5 cm, and up; full cover) take
@@ -1760,37 +1676,22 @@ SNOW_COVER = 230            # of 255
 SNOW_STEP = 4               # samples between the cover's evaluations (nearest in between: 4 m at 1 m squares)
 
 
+def _terrain_reader():
+    fast.require(718, "terrain readback")
+    if getattr(fast._ef, "TERRAIN_READ_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain readback needs TERRAIN_READ_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _read_ter(path):
     """(the file's bytes, n, offset of its layer map, its layer map in MATERIALS indices (row 0 = south), to_local)."""
-    with open(path, "rb") as f:
-        data = bytearray(f.read())
-    n = struct.unpack_from("<I", data, 1)[0]
-    off = 5 + 2 * n * n
-    lay = np.frombuffer(bytes(data[off:off + n * n]), np.uint8).reshape(n, n)
-    o = off + n * n + 4
-    names = []
-    for _ in range(struct.unpack_from("<I", data, off + n * n)[0]):
-        names.append(bytes(data[o + 1:o + 1 + data[o]]).decode())
-        o += 1 + data[o]
-    order = [m for m, _ in MATERIALS]
-    glob = [order.index(m) if m in order else DIRT for m in names]
-    to_glob = np.full(256, heightmap.TER_HOLE, np.uint8)
-    to_glob[:len(glob)] = glob
-    to_local = np.full(256, heightmap.TER_HOLE, np.uint8)
-    for li, gi in enumerate(glob):
-        to_local[gi] = li
-    return data, n, off, to_glob[lay], to_local
+    return _terrain_reader().ter_layers(path, [m for m, _ in MATERIALS], DIRT, heightmap.TER_HOLE)
 
 
 def ter_heights(out_dir, ter_name, z_base, max_height, step=16):
     """The block's heights (frame z) from its .ter, every step-th sample from the south-west one: (U [j north, i east],
     n, the sample indices)."""
-    with open(os.path.join(out_dir, ter_name), "rb") as f:
-        data = f.read()
-    n = struct.unpack_from("<I", data, 1)[0]
-    q = np.frombuffer(data[5:5 + 2 * n * n], "<u2").reshape(n, n)
-    idx = np.arange(0, n, step)
-    return heightmap.heights(q[np.ix_(idx, idx)], z_base, max_height), n, idx
+    return _terrain_reader().ter_heights(os.path.join(out_dir, ter_name), z_base, max_height, step)
 
 
 def snow_layers(out_dir, ter_name, mask_names_, look, x0, y0, square):
@@ -1799,38 +1700,10 @@ def snow_layers(out_dir, ter_name, mask_names_, look, x0, y0, square):
     it (write_ter's winter listing). Patches the .ter and the masks in place, atomically, as photo_lawns. Returns the
     number of samples changed."""
     path = os.path.join(out_dir, ter_name)
-    data, n, off, lay, to_local = _read_ter(path)
-    if to_local[SNOW] == heightmap.TER_HOLE:
-        return 0
-    land = np.isin(lay, SNOW_FROM)
-    if not land.any():
-        return 0
-    k = np.arange(0, n, SNOW_STEP)
-    cx, cy = np.meshgrid(x0 + (k + 0.5) * square, y0 + (k + 0.5) * square)
-    cov, dep = look.sample(np.ascontiguousarray(cx.ravel()), np.ascontiguousarray(cy.ravel()))
-    deep = ((np.asarray(dep) >= SNOW_DEPTH_BIN) & (np.asarray(cov) >= SNOW_COVER)).reshape(len(k), len(k))
-    if not deep.any():
-        return 0
-    deep = np.repeat(np.repeat(deep, SNOW_STEP, 0), SNOW_STEP, 1)[:n, :n]
-    change = deep & land
-    m = int(change.sum())
-    if not m:
-        return 0
-    before = set(np.unique(lay[change]).tolist())
-    lay = lay.copy()
-    lay[change] = SNOW
-    data[off:off + n * n] = to_local[lay].tobytes()
-    tmp = staging.tmp_for(path)
-    with open(tmp, "wb") as f:
-        f.write(data)
-    staging.replace(tmp, path)
-    north = lay[::-1]
-    for i in sorted(before | {SNOW}):
-        p = os.path.join(out_dir, mask_names_[i])
-        tmp = staging.tmp_for(p)
-        Image.fromarray(np.where(north == i, 255, 0).astype(np.uint8), "L").save(tmp, format="PNG", compress_level=1)
-        staging.replace(tmp, p)
-    return m
+    data, _, off, lay, to_local = _read_ter(path)
+    changes = _surface_kernel().surface_snow(lay, to_local, look, (x0, y0, square), SNOW_STEP,
+                                             (SNOW, heightmap.TER_HOLE), SNOW_FROM, (SNOW_COVER, SNOW_DEPTH_BIN))
+    return _write_changes(out_dir, path, mask_names_, data, off, lay, changes)
 
 
 def used_materials(idx):

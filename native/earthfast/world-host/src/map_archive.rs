@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
 };
 
-const HEAD: u64 = 16384;
+pub(crate) const HEAD: u64 = 16384;
 const GAP: u64 = 64 << 10;
 const TABLE_LIMIT: usize = 16 << 20;
 const MERGED_LIMIT: u64 = 8 << 20;
@@ -68,10 +68,21 @@ impl<T> Cache<T> {
     }
 }
 
+/// What an archive has to hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Vector tiles, plain or gzip.
+    Vector,
+    /// WebP heights, not compressed, as server/mtarchive.py reads them: an
+    /// entry of length 0 is an absent tile, and leaves are read in file order.
+    Elevation,
+}
+
 /// Read header, directories and data through the same source. Supply
 /// a separate reader per archive and discard it after a revision change.
 pub struct Archive<S> {
     source: S,
+    kind: Kind,
     prefix: Vec<u8>,
     header: Header,
     root: Arc<Vec<Entry>>,
@@ -103,7 +114,11 @@ impl<S: Source> Archive<S> {
     }
     /// The two byte limits cover retained decoded leaf entries and stored
     /// tile bodies. The header prefix, root and active requests are separate.
-    pub fn with_limits(
+    pub fn with_limits(source: S, leaf_bytes: usize, tile_bytes: usize) -> Result<Self, String> {
+        Self::of_kind(Kind::Vector, source, leaf_bytes, tile_bytes)
+    }
+    pub fn of_kind(
+        kind: Kind,
         mut source: S,
         leaf_bytes: usize,
         tile_bytes: usize,
@@ -113,11 +128,15 @@ impl<S: Source> Archive<S> {
             return Err("archive prefix too large".into());
         }
         let h = Header::parse(&prefix)?;
-        if !matches!(h.internal_compression, 1 | 2)
-            || !matches!(h.tile_compression, 1 | 2)
-            || h.tile_type != 1
-        {
-            return Err("unsupported vector archive".into());
+        let (tiles, what) = match kind {
+            Kind::Vector => (
+                matches!(h.tile_compression, 1 | 2) && h.tile_type == 1,
+                "vector",
+            ),
+            Kind::Elevation => ((h.tile_compression, h.tile_type) == (1, 4), "elevation"),
+        };
+        if !matches!(h.internal_compression, 1 | 2) || !tiles {
+            return Err(format!("unsupported {what} archive"));
         }
         let end = h
             .root_offset
@@ -133,6 +152,7 @@ impl<S: Source> Archive<S> {
         };
         Ok(Self {
             source,
+            kind,
             prefix,
             header: h,
             root: Arc::new(root),
@@ -166,7 +186,7 @@ impl<S: Source> Archive<S> {
                 codec::checked_tile_id(z, x as u64, y as u64).ok_or("invalid tile key")
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let h = self.header;
+        let (h, kind) = (self.header, self.kind);
         tile_plan::locate(
             ids,
             Arc::clone(&self.root),
@@ -178,6 +198,9 @@ impl<S: Source> Archive<S> {
                         let Some(entry) = codec::find(dir, id) else {
                             return Ok(None);
                         };
+                        if kind == Kind::Elevation && entry.length == 0 {
+                            return Ok(None);
+                        }
                         h.byte_range(entry).ok_or("entry outside archive section")?;
                         if !(1..=MAX_READ).contains(&entry.length) {
                             return Err("archive entry exceeds budget".into());
@@ -187,20 +210,24 @@ impl<S: Source> Archive<S> {
                     .collect::<Result<Vec<_>, String>>()
             },
             |wanted| {
-                wanted
+                let mut order: Vec<(usize, Span)> = wanted.into_iter().enumerate().collect();
+                if kind == Kind::Elevation {
+                    order.sort_by_key(|&(_, span)| span);
+                }
+                let tables: Result<BTreeMap<_, _>, String> = order
                     .into_iter()
-                    .map(|key| {
+                    .map(|(i, key)| {
                         if let Some(hit) = self.leaves.get(key) {
-                            return Ok(hit);
+                            return Ok((i, hit));
                         }
                         // Each span already passed the leaf section bounds check.
                         let start = h.leaf_offset + key.0;
                         let stored = read(&mut self.source, &self.prefix, start..start + key.1)?;
-                        Ok(self
-                            .leaves
-                            .put(key, codec::directory_limited(&stored, TABLE_LIMIT)?))
+                        let table = codec::directory_limited(&stored, TABLE_LIMIT)?;
+                        Ok((i, self.leaves.put(key, table)))
                     })
-                    .collect()
+                    .collect();
+                Ok(tables?.into_values().collect())
             },
         )
         .map_err(|e| match e {
@@ -390,6 +417,27 @@ mod tests {
             assert!(a.locate(&[key]).is_err());
         }
         assert_eq!(a.tiles(&[FIRST]).unwrap()[0], b"abc");
+    }
+    #[test]
+    fn heights_are_a_kind_of_their_own() {
+        // A tile of no bytes, and one of two.
+        let with = |compression, tiles| {
+            let mut f = build(132);
+            f[98..100].copy_from_slice(&[compression, tiles]);
+            f[137] = 0;
+            f
+        };
+        let (heights, packed, vector) = (with(1, 4), with(2, 4), with(1, 1));
+        let open = |f| Archive::of_kind(Kind::Elevation, f, 0, 0);
+        let mut a = open(heights.as_slice()).unwrap_or_else(|e| panic!("{e}"));
+        let found = a.locate(&[FIRST, ABSENT, NEXT]);
+        assert_eq!(found, Ok(vec![None, None, Some((141, 2))]));
+        assert!(open(packed.as_slice()).is_err());
+        assert!(open(vector.as_slice()).is_err());
+        assert!(Archive::open(heights.as_slice()).is_err());
+        assert!(Archive::open(with(2, 1).as_slice()).is_ok());
+        let mut a = Archive::open(vector.as_slice()).unwrap();
+        assert!(a.locate(&[FIRST]).unwrap_err().contains("budget"));
     }
     #[test]
     fn table_limit_applies_before_entry_allocation() {

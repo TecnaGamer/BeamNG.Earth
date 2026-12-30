@@ -28,6 +28,44 @@ class CacheDirTest(unittest.TestCase):
             self.assertEqual(apppaths.set_cache_dir("default", dd), (None, None))
             self.assertIsNone(apppaths.saved_cache_dir(dd), "back to the default")
 
+    def test_probe_preserves_existing_file(self):
+        with tempfile.TemporaryDirectory() as dd:
+            cache = Path(dd) / "cache"
+            cache.mkdir()
+            previous = cache / ".bnge-write-test"
+            previous.write_bytes(b"keep")
+            self.assertEqual(apppaths.set_cache_dir(str(cache), dd), (str(cache), None))
+            self.assertEqual(list(cache.iterdir()), [previous])
+            self.assertEqual(previous.read_bytes(), b"keep")
+            self.assertEqual(apppaths.saved_cache_dir(dd), str(cache))
+
+    def test_probe_does_not_follow_a_link(self):
+        with tempfile.TemporaryDirectory() as dd:
+            cache = Path(dd) / "cache"
+            cache.mkdir()
+            previous = cache / ".bnge-write-test"
+            target = Path(dd) / "other-file"
+            target.write_bytes(b"other")
+            try:
+                previous.symlink_to(target)
+            except (NotImplementedError, OSError) as e:
+                self.skipTest(f"file links unavailable: {e}")
+            self.assertEqual(apppaths.set_cache_dir(str(cache), dd), (str(cache), None))
+            self.assertEqual(target.read_bytes(), b"other")
+            self.assertTrue(previous.is_symlink())
+            self.assertEqual(list(cache.iterdir()), [previous])
+
+    def test_invalid_cache_leaves_previous_settings_intact(self):
+        with tempfile.TemporaryDirectory() as dd:
+            apppaths.save_app_settings(dd, launchMode="direct", cacheDir="saved")
+            settings = Path(dd) / apppaths.APP_SETTINGS
+            before = settings.read_bytes()
+            where = str(settings / "cache")
+            path, message = apppaths.set_cache_dir(where, dd)
+            self.assertIsNone(path)
+            self.assertIn("cannot use", message)
+            self.assertEqual(settings.read_bytes(), before)
+
     def test_unusable_folder_is_an_error(self):
         with tempfile.TemporaryDirectory() as dd:
             blocker = os.path.join(dd, "a file")
@@ -168,6 +206,7 @@ class ConfirmTest(unittest.TestCase):
                 raise got
             return subprocess.CompletedProcess(argv, got[0], stdout=got[1], stderr=got[2])
         with mock.patch.object(apppaths, "IS_WIN", windows), \
+                mock.patch.object(apppaths, "windows_helper", return_value=None), \
                 mock.patch.object(apppaths.shutil, "which", side_effect=lambda n: n if windows or n in tools else None), \
                 mock.patch.dict(os.environ, {"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "KDE", "WINEPREFIX": "",
                                              "GAMESCOPE_WAYLAND_DISPLAY": ""}):
@@ -558,7 +597,7 @@ class AskPathTest(unittest.TestCase):
     def test_window_then_text_when_there_is_none(self):
         with mock.patch.object(apppaths, "pick", return_value=("none", None)):
             got = apppaths.ask_path("Where?", "folder", lambda p: p, ask=self.answers("", "/typed"), say=lambda m: None)
-        self.assertEqual(got, apppaths.clean("/typed"))
+        self.assertEqual(got, "/typed")     # (as typed: accept, the caller's, makes it a path of this system)
 
     def test_window_choice(self):
         with mock.patch.object(apppaths, "pick", return_value=("ok", "/picked")):

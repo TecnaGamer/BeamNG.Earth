@@ -820,6 +820,243 @@ fn provisional_files_stay_leased_through_commit_and_stale_builds_cannot_publish(
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Four tiles at the origin for the survey (z10) and the block (z15).
+fn origin_tiles(root: &std::path::Path, height: impl Fn(i32, i32) -> f32) {
+    for zoom in [10, 15] {
+        let mid = 1 << (zoom - 1);
+        for x in [mid - 1, mid] {
+            let folder = root.join(format!("{zoom}/{x}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            for y in [mid - 1, mid] {
+                let pixels: Vec<f32> = (0..512 * 512)
+                    .map(|n| height((x - mid) * 512 + n % 512, (y - mid) * 512 + n / 512))
+                    .collect();
+                let body = earth_float_cache::pack(&pixels, 1).unwrap();
+                std::fs::write(folder.join(format!("{y}.f32z")), body).unwrap();
+            }
+        }
+    }
+}
+
+/// Submit the reserved join and return its reply. Fails if no worker answers.
+fn build_first(
+    host: &mut Host,
+    pool: &mut earth_world_host::world::first_pool::Pool,
+    socket: &mut TcpStream,
+) -> Value {
+    let job = host.service_mut().backend.first.pop().unwrap();
+    assert!(pool.try_submit(job).is_ok());
+    let start = Instant::now();
+    let done = loop {
+        if let Some(done) = pool.try_recv() {
+            break done;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the build never came back"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(pool.pending(), 0);
+    assert!(host.finish_raw_first(done, None).is_ok());
+    loop {
+        let msg: Value =
+            serde_json::from_slice(&frame::read_frame(socket).unwrap().unwrap()).unwrap();
+        if msg["type"] != "anchor_progress" {
+            return msg;
+        }
+    }
+}
+
+#[test]
+fn a_panicking_build_answers_its_join_and_keeps_the_only_worker() {
+    use earth_world_host::{
+        elevation::mirror::Roots,
+        world::{first_pool::Pool, revision::Session},
+    };
+    use std::{
+        path::{Path, PathBuf},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+    };
+    // The first tile lookup fails as a bug in the terrain code would.
+    #[derive(Clone)]
+    struct Once(PathBuf, Arc<AtomicBool>);
+    impl Roots for Once {
+        fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+            assert!(self.1.swap(true, Ordering::Relaxed), "synthetic bug");
+            &self.0
+        }
+    }
+    let root = std::env::temp_dir().join(format!("earth-first-panic-{}", std::process::id()));
+    origin_tiles(&root, |_, _| 1500.);
+    let dir = root.join("game/temp/beamngEarth/s");
+    std::fs::create_dir_all(&dir).unwrap();
+    let session = Arc::new(Session::new(&dir).unwrap());
+    let mut pool = Pool::new(session, Once(root.clone(), Arc::default()), 4, 1, 1).unwrap();
+    let mut host = server();
+    let mut socket = connect(&host);
+    let mut greeting = full();
+    greeting["terrainFiles"] = json!(1);
+    greeting["version"] = json!("1.11.6-beta");
+    host.service_mut().backend.info.sea = false;
+    hello(&mut host, &mut socket, greeting);
+    for (request, reply) in [(1, "anchor_error"), (2, "anchor_ready")] {
+        send(
+            &mut socket,
+            &json!({"type":"prepare_anchor","requestId":request,"lat":0.,"lon":0.}),
+        );
+        until(&mut host, |f| f.requests == request);
+        let msg = build_first(&mut host, &mut pool, &mut socket);
+        assert_eq!(msg["type"], reply, "{msg}");
+        assert_eq!(msg["requestId"], request);
+    }
+    drop(pool);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_car_outside_the_first_block_gets_its_own_ground_height() {
+    use earth_world_host::world::{first_pool::Pool, revision::Session};
+    use std::sync::Arc;
+    let root = std::env::temp_dir().join(format!("earth-first-place-{}", std::process::id()));
+    origin_tiles(&root, |i, j| 300. + (i * j) as f32 / 1024.);
+    let dir = root.join("game/temp/beamngEarth/s");
+    std::fs::create_dir_all(&dir).unwrap();
+    let session = Arc::new(Session::new(&dir).unwrap());
+    let mut pool = Pool::new(session, root.clone(), 4, 1, 1).unwrap();
+    let mut host = server();
+    host.service_mut().backend.info.sea = false;
+    let mut socket = connect(&host);
+    let mut greeting = full();
+    greeting["terrainFiles"] = json!(1);
+    greeting["version"] = json!("1.11.6-beta");
+    hello(&mut host, &mut socket, greeting);
+    // The block covers 512 m each way. The heights are ground_z_at of the
+    // Python server on the same tiles. No tile reaches the last place: its
+    // join fails there too, rather than setting the car down at 0 m.
+    for (request, place, ground) in [
+        (1, (700., -600.), Some(372.037)),
+        (2, (700.5, 0.), Some(299.819)),
+        (3, (5000., 0.), None),
+    ] {
+        send(
+            &mut socket,
+            &json!({"type":"prepare_anchor","requestId":request,"lat":0.,"lon":0.,
+                "px":place.0,"py":place.1}),
+        );
+        until(&mut host, |f| f.requests == request);
+        let msg = build_first(&mut host, &mut pool, &mut socket);
+        assert_eq!(msg["requestId"], request);
+        if let Some(z) = ground {
+            assert_eq!(msg["type"], "anchor_ready", "{msg}");
+            assert_eq!(msg["groundZ"], z);
+            assert_eq!((&msg["px"], &msg["py"]), (&json!(place.0), &json!(place.1)));
+            assert_eq!(msg["terrain"]["cx"], 0.);
+        } else {
+            assert_eq!(msg["type"], "anchor_error", "{msg}");
+        }
+    }
+    drop(pool);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[path = "jobs/setup.rs"]
+#[allow(dead_code)]
+mod setup;
+
+/// The files of a worker's block belong to the game that got it, and to nobody after a failure.
+#[test]
+fn a_worker_block_goes_to_one_game_and_leaves_with_it() {
+    use earth_world_host::{
+        elevation::mirror::Roots,
+        world::{first_pool::Pool, revision::Session},
+    };
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+    };
+    struct Faulty(PathBuf, Arc<AtomicBool>);
+    impl Roots for Faulty {
+        fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+            assert!(!self.1.load(Ordering::Relaxed), "synthetic bug");
+            &self.0
+        }
+    }
+    let root = std::env::temp_dir().join(format!("earth-first-worker-{}", std::process::id()));
+    origin_tiles(&root, |i, j| 300. + (i * j) as f32 / 1024.);
+    let dir = root.join("game/temp/beamngEarth/s1");
+    fs::create_dir_all(&dir).unwrap();
+    // The words at even places are for the survey of each anchor.
+    let words = r#"{"jobs":["good","away","good","away"]}"#;
+    fs::write(root.join("plan.json"), words).unwrap();
+    let written = || fs::read_dir(&dir).unwrap().count();
+    let bug = Arc::new(AtomicBool::new(false));
+    let settings = setup::settings(&root, Path::new(env!("CARGO_BIN_EXE_fake-job-worker")));
+    let session = Arc::new(Session::new(&dir).unwrap());
+    let mirror = Faulty(root.clone(), bug.clone());
+    let (mut pool, started) = Pool::with_worker(session, mirror, 4, settings, 2).unwrap();
+    started.recv().unwrap().unwrap();
+    let mut host = server();
+    host.service_mut().backend.info.sea = false;
+    let mut socket = connect(&host);
+    let mut greeting = full();
+    greeting["terrainFiles"] = json!(1);
+    greeting["version"] = json!("1.11.6-beta");
+    hello(&mut host, &mut socket, greeting);
+    let mut join = |host: &mut Host, request: usize| {
+        send(
+            &mut socket,
+            &json!({"type":"prepare_anchor","requestId":request,"lat":0.,"lon":0.,
+                "px":700.,"py":-600.}),
+        );
+        until(host, |f| f.requests == request);
+        build_first(host, &mut pool, &mut socket)
+    };
+    // The car is not on the block: its ground comes from the mirror, as with a native block.
+    let msg = join(&mut host, 1);
+    assert_eq!(
+        (&msg["groundZ"], &msg["provisional"]),
+        (&json!(372.037), &json!(false))
+    );
+    // The step the worker chose for this block, not the one of the anchor.
+    assert_eq!(
+        (&msg["terrain"]["q"], &msg["terrain"]["maxHeight"]),
+        (&json!(1. / 64.), &json!(1024.))
+    );
+    assert_eq!((written(), host.service().backend.removed.len()), (22, 0));
+    // A bug after the block was built: the files go back to the host, and the worker goes on.
+    bug.store(true, Ordering::Relaxed);
+    assert_eq!(join(&mut host, 2)["type"], "anchor_error");
+    let removed = std::mem::take(&mut host.service_mut().backend.removed);
+    assert_eq!((written(), removed.len()), (44, 23));
+    assert!(removed
+        .iter()
+        .all(|p| p.contains("hm_2_0_0_1") && Path::new(p).parent() == Some(&dir)));
+    assert_eq!(join(&mut host, 3)["type"], "anchor_ready");
+    // The game is gone and never says so. All files of its two blocks go, the masks too.
+    drop(socket);
+    until(&mut host, |f| !f.closed.is_empty());
+    let late = Instant::now() + Duration::from_secs(901);
+    let check = host.service().game_check(late);
+    assert!(host.service().backend.removed.is_empty());
+    let _ = host.begin_sweep(late, Some(check));
+    let removed = &host.service().backend.removed;
+    assert_eq!(removed.len(), 46);
+    for path in removed.iter().filter(|p| Path::new(p).exists()) {
+        fs::remove_file(path).unwrap();
+    }
+    assert_eq!(written(), 22);
+    drop(pool);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn read_weather(s: &mut Host, sock: &mut TcpStream) -> Value {
     let start = Instant::now();
     sock.set_nonblocking(true).unwrap();
@@ -1096,4 +1333,179 @@ fn local_pack_does_not_wait_on_the_current_weather_provider() {
     assert_eq!(read_weather(&mut host, &mut a)["type"], "snow");
     release.send(()).unwrap();
     assert_eq!(read_weather(&mut host, &mut a)["type"], "weather");
+}
+
+/// Ground questions with one place. North of 0.05 degrees a pack is missing, and
+/// the tile host hangs until its door opens.
+struct Stuck {
+    host: Host,
+    door: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    waits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Stuck {
+    fn new(threads: usize) -> Self {
+        use earth_world_host::elevation::{
+            aside::Aside,
+            mirror::{Key, Refused, Supply},
+        };
+        use std::sync::{atomic::*, Arc};
+        struct Hangs(Arc<AtomicBool>, Arc<AtomicUsize>);
+        impl Supply for Hangs {
+            fn unlisted(&self, _: Key) -> bool {
+                false
+            }
+            fn prepare(&self, _: &[Key], _: bool, end: &dyn Fn() -> bool) -> Result<(), Refused> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                while !self.0.load(Ordering::SeqCst) {
+                    if end() {
+                        self.1.fetch_sub(1, Ordering::SeqCst);
+                        return Err(Refused::Cancelled);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(())
+            }
+            fn blocked(&self, _: Key) {}
+        }
+        let (door, waits) = (Arc::<AtomicBool>::default(), Arc::default());
+        let aside = Aside::new(Arc::new(Hangs(door.clone(), Arc::clone(&waits))), 1);
+        let mut host = server();
+        let anchor = |_: &World<Fixture>, _: &Client, key: u64| {
+            (key < 3).then(|| (earth_world::geodesy::Frame::new(0., 180., 0.), 10))
+        };
+        let sample = move |_, lat: &[f64], _: &[f64], cancel: &dyn Fn() -> bool| {
+            let _place = aside.place();
+            if lat[0] > 0.05 && aside.prepare(&[], false, cancel).is_err() {
+                return Err("DemUnavailable");
+            }
+            Ok(vec![20.; lat.len()])
+        };
+        host.enable_ground(threads, anchor, sample).unwrap();
+        Self { host, door, waits }
+    }
+
+    /// Ask, and wait until these are all that wait for the host.
+    fn far(&mut self, sock: &mut TcpStream, anchor: u32, ids: std::ops::Range<u32>, waits: usize) {
+        for id in ids {
+            ask(sock, anchor, id, 9000);
+        }
+        let start = Instant::now();
+        while self.waits.load(std::sync::atomic::Ordering::SeqCst) != waits {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            self.host.poll(Duration::from_millis(5));
+        }
+    }
+
+    /// The numbers of the next answers, and how many heights they have.
+    fn answers(&mut self, sock: &mut TcpStream, count: usize) -> Vec<(u64, usize)> {
+        let start = Instant::now();
+        let mut out = Vec::new();
+        while out.len() < count {
+            sock.set_nonblocking(true).unwrap();
+            let there = sock.peek(&mut [0; 1]).is_ok();
+            sock.set_nonblocking(false).unwrap();
+            if there {
+                let bytes = frame::read_frame(sock).unwrap().unwrap();
+                let msg: Value = serde_json::from_slice(&bytes).unwrap();
+                let heights = msg["z"].as_array().unwrap();
+                assert!(heights.iter().all(|z| z.as_f64().is_some()));
+                out.push((msg["id"].as_u64().unwrap(), heights.len()));
+            } else {
+                assert!(start.elapsed() < Duration::from_secs(10), "{out:?}");
+                self.host.poll(Duration::from_millis(5));
+            }
+        }
+        out
+    }
+}
+
+fn ask(sock: &mut TcpStream, anchor: u32, id: u32, north: u32) {
+    let msg = json!({"type":"ground","anchorId":anchor,"pts":[0,north],"id":id});
+    send(sock, &msg);
+}
+
+#[test]
+fn far_questions_that_wait_hold_up_nobody_and_all_get_their_answer() {
+    let mut s = Stuck::new(17);
+    let (mut a, mut b) = (connect(&s.host), connect(&s.host));
+    s.far(&mut a, 1, 0..3, 3);
+    s.far(&mut b, 1, 0..4, 7);
+    // Near questions of the same and of another player overtake them.
+    let start = Instant::now();
+    ask(&mut a, 1, 3, 0);
+    send(&mut a, &json!({"type":"test_marker"}));
+    assert_eq!(s.answers(&mut a, 1), [(3, 1)]);
+    until(&mut s.host, |f| f.requests == 1);
+    let mut c = connect(&s.host);
+    ask(&mut c, 1, 9, 0);
+    assert_eq!(s.answers(&mut c, 1), [(9, 1)]);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    // The packs come: one right answer for each of the others.
+    s.door.store(true, std::sync::atomic::Ordering::SeqCst);
+    ask(&mut a, 1, 4, 9000);
+    let mut all = s.answers(&mut a, 4);
+    all.sort();
+    assert_eq!(all, [(0, 1), (1, 1), (2, 1), (4, 1)]);
+    let mut all = s.answers(&mut b, 4);
+    all.sort();
+    assert_eq!(all, [(0, 1), (1, 1), (2, 1), (3, 1)]);
+    ask(&mut a, 1, 5, 0);
+    assert_eq!(s.answers(&mut a, 1), [(5, 1)], "no answer comes twice");
+}
+
+#[test]
+fn a_fifth_question_ends_the_oldest_when_the_mod_has_given_it_up() {
+    let mut s = Stuck::new(17);
+    let mut a = connect(&s.host);
+    let start = Instant::now();
+    s.far(&mut a, 1, 0..4, 4);
+    ask(&mut a, 1, 4, 9000);
+    send(&mut a, &json!({"type":"test_marker"}));
+    assert_eq!(s.answers(&mut a, 1), [(0, 0)]);
+    assert!(start.elapsed() >= Duration::from_secs(5));
+    until(&mut s.host, |f| f.requests == 1);
+    // After a teleport nobody wants the old place's: they end at once.
+    let start = Instant::now();
+    for id in 5..9 {
+        ask(&mut a, 2, id, 9000);
+    }
+    send(&mut a, &json!({"type":"test_marker"}));
+    assert_eq!(s.answers(&mut a, 4), [(1, 0), (2, 0), (3, 0), (4, 0)]);
+    until(&mut s.host, |f| f.requests == 2);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    s.door.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut all = s.answers(&mut a, 4);
+    all.sort();
+    assert_eq!(all, [(5, 1), (6, 1), (7, 1), (8, 1)]);
+}
+
+#[test]
+fn waits_end_with_their_player_and_with_the_server() {
+    let mut s = Stuck::new(17);
+    let (mut a, mut b) = (connect(&s.host), connect(&s.host));
+    s.far(&mut a, 1, 0..4, 4);
+    s.far(&mut b, 1, 0..4, 8);
+    // With a frame that is held back, too.
+    ask(&mut a, 1, 4, 9000);
+    drop(a);
+    s.far(&mut b, 1, 0..0, 4);
+    let start = Instant::now();
+    s.host.shutdown();
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(s.waits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_question_that_finds_no_worker_ends_no_other() {
+    // As in a session without downloads, which has no thread beside its places.
+    let mut s = Stuck::new(1);
+    let mut a = connect(&s.host);
+    s.far(&mut a, 1, 0..1, 1);
+    ask(&mut a, 2, 1, 0);
+    for _ in 0..20 {
+        s.host.poll(Duration::from_millis(5));
+    }
+    s.door.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(s.answers(&mut a, 2), [(0, 1), (1, 1)]);
 }

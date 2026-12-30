@@ -92,8 +92,8 @@ const ALPHA_SHIFT: u32 = 12;
 /// every platform and number of threads.
 pub fn mip_levels_int(img: ArrayView3<u8>, lut: ArrayView1<f32>, sharpen: f32) -> Vec<Array3<u8>> {
     match img.shape()[2] {
-        3 => mip_levels_nc::<3>(img, lut, sharpen),
-        4 => mip_levels_nc::<4>(img, lut, sharpen),
+        3 => mip_levels_nc::<3>(img, lut, sharpen, 0),
+        4 => mip_levels_nc::<4>(img, lut, sharpen, 0),
         n => panic!("mip_levels_int: RGB or RGBA, not {n} channels"),
     }
 }
@@ -104,7 +104,7 @@ fn to_fixed(ll: &[u32; 256], c: usize, v: u8) -> u32 {
     if c < 3 { ll[v as usize] } else { (v as u32) << ALPHA_SHIFT }
 }
 
-fn mip_levels_nc<const NC: usize>(img: ArrayView3<u8>, lut: ArrayView1<f32>, sharpen: f32) -> Vec<Array3<u8>> {
+fn mip_levels_nc<const NC: usize>(img: ArrayView3<u8>, lut: ArrayView1<f32>, sharpen: f32, skip: usize) -> Vec<Array3<u8>> {
     let (mut h, mut w) = (img.shape()[0], img.shape()[1]);
     let owned;
     let src: &[u8] = match img.as_slice() {
@@ -147,13 +147,15 @@ fn mip_levels_nc<const NC: usize>(img: ArrayView3<u8>, lut: ArrayView1<f32>, sha
         h = nh;
         w = nw;
     }
-    out.push(finish::<NC>(&lin, h, w, sq));
+    let mut level = 1;
+    if level > skip { out.push(finish::<NC>(&lin, h, w, sq)); }
     while h.max(w) > 1 {
         let (nh, nw) = (if h > 1 { h / 2 } else { 1 }, if w > 1 { w / 2 } else { 1 });
         lin = halve::<NC>(&lin, h, w, nh, nw);
         h = nh;
         w = nw;
-        out.push(finish::<NC>(&lin, h, w, sq));
+        level += 1;
+        if level > skip { out.push(finish::<NC>(&lin, h, w, sq)); }
     }
     out
 }
@@ -443,7 +445,10 @@ fn encode_photo_dds<'py>(py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>, lut: P
     Ok(PyBytes::new(py, &out))
 }
 
+mod canopy;
+
 pub fn register_photo(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    canopy::register(m)?;
     m.add_function(wrap_pyfunction!(fade_weights, m)?)?;
     m.add_function(wrap_pyfunction!(photo_mix, m)?)?;
     m.add_function(wrap_pyfunction!(photo_keep_painted, m)?)?;

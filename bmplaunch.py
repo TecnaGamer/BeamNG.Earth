@@ -340,17 +340,10 @@ def child_env(env=None, frozen=None):
     library path. In the AppImage, BeamMP's launcher found the app's older libstdc++ before the system's and refused to
     start ("GLIBCXX_3.4.32 missing" on a system that has it, 2026-10-24). PyInstaller keeps the original path in
     LD_LIBRARY_PATH_ORIG."""
-    env = dict(os.environ if env is None else env)
+    import apppaths
+    native = apppaths.launcher_kernel("EXTERNAL_ENV_ABI", "BeamMP environment")
     frozen = getattr(sys, "frozen", False) if frozen is None else frozen
-    orig = env.pop("LD_LIBRARY_PATH_ORIG", None)
-    if frozen:
-        if orig is not None:
-            env["LD_LIBRARY_PATH"] = orig
-        else:
-            env.pop("LD_LIBRARY_PATH", None)
-    for k in ("APPDIR", "APPIMAGE", "ARGV0", "OWD"):        # (the AppImage runtime's own)
-        env.pop(k, None)
-    return env
+    return native.child_external(os.environ if env is None else env, "game", bool(frozen), IS_WIN)
 
 
 def container_tool(which=None):

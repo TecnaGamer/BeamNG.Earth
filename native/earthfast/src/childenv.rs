@@ -1,6 +1,6 @@
 //! Launcher adapter. Values may contain arbitrary platform strings.
 //! Keep them opaque, including the original Python objects on copies.
-mod core;
+use earth_launcher::childenv as core;
 use pyo3::{
     prelude::*,
     types::{PyBytes, PyDict, PyString},
@@ -22,7 +22,7 @@ fn string<'py>(py: Python<'py>, value: &[u8]) -> PyResult<Bound<'py, PyAny>> {
 }
 
 #[pyfunction]
-fn child_canonical<'py>(
+pub(crate) fn child_canonical<'py>(
     py: Python<'py>,
     mapping: &Bound<'py, PyAny>,
     win: bool,
@@ -57,7 +57,7 @@ fn remove(env: &Bound<'_, PyDict>, matches: impl Fn(&[u8]) -> bool) -> PyResult<
 }
 
 #[pyfunction]
-fn child_put<'py>(
+pub(crate) fn child_put<'py>(
     env: &Bound<'py, PyDict>,
     key: &Bound<'py, PyAny>,
     value: &Bound<'py, PyAny>,
@@ -104,13 +104,66 @@ fn child_overlay<'py>(
 }
 
 #[pyfunction]
-fn child_drop_worker_only<'py>(env: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
+pub(crate) fn child_drop_worker_only<'py>(
+    env: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyDict>> {
     remove(env, core::worker_only)?;
     Ok(env.clone())
 }
 
+/// Apply the shared rules to a new dict. Keep the original value objects,
+/// including surrogate-escaped path bytes, and the insertion order of keys.
+#[pyfunction]
+fn child_external<'py>(
+    env: &Bound<'py, PyAny>,
+    program: &str,
+    packaged: bool,
+    windows: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    use core::Program;
+    let target = match program {
+        "game" => Program::GameOrTool,
+        "audio" => Program::Audio { windows },
+        "browser" => Program::Browser,
+        _ => {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "unknown child program",
+            ))
+        }
+    };
+    let out = if let Ok(dict) = env.cast_exact::<PyDict>() {
+        dict.copy()?
+    } else {
+        let copied = PyDict::new(env.py());
+        copied.call_method1("update", (env,))?;
+        copied
+    };
+    if target.exclude_workers() {
+        remove(&out, core::worker_only)?;
+    }
+    let original = match target {
+        Program::GameOrTool if packaged => out.get_item(core::SAVED_PATH)?.filter(|v| !v.is_none()),
+        // The synth treats an empty saved path as unset, unlike the game.
+        Program::Audio { windows: false } if packaged => match out.get_item(core::SAVED_PATH)? {
+            Some(v) if v.is_truthy()? => Some(v),
+            _ => None,
+        },
+        _ => None,
+    };
+    for (name, value) in target.changes(packaged, original) {
+        if let Some(value) = value {
+            out.set_item(name, value)?;
+        } else if out.contains(name)? {
+            out.del_item(name)?;
+        }
+    }
+    Ok(out)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CHILD_ENV_ABI", 1)?;
+    m.add("EXTERNAL_ENV_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(child_external, m)?)?;
     m.add(
         "CHILD_WORKER_ONLY",
         pyo3::types::PyTuple::new(m.py(), core::WORKER_ONLY.iter().copied())?,

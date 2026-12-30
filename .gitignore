@@ -57,6 +57,9 @@ native/dempack/target/
 native/world-server/target/
 native/elevation/target/
 native/texdds/target/
+native/consent/target/
+native/gamequery/target/
+native/picker/target/
 native/launcher/target/
 native/earthfast/transport/target/
 native/earthfast/float-cache/target/

@@ -2,6 +2,10 @@ native/earthfast/src/gameinstall/core.rs gameinstall.py:LINUX_GAME 3e8703c76687
 native/earthfast/src/gameinstall/core.rs gameinstall.py:MANIFEST_MAX 35e1941d55d7
 native/earthfast/src/gameinstall/core.rs gameinstall.py:WIN_GAME 281624e12251
 native/earthfast/src/gameinstall/core.rs gameinstall.py:WIN_LAUNCHER 2ac02f890458
+native/earthfast/src/host/pool/core.rs server/pools.py:CpuWatch 980f890df8e1
+native/earthfast/src/host/pool/core.rs server/pools.py:RespawningPool._cap be296160c7f4
+native/earthfast/src/host/pool/core.rs server/pools.py:RespawningPool._open ba113b98fb95
+native/earthfast/src/host/pool/core.rs server/pools.py:RespawningPool.overdue 0743509b6b74
 native/earthfast/src/launchcrash/core.rs launcher.py:_LOG_TAIL c72855fa1aa4
 native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:DECODED_BYTES_MAX 02e345c80956
 native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:DECODED_MAX 0da6765120bc
@@ -125,10 +129,6 @@ native/world-server/src/host/late.rs server/latework.py:LateWork._farthest 9715b
 native/world-server/src/host/late.rs server/latework.py:LateWork._one unchecked
 native/world-server/src/host/late.rs server/latework.py:LateWork._pick dee7ba41ff64
 native/world-server/src/host/late.rs server/latework.py:LateWork.ready 10b00e29f7d5
-native/world-server/src/host/pool.rs server/pools.py:CpuWatch 980f890df8e1
-native/world-server/src/host/pool.rs server/pools.py:RespawningPool._cap be296160c7f4
-native/world-server/src/host/pool.rs server/pools.py:RespawningPool._open ba113b98fb95
-native/world-server/src/host/pool.rs server/pools.py:RespawningPool.overdue 0743509b6b74
 native/world-server/src/membudget.rs server/memwatch.py:HARD_HOLD_S f62cdde039e3
 native/world-server/src/server_flags/convert.rs server/earthargs.py:IMAGERY_RETIRED abeb409319d1
 native/world-server/src/server_flags/convert.rs server/earthargs.py:IMAGERY_SOURCES 64abf36a16dc
