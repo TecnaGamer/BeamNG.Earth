@@ -10,6 +10,8 @@
 -- (the rest left out and counted): review of PR #1620, no frame indexes a whole file and no tile grows without bound. Tiles of TILE_DEG; only the tiles within NEED_M of the player are held, and the cameras within NEAR_M
 -- of it are worked out in game coordinates (BeamNG.Earth's api.toGame: they change when its world's origin moves)
 -- every NEAR_S.
+local i18n = require('beamngEarth/i18n')
+
 local C = {}
 
 C.TILE_DEG = 0.1
@@ -411,8 +413,11 @@ function C.warnPlayer(x, y, dx, dy, notify)
     if d > 1000 then warned[c.key] = nil end
     if not warned[c.key] and d <= C.WARN_M and d > 20 and (rx * dx + ry * dy) / d >= C.WARN_COS then
       warned[c.key] = true
-      local text = c.ms and string.format('Камера через %d м · %d км/ч', math.floor(d / 10 + 0.5) * 10, math.floor(c.ms * 3.6 + 0.5))
-        or string.format('Камера через %d м', math.floor(d / 10 + 0.5) * 10)
+      local m = math.floor(d / 10 + 0.5) * 10
+      local limit = c.ms and math.floor(c.ms * 3.6 + 0.5)
+      local text = limit and i18n.t('navigation.cameraAheadLimit', { distance = m, limit = limit },
+        string.format('Speed camera in %d m, limit %d km/h', m, limit))
+        or i18n.t('navigation.cameraAhead', { distance = m }, string.format('Speed camera in %d m', m))
       if notify then pcall(notify, text) end
     end
   end
