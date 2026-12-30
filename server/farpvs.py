@@ -141,13 +141,8 @@ class Rings:
 
     def region_top(self, cx, cy, half):
         """The highest ground of a square (the finest ring holding it)."""
-        for lo, hi, x0, y0, cell in self.rings:
-            n = hi.shape[0]
-            i0, j0 = int(math.floor((cx - half - x0) / cell)), int(math.floor((cy - half - y0) / cell))
-            i1, j1 = int(math.floor((cx + half - x0) / cell)), int(math.floor((cy + half - y0) / cell))
-            if i0 >= 0 and j0 >= 0 and i1 < n and j1 < n:
-                return float(hi[j0:j1 + 1, i0:i1 + 1].max())
-        return None
+        return require_sizing().far_pvs_region_top(
+            [(hi, x0, y0, cell) for _lo, hi, x0, y0, cell in self.rings], cx, cy, half)
 
     def ground_hi(self, x, y):
         """The highest ground near (x, y) (the finest ring holding it), or None outside them all."""
@@ -219,6 +214,14 @@ def region(px, py, vx, vy):
     lead = min((half - MARGIN_M) / 2, v * LEAD_S / 2) / v if v > 0.5 else 0.0
     cx, cy = px + vx * lead, py + vy * lead
     return round(cx / VP_STEP) * VP_STEP, round(cy / VP_STEP) * VP_STEP, math.ceil(half / VP_STEP) * VP_STEP
+
+
+def require_sizing():
+    fast.require(739, "far texture sizing")
+    fast.require_abi("FAR_SIZING_ABI", 1, "far texture sizing")
+    if not callable(getattr(fast._ef, "far_pvs_region_top", None)):
+        raise fast.NativeMissing(f"Missing far texture sizing kernel. {fast.REBUILD}")
+    return fast._ef
 
 
 def available():

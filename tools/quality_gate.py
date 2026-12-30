@@ -33,6 +33,7 @@ MODULES = (
     "test_linux_question",
     "test_shape_river_port", "test_blockcache",
     "test_barriers", "test_boundary_rendering",
+    "test_far_sizes",
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
     "test_apppaths", "test_env_keys",

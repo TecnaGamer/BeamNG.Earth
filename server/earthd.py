@@ -16033,6 +16033,7 @@ def run(ap, args):
         for name in ("FAR_DELTA_ABI", "FAR_SIGHT_ABI", "FAR_PUMP_ABI"):    # (asked again at first use)
             fast.require_abi(name, 1, "far tiles")
         fast.slot_api()
+        farpvsmod.require_sizing()
         fast.rockface_api()
         fast.far_owner_api()
         import bridgetypes

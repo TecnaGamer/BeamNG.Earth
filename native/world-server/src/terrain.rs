@@ -18,6 +18,9 @@ pub mod slope;
 pub mod surface;
 pub mod zoom;
 
+#[path = "../../earthfast/src/farpvs/sizing.rs"]
+pub mod sizing;
+
 #[derive(Clone, Copy)]
 pub struct Quantizer {
     scale: f64,
