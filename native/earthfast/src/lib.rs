@@ -253,6 +253,7 @@ mod membudget;
 mod cpu_detection;
 mod cpu_split;
 mod memwatch;
+mod memrecords;
 mod placedest;
 mod preload;
 mod warmpriority;
@@ -7337,6 +7338,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cpu_detection::register(m)?;
     cpu_split::register(m)?;
     memwatch::register(m)?;
+    memrecords::register(m)?;
     placedest::register(m)?;
     preload::register(m)?;
     warmpriority::register(m)?;
