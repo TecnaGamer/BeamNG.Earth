@@ -268,11 +268,8 @@ def in_steam_library(path):
 def _env():
     """The environment for a dialog program: without the packaged app's own libraries (bmplaunch.child_env: in the
     AppImage a system program found the app's older libraries first)."""
-    try:
-        import bmplaunch
-        return bmplaunch.child_env()
-    except Exception:
-        return dict(os.environ)
+    import bmplaunch
+    return bmplaunch.child_env()
 
 
 def _linux_tools(order=None):

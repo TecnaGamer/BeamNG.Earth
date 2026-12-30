@@ -11,7 +11,6 @@ pub mod arguments;
 pub mod cache;
 #[cfg(feature = "app")]
 pub mod checks;
-#[cfg(feature = "app")]
 pub mod childenv;
 #[cfg(feature = "app")]
 pub mod cli;

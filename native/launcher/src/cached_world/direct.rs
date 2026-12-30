@@ -94,25 +94,14 @@ fn preload(raw: &std::ffi::OsStr) -> OsString {
 #[cfg(unix)]
 fn linux(cmd: &mut Command) {
     use std::{os::unix::process::CommandExt, process::Stdio};
-    for key in [
-        "SteamAppId",
-        "SteamGameId",
-        "SteamOverlayGameId",
-        "APPDIR",
-        "APPIMAGE",
-        "ARGV0",
-        "OWD",
-        "LD_LIBRARY_PATH_ORIG",
-    ] {
+    for key in ["SteamAppId", "SteamGameId", "SteamOverlayGameId"] {
         cmd.env_remove(key);
     }
-    if env::var_os("APPIMAGE").is_some() {
-        if let Some(orig) = env::var_os("LD_LIBRARY_PATH_ORIG") {
-            cmd.env("LD_LIBRARY_PATH", orig);
-        } else {
-            cmd.env_remove("LD_LIBRARY_PATH");
-        }
-    }
+    earth_launcher::childenv::game_environment(
+        cmd,
+        env::var_os("APPIMAGE").is_some(),
+        env::var_os(earth_launcher::childenv::SAVED_PATH),
+    );
     if let Some(raw) = env::var_os("LD_PRELOAD") {
         let clean = preload(&raw);
         if clean.is_empty() {
