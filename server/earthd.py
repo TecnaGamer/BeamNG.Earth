@@ -15804,6 +15804,7 @@ def run(ap, args):
         bridgetypes.supports_api("the world server")    # (without it every bridge stood without its piers)
         import threedmr                     # (binds its kernels)
         fast.model_shape_api(threedmr)
+        deckspansmod.require_spans()
         fast.model_yaw_api(threedmr)
         fast.road_api()
     except fast.NativeMissing as ex:

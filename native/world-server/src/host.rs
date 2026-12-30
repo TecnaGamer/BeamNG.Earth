@@ -6,6 +6,8 @@ pub mod pool;
 pub mod profiler;
 pub mod profiler_rows;
 pub mod pruning;
+#[path = "../../earthfast/src/host/deckspans.rs"]
+pub mod deck_spans;
 pub mod queue;
 pub mod requests;
 pub mod stream;
