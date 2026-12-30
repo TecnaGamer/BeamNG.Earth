@@ -281,7 +281,7 @@ impl Prepared<'_> {
             .enumerate()
             .map(|(i, r)| regional::Road {
                 id: r.id,
-                class: self.input.class(i),
+                class: self.input.attributes.class.map_or("", |c| c[i]),
                 name: self.input.attributes.name.map(|v| v[i]),
                 surface: self.surfaces.rows[i].mapped,
                 length_m: self.measurements[i].length,
@@ -290,7 +290,14 @@ impl Prepared<'_> {
     }
 
     pub fn regional(&self) -> regional::Decision {
-        regional::resolve(&self.regional_rows(), || Ok(Vec::new()))
+        let rows = self.regional_rows();
+        let vote = regional::resolve(&rows, || Ok(Vec::new()));
+        let us = self.locations.iter().filter(|l| l.state.is_some()).count();
+        if 2 * us > rows.len() {
+            vote.in_us(&rows)
+        } else {
+            vote
+        }
     }
 
     /// A single feature view can serve several spec selections without
@@ -520,6 +527,39 @@ mod tests {
             })
             .unwrap();
         assert_eq!(decks[0].unwrap().road.class, "primary");
+    }
+
+    #[test]
+    fn untagged_roads_overrule_the_gravel_vote_in_the_us_only() {
+        let ids: Vec<_> = (0..13).map(|i| i.to_string()).collect();
+        let mut rows: Vec<_> = ids.iter().map(|id| row(id)).collect();
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.points = &[[-83.8, 31.2], [-83.78, 31.2]];
+            r.surface = (i < 3).then_some("gravel");
+        }
+        let tags = [Tags::default(); 13];
+        let classes = ["residential"; 13];
+        let mut input = Input {
+            rows: &rows,
+            tags: &tags,
+            ..Input::default()
+        };
+        // Without classes nothing votes.
+        let vote = |input: &Input<'_>, states| {
+            let mut i = 0;
+            let layer = input.prepare(Options::default(), |_| {
+                i += 1;
+                Location {
+                    state: (i <= states).then_some(*b"GA"),
+                    ..Location::default()
+                }
+            });
+            layer.unwrap().regional().is_unpaved("residential")
+        };
+        assert!(!vote(&input, 0));
+        input.attributes.class = Some(&classes);
+        assert!(vote(&input, 6));
+        assert!(!vote(&input, 7));
     }
 
     #[test]

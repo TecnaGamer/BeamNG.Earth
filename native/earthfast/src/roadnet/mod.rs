@@ -26,6 +26,7 @@ pub mod lanesplit;
 pub mod nopass;
 pub mod pyfloat;
 pub mod pyobj;
+pub mod regional;
 pub mod regions;
 pub mod rings;
 pub mod specjson;

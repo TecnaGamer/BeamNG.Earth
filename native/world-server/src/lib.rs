@@ -10,7 +10,10 @@ pub mod geotiles;
 #[path = "../../earthfast/src/host/bridge_steps.rs"]
 pub mod bridge_steps;
 
+#[allow(clippy::manual_is_multiple_of)]
+#[path = "../../earthfast/src/cpu_detection/core.rs"]
 pub mod cpu_detection;
+#[path = "../../earthfast/src/cpu_split/core.rs"]
 pub mod cpu_split;
 pub mod gantry;
 pub mod geodesy;

@@ -11,6 +11,7 @@ pub mod app_settings;
 #[cfg(feature = "app")]
 pub mod arguments;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/launchcache/core.rs"]
 pub mod cache;
 #[cfg(feature = "app")]
 pub mod checks;
@@ -22,18 +23,24 @@ pub mod cli;
 #[cfg(feature = "app")]
 pub mod command;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/launchconsole/core.rs"]
 pub mod console;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/launchcrash/core.rs"]
 pub mod crash;
 #[cfg(feature = "app")]
 pub mod entry;
 #[cfg(feature = "app")]
 pub mod experiment;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/gameinstall/core.rs"]
 pub mod game_install;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/gamelifecycle/core.rs"]
 pub mod game_lifecycle;
 #[cfg(feature = "app")]
+#[allow(clippy::needless_lifetimes)]
+#[path = "../../earthfast/src/gamelog/core.rs"]
 pub mod game_log;
 #[cfg(feature = "app")]
 pub mod generation;
@@ -44,12 +51,15 @@ pub mod handoff;
 #[cfg(feature = "app")]
 pub mod help;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/launchlocation/core.rs"]
 pub mod location;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/localization/core.rs"]
 pub mod localization;
 #[cfg(feature = "app")]
 pub mod catalogs;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/launchmonitor/core.rs"]
 pub mod monitor;
 #[cfg(feature = "app")]
 pub mod multiplayer;
@@ -62,16 +72,20 @@ pub mod preflight;
 #[cfg(feature = "app")]
 pub mod preparation;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/launchprofile/core.rs"]
 pub mod profile;
 #[cfg(feature = "app")]
 pub mod publication;
 #[cfg(feature = "app")]
+#[allow(clippy::result_unit_err)]
+#[path = "../../earthfast/src/restartpolicy/core.rs"]
 pub mod restart;
 #[cfg(feature = "app")]
 mod restart_view;
 #[cfg(feature = "app")]
 pub mod routing;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/launchchoice/core.rs"]
 pub mod selection;
 #[cfg(feature = "app")]
 pub mod sequence;
@@ -90,8 +104,11 @@ pub mod snapshot;
 #[cfg(feature = "app")]
 pub mod startup;
 #[cfg(feature = "app")]
+#[allow(clippy::result_unit_err)]
+#[path = "../../earthfast/src/steamoptions/core.rs"]
 pub mod steam_options;
 #[cfg(feature = "app")]
+#[path = "../../earthfast/src/steamruntime/core.rs"]
 pub mod steam_runtime;
 #[cfg(feature = "app")]
 pub mod update;
