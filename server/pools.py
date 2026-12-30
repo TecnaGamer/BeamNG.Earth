@@ -2130,3 +2130,7 @@ def busy(pools):
 def members(pool):
     """The RespawningPools a pool is made of (memwatch's view: SlotPool's slots, a pool otherwise)."""
     return list(getattr(pool, "slots", None) or ([pool] if pool is not None else []))
+
+
+import smoothroads     # noqa: E402  (the setting smoothRoads: wraps functions of this module while it is on)
+smoothroads.attach("pools")

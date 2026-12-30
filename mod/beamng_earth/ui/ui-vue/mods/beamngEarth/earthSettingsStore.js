@@ -199,6 +199,9 @@ export const settingsSchema = [
         note: RESTART_NOTE, showIf: c => parentOn(c, "roadSigns") },
       { id: "expRoadRevamp", type: "bool", default: false, name: "settings.item.expRoadRevamp.name", desc: "settings.item.expRoadRevamp.desc",
         note: RESTART_NOTE },
+      // (server smoothroads.py: a setting of its own, like the road colour; the revamped roads build theirs another way)
+      { id: "smoothRoads", type: "bool", default: false, name: "settings.item.smoothRoads.name", desc: "settings.item.smoothRoads.desc",
+        note: RESTART_NOTE, showIf: c => c.expRoadRevamp !== true },
       { id: "expSurfaceOverlay", type: "bool", default: false, name: "settings.item.expSurfaceOverlay.name", desc: "settings.item.expSurfaceOverlay.desc",
         note: RESTART_NOTE },
       { id: "expNewSidewalks", type: "bool", default: false, name: "settings.item.expNewSidewalks.name", desc: "settings.item.expNewSidewalks.desc",

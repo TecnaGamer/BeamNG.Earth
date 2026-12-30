@@ -781,3 +781,7 @@ def _dem(md):
         import dem as demmod
         d = md.dem = demmod.Dem(os.path.join(md.cache_dir, "dem"), fetcher=md.fetcher)
     return d
+
+
+import smoothroads     # noqa: E402  (the setting smoothRoads: wraps functions of this module while it is on)
+smoothroads.attach("gradesep")

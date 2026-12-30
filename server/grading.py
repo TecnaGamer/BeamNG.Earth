@@ -12043,3 +12043,7 @@ class DeckGroundDem:
 
     def __getattr__(self, name):
         return getattr(self._dem, name)
+
+
+import smoothroads     # noqa: E402  (the setting smoothRoads: wraps functions of this module while it is on)
+smoothroads.attach("grading")

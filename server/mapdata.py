@@ -4256,5 +4256,9 @@ def main(argv=None):
         fetcher.close()
 
 
+import smoothroads     # noqa: E402  (the setting smoothRoads: wraps functions of this module while it is on)
+smoothroads.attach("mapdata")
+
+
 if __name__ == "__main__":
     sys.exit(main())

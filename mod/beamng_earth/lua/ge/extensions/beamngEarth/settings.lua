@@ -292,6 +292,8 @@ M.SCHEMA = {
   expRailCurves = { kind = 'bool', default = false, label = 'Rounded railway curves' },
   expWatertight = { kind = 'bool', default = false, label = 'Closed 3D models' },
   expRoadRevamp = { kind = 'bool', default = false, label = 'Revamped roads' },
+  -- roads without humps and bridges high enough over what is under them (server smoothroads.py; not with the revamped roads)
+  smoothRoads = { kind = 'bool', default = false, label = 'Smooth roads' },
   expSurfaceOverlay = { kind = 'bool', default = false, label = 'Road surface overlay' },
   expNewSidewalks = { kind = 'bool', default = false, label = 'New sidewalks' },
   expCanadaLidar = { kind = 'bool', default = false, label = 'Detailed Canadian lidar' },
@@ -405,7 +407,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'devMapKm',
   'standalonePaths', 'localPois', 'expStorefronts', 'expPitches',
   -- (the Experimental page's: server/experimental.py FEATURES, in its order; roadSigns is above)
-  'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank',
+  'expNlRoadSigns', 'expRoadRevamp', 'smoothRoads', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank',
   'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
   'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
@@ -516,7 +518,7 @@ M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'seasonDate', 'serverCores', 's
   'serverBorrowCores', 'roadAppearance', 'roadColor', 'roadStrength',
   'standalonePaths', 'localPois', 'expStorefronts', 'expPitches',
   'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
-  'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
+  'expRoadRevamp', 'smoothRoads', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
   'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
   'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expAiTunnels', 'expRailCollide',
   'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight', 'expCanadaLidar',

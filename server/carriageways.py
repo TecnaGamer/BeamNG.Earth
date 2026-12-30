@@ -242,3 +242,7 @@ def solve(chains, couplings=(), rounds=ROUNDS, deadline=None, diagnostics=None):
                     info["junction_gap_m"], info["clearance_shortfall_m"])
         raise SolveFailure(f"carriageway solve failed ({info['status']})")
     return [z[a:b] for a, b in zip(offsets[:-1], offsets[1:])]
+
+
+import smoothroads     # noqa: E402  (the setting smoothRoads: wraps functions of this module while it is on)
+smoothroads.attach("carriageways")
