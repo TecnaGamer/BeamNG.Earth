@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
@@ -92,7 +93,8 @@ if __name__ == "__main__":
         print([(name, way) for name, way, run in runs if run.result() != first[name]])
 """
 GOLDEN = Path(__file__).parent / "golden" / "smooth_roads.json"
-GOLDEN_SITES = ("riva_gardesana", "vienna_mooslacken_1083", "a5_underpass", "torbole_adige_tunnel", "vienna_a23_1083", "casagranda_bridge")
+GOLDEN_SITES = ("riva_gardesana", "vienna_mooslacken_1083", "a5_underpass", "torbole_adige_tunnel", "vienna_a23_1083", "casagranda_bridge",
+                "boston_bowker", "boston_storrow_massave", "paris_maillot_ax_1083")
 
 
 def run(args, **env):
@@ -136,10 +138,13 @@ class GoldenTest(unittest.TestCase):
     def test_heights_move_only_with_their_number(self):
         from test_bake_formats import heights_differ, unpack_heights
         fmt = f"{plancache.PLANS_FORMAT}.{revisit.SWITCH_VERSIONS[smoothroads.ENV]}"
-        r = run(["-c", HEIGHTS, str(HERE), *GOLDEN_SITES], **smoothroads.env_for({smoothroads.KEY: True}))
-        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-        got = dict(ln.split()[1:] for ln in r.stdout.splitlines() if ln.startswith("heights "))
-        self.assertEqual(tuple(got), GOLDEN_SITES)
+        got = {}
+        with ThreadPoolExecutor(3) as pool:
+            for r in pool.map(lambda n: run(["-c", HEIGHTS, str(HERE), *GOLDEN_SITES[n::3]], **smoothroads.env_for({smoothroads.KEY: True})),
+                              range(3)):
+                self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+                got.update(ln.split()[1:] for ln in r.stdout.splitlines() if ln.startswith("heights "))
+        self.assertEqual(set(got), set(GOLDEN_SITES))
         want = json.loads(GOLDEN.read_text("utf-8")) if GOLDEN.exists() else {"format": None, "heights": {}}
         moved = {name: why for name, z in got.items() if name in want["heights"]
                  for why in [heights_differ(unpack_heights(z), unpack_heights(want["heights"][name]))] if why}
