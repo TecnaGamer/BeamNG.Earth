@@ -155,6 +155,12 @@ fn lat_sum(p: &[Point]) -> f64 {
     blocks.remainder().iter().fold(sum, |s, v| s + v[1])
 }
 
+// NumPy reduces the whole strided column pairwise, also past the 8192
+// elements of its ufunc buffer.
+fn mean_latitude(path: &[Point]) -> f64 {
+    lat_sum(path) / path.len() as f64
+}
+
 #[derive(Debug)]
 pub struct Site {
     pub event: f64,
@@ -185,7 +191,7 @@ pub fn sites(path: &[Point], junctions: &[usize], source: Source) -> Vec<Site> {
     if streamed && junctions.first() != Some(&0) {
         return vec![];
     }
-    let mean = path.chunks(8192).map(lat_sum).sum::<f64>() / path.len() as f64;
+    let mean = mean_latitude(path);
     let scale = [111320. * libm::cos(mean.to_radians()), 111320.];
     let delta = |i: usize| std::array::from_fn(|j| (path[i + 1][j] - path[i][j]) * scale[j]);
     let mut arc = Vec::with_capacity(path.len());
@@ -271,6 +277,19 @@ pub fn sites(path: &[Point], junctions: &[usize], source: Source) -> Vec<Site> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mean_latitude_of_a_long_path_is_one_pairwise_sum() {
+        // Expected bits: NumPy 2.5.4, path[:, 1].sum() and .mean(). Sums of
+        // 8192 points added together give a mean of 0x404400106595ccdf.
+        let path: Vec<Point> = (0..9000)
+            .map(|i| [0., 40. + ((i * 7919 + 19) % 10007) as f64 * 1e-7])
+            .collect();
+        let back: Vec<Point> = path.iter().rev().copied().collect();
+        for p in [&path, &back] {
+            assert_eq!(lat_sum(p).to_bits(), 0x4115f912039ad356);
+            assert_eq!(mean_latitude(p).to_bits(), 0x404400106595cce1);
+        }
+    }
     #[test]
     fn branches_terminate_chains_and_cycles_follow_starts() {
         let edges = vec![
