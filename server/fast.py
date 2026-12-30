@@ -92,7 +92,8 @@ MIN_VERSION = 742 # (742: the highway signs' ports (PRs #2411 to #2419), the ter
 # argument; the elevation sampler (PR #2426), DEM_SAMPLE_ABI 1: dem_begin and its state in place of the native dem_sample
 # (fast.dem_sample answers its requests); and the terrain block's rows written in place (from PR #1967; no new call, the
 # same results). The launcher's waits (PRs #2428 and #2429) loop in Python, one native call per step: GAME_LIFECYCLE_ABI 2,
-# LAUNCH_MONITOR_ABI 2, STEAM_ECHO_ABI 2 and SHADER_STAMP_ABI 4.
+# LAUNCH_MONITOR_ABI 2, STEAM_ECHO_ABI 2 and SHADER_STAMP_ABI 4. The session
+# pins and the manifest files (PR #2430) wait and write in Python: MANIFEST_ABI 2 and SESSION_PINS_ABI 2.
 # 717 (the lanes of 2026-12-28 together; none of their own numbers was released): roadsys prof.rs QP_FORMAT 17 (PR #2137: no road dug under the sea; HEIGHTS_KERNEL / SURFACE_KERNEL / POOL_KERNEL / CEIL_KERNEL 717, BNE_ROADSYS 28); survey_relief (relief.rs, SURVEY_RELIEF_ABI 1, earthd.survey_q) and demsample.rs' kept buffers (the same samples);
 # ... 713 (PRs #2272-#2279): frontage_refine, line_thin, line_thin_xy, seg_dists, ring_area2 (their Python is gone), loop_crossed_any and over_tunnels (openclear.rs), and without a new call deckground.rs' and segment_crossings' boxes, countrymap.rs' run boxes, islands.rs' way home, restore_tiles.rs' photo digest;
 # ... 714 (Rust wave 2): Python to Rust ports with the same results, each with its own ABI constant: driveinputs.rs
