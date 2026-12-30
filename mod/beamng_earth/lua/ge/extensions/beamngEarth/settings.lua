@@ -229,6 +229,9 @@ M.SCHEMA = {
   -- the traffic's driver styles (trafficstyles.lua; the add-on Traffic Driver Styles, built in): OFF by default; on, it
   -- turns BeamNG.Earth's own speeding and multi-lane overtaking off while it drives the traffic (speeding.lua, overtake.lua)
   trafficStyles = { kind = 'bool', default = false, label = 'Traffic driver styles' },
+  -- wheel ruts, drifts, ice and bare spots on winter roads, felt by each tyre (wintergrip.lua; the add-on Winter Road
+  -- Grip, built in): OFF by default, and nothing to do without Winter
+  winterGrip = { kind = 'bool', default = false, label = 'Winter road details' },
   stationBuses = { kind = 'bool', default = true, label = 'Buses at bus stations' },
   -- the live air traffic (airtraffic.lua, server airtraffic.py; devo343's Live Air Traffic add-on, built in): OFF by
   -- default, and on only once its consent text was accepted (airTrafficConsent >= airtraffic.CONSENT_VERSION: the
@@ -396,7 +399,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'seasonDate', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
-  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'roadAppearance', 'roadColor', 'roadStrength', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'trafficStyles', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
+  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'roadAppearance', 'roadColor', 'roadStrength', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'trafficStyles', 'winterGrip', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite', 'autodriveSpeedOffsetMph',
   'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'navVoiceName', 'navVoiceSpeed', 'navVoiceVolume', 'minimapZoom', 'minimapNames', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
@@ -900,29 +903,33 @@ local function clearanceApply(key, on)
   end
 end
 
+-- An extension loaded only while its setting is on (not in modScript.lua), so off it takes no memory, no hook and no
+-- time: setEnabled(false) puts back all it changed, then it and its modules (dir) are gone.
+local function optional(name, dir, v)
+  local x, ext = rawget(_G, name), rawget(_G, 'extensions')
+  if v == true then
+    if not x and ext and ext.load then
+      ext.load(name)
+      x = rawget(_G, name)
+    end
+    if x and x.setEnabled then x.setEnabled(true) end
+  elseif x then
+    if x.setEnabled then x.setEnabled(false) end
+    if ext and ext.unload then
+      ext.unload(name)
+      for k in pairs(package.loaded) do
+        if type(k) == 'string' and k:find(dir, 1, true) then package.loaded[k] = nil end
+      end
+    end
+  end
+end
+
 M.APPLY = {
+  winterGrip = function(v) optional('beamngEarth_wintergrip', 'beamngEarth/wintergrip', v) end,
   -- the traffic's driver styles (trafficstyles.lua): the extension and its modules are loaded only while the setting is
   -- on (not in modScript.lua), so off they take no memory, no hook and no time. The game unloads it when a level is
   -- left; onClientPostStartMission applies the setting again.
-  trafficStyles = function(v)
-    local name = 'beamngEarth_trafficstyles'
-    local ts, ext = rawget(_G, name), rawget(_G, 'extensions')
-    if v == true then
-      if not ts and ext and ext.load then
-        ext.load(name)
-        ts = rawget(_G, name)
-      end
-      if ts and ts.setEnabled then ts.setEnabled(true) end
-    elseif ts then
-      if ts.setEnabled then ts.setEnabled(false) end         -- (everything it changed put back)
-      if ext and ext.unload then
-        ext.unload(name)
-        for k in pairs(package.loaded) do
-          if type(k) == 'string' and k:find('beamngEarth/trafficstyles', 1, true) then package.loaded[k] = nil end
-        end
-      end
-    end
-  end,
+  trafficStyles = function(v) optional('beamngEarth_trafficstyles', 'beamngEarth/trafficstyles', v) end,
   -- the live air traffic: on only with the consent given (airtraffic.setEnabled checks it again)
   airTraffic = function(v)
     local at = rawget(_G, 'beamngEarth_airtraffic')
@@ -1283,6 +1290,13 @@ function M.trafficStylesOff()
     'Traffic driver styles are off: turn them on in the BeamNG.Earth settings, Experimental'), 6, 'trafficDriverStyles')
 end
 
+
+-- The winter window's key while the details are off, likewise.
+function M.winterGripOff()
+  if not ui_message then return end
+  ui_message(require('beamngEarth/i18n').t('settings.winterGripOff', nil,
+    'Winter road details are off: turn them on in the BeamNG.Earth settings, Experimental'), 6, 'winterGrip')
+end
 
 function M.uiReset()
   values = defaults()
