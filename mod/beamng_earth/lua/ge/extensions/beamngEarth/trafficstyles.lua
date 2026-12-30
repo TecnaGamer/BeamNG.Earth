@@ -2991,6 +2991,128 @@ end
 end
 M._blockTick = blockTick
 
+-- Parked cars standing in a driving lane (parked.lua): BeamNG.Earth's spots there banned, the cars on them put elsewhere.
+do
+local PK = require('beamngEarth/trafficstyles/parked')
+local grid, gridNodes, gridAt, checked, at, waitSince = nil, nil, nil, setmetatable({}, { __mode = 'k' }), -1e9, {}
+M.parkedStats = { spots = 0, banned = 0, moved = 0 }
+-- (the road graph changed: every spot measured again)
+function M._parkedGraph() grid, gridNodes = nil, nil end
+-- the cars standing still, the player's too (for OB.queuedBehind)
+local function standing(data)
+  local list = {}
+  local function add(id)
+    local o = getObjectByID(id)
+    local ok, c = pcall(function()
+      local v, p, d = o:getVelocity(), o:getPosition(), o:getDirectionVector()
+      local l = math.sqrt(d.x * d.x + d.y * d.y)
+      if l > 0 and math.sqrt(v.x * v.x + v.y * v.y) < OB.BLOCK_MS then return { x = p.x, y = p.y, dx = d.x / l, dy = d.y / l } end
+    end)
+    if ok and c then list[#list + 1] = c end
+  end
+  local okP, pid = pcall(function() return be:getPlayerVehicleID(0) end)
+  pid = okP and pid or -1
+  for id, v in pairs(data or {}) do if id ~= pid and type(v) == 'table' and v.isAi ~= false then add(id) end end
+  if pid >= 0 then add(pid) end
+  return list
+end
+function M._parkedTick(data, nodes, playerPos)
+  if clock - at < PK.CHECK_S then return end
+  at = clock
+  local gp = rawget(_G, 'gameplay_parking')
+  if M._offEarth() or not (gp and gp.getState and gp.getState() and gp.getParkingSpots) then return end
+  local list = gp.getParkingSpots()
+  local objs = type(list) == 'table' and list.objects
+  if type(objs) ~= 'table' or not nodes or not next(nodes) then return end
+  if not grid or gridNodes ~= nodes then
+    grid, gridNodes = PK.index(nodes), nodes
+    -- (a ban of ours measured on another graph is taken back below if the spot is clear on this one)
+    for ps in pairs(checked) do checked[ps] = checked[ps] == 'ban' and 'was' or nil end
+  end
+  local n = 0
+  for _, ps in pairs(objs) do
+    local was = checked[ps]
+    if type(ps) == 'table' and (was == nil or was == 'was') and ps.pos and ps.rot and ps.customFields then
+      n = n + 1
+      if n > PK.SPOTS_PER_LOOK then break end
+      local dx, dy = PK.forward(ps.rot)
+      local e, lat, left = PK.shutEdge(grid, ps.pos.x, ps.pos.y, ps.pos.z, dx, dy)
+      M.parkedStats.spots = M.parkedStats.spots + 1
+      if e then
+        local mine = was == 'was' or not ps.customFields.tags.banned
+        if mine then
+          if was ~= 'was' then
+            ps.customFields:addTag('banned')
+            M.parkedStats.banned = M.parkedStats.banned + 1
+            if st.log then pcall(LOG.note, 0, 'parkBan', { x = math.floor(ps.pos.x), y = math.floor(ps.pos.y), r = math.floor(e.r * 10) / 10,
+              lanes = e.n, lat = math.floor(lat * 10) / 10, left = math.floor(left * 10) / 10 }) end
+          end
+          checked[ps] = 'ban'
+        else
+          checked[ps] = 'ok'                       -- (banned by somebody else: theirs)
+        end
+      else
+        if was == 'was' then ps.customFields:removeTag('banned') end
+        checked[ps] = 'ok'
+      end
+    end
+  end
+  -- the cars standing on a banned one
+  local cars, queue = gp.getParkedCarsData and gp.getParkedCarsData() or {}, nil
+  local live = {}
+  for id, pd in pairs(cars) do
+    local ps = type(pd) == 'table' and pd.parkingSpotId and rawget(objs, pd.parkingSpotId)
+    local o = ps and checked[ps] == 'ban' and getObjectByID(id)
+    if o and (not o.getActive or o:getActive()) and playerPos then
+      local okS, seen = pcall(seenByCamera, id)
+      seen = okS and seen == true
+      local go = not seen
+      if seen then
+        queue = queue or standing(data)
+        local p = o:getPosition()
+        if OB.queuedBehind(p.x, p.y, queue) > 0 then
+          waitSince[id], live[id] = waitSince[id] or clock, true
+          go = clock - waitSince[id] >= PK.WAIT_S
+        end
+      end
+      if go then
+        -- (to a free spot by the game's own check and move; its forceTeleport puts a car with none to go to off the map)
+        local tries, moved = 0, false
+        for _, s in pairs(objs) do
+          if type(s) == 'table' and s.pos and not s.vehicle and checked[s] == 'ok' and not s.customFields.tags.banned then
+            local d2 = (s.pos.x - playerPos.x) ^ 2 + (s.pos.y - playerPos.y) ^ 2
+            if d2 >= PK.NEW_MIN_M ^ 2 and d2 <= PK.NEW_MAX_M ^ 2 then
+              tries = tries + 1
+              local okC, fits = pcall(gp.checkParkingSpot, id, s)
+              if okC and fits then
+                moved = pcall(gp.moveToParkingSpot, id, s, o.isReady and not o:isReady() or false)
+                break
+              end
+              if tries >= PK.TRIES then break end
+            end
+          end
+        end
+        if moved then
+          M.parkedStats.moved = M.parkedStats.moved + 1
+          if st.log then pcall(LOG.note, id, 'parkedAway', { x = math.floor(ps.pos.x), y = math.floor(ps.pos.y), seen = seen or nil,
+            s = waitSince[id] and math.floor((clock - waitSince[id]) * 10) / 10 or nil }) end
+          waitSince[id], live[id] = nil, nil
+        end
+      end
+    end
+  end
+  for id in pairs(waitSince) do if not live[id] then waitSince[id] = nil end end
+end
+-- (switched off or unloaded: the bans taken back)
+function M._parkedOff()
+  for ps, k in pairs(checked) do
+    if k == 'ban' or k == 'was' then pcall(function() ps.customFields:removeTag('banned') end) end
+    checked[ps] = nil
+  end
+  waitSince = {}
+end
+end
+
 -- Cars held from backing up into the one behind (obstacles.lua REV_*; the car tells: _revHold)
 local revTick
 do  -- (a block: the main chunk is at Lua's 200 locals)
@@ -3815,6 +3937,10 @@ local function tick()
   local okI, errI = pcall(insuranceTick, data)
   local okB, errB = pcall(blockTick, data)
   if not okB then log('E', 'trafficDriverStyles', 'blockers: ' .. tostring(errB)) end
+  if st.parked ~= false then
+    local okK, errK = pcall(M._parkedTick, data, nodes, playerPos)
+    if not okK then log('E', 'trafficDriverStyles', 'parked cars: ' .. tostring(errK)) end
+  end
   local okR, errR = pcall(revTick)
   if not okR then log('E', 'trafficDriverStyles', 'backing up: ' .. tostring(errR)) end
   if not okI then log('E', 'trafficDriverStyles', 'insurance: ' .. tostring(errI)) end
@@ -3885,7 +4011,7 @@ local function ptrs()
           byCountry = im.BoolPtr(st.byCountry), autobahn = im.BoolPtr(st.autobahn), topSpeed = im.BoolPtr(st.topSpeed),
           lanes = im.BoolPtr(st.lanes), overtake = im.BoolPtr(st.overtake), hud = im.BoolPtr(st.hud),
           runYellow = im.BoolPtr(st.runYellow), modCars = im.BoolPtr(st.modCars), modCarsMax = im.IntPtr(st.modCarsMax),
-          obstacles = im.BoolPtr(st.obstacles), mpLocal = im.BoolPtr(st.mpLocalTraffic),
+          obstacles = im.BoolPtr(st.obstacles), parked = im.BoolPtr(st.parked ~= false), mpLocal = im.BoolPtr(st.mpLocalTraffic),
           calm = im.IntPtr(st.shares.calm), normal = im.IntPtr(st.shares.normal), reckless = im.IntPtr(st.shares.reckless) }
   return ptr
 end
@@ -3974,6 +4100,10 @@ local function drawWindow()
       st.obstacles, changed = p.obstacles[0], true
     end
     im.TextDisabled('  BeamNG.Earth\'s trees that are gone but still collide')
+    if im.Checkbox('No parked cars standing in a lane (BeamNG.Earth)##tds_parked', p.parked) then
+      st.parked, changed = p.parked[0], true
+      if not st.parked then M._parkedOff() end
+    end
     if im.Checkbox('BeamMP: my traffic and parked cars only on my screen##tds_mp', p.mpLocal) then
       st.mpLocalTraffic, changed = p.mpLocal[0], true
     end
@@ -4708,6 +4838,7 @@ function M.onClientEndMission() cars = {} modCars.ids, modCars.spawning, modCars
 -- the logger's hooks
 function hookFns.onNavgraphReloaded()
   graphReloadAt = clock
+  M._parkedGraph()
   if st.log then pcall(LOG.onReload, trafficData()) end
 end
 -- A witness does not stop in its lane. The stock traffic role pulls over and stops every car that saw another crash or
@@ -4824,6 +4955,7 @@ function restoreAll(why)
   pcall(wrapSeams, false)
   pcall(wrapMpLocal, false)
   LOG.ON = false
+  pcall(M._parkedOff)
   pcall(LOG.stop)
   pcall(CAM._reset)
 end

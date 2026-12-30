@@ -37,6 +37,7 @@ S.DEFAULTS = {
   autobahn = true,       -- Germany: no limit on motorways with none posted (S.openRoad)
   topSpeed = true,       -- the game's simplified cars: more power past 90 km/h (lua/vehicle/.../topSpeed.lua)
   mpLocalTraffic = false, -- BeamMP: the traffic and parked cars this player's game spawns not sent to the server (off: shared)
+  parked = true,         -- BeamNG.Earth's parked cars standing in a driving lane put elsewhere (parked.lua)
   obstacles = true,
   noRobotVans = true,    -- simple_traffic's robot delivery vans (Careful-Bot) swapped out on fast roads (S.offFastRoads)      -- invisible obstacles on the road ahead of traffic (BeamNG.Earth's stale tree collision): obstacles.lua
   shares = { calm = 30, normal = 55, reckless = 15 },
@@ -154,7 +155,7 @@ S.ORDER = { 'calm', 'normal', 'reckless' }
 -- kept the old reckless aggression after an update: the log of 2026-11-29 8:07).
 S.SAVED_KEYS = { 'on', 'labels', 'lookahead', 'weather', 'takeOverEarth', 'log', 'earthTuning', 'noPopOut', 'launch',
                  'cameras', 'cameraWarn', 'matchCars', 'lanes', 'overtake', 'hud', 'runYellow', 'modCars', 'modCarsMax', 'modCarsBad',
-                 'obstacles', 'mpLocalTraffic', 'byCountry', 'autobahn', 'topSpeed', 'shares' }
+                 'obstacles', 'mpLocalTraffic', 'byCountry', 'autobahn', 'topSpeed', 'parked', 'shares' }
 
 -- A car is "seen" (not to be taken away in front of the player): within VIEW_M of the camera, within VIEW_COS of its
 -- forward direction (cos 70 degrees), not behind a building (a ray from the camera hits nothing before it). Kept at

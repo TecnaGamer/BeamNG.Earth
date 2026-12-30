@@ -1556,6 +1556,90 @@ do
   core_vehicles = prev
 end
 
+-- parked cars standing in a lane (parked.lua): a one-lane road x 5000 -> 5400, a spot 1.5 m off its middle
+do
+  local prevObj, prevGp, prevLvl = getObjectByID, rawget(_G, 'gameplay_parking'), rawget(_G, 'getCurrentLevelIdentifier')
+  local link = { drivability = 1, lanes = '+', oneWay = true }
+  local pnodes = { p1 = { pos = P(5000, 0), radius = 1.7, links = { p2 = link } }, p2 = { pos = P(5400, 0), radius = 1.7, links = {} } }
+  local function spot(id, x, y)
+    local s = { id = id, pos = P(x, y), rot = { x = 0, y = 0, z = -math.sin(math.pi / 4), w = math.cos(math.pi / 4) } }
+    s.customFields = { tags = {}, addTag = function(c, t) c.tags[t] = 1 end, removeTag = function(c, t) c.tags[t] = nil end }
+    return s
+  end
+  local bad, kerb, far, theirs = spot(1, 5200, -1.5), spot(2, 5210, -3), spot(3, 5380, -3), spot(4, 5250, 0)
+  theirs.customFields.tags.banned = 1
+  bad.vehicle = 901
+  local spots = { bad, kerb, far, theirs }
+  local where, moves, on = { [901] = P(5200, -1.5) }, {}, true
+  local pdata = { [901] = { parkingSpotId = 1 } }
+  gameplay_parking = { getState = function() return on end, getParkingSpots = function() return { objects = spots } end,
+    getParkedCarsData = function() return pdata end, checkParkingSpot = function(_, s) return s ~= nil end,
+    moveToParkingSpot = function(id, s) moves[#moves + 1] = s.id pdata[id].parkingSpotId = s.id s.vehicle = id where[id] = s.pos end }
+  local still = { x = 0, y = 0, z = 0 }
+  getObjectByID = function(id)
+    if not where[id] then return prevObj(id) end
+    return { getPosition = function() return where[id] end, getVelocity = function() return still end,
+      getDirectionVector = function() return { x = 1, y = 0, z = 0 } end, getActive = function() return true end, isReady = function() return true end }
+  end
+  local level = 'east_coast_usa'
+  getCurrentLevelIdentifier = function() return level end
+  local clockWas = M.getClock()
+  local function step(s, data, pp)
+    for _ = 1, math.floor(s / 0.5) do
+      M.onUpdate(0.5)                              -- (st.parked off: the tick's own look, on the test's other map)
+      M._parkedTick(data or {}, pnodes, pp or P(5190, 0))
+    end
+  end
+  camPos, camFwd = P(5170, 0), { x = 1, y = 0, z = 0 }
+  st.parked = false
+  step(2)
+  check('parked: another map than Earth, nothing touched', bad.customFields.tags.banned == nil and #moves == 0)
+  level = 'beamng_earth'
+  step(2)
+  check('parked: the spot in the lane banned, the one at the kerb and far off not', bad.customFields.tags.banned == 1
+    and kerb.customFields.tags.banned == nil and far.customFields.tags.banned == nil)
+  check('parked: in sight, nobody behind it: left there', #moves == 0)
+  where[902] = P(5188, 0)
+  step(4, { [902] = { isAi = true } })
+  check('parked: a car waiting behind it, not yet 6 s', #moves == 0)
+  step(4, { [902] = { isAi = true } })
+  check('parked: waited 6 s: put on a free spot 120-400 m off, in sight too', #moves == 1 and moves[1] == 3, moves[1])
+  -- out of sight: at once
+  moves, pdata[901], where[901], bad.vehicle, far.vehicle = {}, { parkingSpotId = 1 }, P(5200, -1.5), 901, nil
+  camPos, camFwd = P(4000, 0), { x = -1, y = 0, z = 0 }
+  step(1.5, {}, P(5060, 0))
+  check('parked: not seen: put elsewhere at once', #moves == 1 and (moves[1] == 2 or moves[1] == 3), #moves)
+  -- no free spot: stays
+  moves, pdata[901], where[901] = {}, { parkingSpotId = 1 }, P(5200, -1.5)
+  kerb.vehicle, far.vehicle = 7, 8
+  step(2, {}, P(5060, 0))
+  check('parked: no free spot: stays where it is', #moves == 0)
+  -- the graph loaded anew, the road gone from there: the ban taken back, somebody else's kept
+  pnodes = { p1 = { pos = P(5000, 90), radius = 1.7, links = { p2 = link } }, p2 = { pos = P(5400, 90), radius = 1.7, links = {} } }
+  M._parkedGraph()
+  step(2)
+  check('parked: another graph, the spot clear on it: the ban taken back', bad.customFields.tags.banned == nil)
+  check('parked: a ban of somebody else\'s kept', theirs.customFields.tags.banned == 1)
+  pnodes.p1.pos, pnodes.p2.pos = P(5000, 0), P(5400, 0)
+  M._parkedGraph()
+  step(2)
+  local again = bad.customFields.tags.banned
+  M._parkedOff()
+  check('parked: switched off: our bans taken back', again == 1 and bad.customFields.tags.banned == nil and theirs.customFields.tags.banned == 1)
+  check('parked: the clock ran', M.getClock() > clockWas)
+  -- the tick looks by itself while switched on
+  local looks, tickWas = 0, M._parkedTick
+  M._parkedTick = function() looks = looks + 1 end
+  M.onUpdate(0.5)
+  local off = looks
+  st.parked = true
+  M.onUpdate(0.5)
+  check('parked: looked for by the tick when switched on only', off == 0 and looks == 1, off .. ' ' .. looks)
+  M._parkedTick = tickWas
+  getObjectByID, gameplay_parking, getCurrentLevelIdentifier = prevObj, prevGp, prevLvl
+  camPos, camFwd = P(0, 0), { x = -1, y = 0, z = 0 }
+end
+
 -- the rays follow the ground: the grade grows from 1.2 % to 3.7 % at x 100, a 0.85 m parapet across the road at x 127
 -- (the Southeast Chord, 2026-12-04: a straight ray hit the asphalt's rise first and saw the parapet only 9-27 m short)
 do

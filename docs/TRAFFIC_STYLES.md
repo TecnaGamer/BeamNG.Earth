@@ -79,6 +79,8 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
 - **Obstacles** (`obstacles`): a car stops only for what it would touch (a ray along the road at its own place across it),
   not for a rail or post beside its lane; on other maps than BeamNG.Earth's nothing counts as invisible. Ground missing
   for under 2 s (a road rebuild) is no pit; missing 250 m and more from the player, it is the end of what is loaded.
+- **Parked cars in a lane** (`parked`, its own switch): a parking spot that shuts a lane is banned, the car on it moved to
+  a free one 120–400 m from the player when unseen, or once a car has waited 6 s behind it. All undone when switched off.
 - **Respawn spots**: none right in front of the player or an AI car coming fast; a respawn put too close is put back
   again, farther; a car put onto a bridge's deck, not under it; sub-half-metre seams by junctions taken out of the
   graph (`seams`). None within BeamNG.Earth's edge guard (`navgraph.GUARD_M`), where the car would be taken away again at
@@ -110,7 +112,8 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   `settings.lua` while the setting is on, not by `modScript.lua`). `setEnabled(on)` is called by `settings.lua` `M.APPLY.trafficStyles`; on
   load it reads `trafficStyles` itself. The window's own *On* writes the setting back.
 - `beamngEarth/trafficstyles/`: the pure parts (`styles`, `lanes`, `modcars`, `obstacles`, `cameras`, `sighook`,
-  `logger`, `stopline`, `seams`, `hwcompat`, `winter`, `topspec`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.
+  `logger`, `stopline`, `seams`, `hwcompat`, `winter`, `topspec`,
+  `parked`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.
 - `lua/vehicle/extensions/beamngEarth/trafficstyles/`: the in-car helpers (`launchGear`, `revGuard`, `turnLanes`,
   `topSpeed`, `turnSignals`, `warmEngine`, `winterDrive`), loaded into a car by the commands it is sent while it is one of ours, unloaded when it
   is given back, handed to hwTraffic, or the setting goes off.
@@ -165,7 +168,7 @@ python tools/run_lua_tests.py test_trafficstyles test_trafficstyles_styles test_
   test_trafficstyles_modcars test_trafficstyles_obstacles test_trafficstyles_cameras test_trafficstyles_logger \
   test_trafficstyles_sighook test_trafficstyles_onoff test_trafficstyles_hwcompat test_trafficstyles_launchgear \
   test_trafficstyles_revguard test_trafficstyles_seams test_trafficstyles_stopline test_trafficstyles_turnlanes \
-  test_trafficstyles_topspec test_trafficstyles_topspeed test_trafficstyles_turnsignals test_trafficstyles_warmengine test_trafficstyles_winter test_scoping test_settings test_keybinds
+  test_trafficstyles_parked test_trafficstyles_topspec test_trafficstyles_topspeed test_trafficstyles_turnsignals test_trafficstyles_warmengine test_trafficstyles_winter test_scoping test_settings test_keybinds
 ```
 
 On 2026-12-19 (dev merged, second stage) these all passed under LuaJIT 2.1 (Lupa): 1,166 checks in the 17
