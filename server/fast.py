@@ -196,8 +196,9 @@ def model_yaw_api(host=None):
 # (roads.LANE_W's motorway, deautobahn.LANE_M)
 ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1, "UNDERPASS_ABI": 2, "WIDTH_REJECTED_ABI": 2,
              "AUTOBAHN_LANE_M": 3.7,
-             # an older module has tunnel_sections_buried and tunnel_chain_nodes too, with other floors
-             "TUNNEL_SHAPE_ABI": 1,
+             # an older module has tunnel_sections_buried and tunnel_chain_nodes too, with other floors (2: and
+             # LevelLayer.rules with other tunnel ends)
+             "TUNNEL_SHAPE_ABI": 2,
              # an older module has gradebins, railprofile, railseam and roadsys too, with other bridge ends and tracks
              "BRIDGE_ENDS_ABI": 2, "RAIL_DECKS_ABI": 1}
 

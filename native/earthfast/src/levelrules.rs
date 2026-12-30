@@ -42,6 +42,10 @@ const END_EPS_M: f64 = 1e-6;
 /// m: points of two roads' lines this near are the same map point, where the roads are joined (Prm.end_node). The map
 /// writes a junction into both lines; read from two tiles its copies lay up to 0.13 mm apart (Vienna).
 const NODE_EPS_M: f64 = 0.01;
+/// m: two roads' points this near each other are one node of the map (Layer::tunnel_goes_on)
+const JOINT_M: f64 = 0.05;
+/// How many short tunnel pieces in a row tunnel_goes_on follows, to see whether one stays a tunnel
+const SHORT_DEEP: usize = 3;
 
 type P = [f64; 2];
 
@@ -634,8 +638,52 @@ impl<'a> Layer<'a> {
         out
     }
 
+    /// Whether the road of point p, feature i's end, goes on in a tunnel there and nowhere on the ground: another
+    /// feature's tunnel ends at p, and no drawn road is on the ground at it (one that ends or has a node there). Such an
+    /// end is no portal: the map only parts the tunnel there (a fork, a change of its tags). A tunnel that these same
+    /// rules drop (tunnel_reach) is ground there; deep: how many such short pieces in a row are looked at.
+    fn tunnel_goes_on(&self, i: usize, p: P, kx: f64, ky: f64, deep: usize) -> bool {
+        let mut any = false;
+        for (j, bx) in self.boxes.iter().enumerate() {
+            let hit = bx[0] <= p[0] + JOINT_M / kx && bx[2] >= p[0] - JOINT_M / kx && bx[1] <= p[1] + JOINT_M / ky
+                && bx[3] >= p[1] - JOINT_M / ky;
+            if !hit || j == i {
+                continue;
+            }
+            if self.tunnel_ends(j).iter().any(|e| ((e[0] - p[0]) * kx).dhypot((e[1] - p[1]) * ky) <= JOINT_M) {
+                if deep > 0 && !self.tunnel_stays(j, p, kx, ky, deep - 1) {
+                    if self.spec[j] > 0 {
+                        return false;
+                    }
+                    continue;
+                }
+                any = true;
+                continue;
+            }
+            if self.spec[j] > 0 && self.geo.rings(j).iter()
+                .any(|r| r.iter().any(|q| ((q[0] - p[0]) * kx).dhypot((q[1] - p[1]) * ky) <= JOINT_M)) {
+                return false;
+            }
+        }
+        any
+    }
+
+    /// Does feature j's tunnel that the map ends at p still end there after tunnel_reach (tunnel_goes_on)?
+    fn tunnel_stays(&self, j: usize, p: P, kx: f64, ky: f64, deep: usize) -> bool {
+        let rings = self.geo.rings(j);
+        let at = |e: Option<&P>| e.is_some_and(|e| ((e[0] - p[0]) * kx).dhypot((e[1] - p[1]) * ky) <= JOINT_M);
+        let ends = (at(rings.first().and_then(|r| r.first())), at(rings.last().and_then(|r| r.last())));
+        self.tunnel_reach_at(j, self.raw[j].to_vec(), deep).iter()
+            .any(|&(a, b, k)| k == TUNNEL && (ends.0 && a <= 1e-9 || ends.1 && b >= 1.0 - 1e-9))
+    }
+
     /// roads._tunnel_reach(feats, i, rngs).
     fn tunnel_reach(&self, i: usize, rngs: Vec<R>) -> Vec<R> {
+        self.tunnel_reach_at(i, rngs, SHORT_DEEP)
+    }
+
+    /// tunnel_reach, with tunnel_goes_on looking `deep` pieces far.
+    fn tunnel_reach_at(&self, i: usize, rngs: Vec<R>, deep: usize) -> Vec<R> {
         let rings = self.geo.rings(i);
         if self.spec[i] == 0 || rings.is_empty() {
             return rngs;
@@ -709,7 +757,11 @@ impl<'a> Layer<'a> {
             return rngs;
         }
         let ranges: Vec<[f64; 2]> = tun.iter().map(|&n| [rngs[n].0 * l, rngs[n].1 * l]).collect();
-        let got = tunnel_reach_core(&m, &sm, &ranges, &gl, &gs, &hw, t, self.spec_w[i] / 2.0);
+        let on: Vec<[bool; 2]> = tun.iter().map(|&n| {
+            [rngs[n].0 <= 1e-9 && self.tunnel_goes_on(i, ring[0], kx, ky, deep),
+             rngs[n].1 >= 1.0 - 1e-9 && self.tunnel_goes_on(i, ring[ring.len() - 1], kx, ky, deep)]
+        }).collect();
+        let got = tunnel_reach_core(&m, &sm, &ranges, &gl, &gs, &hw, t, self.spec_w[i] / 2.0, &on);
         let mut out = rngs;
         for (q, &n) in tun.iter().enumerate() {
             let prev = if n > 0 { out[n - 1].1 } else { 0.0 };

@@ -1011,9 +1011,12 @@ ROADSYS_SURFACE_VERSION = 34
 # BNE_ROADSYS 32, the lanes batch, 2026-12-30: a ramp's mapped width far over its lanes is not taken and every cell's copy of
 # it has one lane count (roads.width_rejected, _home_lanes: the faces' and lanes' widths), roads through a junction with a
 # lowered one follow it (underpass.rs), and the ground between two higher roads (gradebins.rs, #1681).
+# BNE_ROADSYS 33, the fifth tunnel batch, 2026-12-30: a lid carried on under a road that leaves along the tunnel's mouth
+# (tunnelcover.rs along_past), a joint of two tunnels under a street is no portal (levelrules.rs tunnel_goes_on), floors
+# joined to their shoulders and to the next tile's (roadmesh._reach_floors, meshtrim.rs seam_at).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 32, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 33, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 

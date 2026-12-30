@@ -34,9 +34,10 @@ fn hits(a: &[[f64; 2]], sa: &[f64], b: &[[f64; 2]]) -> Vec<(f64, f64)> {
 /// Per sample of the line xy (arc lengths s) whether one of the roads (lines pts[starts[k]..starts[k + 1]], half
 /// widths halves[k]) crosses over it there: 1 within (half width + clear) / max(sin of the crossing angle, min_sin) of
 /// a crossing along the line, and at the samples either side of that, else 0. Not a road ending within end_m of the
-/// crossing (it joins the line). Pure.
+/// crossing (it joins the line); with across nor one crossing at less than min_sin (it runs along the line). Pure.
+#[allow(clippy::too_many_arguments)]
 fn street_marks(xy: &[[f64; 2]], s: &[f64], pts: &[[f64; 2]], starts: &[usize], halves: &[f64], clear: f64,
-                min_sin: f64, end_m: f64) -> Vec<f64> {
+                min_sin: f64, end_m: f64, across: bool) -> Vec<f64> {
     let n = xy.len();
     let mut out = vec![0.0; n];
     if n < 2 || s.len() != n {
@@ -65,7 +66,7 @@ fn street_marks(xy: &[[f64; 2]], s: &[f64], pts: &[[f64; 2]], starts: &[usize], 
                 let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
                 (dx * dx + dy * dy).sqrt() < end_m
             };
-            if near(line[0]) || near(line[line.len() - 1]) {
+            if near(line[0]) || near(line[line.len() - 1]) || (across && sin < min_sin) {
                 continue;
             }
             let w = (half + clear) / sin.max(min_sin);
@@ -82,6 +83,7 @@ fn street_marks(xy: &[[f64; 2]], s: &[f64], pts: &[[f64; 2]], starts: &[usize], 
 
 /// street_marks, xy (n, 2) and pts (m, 2): (n,) of 1 (a street over the line there) and 0.
 #[pyfunction]
+#[pyo3(signature = (xy, s, pts, starts, halves, clear, min_sin, end_m, across=false))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_street_marks<'py>(
     py: Python<'py>,
@@ -93,6 +95,7 @@ pub fn tunnel_street_marks<'py>(
     clear: f64,
     min_sin: f64,
     end_m: f64,
+    across: bool,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let rows = |a: &PyReadonlyArray2<'py, f64>| -> Vec<[f64; 2]> {
         a.as_array().rows().into_iter().map(|r| [r[0], r[1]]).collect()
@@ -103,7 +106,7 @@ pub fn tunnel_street_marks<'py>(
     if s.len() != line.len() || st.len() != hw.len() + 1 {
         return Err(pyo3::exceptions::PyValueError::new_err("tunnel_street_marks: array sizes differ"));
     }
-    Ok(street_marks(&line, &s, &p, &st, &hw, clear, min_sin, end_m).into_pyarray(py))
+    Ok(street_marks(&line, &s, &p, &st, &hw, clear, min_sin, end_m, across).into_pyarray(py))
 }
 
 /// kinds (per sample of the tunnel line xy at arc lengths s: 0 open, 1 low arch, 2 full) with each covered run grown
@@ -170,10 +173,11 @@ pub fn tunnel_cover_roads_over<'py>(
     Ok(cover_roads_core(&l, Some(&c), min_cover, clear, min_sin, reach, min_gap, tube, o.as_deref()).into_pyarray(py))
 }
 
-/// Where tunnel_cover_roads_over leaves the tube of an askew crossing out for want of cover: (sample, x, y) with the point
+/// Where tunnel_cover_roads_over leaves the tube of an askew crossing out for want of cover: (sample, x, y, along) with the point
 /// of the road's middle line beside the edge of the tube there (the nearer edge, tube m from the tunnel's line; the first
 /// road of equals), where the road's carriageway and clear past it reach over that edge. The caller reads the road's
 /// height there: the elevation on the tunnel's line is the open cut's before a mouth, not the street's over its edge.
+/// along: the road runs along the tunnel there, not across it (along_past): a low arch goes on under it.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_cover_askew<'py>(
@@ -189,7 +193,7 @@ pub fn tunnel_cover_askew<'py>(
     min_sin: f64,
     reach: f64,
     tube: f64,
-) -> PyResult<Vec<(usize, f64, f64)>> {
+) -> PyResult<Vec<(usize, f64, f64, bool)>> {
     let c: Vec<f64> = cover.as_array().to_vec();
     let l = Lines::new(&xy, &s, &kinds, &pts, &starts, &halves)?;
     Ok(askew_points(&l, &c, min_cover, clear, min_sin, reach, tube))
@@ -229,6 +233,67 @@ impl Lines {
         let (b0, b1) = (self.st[r], self.st[r + 1].min(self.p.len()));
         if b1 < b0 + 2 { &[] } else { &self.p[b0..b1] }
     }
+}
+
+/// m: how far a covered section goes on under a road running along the tunnel over its mouth, at most ...
+const ALONG_MAX_M: f64 = 60.0;
+/// m: ... one whose carriageway reaches this far over the tube's edge ...
+const ALONG_IN_M: f64 = 0.3;
+/// m: ... and that has no end this near an end of the tunnel (its own road going on, a fork there)
+const ALONG_END_M: f64 = 2.0;
+
+/// The samples past the end of a covered section (run: its first and last sample; back: past its first) beside which a road runs
+/// along the tunnel over its edge, not across it, outward without a gap: no crossing carries the lid on under it, and
+/// its outer lane fell into the open cut (the trunk road beside a branch's mouth in a dense city). With each
+/// the nearest road's point beside it.
+fn along_past(l: &Lines, run: (usize, usize), back: bool, min_sin: f64, tube: f64) -> Vec<(usize, [f64; 2])> {
+    let n = l.k.len();
+    let mut out = Vec::new();
+    if tube <= ALONG_IN_M || n < 2 {
+        return out;
+    }
+    let ends = [l.a[0], l.a[n - 1]];
+    // (a road that lies over the covered section itself and leaves it here, not one that comes up beside the tunnel: the
+    // ramp next to another mouth got a roof with a 1.3 m edge)
+    let over_section = |line: &[[f64; 2]]| (run.0..=run.1).any(|i| nearest(line, l.a[i]).0 < tube);
+    let q = if back { run.0 } else { run.1 };
+    let roads: Vec<usize> = (0..l.hw.len()).filter(|&r| {
+        let line = l.road(r);
+        !line.is_empty() && ![line[0], line[line.len() - 1]].iter().any(|p| {
+            ends.iter().any(|e| ((p[0] - e[0]).sq() + (p[1] - e[1]).sq()).sqrt() < ALONG_END_M)
+        }) && over_section(line)
+    }).collect();
+    let mut i = q;
+    loop {
+        if (back && i == 0) || (!back && i + 1 >= n) {
+            break;
+        }
+        i = if back { i - 1 } else { i + 1 };
+        if (l.s[i] - l.s[q]).abs() > ALONG_MAX_M {
+            break;
+        }
+        let at = roads.iter().filter(|&&r| {
+            alongside(&l.a, &l.s, l.s[i], l.road(r), &[0, l.road(r).len()], &[l.hw[r]], tube - ALONG_IN_M, min_sin)
+        }).map(|&r| nearest(l.road(r), l.a[i])).min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, p)) = at else { break };
+        out.push((i, p));
+    }
+    out
+}
+
+/// (distance, point) of the polyline's point nearest to e.
+fn nearest(line: &[[f64; 2]], e: [f64; 2]) -> (f64, [f64; 2]) {
+    let mut best = (f64::INFINITY, e);
+    for w in line.windows(2) {
+        let (ex, ey) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+        let t = (((e[0] - w[0][0]) * ex + (e[1] - w[0][1]) * ey) / (ex * ex + ey * ey).max(1e-12)).clamp(0.0, 1.0);
+        let at = [w[0][0] + t * ex, w[0][1] + t * ey];
+        let d = ((e[0] - at[0]).sq() + (e[1] - at[1]).sq()).sqrt();
+        if d < best.0 {
+            best = (d, at);
+        }
+    }
+    best
 }
 
 /// A covered run of samples: its kind, how far (m along) the roads over it reach on its own line, and over the whole tube.
@@ -309,8 +374,20 @@ fn runs_over(l: &Lines, cover: Option<&[f64]>, min_cover: f64, clear: f64, min_s
     (out, roads)
 }
 
+/// The covered sections of k: (first, last) sample.
+fn covered_runs(k: &[i64]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (q, _) in k.iter().enumerate().filter(|v| *v.1 != 0) {
+        match out.last_mut() {
+            Some(r) if r.1 + 1 == q => r.1 = q,
+            _ => out.push((q, q)),
+        }
+    }
+    out
+}
+
 /// tunnel_cover_askew, plain.
-fn askew_points(l: &Lines, cover: &[f64], min_cover: f64, clear: f64, min_sin: f64, reach: f64, tube: f64) -> Vec<(usize, f64, f64)> {
+fn askew_points(l: &Lines, cover: &[f64], min_cover: f64, clear: f64, min_sin: f64, reach: f64, tube: f64) -> Vec<(usize, f64, f64, bool)> {
     let n = l.k.len();
     if n < 2 || !(tube > 0.0) {
         return Vec::new();
@@ -344,7 +421,16 @@ fn askew_points(l: &Lines, cover: &[f64], min_cover: f64, clear: f64, min_sin: f
             }
         }
         if let Some((_, at)) = best {
-            out.push((q, at[0], at[1]));
+            out.push((q, at[0], at[1], false));
+        }
+    }
+    // (and under a road running along the tunnel over its edge past a covered section's end: along_past)
+    let covered = cover_roads_core(l, Some(cover), min_cover, clear, min_sin, reach, 0.0, tube, None);
+    for run in covered_runs(&covered) {
+        for (q, at) in along_past(l, run, true, min_sin, tube).into_iter().chain(along_past(l, run, false, min_sin, tube)) {
+            if covered[q] == 0 && !out.iter().any(|v: &(usize, f64, f64, bool)| v.0 == q) {
+                out.push((q, at[0], at[1], true));
+            }
         }
     }
     out
@@ -366,6 +452,20 @@ fn cover_roads_core(l: &Lines, cover: Option<&[f64]>, min_cover: f64, clear: f64
         for q in 0..n {
             if k[q] == 0 && (within(s, q, r.lo, r.hi) || (within(s, q, r.lo_all, r.hi_all) && fits(q))) {
                 k[q] = r.kind;
+            }
+        }
+    }
+    // (on under a road running along the tunnel over its edge, as far as the tube fits under it without a gap)
+    if let Some(o) = over {
+        let low = |q: usize| o.get(q).is_some_and(|v| v.is_finite());
+        for run in covered_runs(&k) {
+            for (at, back) in [(run.0, true), (run.1, false)] {
+                for (q, _) in along_past(l, run, back, min_sin, tube) {
+                    if k[q] != 0 || !low(q) {
+                        break;
+                    }
+                    k[q] = k[at];
+                }
             }
         }
     }
@@ -397,10 +497,11 @@ fn cover_roads_core(l: &Lines, cover: Option<&[f64]>, min_cover: f64, clear: f64
 /// road: / max(sin, prm[1])) reaches over a portal, within prm[2] m outside it, moves that portal past it, prm[3] m at
 /// most, never past the line's ends. OSM often ends an underpass's tunnel inside the carriageway over it: the
 /// portal's approach cut ran through the A-7's lanes near Malaga, a 2.7 m dip (GitHub #450). tube: the road's own half width
-/// (askew_reach). Pure (levelrules.rs).
+/// (askew_reach). on: each range's ends that are no portal, for the road goes on in another tunnel there: they stay,
+/// whatever runs over them. Pure (levelrules.rs).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tunnel_reach_core(a: &[[f64; 2]], s: &[f64], ranges: &[[f64; 2]], p: &[[f64; 2]], st: &[usize],
-                                hw: &[f64], prm: &[f64], tube: f64) -> Vec<[f64; 2]> {
+                                hw: &[f64], prm: &[f64], tube: f64, on: &[[bool; 2]]) -> Vec<[f64; 2]> {
     let (clear, min_sin, reach, grow, end_m) = (prm[0], prm[1], prm[2], prm[3], prm[4]);
     let (shrink, min_len) = (prm[5], prm[6]);
     let total = s.last().copied().unwrap_or(0.0);
@@ -439,17 +540,29 @@ pub(crate) fn tunnel_reach_core(a: &[[f64; 2]], s: &[f64], ranges: &[[f64; 2]], 
         // at Goeschenen stood as an arch and a mound in the A2's lanes): moved into the tunnel until clear, at most
         // shrink m; less than min_len of tunnel left: none (lo = hi)
         let (lo_start, hi_start) = (lo, hi);
-        while lo < hi - min_len && lo - lo_start < shrink && alongside(a, s, lo, p, st, hw, clear, min_sin) {
-            lo += 1.0;
-        }
-        while hi > lo + min_len && hi_start - hi < shrink && alongside(a, s, hi, p, st, hw, clear, min_sin) {
-            hi -= 1.0;
-        }
-        if hi - lo <= min_len
-            && (alongside(a, s, lo, p, st, hw, clear, min_sin)
-                || alongside(a, s, hi, p, st, hw, clear, min_sin))
-        {
-            hi = lo;
+        let on = on.get(r).copied().unwrap_or([false; 2]);
+        let trim = |on: [bool; 2]| -> [f64; 2] {
+            let (mut lo, mut hi) = (lo_start, hi_start);
+            while !on[0] && lo < hi - min_len && lo - lo_start < shrink && alongside(a, s, lo, p, st, hw, clear, min_sin) {
+                lo += 1.0;
+            }
+            while !on[1] && hi > lo + min_len && hi_start - hi < shrink && alongside(a, s, hi, p, st, hw, clear, min_sin) {
+                hi -= 1.0;
+            }
+            let none = hi - lo <= min_len
+                && !(on[0] && on[1])
+                && (!on[0] && alongside(a, s, lo, p, st, hw, clear, min_sin)
+                    || !on[1] && alongside(a, s, hi, p, st, hw, clear, min_sin));
+            [lo, if none { lo } else { hi }]
+        };
+        [lo, hi] = trim(on);
+        // (a short piece with one portal, none without the tunnel it joins: none as well. It climbs from that tunnel's floor
+        // to the ground in its few metres: with 41 m of one the whole network under a fjord had no solution)
+        if on[0] != on[1] {
+            let own = trim([false; 2]);
+            if own[1] <= own[0] {
+                hi = lo;
+            }
         }
         out[r] = [lo, hi];
     }
@@ -508,9 +621,18 @@ mod street_tests {
         let s: Vec<f64> = xy.iter().map(|p| p[0]).collect();
         // a street square across at 50 m (5 m half width), one ending on the line at 80 m, one that never reaches it
         let pts = [[50.0, -30.0], [50.0, 30.0], [80.0, 40.0], [80.0, -0.5], [20.0, 5.0], [20.0, 30.0]];
-        let m = street_marks(&xy, &s, &pts, &[0, 2, 4, 6], &[5.0, 5.0, 5.0], 2.0, 0.35, 2.0);
+        let m = street_marks(&xy, &s, &pts, &[0, 2, 4, 6], &[5.0, 5.0, 5.0], 2.0, 0.35, 2.0, false);
         for (at, v) in s.iter().zip(&m) {
             assert_eq!(*v > 0.5, (40.0..=60.0).contains(at), "{at}: {v}");
         }
+    }
+
+    #[test]
+    fn a_road_crossing_at_a_shallow_angle_is_no_street_across() {
+        let xy: Vec<[f64; 2]> = (0..=25).map(|i| [i as f64 * 4.0, 0.0]).collect();
+        let s: Vec<f64> = xy.iter().map(|p| p[0]).collect();
+        let pts = [[20.0, -6.0], [80.0, 6.0]];     // (11 degrees)
+        let m = |across| street_marks(&xy, &s, &pts, &[0, 2], &[5.0], 2.0, 0.4, 2.0, across).iter().any(|v| *v > 0.5);
+        assert!(m(false) && !m(true));
     }
 }

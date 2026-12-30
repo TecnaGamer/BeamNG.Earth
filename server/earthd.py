@@ -4555,7 +4555,7 @@ class Server:
                                                  exclude_fids=bounds.wall_ids)
         except Exception as ex:
             log.warning("stone walls: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
-        tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls)
+        tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls, ctx)
         import railways
         rail_props = []                 # (buffer stops and the walk signs at footway crossings: railways.tile_mesh's furniture)
         if rail_early is not None:      # (made above, before the decks: BNE_RAIL_ROAD_FIT)

@@ -303,6 +303,7 @@ MOUTH_ARM_COS = 0.5         # a road that leaves a dry portal beside the approac
 MOUTH_ARM_M = 10.0          # ... 60 degrees of the way out and off that line this far along, is cut into the hill with it ...
 MOUTH_ARM_OFF_M = 1.5       # ... if it stands this far off it there
 MOUTH_ROOM_M = 2.6          # m a dry portal is lowered by at most to have streets over its tunnel on its roof (_portal_room)
+MOUTH_MATE_M = 6.0          # m from one portal to the outer end of the other's line (steps of MOUTH_STEP_M): one road between
 MOUTH_ROUND_M = 15.0        # m either side over which what a road is lowered by is meaned (no crest where it ends)
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
@@ -2181,6 +2182,27 @@ def _plan_ranks(ps, specs):
     return np.array([int(getattr(p, "rank", GRADE_RANK_NONE)) for p in ps], np.int64)
 
 
+def _keep_mouth(q, p):
+    """Plan q, made of p on the same line, keeps p's mark of a tunnel's portal where p has one (_Junctions): without it
+    the next snap draws the road's end up to the street that crosses over the tunnel."""
+    m = getattr(p, "mouth", None)
+    if m is not None:
+        q.mouth = m
+
+
+def _raised(p, z, widen=True):
+    """Plan p at the heights z, on its own line: what a cell's passes over its roads carry over (widen: its hairpins'
+    and tapers' too). The marks of a tunnel's own plans are no ground road's here."""
+    q = Plan(p.xy, z, p.half, p.abut, p.cut, p.road_half)
+    q.rid, q.max_wall, q.bank = p.rid, p.max_wall, getattr(p, "bank", None)
+    q.rank = getattr(p, "rank", GRADE_RANK_NONE)
+    q.steep = getattr(p, "steep", False)
+    if widen:
+        set_widen(q, getattr(p, "widen", None))
+    _keep_mouth(q, p)
+    return q
+
+
 def _replan(p, xy, z, abut=None, cut=False):
     """A new Plan of p's road on line xy / heights z (abut: its ends' abutments, p's by default; cut: p's cuttings
     kept, else none), p's other attributes carried over."""
@@ -2193,6 +2215,8 @@ def _replan(p, xy, z, abut=None, cut=False):
     q.tunnel_mouth = bool(getattr(p, "tunnel_mouth", False))
     q.surface_width = getattr(p, "surface_width", False)
     set_widen(q, getattr(p, "widen", None))
+    if xy is p.xy:          # (a stretch of it ends elsewhere)
+        _keep_mouth(q, p)
     return q
 
 
@@ -4474,11 +4498,7 @@ class _Planner:
                 if a is not None:
                     add = a if add is None else np.maximum(add, a)
             if add is not None:
-                np_ = Plan(p.xy, p.z + add, p.half, p.abut, p.cut, p.road_half)
-                np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
-                np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
-                np_.steep = getattr(p, "steep", False)
-                set_widen(np_, getattr(p, "widen", None))
+                np_ = _raised(p, p.z + add)
                 plans[i] = (fid, np_)
         before = [np.asarray(p.z, np.float64).copy() for _f, p in plans]
         if FREEWAY_LONG_LIFT:
@@ -4539,11 +4559,7 @@ class _Planner:
                 if a is not None:
                     add = a if add is None else np.maximum(add, a)
             if add is not None:
-                np_ = Plan(p.xy, p.z + add, p.half, p.abut, p.cut, p.road_half)
-                np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
-                np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
-                np_.steep = getattr(p, "steep", False)
-                set_widen(np_, getattr(p, "widen", None))
+                np_ = _raised(p, p.z + add)
                 plans[i] = (fid, np_)
 
     def _crosses_freeway(self, bridge, cs):
@@ -5106,15 +5122,13 @@ class _Planner:
                 z1 = np.where(np.isfinite(low_t), np.maximum(z1, np.minimum(z0, low_t)), z1)
             if UNDER_SEA_ON:                    # (every point: a dip's flat and ramps, a joined road's share)
                 z1 = np.where(z0 >= UNDER_POLDER_M, np.maximum(z1, np.minimum(z0, floor)), z1)
-            np_ = Plan(p.xy, z1, p.half, p.abut, p.cut, p.road_half)
-            np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
+            np_ = _raised(p, z1)
             # (a road dipped under a deck crosses the roads there, it does not join them: no grade rank, the plain blend
             # (grade_rank's side ease pulled Perth's Tonkin Highway out of its dip toward the road over it, a 3.4 m step
             # in 4 m where it met the dipped roads, test_interchanges, PR #1050))
             dipped = float(np.max(z0 - z1)) > UNDER_RANK_DIP_M if len(z0) else False
-            np_.rank = dug_rank(getattr(p, "rank", GRADE_RANK_NONE)) if dipped else getattr(p, "rank", GRADE_RANK_NONE)
-            np_.steep = getattr(p, "steep", False)
-            set_widen(np_, getattr(p, "widen", None))
+            if dipped:
+                np_.rank = dug_rank(np_.rank)
             plans[n] = (fid, np_)
 
     def _under_ground(self, lines, smooth, cands, decks=None):
@@ -5681,10 +5695,7 @@ class _Planner:
             z = self._cw_z_at(xy, xy, str(fid).split(":")[0])
             if z is None:
                 continue
-            np_ = Plan(p.xy, z, p.half, p.abut, p.cut, p.road_half)
-            np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
-            np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
-            np_.steep = getattr(p, "steep", False)
+            np_ = _raised(p, z, widen=False)
             plans[n] = (fid, np_)
 
     def _pin_cw_ends(self, plans, specs):
@@ -5728,11 +5739,7 @@ class _Planner:
                 out = out + ((prof - z) if prof is not None else d) * w
                 pins.append((float(xy[end][0]), float(xy[end][1]), float(z[end]) + d))
             if np.abs(out - z).max() > 1e-6:
-                np_ = Plan(p.xy, out, p.half, p.abut, p.cut, p.road_half)
-                np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
-                np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
-                np_.steep = getattr(p, "steep", False)
-                set_widen(np_, getattr(p, "widen", None))
+                np_ = _raised(p, out)
                 plans[n] = (fid, np_)
                 done = True
         # the roads that end at the same abutment (a street off the bridge's end): down from the deck's height
@@ -5757,11 +5764,7 @@ class _Planner:
                     out = out + d * t * t * (3.0 - 2.0 * t)
                 out = self._hold_mouth(out, a)
             if np.abs(out - z).max() > 1e-6:
-                np_ = Plan(p.xy, out, p.half, p.abut, p.cut, p.road_half)
-                np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
-                np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
-                np_.steep = getattr(p, "steep", False)
-                set_widen(np_, getattr(p, "widen", None))
+                np_ = _raised(p, out)
                 plans[n] = (fid, np_)
                 done = True
         return done
@@ -7463,11 +7466,7 @@ class _Planner:
                     continue
                 out = out + add
             if np.abs(out - z).max() > 1e-6:
-                np_ = Plan(p.xy, out, p.half, p.abut, p.cut, p.road_half)
-                np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
-                np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
-                np_.steep = getattr(p, "steep", False)
-                set_widen(np_, getattr(p, "widen", None))
+                np_ = _raised(p, out)
                 plans[n] = (fid, np_)
                 done = True
         return done
@@ -7797,11 +7796,7 @@ class _Planner:
                     add = np.maximum(add, np.where(on, dnp.interp(s_, arc, ramp), 0.0))
             if float(add.max()) < 0.05:
                 continue
-            np_ = Plan(p.xy, np.asarray(p.z, np.float64) + add, p.half, p.abut, p.cut, p.road_half)
-            np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
-            np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
-            np_.steep = getattr(p, "steep", False)
-            set_widen(np_, getattr(p, "widen", None))
+            np_ = _raised(p, np.asarray(p.z, np.float64) + add)
             plans[i] = (fid, np_)
             raised.add(i)
         return raised
@@ -8661,7 +8656,18 @@ class _Planner:
             np.ascontiguousarray(np.concatenate([np.asarray(p.xy, np.float64)[:, :2] for p in road]).reshape(-1)),
             np.concatenate([np.asarray(p.z, np.float64) for p in road]), least))
             for least in (MOUTH_HIGH_M, MOUTH_WET_HIGH_M))
-        return [a for a, d, w in zip(appr, dry, wet) if (w if a[3] else d)]
+        kept = np.array([bool(w if a[3] else d) for a, d, w in zip(appr, dry, wet)])
+        # (the open metres between two dry tunnels are one road: lowered from one portal alone it kept its own height
+        # before the other, a hump the second tunnel's floor started on)
+        pair = np.array([not a[3] and len(a[0]) >= 2 for a in appr])
+        if (kept & pair).any() and (~kept & pair).any():
+            at = np.flatnonzero(pair)
+            fast.require(0, "tunnel_mouth_mates")
+            kept[at] = np.asarray(fast._ef.tunnel_mouth_mates(
+                np.ascontiguousarray(np.concatenate([np.asarray(appr[i][0], np.float64)[:, :2] for i in at]).reshape(-1)),
+                np.r_[0, np.cumsum([len(appr[i][0]) for i in at])].astype(np.int64), kept[at].astype(np.int64),
+                MOUTH_MATE_M, 2.0 * MOUTH_RULES[0])) > 0
+        return [a for a, k in zip(appr, kept) if k]
 
     def _feature_near(self, feats, i, box):
         """Does feature i's line reach the frame box (x0, y0, x1, y1)? By its points' bounds: cheap, no specs."""
@@ -9616,7 +9622,7 @@ class _Planner:
         reach = 2.0 * (float(np.max(pack.rh)) + OPEN_CLEAR_M) + 1.0 + float(np.max(dnp.hypot(*(pack.b - pack.a).T)))
         lines = [(np.ascontiguousarray(xy if xy.shape[1] > 2 else np.c_[xy, np.full(len(xy), np.nan)], np.float64),
                   float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M)) for xy, hw in _zones_near(covers, ee, nn, reach)]
-        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, -under, foot, pack.a,
+        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, -under, foot, foot_, pack.a,
                                     pack.b, pack.za, pack.zb, pack.rh, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
         keep[at] = kept
 
@@ -11687,11 +11693,7 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None, lifted=()):
             log.debug("grading: ramp envelope rid %s: %s -> %s, nodes %s", p.rid, np.round(np.asarray(p.z), 2).tolist(),
                       np.round(z[i], 2).tolist(), [(k, round(a_, 1), v, k in fixed) for k, a_, v in plan_nodes[i]])
         if np.abs(z[i] - np.asarray(p.z, np.float64)).max() > 0.01:
-            np_ = Plan(p.xy, z[i], p.half, p.abut, p.cut, p.road_half)
-            np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
-            np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
-            np_.steep = getattr(p, "steep", False)
-            set_widen(np_, getattr(p, "widen", None))
+            np_ = _raised(p, z[i])
             plans[i] = (plans[i][0], np_)
 
 

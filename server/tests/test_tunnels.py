@@ -1094,8 +1094,268 @@ class SectionFloors(unittest.TestCase):
             got = roadmesh.trim_overlaps(roadmesh.ribbon_pairs([{**c, "tunnel": False} for c in chunks]))
         self.assertLess(min(float(np.min(np.hypot(*(r[0] - r[1]).T))) for r, c in got), 12.0, "the test sees the cut")
 
+    def floors(self, *rows, **more):
+        """[(right edge, left edge)] of floors along x, each (y, width, height), as a road tile trims them."""
+        x = np.arange(0.0, 60.1, 4.0)
+        ch = {"m": "asphalt", "tl": 10.0, "p": 0, "deck": True, "fixed": True, "tunnel": True, **more}
+        chunks = [{**ch, "fid": f"f{i}", "w": w, "n": np.c_[x, np.full(len(x), y), np.full(len(x), z)].tolist()}
+                  for i, (y, w, z) in enumerate(rows)]
+        return [(float(r[1][5, 1]), float(r[0][5, 1])) for r, _c in roadmesh.trim_overlaps(roadmesh.ribbon_pairs(chunks))]
+
+    def test_two_floors_side_by_side_at_nearly_one_height_meet_halfway(self):
+        """A city motorway's tunnel: the southbound road 0.05-0.27 m over the northbound one lay over most of its
+        left lane (kept whole up to TRIM_DZ apart, as two bridges still are)."""
+        for dz in (0.05, 0.14, 0.27, 0.5):
+            with self.subTest(dz=dz):
+                (r0, l0), (r1, l1) = self.floors((0.0, 17.1, 5.0), (12.6, 15.6, 5.0 + dz))
+                np.testing.assert_allclose((r0, l0, r1, l1), (-8.55, 6.3, 6.3, 20.4), atol=1e-6)
+        (r0, l0), (r1, l1) = self.floors((0.0, 17.1, 5.0), (12.6, 15.6, 5.0))
+        np.testing.assert_allclose((r0, l0, r1, l1), (-8.55, 8.55, 4.8, 20.4), atol=1e-6)
+        (r0, l0), (r1, l1) = self.floors((0.0, 17.1, 5.0), (12.6, 15.6, 5.27), tunnel=False)
+        np.testing.assert_allclose((r0, l0, r1, l1), (-8.55, 8.55, 4.8, 20.4), atol=1e-6)
+
+    def test_a_floor_keeps_the_side_no_other_floor_lies_under(self):
+        """A narrow ramp inside its wide road's floor: the wide one was cut to the line between the two centre lines on
+        both sides of the narrow one, and past that one's far edge there was no floor at all."""
+        for dz in (0.08, 0.5):
+            with self.subTest(dz=dz):
+                wide, ramp = self.floors((0.0, 15.6, 5.0), (0.74, 8.3, 5.0 + dz))
+                np.testing.assert_allclose(wide, (-7.8, 7.8), atol=1e-6)
+                self.assertAlmostEqual(ramp[1], 0.74 + 4.15, places=6)
+
+    def test_no_kerb_of_a_tube_stands_in_the_lanes_beside_it(self):
+        """Two bores in one hollow, the second's floor a little higher: its shoulder lay in the first one's lanes."""
+        def bore(y, w, z):
+            pts = np.c_[line(0, 40), np.full(11, z)]
+            pts[:, 1] = y
+            ch = roads._chunk({**roads.TUNNEL, "deck": True, "tunnel": True}, w, pts)
+            return {**ch, "fixed": True, "deck": True, "tunnel": True, "portal": [False, False]}
+
+        def flat_over(chunks, y0, y1):
+            P, T, *_ = roadmesh.tunnel(chunks, (0.0, 0.0, 0.0))
+            tri = P[T]
+            low = tri[:, :, 2].max(1) < 5.4
+            return int((low & (tri[:, :, 2].max(1) > 5.0) & (tri[:, :, 1].min(1) >= y0) & (tri[:, :, 1].max(1) <= y1)
+                        & (np.ptp(tri[:, :, 2], axis=1) < 0.01)).sum())
+        for dz in (0.05, 0.14):
+            with self.subTest(dz=dz):
+                one, two = bore(0.0, 17.1, 5.0), bore(12.6, 15.6, 5.0 + dz)
+                self.assertGreater(flat_over([two], 3.0, 8.5), 0, "alone its shoulder is there")
+                self.assertEqual(flat_over([one, two], 3.0, 8.5), 0)
+                self.assertEqual(flat_over([one, two], 20.0, 22.0), flat_over([two], 20.0, 22.0), "its outer one stays")
+
+
+class NextTileFloors(unittest.TestCase):
+    """Two carriageways with the edge between two road tiles along their median:
+    each tile drew its own whole, the higher one's slab in the other's left lane."""
+    WEST, EAST = (-256.0, -128.0, 0.0, 128.0), (0.0, -128.0, 256.0, 128.0)
+
+    class Tunnels:
+        def __init__(self, dz=0.46):
+            y = np.linspace(-200.0, 200.0, 81)
+            bend = 6.0 * np.cos(y / 70.0)               # (the two cross the tiles' edge x = 0 with it)
+            sp = Spec(17.1, "paved", False, "motorway")
+            sq = Spec(15.6, "paved", False, "motorway")
+            self.asked = []
+            self.p = [("s.0#0", sp, np.c_[bend - 8.0, y], 5.0 + dz + y * 0.002, 0.0),
+                      ("n.0#0", sq, np.c_[bend + 4.6 + y * 0.004, y], 5.0 + y * 0.002, 0.0)]
+
+        def parts(self, cells, box):
+            self.asked.append(tuple(box))
+            return self.p
+
+    def tile(self, tunnels, box):
+        near = []
+        chunks = roads._tunnel_chunks(tunnels, [], box, next_floors=near)
+        return [c for c in chunks if c.get("deck")], near
+
+    def slabs(self, chunks, near):
+        ctx, near = roadmesh._split_next(near)
+        self.assertEqual(ctx, [])
+        return roadmesh._slab_ribbons(chunks, near, {})[1]
+
+    def edges(self, slabs, y):
+        """[(x of the slab's west edge, of its east edge)] of the slabs that cross the line y."""
+        out = []
+        for r, _c in slabs:
+            for a, b in ((r[0], r[1]),):
+                if a[:, 1].min() <= y <= a[:, 1].max() and b[:, 1].min() <= y <= b[:, 1].max():
+                    xs = []
+                    for e in (a, b):
+                        o = np.argsort(e[:, 1])
+                        xs.append(float(np.interp(y, e[o, 1], e[o, 0])))
+                    out.append((min(xs), max(xs)))
+        return sorted(out)
+
+    def test_floors_of_two_tiles_end_on_one_line(self):
+        t = self.Tunnels()
+        west, east = (self.slabs(*self.tile(t, box)) for box in (self.WEST, self.EAST))
+        alone = [self.slabs(self.tile(t, box)[0], []) for box in (self.WEST, self.EAST)]
+        seen = overlap = 0
+        for y in np.arange(-60.0, 60.0, 1.7):
+            got = sorted(self.edges(west, y) + self.edges(east, y))
+            was = sorted(self.edges(alone[0], y) + self.edges(alone[1], y))
+            if len(got) != 2 or len(was) != 2:
+                continue
+            seen += 1
+            overlap = max(overlap, was[0][1] - was[1][0])
+            self.assertLess(abs(got[0][1] - got[1][0]), 0.01, f"one line at {y}")
+            self.assertAlmostEqual(got[0][0], was[0][0], places=6)      # (the outer edges as they were)
+            self.assertAlmostEqual(got[1][1], was[1][1], places=6)
+        self.assertGreater(seen, 20)
+        self.assertGreater(overlap, 3.0, "each tile alone: one in the other's lane")
+
+    def test_a_curved_floor_ends_on_one_line_at_the_tiles_edge(self):
+        """Each tile's floor was cut square to its own piece: a wedge in neither."""
+        t = self.Tunnels()
+        a = np.linspace(-0.9, 0.9, 41)                          # (a bend of 60 m radius across x = 0, 40 degrees to it)
+        xy = 60.0 * np.c_[np.sin(a + 0.4) - np.sin(0.4), np.cos(a + 0.4) - np.cos(0.4)]
+        t.p = [("c.0#0", t.p[0][1], xy, np.full(len(a), 5.0), 0.0)]
+        ends = []
+        for box in (self.WEST, self.EAST):
+            chunks, _near = self.tile(t, box)
+            rows = [(r[0][e, :2], r[1][e, :2]) for r, _c in roadmesh.ribbon_pairs(chunks) for e in (0, -1)
+                    if abs((r[0][e, 0] + r[1][e, 0]) / 2) < 2e-3]
+            self.assertEqual(len(rows), 1)
+            ends.append(sorted(tuple(p) for p in rows[0]))
+        self.assertLess(np.abs(np.array(ends[0]) - np.array(ends[1])).max(), 0.005)
+
+    def test_two_shared_tubes_with_the_plain_portal_face(self):
+        """Two pairs of bores in one tile, each pair in one tube: the first one's plain face (no ground at hand) took the
+        list of floors the second one's shoulders come in to, and the tile was not built at all."""
+        y = np.linspace(-60.0, 60.0, 31)
+        t = self.Tunnels()
+        t.p = [(f"{n}.0#0", t.p[0][1], np.c_[np.full(31, x), y], np.full(31, 5.0), 0.0)
+               for n, x in (("a", -110.0), ("b", -100.5), ("c", -40.0), ("d", -30.5))]
+        chunks = roads._tunnel_chunks(t, [], self.WEST)
+        self.assertEqual(sum(bool(c.get("tube_only")) for c in chunks), 2)
+        with mock.patch.object(roadmesh.portals, "ON", False):
+            points = roadmesh.tunnel(chunks, (0.0, 0.0, 0.0))[0]
+        self.assertTrue((points[:, 0] < -90.0).any() and (points[:, 0] > -50.0).any())
+
+    def test_no_shoulder_across_a_floor_of_the_next_tile(self):
+        """A tile's edge at an angle to the road: the tube's last metres lie beside a floor that is the next tile's. Its
+        shoulder came in to the one floor of its own tile, a slanted plate 0.1 m high across the other's lanes."""
+        d = np.array([1.0, 1.0]) / np.sqrt(2.0)
+        across = np.array([d[1], -d[0]])
+        line = np.linspace(-150.0, 150.0, 61)[:, None] * d
+        t = self.Tunnels()
+        t.p = [("s.0#0", t.p[0][1], line, np.full(61, 5.27), 0.0), ("n.0#0", t.p[1][1], line + 12.6 * across, np.full(61, 5.0), 0.0)]
+
+        def in_lane(box, with_next):
+            near = []
+            chunks = roads._tunnel_chunks(t, [], box, next_floors=near)
+            p = roadmesh.tunnel(chunks, (0.0, 0.0, 0.0), context=near if with_next else ())[0]
+            off = p[:, :2] @ across - 12.6
+            return int(((np.abs(off) < 7.0) & (p[:, 2] > 4.5) & (p[:, 2] < 5.5)).sum())
+        self.assertEqual([in_lane(box, True) for box in (self.WEST, self.EAST)], [0, 0])
+        self.assertGreater(sum(in_lane(box, False) for box in (self.WEST, self.EAST)), 0)
+
+    def test_either_tile_first_gives_the_same(self):
+        def built(order):
+            t = self.Tunnels()
+            out = {}
+            for box in order:
+                chunks, near = self.tile(t, box)
+                out[box] = [np.asarray(a).tobytes() for a in roadmesh.deck(chunks, (0.0, 0.0, 0.0), context=near)[:3]]
+            return out
+        self.assertEqual(built((self.WEST, self.EAST)), built((self.EAST, self.WEST)))
+
+    def test_nothing_more_is_read_for_the_floors_past_the_edge(self):
+        """The same parts of the same one call: what makes a tile's own tunnels short (revisit.fault) or its key change
+        (the map data's versions) is all that can change these floors."""
+        t = self.Tunnels()
+        with mock.patch.object(roads, "_tunnel_next", lambda *a: []):
+            chunks, near = self.tile(t, self.WEST)
+            self.assertEqual(t.asked, [self.WEST])
+            self.assertTrue(near and all(c["next_tile"] and "waterguard" not in c for c in near))
+            alone = [c for c in roads._tunnel_chunks(t, [], self.WEST) if c.get("deck")]
+        self.assertEqual(repr(chunks), repr(alone), "the tile's own chunks as without them")
+
+    def test_a_changed_floor_past_the_edge_changes_the_tile(self):
+        def mesh(dz):
+            t = self.Tunnels()
+            t.p[1] = t.p[1][:3] + (t.p[1][3] + dz,) + t.p[1][4:]
+            chunks, near = self.tile(t, self.WEST)
+            return roadmesh.deck(chunks, (0.0, 0.0, 0.0), context=near)[0].tobytes()
+        self.assertEqual(mesh(0.0), mesh(0.0))
+        self.assertNotEqual(mesh(0.0), mesh(-9.0), "far under it: no cut")
+
+    def test_a_floor_far_from_the_edge_is_left_out(self):
+        t = self.Tunnels()
+        t.p = [(f, s, xy + (120.0 if f == "n.0#0" else -40.0, 0.0), z, lon) for f, s, xy, z, lon in t.p]
+        near = self.tile(t, self.WEST)[1]
+        self.assertTrue(near, "its own floor going on north and south")
+        self.assertLess(max(p[0] for c in near for p in c["n"]), 0.0)
+
+    def test_no_parapet_or_median_by_a_floor_past_the_edge(self):
+        deck = {"m": "asphalt", "w": 8.0, "tl": 10.0, "p": 0, "deck": True, "fixed": True, "fid": "b",
+                "n": [[0.0, 0.0, 5.0], [40.0, 0.0, 5.0]]}
+        near = {**deck, "fid": "t", "tunnel": True, "next_tile": True, "n": [[0.0, 8.6, 5.0], [40.0, 8.6, 5.0]]}
+        one, two = (roadmesh.deck([deck], (0.0, 0.0, 0.0), context=ctx) for ctx in ((), [near]))
+        for a, b in zip(one[:3], two[:3]):
+            np.testing.assert_array_equal(a, b)
+
+    def test_an_edge_line_is_not_left_over_the_lower_floor(self):
+        x = np.arange(0.0, 60.1, 4.0)
+
+        def chunk(y, w, z, **more):
+            return {"m": "asphalt", "w": w, "tl": 10.0, "p": 0, "fixed": True,
+                    "n": np.c_[x, np.full(len(x), y), np.full(len(x), z)].tolist(), **more}
+        floor = {"deck": True, "tunnel": True}
+        line_ = {"m": "line_yellow"}
+        chunks = [chunk(0.0, 17.1, 5.0, fid="a", **floor), chunk(12.6, 15.6, 5.27, fid="b", **floor),
+                  chunk(5.0, 0.12, 5.27, **line_), chunk(-8.0, 0.12, 5.0, **line_)]
+        rb = roadmesh.ribbon_pairs(chunks)
+        self.assertEqual([r[4] for r, _c in rb][2:], ["mark", "mark"])
+        got = roadmesh._trim_skin_ribbons(rb, chunks, [], {})
+        self.assertEqual([round(float((r[0] + r[1])[0, 1] / 2), 2) for r, _c in got if r[4] == "mark"], [-8.0])
+
+
+class TubeShoulderReach(unittest.TestCase):
+    """The one tube round two bores is wider than their floors where one of them turns away: its shoulders come in to where
+    the floors end (roadmesh._reach_floors). A city motorway's tunnel had 1.2 m of
+    nothing between floor and walk."""
+
+    def shoulders(self, floors, **tube):
+        n = np.c_[np.arange(0.0, 101.0, 5.0), np.zeros(21), np.full(21, 5.0)]
+        look = {"tunnel": True, "tube_only": True, "tl": 8.0, **tube}
+        chunks = [{**look, "n": n, "w": 16.0}] + [{"tunnel": True, "no_tube": True, "n": q, "w": w, "tl": 8.0} for q, w in floors]
+        axis, u = n.copy(), np.tile([0.0, 1.0], (21, 1))
+        rows = np.zeros((4, 21, 3))
+        for r, y in zip(rows, (8.0, 9.2, -9.2, -8.0)):
+            r[:] = axis + [0.0, y, 0.0]
+        roadmesh._reach_floors(rows, axis, u, 9.2, [c for c in chunks if c.get("no_tube")])
+        return rows
+
+    def test_a_shoulder_comes_in_to_a_floor_that_ends_short_of_it(self):
+        x = np.arange(0.0, 101.0, 5.0)
+        left = np.c_[x, 4.0 - x / 100.0, np.full(21, 5.05)]         # (turns away by 1 m over the tube's length)
+        right = np.c_[x, np.full(21, -4.0), np.full(21, 5.0)]
+        rows = self.shoulders([(left, 8.0), (right, 8.0)])
+        self.assertEqual(rows[0, 0].tolist(), [0.0, 8.0, 5.0])      # (still beside it: as it was)
+        np.testing.assert_allclose(rows[0, -1], [100.0, 7.0 - roadmesh.REACH_LAP_M, 5.05 - roadmesh.SHOULDER_SINK_M])
+        np.testing.assert_allclose(rows[0, 4:, 1], 8.0 - x[4:] / 100.0 - roadmesh.REACH_LAP_M)
+        self.assertTrue((rows[-1, :, 1] == -8.0).all() and (rows[-1, :, 2] == 5.0).all())
+        self.assertTrue((rows[1, :, 1] == 9.2).all(), "the wall stays")
+
+    def test_no_floor_at_its_level_moves_nothing(self):
+        high = np.c_[np.arange(0.0, 101.0, 5.0), np.zeros(21), np.full(21, 9.0)]
+        self.assertTrue((self.shoulders([(high, 6.0)])[0, :, 1] == 8.0).all())
+        self.assertTrue((self.shoulders([])[0, :, 1] == 8.0).all())
+
 
 class KeepEdgesTest(unittest.TestCase):
+    def test_a_floor_in_its_own_tube_meets_the_one_beside_it_in_the_same_room(self):
+        """("keep_edges") within JOIN_LEVEL_M of each other two tubes are one room: both floors end halfway."""
+        lo = {"m": "asphalt", "w": 8.0, "tl": 10.0, "p": 0, "deck": True, "fixed": True, "tunnel": True, "fid": "lo",
+              "keep_edges": True, "n": [[x, 0.0, 1.0] for x in (0.0, 10.0, 30.0, 40.0)]}
+        for dz, right in ((0.5, 3.0), (3.3, 4.0)):
+            with self.subTest(dz=dz):
+                hi = {**lo, "fid": "hi", "n": [[x, 6.0, 1.0 + dz] for x in (0.0, 10.0, 30.0, 40.0)]}
+                (a, _), (b, _) = roadmesh.trim_overlaps(roadmesh.ribbon_pairs([lo, hi]))
+                np.testing.assert_allclose((a[0][1, 1], b[1][1, 1]), (right, (6.0 - 3.0) if dz < 1.0 else 2.0), atol=1e-6)
+
     def test_a_floor_in_its_own_tube_keeps_its_width_under_a_deck_over_it(self):
         """(t1k) roadmesh.trim_overlaps: a tunnel floor in its own tube ("keep_edges") is not pulled in under another
         deck running along it 1.5 m over it (its tube is built at its whole width); that deck still is."""

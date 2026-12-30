@@ -62,6 +62,53 @@ mod run_on_tests {
     }
 }
 
+/// How far along its unit normal u a tunnel's floor (its centre point p, half h wide) goes to the seam with another one
+/// (centre line om, half widths ow): as far as from the other's centre line there, or to its edge if that is nearer to
+/// it. Half the way to its nearest point is short of that where the two draw apart: each ended there and left a slit of
+/// 5-15 cm between them (an underpass in a dense city). h: they do not meet on this side.
+fn seam_at(p: [f64; 2], u: [f64; 2], h: f64, om: &[[f64; 2]], ow: &[f64]) -> f64 {
+    let over = |s: f64| {
+        let c = [p[0] + s * u[0], p[1] + s * u[1]];
+        let (d, w) = om.windows(2).zip(ow.windows(2)).fold((f64::INFINITY, 0.0), |b, (a, w)| {
+            let d = [a[1][0] - a[0][0], a[1][1] - a[0][1]];
+            let t = (((c[0] - a[0][0]) * d[0] + (c[1] - a[0][1]) * d[1]) / nmax(d[0] * d[0] + d[1] * d[1], 1e-12)).clamp(0.0, 1.0);
+            let r = (a[0][0] + t * d[0] - c[0]).dhypot(a[0][1] + t * d[1] - c[1]);
+            if r < b.0 { (r, w[0] + t * (w[1] - w[0])) } else { b }
+        });
+        d <= s.min(w)
+    };
+    if !over(h) {
+        return h;
+    }
+    let (mut a, mut b) = (0.0, h);
+    for _ in 0..30 {
+        let m = (a + b) / 2.0;
+        if over(m) { b = m } else { a = m }
+    }
+    b
+}
+
+#[cfg(test)]
+mod seam_tests {
+    use super::seam_at;
+    use crate::dm::Dm;
+
+    #[test]
+    fn two_floors_that_draw_apart_end_on_one_line() {
+        // (30 degrees between them: from each one's own point the line halfway between them)
+        let (c, s) = (30f64.to_radians().dcos(), 30f64.to_radians().dsin());
+        let (a, b) = ([[0.0, 0.0], [40.0, 0.0]], [[0.0, 0.0], [40.0 * c, 40.0 * s]]);
+        let (x, t) = (12.0, 15f64.to_radians().dtan());
+        let ka = seam_at([x, 0.0], [0.0, 1.0], 5.0, &b, &[5.0, 5.0]);
+        let kb = seam_at([x * c, x * s], [s, -c], 5.0, &a, &[5.0, 5.0]);
+        assert!((ka - x * t).abs() < 1e-6 && (kb - x * t).abs() < 1e-6, "{ka} {kb}");
+        assert!(x * s / 2.0 < ka - 0.2);         // (half the way to its nearest point: short of it)
+        // a narrow one: to its edge; one that is not reached
+        assert!((seam_at([5.0, 4.0], [0.0, -1.0], 5.0, &a, &[1.0, 1.0]) - 3.0).abs() < 1e-6);
+        assert_eq!(seam_at([5.0, 9.0], [0.0, -1.0], 3.0, &a, &[5.0, 5.0]), 3.0);
+    }
+}
+
 type Trim<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 
 /// roadmesh.trim_overlaps' cuts: the ribbons (left, right (N, 2) and z (N,) one after another, off (R + 1)), each
@@ -101,7 +148,7 @@ pub fn deck_trim_overlaps<'py>(
     // other deck is that deck's very end lies past it, not over it: no cut (a deck cut halfway toward the end of a deck
     // merging into it left a hole past that end); and the cut line at least at the other's near edge)
     let past_end = pr.len() >= 6 && pr[5] != 0.0;
-    // (a seventh value non-zero, a tunnel's floors: past its end alone, the cut line as without it. Two sections of one
+    // (a seventh value non-zero, a tunnel's floors: past its end alone, the cut line at the two floors' seam (seam_at). Two sections of one
     // bore meet end on, and on a slope the first one's end lay 0.3 m under the second's floor 4 m on: it was cut on both
     // sides there, holes 5 m long along both edges of Fort McHenry's lanes)
     let skip_end = past_end || (pr.len() >= 7 && pr[6] != 0.0);
@@ -222,9 +269,16 @@ pub fn deck_trim_overlaps<'py>(
                     }
                     // (534 coplanar mode: the cut line inside both footprints, at least to the other's near edge: a
                     // narrow deck's edge short of the midpoint left a gap to the wide one's, Codex review of P3d)
-                    let keep = if past_end { nmax(best / 2.0, best - wo) } else { best / 2.0 - gap };
-                    let cut = nmax(h[i] - keep, 0.0);
                     let on_left = (bq[0] - p[0]) * u[i][0] + (bq[1] - p[1]) * u[i][1] > 0.0;
+                    let keep = if past_end {
+                        nmax(best / 2.0, best - wo)
+                    } else if skip_end {
+                        let side = if on_left { 1.0 } else { -1.0 };
+                        seam_at(*p, [side * u[i][0], side * u[i][1]], h[i], om, ohw) - gap
+                    } else {
+                        best / 2.0 - gap
+                    };
+                    let cut = nmax(h[i] - keep, 0.0);
                     if on_left {
                         tl[i] = nmax(tl[i], cut);
                     } else {

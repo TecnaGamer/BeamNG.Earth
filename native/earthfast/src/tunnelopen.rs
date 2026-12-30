@@ -443,6 +443,72 @@ pub fn end_wall(own: (&Room, &[[f64; 2]]), at: usize, rooms: &[(&Room, &[[f64; 2
     (p, t)
 }
 
+/// m: a floor's end this near a tube's cross section still counts there.
+const REACH_PAST_M: f64 = 0.5;
+/// m: ... and a floor whose height differs less than this from the tube's.
+const REACH_DZ_M: f64 = 0.6;
+
+/// How far the floors inside one tube reach to its (left, right) at each of its cross sections: [offset from the axis,
+/// height, offset, height], NaN where none does. axis: the tube's line, unit left at each point; half: the tube's half
+/// width; floors: (line, half width). A tube round two bores is as wide as both together with a walk along each wall; a
+/// bore that leaves it narrows sooner than the tube, and between its floor and the walk there was nothing to stand on (the
+/// walk of one such tunnel, 1.2 m wide over 136 m). Pure.
+pub fn floor_reach(axis: &[[f64; 3]], left: &[[f64; 2]], half: f64, floors: &[(Vec<[f64; 3]>, f64)]) -> Vec<[f64; 4]> {
+    axis.iter().zip(left).map(|(m, u)| {
+        let mut out = [f64::NAN; 4];
+        let along = |p: &[f64; 3]| (p[0] - m[0]) * u[1] - (p[1] - m[1]) * u[0];
+        let off = |p: &[f64; 3]| (p[0] - m[0]) * u[0] + (p[1] - m[1]) * u[1];
+        for (line, w) in floors {
+            let mut meet = |o: f64, z: f64| {
+                if (z - m[2]).abs() > REACH_DZ_M || o.abs() > half {
+                    return;
+                }
+                if !(out[0] >= o + w) {
+                    (out[0], out[1]) = (o + w, z);
+                }
+                if !(out[2] <= o - w) {
+                    (out[2], out[3]) = (o - w, z);
+                }
+            };
+            for q in line.windows(2) {
+                let (a, b) = (along(&q[0]), along(&q[1]));
+                if a * b <= 0.0 && a != b {
+                    let t = a / (a - b);
+                    meet(off(&q[0]) + t * (off(&q[1]) - off(&q[0])), q[0][2] + t * (q[1][2] - q[0][2]));
+                }
+            }
+            for p in [line.first(), line.last()].into_iter().flatten() {
+                if along(p).abs() <= REACH_PAST_M {
+                    meet(off(p), p[2]);
+                }
+            }
+        }
+        out
+    }).collect()
+}
+
+/// floor_reach: axis (k, 3), left (k, 2), lines (n, 3) of the floors, starts (f + 1), halves (f): (k, 4).
+#[pyfunction]
+pub fn tunnel_floor_reach<'py>(py: Python<'py>, axis: PyReadonlyArray2<'py, f64>, left: PyReadonlyArray2<'py, f64>, half: f64,
+                               lines: PyReadonlyArray2<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                               halves: PyReadonlyArray1<'py, f64>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let (ax, le, li, hv) = (axis.as_array(), left.as_array(), lines.as_array(), halves.as_array());
+    let st: Vec<usize> = starts.as_array().iter().map(|&v| v.max(0) as usize).collect();
+    if ax.ncols() != 3 || le.ncols() != 2 || li.ncols() != 3 || le.nrows() != ax.nrows() || st.len() != hv.len() + 1
+        || st.windows(2).any(|w| w[0] > w[1]) || st.last().is_some_and(|&v| v > li.nrows()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_floor_reach: the lines do not fit"));
+    }
+    let p3 = |a: &numpy::ndarray::ArrayView2<'_, f64>, i: usize| [a[[i, 0]], a[[i, 1]], a[[i, 2]]];
+    let axis: Vec<[f64; 3]> = (0..ax.nrows()).map(|i| p3(&ax, i)).collect();
+    let left: Vec<[f64; 2]> = (0..le.nrows()).map(|i| [le[[i, 0]], le[[i, 1]]]).collect();
+    let floors: Vec<(Vec<[f64; 3]>, f64)> = st.windows(2).zip(hv).map(|(w, &h)| ((w[0]..w[1]).map(|i| p3(&li, i)).collect(), h)).collect();
+    let rows: Vec<Vec<f64>> = floor_reach(&axis, &left, half, &floors).iter().map(|r| r.to_vec()).collect();
+    if rows.is_empty() {
+        return Ok(PyArray2::zeros(py, [0, 4], false));
+    }
+    Ok(PyArray2::from_vec2(py, &rows)?)
+}
+
 /// end_wall for each (room, end) in ends: (points (n, 3), triangles (m, 3), uvs (n, 2), the room each triangle closes
 /// (m,)). lines, starts, dims as tunnel_open_rooms'; secs (k, 2) with sec_starts (rooms + 1): each room's section, an empty
 /// one is open to the sky, a single point is a floor in another road's tube. None: nothing to close.
@@ -699,5 +765,23 @@ mod tests {
         let (q, u, _) = open_rooms(&p, &t, &[0, 0], &[0, 0], &[room([0.0, 0.0, 0.0], [40.0, 0.0, 0.0]), lane], 1, &R);
         let gone = 40.0 * 4.6 - area(&q, &u);
         assert!((gone - 3.7 * 4.2).abs() < 3.0, "{gone}");
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::floor_reach;
+
+    #[test]
+    fn the_floors_reach_as_far_as_the_widest_at_the_tubes_level() {
+        let axis: Vec<[f64; 3]> = (0..=10).map(|i| [i as f64 * 10.0, 0.0, 5.0]).collect();
+        let left = vec![[0.0, 1.0]; 11];
+        let line = |y: f64, z: f64, to: f64| vec![[0.0, y, z], [to, y, z]];
+        let floors = vec![(line(3.0, 5.1, 100.0), 3.5), (line(-3.0, 5.0, 60.0), 3.0), (line(0.0, 9.0, 100.0), 7.0)];
+        let got = floor_reach(&axis, &left, 8.0, &floors);
+        assert_eq!(got[0], [6.5, 5.1, -6.0, 5.0]);          // (a road 4 m over them is no floor of this tube)
+        assert_eq!(got[6], [6.5, 5.1, -6.0, 5.0]);
+        assert_eq!(got[7], [6.5, 5.1, -0.5, 5.1]);          // where the second one has left
+        assert!(floor_reach(&axis, &left, 8.0, &[]).iter().flatten().all(|v| v.is_nan()));
     }
 }

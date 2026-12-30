@@ -123,12 +123,12 @@ class RequireTest(unittest.TestCase):
         import re
         lib = (Path(fast.__file__).parents[1] / "native" / "earthfast" / "src" / "lib.rs").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r'm\.add\("TUNNEL_SHAPE_ABI", (\d+)\)', lib), [str(fast.ROAD_ABIS["TUNNEL_SHAPE_ABI"])])
-        for module in (None, types.SimpleNamespace(VERSION=9999), types.SimpleNamespace(VERSION=9999, TUNNEL_SHAPE_ABI=0)):
+        for module in (None, types.SimpleNamespace(VERSION=9999), types.SimpleNamespace(VERSION=9999, TUNNEL_SHAPE_ABI=1)):
             with mock.patch.object(fast, "_ef", module), self.assertRaises(fast.NativeMissing) as got:
-                fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_sill")
+                fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sill")
             self.assertIn(fast.REBUILD, str(got.exception))
-        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=1)):
-            fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_sill")
+        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=2)):
+            fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sill")
 
     def test_road_interfaces_by_name(self):
         """A module of another branch with the same VERSION is refused at the server's start, not cell by cell."""
@@ -154,9 +154,9 @@ class RequireTest(unittest.TestCase):
             if shape is not None:
                 old.TUNNEL_SHAPE_ABI = shape
             with mock.patch.object(fast, "_ef", old), \
-                    self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI 1.*{'none' if shape is None else shape}"):
+                    self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI {fast.ROAD_ABIS['TUNNEL_SHAPE_ABI']}.*{'none' if shape is None else shape}"):
                 fast.road_api()
-        old.TUNNEL_SHAPE_ABI = 1
+        old.TUNNEL_SHAPE_ABI = 2
         for name, want in (("BRIDGE_ENDS_ABI", 2), ("RAIL_DECKS_ABI", 1)):  # (a module before the eighth bridge batch)
             for have in (None, *range(want)):
                 if have is not None:
