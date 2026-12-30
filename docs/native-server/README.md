@@ -21,7 +21,7 @@ As of 2026-12-30, 15:25 UTC. `dev` is at `01cac2f4` with native 738. No release 
 - **Drafts, all on that `dev`, GitHub's checks green on Linux and Windows:**
   - #2423 removes 24 copied files; the native crates use the originals instead. About 5,200 lines less. It gets one more merge of `dev` before it can go in.
   - #2300, #2302 and #2315 build on each other: waiting blocks, messages about progress, quick ground.
-- **Draft #2439, just opened:** two repairs of the elevation download, needed before anybody turns it on. GitHub's checks are still running.
+- **Draft #2439:** two repairs of the elevation download, needed before anybody turns it on. GitHub's checks are green on Linux and Windows.
 - **Local only:** a small repair of the rule for waiting blocks in #2300.
 - **Not tried by anyone:** a real game with the native server.
 
