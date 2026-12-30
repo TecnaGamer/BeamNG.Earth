@@ -368,6 +368,50 @@ fn ridge_and_slopes_match_the_development_server_across_four_tiles() {
     stop(&mut server);
 }
 
+#[test]
+fn entry_requests_finish_without_providers_or_an_anchor() {
+    let root = fixture();
+    let (mut server, port, sid) = launch(&root.0);
+    let mut a = connect(port);
+    let mut b = connect(port);
+    hello(&mut a, &sid);
+    hello(&mut b, &sid);
+
+    // Pipeline across two clients with overlapping request ids. No invented
+    // coordinates: core.lua resumes defaultStart on this exact response.
+    send(&mut a, json!({"type":"random_place","id":7}));
+    send(
+        &mut b,
+        json!({"type":"stations","id":7,"lat":49.2,"lon":7.3,
+        "r_km":1,"kinds":["fuel"],"mode":"near"}),
+    );
+    send(&mut a, json!({"type":"server_list"}));
+    send(&mut b, json!({"type":"random_place","id":8}));
+    assert_eq!(
+        frame::read_frame(&mut b).unwrap().unwrap(),
+        br#"{"type":"stations_result","id":7,"items":[],"partial":false,"error":"no stations"}"#
+    );
+    assert_eq!(
+        frame::read_frame(&mut a).unwrap().unwrap(),
+        br#"{"type":"random_place_result","id":7}"#
+    );
+    assert_eq!(
+        frame::read_frame(&mut a).unwrap().unwrap(),
+        br#"{"type":"server_list","error":"the server list did not answer"}"#
+    );
+    assert_eq!(
+        receive(&mut b, "random_place_result"),
+        json!({"type":"random_place_result","id":8})
+    );
+    // A retired terrain session must stay quiet. The next frame is the
+    // response to a new hello, not a late reply from the previous session.
+    send(&mut a, json!({"type":"terrain_release","unloaded":true}));
+    send(&mut a, json!({"type":"random_place","id":9}));
+    hello(&mut a, &sid);
+    drop((a, b));
+    stop(&mut server);
+}
+
 fn prepare(s: &mut TcpStream, request: u64, purpose: &str, lat: f64, reply: &str) -> Value {
     let mut msg = json!({"type":"prepare_anchor","requestId":request,"lat":lat,"lon":0.0});
     if !purpose.is_empty() {
