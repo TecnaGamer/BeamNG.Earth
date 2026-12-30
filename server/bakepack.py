@@ -41,9 +41,8 @@ _bp_ctx = None
 def _bp_native():
     global _bp_api, _bp_ctx
     import fast
-    fast.require(714, "baked road packs")
-    if getattr(fast._ef, "BAKE_PACK_ABI", None) != 3:
-        raise fast.NativeMissing("Rebuild earthfast for baked road packs. " + fast.REBUILD)
+    fast.require(742, "baked road packs")
+    fast.require_abi("BAKE_PACK_ABI", 3, "baked road packs")
     _bp_ctx = sys.modules[__name__]
     _bp_api = fast._ef
     return _bp_api

@@ -54,9 +54,8 @@ _wt_ctx = sys.modules[__name__]
 def _wt_native():
     global _wt_api
     import fast
-    fast.require(711,"wind turbine placement")
-    if getattr(fast._ef, "WIND_TURBINE_ABI", None) != 3:
-        raise fast.NativeMissing("Rebuild earthfast for wind turbine placement. " + fast.REBUILD)
+    fast.require(742, "wind turbine placement")
+    fast.require_abi("WIND_TURBINE_ABI", 3, "wind turbine placement")
     _wt_api = fast._ef
     return _wt_api
 
@@ -290,7 +289,7 @@ def rows_for_features(frame, features, elev, collide=True):
         import revisit
         revisit.fault()
         log.debug("wind turbine terrain unavailable: %s", result)
-        return []
+        result = []         # (the error's traceback holds this frame)
     return result
 
 

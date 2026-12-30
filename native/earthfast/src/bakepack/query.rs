@@ -1,5 +1,4 @@
-//! Baked plan lookup. A stamp includes size and modification time as well as
-//! the name. Stat the directory outside the lock; publish only a complete list.
+//! Baked pack lookup: names, metadata and keys. server/bakepack.py lists, locks and reads the files.
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     intern,
