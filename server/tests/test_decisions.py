@@ -753,7 +753,7 @@ class SliceRuleKeyTest(unittest.TestCase):
                            capture_output=True, text=True, timeout=300)
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
-        # (PLANS_FORMAT 190: two roads from one node, two bridges from one end of a street, no hole for a bridge too short to build, approaches walled beside a road; PLANS_FORMAT 189 and FACTS_FORMAT 67, the outside contributors' batch: PRs #1595 and #1799; before it FACTS_FORMAT 64 and PLANS_FORMAT 187: a merged road's own lanes, GitHub #1768, motorway lanes 3.7 m wide,
+        # (PLANS_FORMAT 190: no hole for a bridge too short to build; PLANS_FORMAT 189 and FACTS_FORMAT 67, the outside contributors' batch: PRs #1595 and #1799; before it FACTS_FORMAT 64 and PLANS_FORMAT 187: a merged road's own lanes, GitHub #1768, motorway lanes 3.7 m wide,
         # GitHub #1785, the fourth tunnel batch (185), the eighth bridge batch (186), and roads through a lowered junction and ramps' mapped widths; the archives made before them are
         # not read)
         self.assertEqual((rule2["plans"], rule2["facts"]), ("114.35", 35))

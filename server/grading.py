@@ -4472,13 +4472,10 @@ class _Planner:
                 # into its two carriageways past Wezep's A28 deck, 19 m off its abutment, held the ramp's 1:2 fill to
                 # 3.3 m of 4.7, its deck end 1 m under the ramp, a dip where the deck met it, the user 2026-11-01)
                 solved = len(got) > 6 and bool(got[5])
-                # (over a freeway too, _jr_at: a driveway 15 m beside the ramp held the 1:2 fill, and with it the deck, to
-                # half the height it needs over the lanes)
-                walled = measured or solved or (JUNCTION_RAISE_ON and self._jr_at(e))
                 # (a motorway's or trunk's ramp at XS_FIXED_GRADE: a hump at 5 % on a freeway, Perth's Mitchell
                 # Freeway rising 3-4 m to each of its street bridges, the user 2026-11-01)
                 a = approach_add(p.xy, at_end, lift, p.half, others,
-                                 MEASURED_SIDE_RUN if walled else SLOPE_RUN,
+                                 MEASURED_SIDE_RUN if measured or solved else SLOPE_RUN,
                                  XS_FIXED_GRADE if solved and _never_raised(specs[i]) else None,
                                  fill_z=p.z if APPROACH_FILL else None)
                 _la, _lo, _ = self.frame.enu_to_geodetic(np.array([e[0]]), np.array([e[1]]), 0.0)
@@ -5852,12 +5849,12 @@ class _Planner:
         if got is None:
             return 0.0
         lift, others, approaches = got[:3]
-        walled = (len(got) > 4 and got[4] is not None) or (len(got) > 6 and got[5]) or \
-            (JUNCTION_RAISE_ON and self._jr_at(xy))         # (as _lift_approaches)
         best = 0.0
         for line, half in approaches:
             at_end = bool(dnp.hypot(*(line[-1] - xy)) <= dnp.hypot(*(line[0] - xy)))
-            a = approach_add(line, at_end, lift, half, others, MEASURED_SIDE_RUN if walled else SLOPE_RUN)
+            a = approach_add(line, at_end, lift, half, others,
+                             MEASURED_SIDE_RUN if (len(got) > 4 and got[4] is not None) or (len(got) > 6 and got[5])
+                             else SLOPE_RUN)
             if a is not None:
                 best = max(best, float(a[-1] if at_end else a[0]))
             if JR_CARRY and JUNCTION_RAISE_ON and JR_RAISE and best < lift:
@@ -6782,7 +6779,7 @@ class _Planner:
         return z if got is zz.ravel() or got is None else got.reshape(zz.shape)
 
     def _ground_table(self, keys, cs):
-        """The ground road parts of the cells keys (cs: their _cell_enu), each once (the first copy, by its ends
+        """The ground road parts of the cells keys (cs: their _cell_enu), each once (the first copy, by its first point
         and length), in their order: (lines, half widths, boxes' lo (n, 2), hi (n, 2), first points, last points).
         Kept per cell set (every bridge end near them asks: a loop over each part per end was most of
         _lift_approaches, 2026-10-25)."""
@@ -6795,7 +6792,7 @@ class _Planner:
         lines, halves, seen = [], [], set()
         for c in cs:
             for line, half, _cls in c["ground"]:
-                key = _line_key(line)
+                key = (round(float(line[0, 0]), 1), round(float(line[0, 1]), 1), len(line))
                 if key in seen:
                     continue
                 seen.add(key)
@@ -6932,7 +6929,7 @@ class _Planner:
                     continue
                 if (line.max(0) < lo_b).any() or (line.min(0) > hi_b).any():
                     continue
-                kk = _line_key(line)
+                kk = (round(float(line[0, 0]), 1), round(float(line[0, 1]), 1), len(line))
                 if kk in seen:
                     continue
                 seen.add(kk)
@@ -7396,7 +7393,7 @@ class _Planner:
                 for bl, bc, bh in zip(c["bridges"], c.get("bridge_cls") or [None] * nb,
                                       c.get("bridge_half") or [4.0] * nb):
                     bl = np.asarray(bl, np.float64)
-                    kb = _line_key(bl) if len(bl) else None
+                    kb = (round(float(bl[0, 0]), 1), round(float(bl[0, 1]), 1), len(bl)) if len(bl) else None
                     if bc not in APPROACH_SKIP or len(bl) < 2 or kb in seen:
                         continue
                     if (bl[:, :2].max(0) < lo_b).any() or (bl[:, :2].min(0) > hi_b).any():
@@ -8021,7 +8018,7 @@ class _Planner:
                 for c in cs:
                     for b, bc, bh in zip(c["bridges"], c.get("bridge_cls") or [None] * len(c["bridges"]),
                                          c.get("bridge_half") or [4.0] * len(c["bridges"])):
-                        kb = _line_key(b)
+                        kb = (round(float(b[0, 0]), 1), round(float(b[0, 1]), 1), len(b))
                         if bc not in APPROACH_SKIP or len(b) < 2 or b is bridge or kb in seen_b or id(b) in above:
                             continue
                         if (b[:, :2].max(0) < lo_b).any() or (b[:, :2].min(0) > hi_b).any():
@@ -10880,19 +10877,11 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     fast.require(194, "plan_bridges_joined")
     bl = _f64_lines(all_bridges)
 
-    def road_from(e):
-        """Does a ground road of roads.PIN_ROAD_M or more go on from the bridge end e (2,)?"""
-        at = np.flatnonzero(dnp.hypot(*(gends - e).T) <= roadsmod.PIN_M) // 2
-        return any(float(dnp.hypot(*np.diff(ground_lines[g][:, :2], axis=0).T).sum()) >= roadsmod.PIN_ROAD_M
-                   for g in at.tolist())
-
     def joined_ends(own):
-        """(first, last): does another bridge part (not own) have an end within 0.75 m of own's first / last point and
-        no ground road go on from there: with one it is an abutment, as the decks' own profile has it (roads._ground_pins).
-        Two bridges that begin at one end of a street left that end on the ground, the deck low over the motorway."""
+        """(first, last): does another bridge part (not own) have an end within 0.75 m of own's first / last point."""
         own = np.asarray(own, np.float64)[:, :2]
         a, b = fast._ef.plan_bridges_joined(bl, own, np.ascontiguousarray(own[[0, -1]]), 0.75, True)
-        return bool(a) and not road_from(own[0]), bool(b) and not road_from(own[-1])
+        return bool(a), bool(b)
     joined = joined_ends(line)
     # (not a junction at an abutment; at a joint with the chain's next part the crossing is mid-bridge: Commerce
     # Street's bridge over I-95 in Springfield VA, split 2 m from where the motorway passes under, GitHub #138)
