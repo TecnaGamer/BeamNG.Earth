@@ -1867,6 +1867,19 @@ def _bg_font(size):
         return _font(size, "А")
 
 
+@functools.lru_cache(maxsize=64)
+def _sk_font(size):
+    """Overpass Bold at size px for Slovak town signs (full Slovak UTF-8 diacritics); Fira Sans Condensed / _font fallback."""
+    from PIL import ImageFont
+    fonts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "fonts")
+    for name in ("Overpass-Bold.ttf", "FiraSansCondensed-Medium.ttf"):
+        try:
+            return ImageFont.truetype(os.path.join(fonts_dir, name), size)
+        except OSError:
+            continue
+    return _font(size, "Ž")
+
+
 # (and Icelandic's ð and þ and Maltese's ħ, that no accent makes either: Ólafsfjörður drew a box, 2026-10-30;
 # Arabic, shaped first: arabic_shape)
 # (Ge'ez, Tifinagh: SCRIPT_FONTS; Arabic's presentation forms, arabic_shape's: a shaped name is drawn by its font too)
@@ -2799,7 +2812,7 @@ BLACK, YELLOW = (0, 0, 0), (255, 221, 0)
 NA_GREEN = (0, 107, 63)             # (MUTCD's guide sign green)
 PLAINS = {
     "CZ": Plain(FACE_WHITE, BLACK, BLACK, 0.05, 0.08, True),                 # IS12a / IS12b
-    "SK": Plain(FACE_WHITE, BLACK, BLACK, 0.03, 0.04),                       # 301 / 302
+    "SK": Plain(FACE_WHITE, BLACK, BLACK, 0.03, 0.04, True),                 # 305 / 306 (legacy IS36a / IS36b)
     "HU": Plain(FACE_WHITE, BLACK, FACE_RED, 0.06, 0.05),                    # E-020 / E-021
     "SI": Plain(YELLOW, BLACK, BLACK, 0.05, 0.08),                           # III-14 / III-15
     "DK": Plain(FACE_WHITE, BLACK, BLACK, 0.035, 0.06, layout="name_silhouette"),    # E55 / E56
@@ -2934,7 +2947,12 @@ def _face_plain(name, group, local="", country="", style=None, **_):
         """lines centred in the box, one size, as large as size and the box allow."""
         lines = [mark_text(t) for t in lines]
         while size > 8:
-            fonts = [_bg_font(size) for _ in lines] if country == "BG" else [_font(size, t) for t, _ in lines]
+            if country == "BG":
+                fonts = [_bg_font(size) for _ in lines]
+            elif country == "SK":
+                fonts = [_sk_font(size) for _ in lines]
+            else:
+                fonts = [_font(size, t) for t, _ in lines]
             boxes = [_marks_box(d, t, mk, f, size) for (t, mk), f in zip(lines, fonts)]
             gap = 0.15 * size
             th = sum(bx[3] - bx[1] for bx in boxes) + gap * (len(boxes) - 1)
