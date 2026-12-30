@@ -56,15 +56,18 @@ def _stage_ef():
     return fast.native(296, "shared road stages")
 
 
+def _codec():
+    import fast
+    fast.require(718, "plan cache arrays")
+    if getattr(fast._ef, "PLAN_CACHE_IO_ABI", None) != 1:
+        raise fast.NativeMissing(f"plan cache arrays need PLAN_CACHE_IO_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _pack(arrays, g, items):
     """items (arrays of one dtype, shape (n_i, ...)) as one array g (concatenated along the first axis) and g_n
     (the n_i); a dtype per group, as the plans make them (exact round trip)."""
-    items = [np.asarray(x) for x in items]
-    arrays[g + "_n"] = np.array([len(x) for x in items], np.int64)
-    if items:
-        if len({(x.dtype.str, x.shape[1:]) for x in items}) != 1:
-            raise ValueError(f"plancache: mixed arrays in {g}")
-        arrays[g] = np.concatenate(items)
+    _codec().plan_cache_pack(arrays, g, items)
 
 
 def _split(f, g):
@@ -75,7 +78,7 @@ def _split(f, g):
 
 
 def _plans_meta(plans):
-    """The JSON fields of plans [(fid, Plan)] (store; _plans_from reads them back)."""
+    """The JSON fields of plans [(fid, Plan)] (store, stage_store; _plans_from reads them back)."""
     return [{"fid": fid, "half": p.half, "abut": list(p.abut), "road_half": p.road_half,
              "rid": int(p.rid), "rank": int(getattr(p, "rank", -1)),
              "max_wall": float(p.max_wall), "cut": p.cut is not None,
@@ -97,28 +100,14 @@ def _pack_plans(arrays, plans, pre=""):
     _pack(arrays, pre + "w", [p.widen for _f, p in plans if getattr(p, "widen", None) is not None])
 
 
-def _plans_from(meta, f, pre=""):
-    """[(fid, Plan)] of the JSON fields meta and the groups of f, an npz or a dict (pre before each name):
-    _pack_plans' inverse."""
+def _plans_from(meta, f, pre="", *, stage=False):
+    """[(fid, Plan)] of the JSON fields meta and f's groups (pre before each name): _pack_plans' inverse.
+    f: an npz or a dict; stage: a road stage's dict, where every group may be missing."""
     from grading import Plan, set_widen
-    xys, zs = _split(f, pre + "p"), _split(f, pre + "z")
-    cuts, banks = iter(_split(f, pre + "c")), iter(_split(f, pre + "b") if pre + "b_n" in f else [])
-    widens = iter(_split(f, pre + "w") if pre + "w_n" in f else [])
-    plans = []
-    for m, xy, z in zip(meta, xys, zs):
-        pl = Plan(xy, z, m["half"], tuple(m["abut"]), next(cuts) if m["cut"] else None, m["road_half"])
-        pl.rid, pl.max_wall = m["rid"], m["max_wall"]
-        pl.rank = int(m.get("rank", -1))
-        pl.steep = bool(m.get("steep", False))
-        pl.surface_width = bool(m.get("surface_width", False))
-        pl.open_tunnel = bool(m.get("open_tunnel", False))
-        pl.tunnel_ramp = bool(m.get("tunnel_ramp", False))
-        pl.tunnel_mouth = bool(m.get("tunnel_mouth", False))
-        pl.bank = next(banks) if m.get("bank") else None
-        if m.get("widen"):
-            set_widen(pl, next(widens))
-        plans.append((m["fid"], pl))
-    return plans
+    if not stage:               # (the file read here: no file access under the kernel's frame)
+        names = [pre + g + n for g in ("p", "z", "c", "b", "w") for n in ("_n", "")]
+        f = {n: f[n] for n in names if n in f}
+    return _codec().plan_cache_restore(meta, f, pre, stage, Plan, set_widen)
 
 
 def read_file(src):
@@ -847,7 +836,7 @@ class PlanCache:
             meta = json.loads(bytes(got[0]).decode("utf-8"))
             f = {n: np.frombuffer(data, np.dtype(dt)).reshape([int(d) for d in shape])
                  for n, dt, shape, data in got[1]}
-            plans = _plans_from(meta["plans"], f)
+            plans = _plans_from(meta["plans"], f, stage=True)
             kept = _split(f, "k") if "k_n" in f else []
             if len(plans) != len(meta["plans"]) or len(kept) != len(meta["keeps"]):
                 return None

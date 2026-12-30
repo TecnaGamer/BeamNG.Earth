@@ -12,6 +12,7 @@ mod cellgrid;
 mod mapcells;
 mod runwaymarks;
 mod busbays;
+mod climate;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
@@ -52,6 +53,7 @@ mod reloadfiles;
 mod reloadpipe;
 mod restartpolicy;
 mod provisional;
+mod prewarm;
 mod dembias;
 mod regionaldem;
 mod steamruntime;
@@ -63,7 +65,9 @@ mod species;
 mod pyin;   // (species.rs' validated-input layer: the only reader of its callers' objects)
 mod devctx;
 mod reach;
+mod imagerymask;
 mod devraster;
+mod cog;
 mod roofs;
 mod onewayjoin;
 mod osmtile;
@@ -86,7 +90,10 @@ mod countrymap;
 mod carriageway_solver;
 mod carriageways;
 mod spaceclouds;
+mod cdaewrite;
+mod cdaeshape;
 mod cdaez;
+mod cdaereader;
 mod texdds;
 mod texdds_py;
 mod texture_output;
@@ -97,8 +104,10 @@ mod installfiles;
 mod installerplan;
 mod stockassets;
 mod clearance;
+mod riverindex;
 mod f32z;
 mod blockstore;
+mod photopng;
 mod packz;
 mod gpu;
 mod launchgpu;
@@ -109,14 +118,18 @@ mod roadgeom;
 mod roadsmooth;
 mod roadshape;
 mod shore;
+mod shorepoints;
 mod photofill;
 mod pitches;
 mod ambience;
+mod riverlines;
+mod weather_derive;
 mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow.py)
 mod gradeguard;
 mod turbines;
 mod power;
 mod underpass;
+mod riverflow;
 mod coarseease;
 mod junctionsnap;
 mod landings;
@@ -165,6 +178,7 @@ mod threedshape;
 mod threedyaw;
 mod cachemap;
 mod abutfill;
+mod terrainkey;
 mod areacover;
 mod geo_frame;
 mod geotiles;
@@ -184,6 +198,7 @@ mod leafon;
 mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
 mod snowlook;
+mod surfacephoto;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
 mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
 #[cfg(feature = "snowpack-inputs")]
@@ -200,8 +215,10 @@ mod finished_tile;
 mod farglobal;
 mod farowner;
 mod farlocal;
+mod farcover;
 mod farpvs;
 mod farsel;
+mod farhorizon;
 mod dirtsteps;
 mod drivefeat;
 mod dirtnoise;
@@ -214,6 +231,7 @@ mod catenary;
 mod beammp;
 mod railfit;
 mod gridinterp;
+mod imageryprep;
 mod dejunction;
 mod streetlabels;
 mod host;
@@ -252,7 +270,9 @@ mod launchchoice;
 mod gamelog;
 mod railseam;
 mod stageshare;
+mod terrainio;
 mod terrainpacks;
+mod terraintex;
 mod classgrid;
 mod frontage;
 mod frontrefine;
@@ -294,6 +314,7 @@ mod routeprovider;
 mod routeresponse;
 
 mod planends;
+mod planio;
 mod planset;
 mod corridor;
 mod sharehelper;
@@ -322,8 +343,10 @@ mod parkclear;
 mod vegseat;
 mod railunder;
 mod railcrossings;
+mod featurebounds;
 mod railspans;
 mod osmml;
+mod buildingfilter;
 mod railxing;
 mod crossingkits;
 mod roadnet;
@@ -336,6 +359,7 @@ mod gradebins;
 mod batter;
 mod par;
 mod bc1fast;
+mod bc7;
 mod l0roads;
 mod groundphoto;
 mod genground;
@@ -352,7 +376,10 @@ mod landcover;
 mod roadsurf;
 mod levelways;
 mod meshtrim;
+mod cdaebody;
+mod cdaeshade;
 mod meshparts;
+mod cdaematerials;
 mod shelterfit;
 mod tilecuts;
 mod bldclear;
@@ -381,6 +408,7 @@ mod jobtrace;  // the opt-in job trace (tq384 stage 0, server/jobtrace.py)
 mod demledger;  // tq334's session answer ledger (server/demledger.py): loopback listener on Rust threads
 mod launchmonitor;
 mod paintlist;
+mod surfacepolygons;
 mod paintpar;
 mod nearcross;
 
@@ -1046,32 +1074,9 @@ fn face_normal_sum<'py>(py: Python<'py>, positions: PyReadonlyArray2<'py, f64>, 
                         -> Bound<'py, PyArray2<f64>> {
     let (p, t) = (positions.as_array(), tris.as_array());
     let (n, m) = (p.nrows(), t.nrows());
-    let acc = py.detach(|| {
-        let mut fnrm = vec![[0.0f64; 3]; m];
-        for i in 0..m {
-            let (a, b, c) = (t[[i, 0]] as usize, t[[i, 1]] as usize, t[[i, 2]] as usize);
-            let e1 = [p[[b, 0]] - p[[a, 0]], p[[b, 1]] - p[[a, 1]], p[[b, 2]] - p[[a, 2]]];
-            let e2 = [p[[c, 0]] - p[[a, 0]], p[[c, 1]] - p[[a, 1]], p[[c, 2]] - p[[a, 2]]];
-            let f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-            let l = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
-            let d = if l > 0.0 { l } else { 1.0 };
-            fnrm[i] = [f[0] / d, f[1] / d, f[2] / d];
-        }
-        let mut acc = vec![0.0f64; n * 3];
-        for k in 0..3 {
-            for i in 0..m {
-                let v = t[[i, k]] as usize;
-                for c in 0..3 { acc[v * 3 + c] += fnrm[i][c]; }
-            }
-        }
-        for v in 0..n {
-            let (x, y, z) = (acc[v * 3], acc[v * 3 + 1], acc[v * 3 + 2]);
-            let l = (x * x + y * y + z * z).sqrt();
-            let d = if l > 0.0 { l } else { 1.0 };
-            acc[v * 3] = x / d; acc[v * 3 + 1] = y / d; acc[v * 3 + 2] = z / d;
-        }
-        acc
-    });
+    let acc = py.detach(|| cdaeshade::core::normals(n, m,
+        |i| [p[[i, 0]], p[[i, 1]], p[[i, 2]]],
+        |i| [t[[i, 0]] as usize, t[[i, 1]] as usize, t[[i, 2]] as usize]));
     numpy::ndarray::Array2::from_shape_vec((n, 3), acc).unwrap().into_pyarray(py)
 }
 
@@ -1788,198 +1793,6 @@ fn reframe_segs<'py>(py: Python<'py>, segs: PyReadonlyArray2<'py, f64>, o1: PyRe
     let arr = numpy::ndarray::Array2::from_shape_vec((n, 4), out)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     Ok(arr.into_pyarray(py))
-}
-
-/// bc7.encode: BC7 mode-6 blocks (16 bytes each, row-major) of an (h, w, 3|4) uint8 image, edges padded by
-/// repetition. The same encoder as the numpy one: endpoints along the block's main axis (power iteration on the
-/// RGBA covariance), 7-bit endpoints with the best p-bit, indices by projection onto the quantised endpoints.
-const BC7_W: [f64; 16] = [0., 4., 9., 13., 17., 21., 26., 30., 34., 38., 43., 47., 51., 55., 60., 64.];
-
-fn bc7_quantise(e: [f64; 4], opaque: bool) -> ([i32; 4], i32) {
-    let mut best_q = [0i32; 4];
-    let mut best_p = 0;
-    let mut best_err = f64::INFINITY;
-    for p in 0..2 {
-        let mut q = [0i32; 4];
-        let mut err = 0.0;
-        for c in 0..4 {
-            q[c] = ((e[c] - p as f64) / 2.0).round_ties_even().clamp(0.0, 127.0) as i32;
-            err += (((q[c] << 1) | p) as f64 - e[c]).abs();
-        }
-        if err < best_err {
-            best_q = q;
-            best_p = p;
-            best_err = err;
-        }
-    }
-    if opaque {
-        for c in 0..4 {
-            best_q[c] = ((e[c] - 1.0) / 2.0).round_ties_even().clamp(0.0, 127.0) as i32;
-        }
-        best_q[3] = 127;
-        best_p = 1;
-    }
-    (best_q, best_p)
-}
-
-fn bc7_block(t: &[[i32; 4]; 16]) -> [u8; 16] {
-    let mut mean = [0f64; 4];
-    for k in 0..16 {
-        for c in 0..4 {
-            mean[c] += t[k][c] as f64;
-        }
-    }
-    for c in 0..4 {
-        mean[c] /= 16.0;
-    }
-    let mut d = [[0f64; 4]; 16];
-    for k in 0..16 {
-        for c in 0..4 {
-            d[k][c] = t[k][c] as f64 - mean[c];
-        }
-    }
-    let mut cov = [[0f64; 4]; 4];
-    for i in 0..4 {
-        for j in 0..4 {
-            let mut s = 0.0;
-            for k in 0..16 {
-                s += d[k][i] * d[k][j];
-            }
-            cov[i][j] = s;
-        }
-    }
-    let mut v = [0f64; 4];
-    let mut m = 0;
-    for i in 1..4 {
-        if cov[i][i] > cov[m][m] {
-            m = i;
-        }
-    }
-    v[m] = 1.0;
-    for _ in 0..4 {
-        let mut w = [0f64; 4];
-        for i in 0..4 {
-            for j in 0..4 {
-                w[i] += cov[i][j] * v[j];
-            }
-        }
-        let n = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2] + w[3] * w[3]).sqrt().max(1e-9);
-        for i in 0..4 {
-            v[i] = w[i] / n;
-        }
-    }
-    let (mut pmin, mut pmax) = (f64::INFINITY, f64::NEG_INFINITY);
-    for k in 0..16 {
-        let p = d[k][0] * v[0] + d[k][1] * v[1] + d[k][2] * v[2] + d[k][3] * v[3];
-        pmin = pmin.min(p);
-        pmax = pmax.max(p);
-    }
-    let opaque = t.iter().all(|x| x[3] == 255);
-    let mut lo = [0f64; 4];
-    let mut hi = [0f64; 4];
-    for c in 0..4 {
-        lo[c] = (mean[c] + v[c] * pmin).clamp(0.0, 255.0);
-        hi[c] = (mean[c] + v[c] * pmax).clamp(0.0, 255.0);
-    }
-    let (mut q0, mut p0) = bc7_quantise(lo, opaque);
-    let (mut q1, mut p1) = bc7_quantise(hi, opaque);
-    let mut e0 = [0i32; 4];
-    let mut e1 = [0i32; 4];
-    for c in 0..4 {
-        e0[c] = (q0[c] << 1) | p0;
-        e1[c] = (q1[c] << 1) | p1;
-    }
-    let mut axis = [0f64; 4];
-    let mut den = 0.0;
-    for c in 0..4 {
-        axis[c] = (e1[c] - e0[c]) as f64;
-        den += axis[c] * axis[c];
-    }
-    let den = den.max(1e-9);
-    let mut idx = [0u8; 16];
-    for k in 0..16 {
-        let mut dot = 0.0;
-        for c in 0..4 {
-            dot += (t[k][c] - e0[c]) as f64 * axis[c];
-        }
-        let f = dot / den * 64.0;
-        let mut bi = 0;
-        let mut be = f64::INFINITY;
-        for (w, wv) in BC7_W.iter().enumerate() {
-            let e = (f - wv).abs();
-            if e < be {
-                be = e;
-                bi = w;
-            }
-        }
-        idx[k] = bi as u8;
-    }
-    if idx[0] >= 8 {
-        std::mem::swap(&mut q0, &mut q1);
-        std::mem::swap(&mut p0, &mut p1);
-        for k in 0..16 {
-            idx[k] = 15 - idx[k];
-        }
-    }
-    let mut bits: u128 = 1 << 6;
-    let mut pos = 7;
-    let mut put = |v: u128, n: u32, pos: &mut u32| {
-        bits |= v << *pos;
-        *pos += n;
-    };
-    for c in 0..4 {
-        put(q0[c] as u128, 7, &mut pos);
-        put(q1[c] as u128, 7, &mut pos);
-    }
-    put(p0 as u128, 1, &mut pos);
-    put(p1 as u128, 1, &mut pos);
-    put(idx[0] as u128, 3, &mut pos);
-    for k in 1..16 {
-        put(idx[k] as u128, 4, &mut pos);
-    }
-    bits.to_le_bytes()
-}
-
-#[pyfunction]
-fn bc7_encode<'py>(py: Python<'py>, img: PyReadonlyArray3<'py, u8>) -> Bound<'py, PyBytes> {
-    let a = img.as_array();
-    let out = py.detach(|| {
-    let (h, w, ch) = (a.shape()[0], a.shape()[1], a.shape()[2]);
-    let (nby, nbx) = ((h + 3) / 4, (w + 3) / 4);
-    let mut out = vec![0u8; nby * nbx * 16];
-    // block rows in bands across the cores (a 4096² base photo was 0.46 s on one, 2026-10-28)
-    // (the process's shared cap, par.rs: a thread per 2 k blocks at most)
-    let threads = par::threads_for(nby * nbx, 2048).min(nby.max(1));
-    let rows_per = (nby + threads - 1) / threads.max(1);
-    std::thread::scope(|sc| {
-    for (bi, band) in out.chunks_mut((rows_per * nbx * 16).max(16)).enumerate() {
-    let a = &a;
-    sc.spawn(move || {
-    let mut t = [[0i32; 4]; 16];
-    let by0 = bi * rows_per;
-    for by in by0..(by0 + rows_per).min(nby) {
-        for bx in 0..nbx {
-            for yy in 0..4 {
-                let y = (by * 4 + yy).min(h - 1);
-                for xx in 0..4 {
-                    let x = (bx * 4 + xx).min(w - 1);
-                    let k = yy * 4 + xx;
-                    for c in 0..4 {
-                        t[k][c] = if c < ch { a[[y, x, c]] as i32 } else { 255 };
-                    }
-                }
-            }
-            let blk = bc7_block(&t);
-            let o = ((by - by0) * nbx + bx) * 16;
-            band[o..o + 16].copy_from_slice(&blk);
-        }
-    }
-    });
-    }
-    });
-    out
-    });
-    PyBytes::new(py, &out)
 }
 
 /// roads.cut_outside's test: which points (n, 2) lie within half width hw[j] of a segment of blocker j. segs (m, 4)
@@ -3816,63 +3629,11 @@ pub(crate) fn season_grade_core(img: numpy::ndarray::ArrayView3<u8>, nv_: numpy:
 fn tangents<'py>(py: Python<'py>, v: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                  nrm: PyReadonlyArray2<'py, f64>, idx: PyReadonlyArray2<'py, i64>) -> Bound<'py, PyArray2<f64>> {
     let (v, uv, nr, ix) = (v.as_array(), uv.as_array(), nrm.as_array(), idx.as_array());
-    let out = release(py, ix.shape()[0] * 20, || {
-        let n = v.nrows();
-        let m = ix.nrows();
-        let mut sd = vec![[0f64; 3]; m];
-        let mut td = vec![[0f64; 3]; m];
-        for k in 0..m {
-            let (i0, i1, i2) = (ix[[k, 0]] as usize, ix[[k, 1]] as usize, ix[[k, 2]] as usize);
-            let e1 = [v[[i1, 0]] - v[[i0, 0]], v[[i1, 1]] - v[[i0, 1]], v[[i1, 2]] - v[[i0, 2]]];
-            let e2 = [v[[i2, 0]] - v[[i0, 0]], v[[i2, 1]] - v[[i0, 1]], v[[i2, 2]] - v[[i0, 2]]];
-            let d1 = [uv[[i1, 0]] - uv[[i0, 0]], uv[[i1, 1]] - uv[[i0, 1]]];
-            let d2 = [uv[[i2, 0]] - uv[[i0, 0]], uv[[i2, 1]] - uv[[i0, 1]]];
-            let den = d1[0] * d2[1] - d2[0] * d1[1];
-            let r = if den.abs() > 0.0 { 1.0 / den } else { 0.0 };
-            for c in 0..3 {
-                sd[k][c] = (e1[c] * d2[1] - e2[c] * d1[1]) * r;
-                td[k][c] = (e2[c] * d1[0] - e1[c] * d2[0]) * r;
-            }
-        }
-        let mut t1 = vec![[0f64; 3]; n];
-        let mut t2 = vec![[0f64; 3]; n];
-        for corner in 0..3 {
-            for k in 0..m {
-                let i = ix[[k, corner]] as usize;
-                for c in 0..3 {
-                    t1[i][c] += sd[k][c];
-                    t2[i][c] += td[k][c];
-                }
-            }
-        }
-        let mut out = numpy::ndarray::Array2::<f64>::zeros((n, 4));
-        for i in 0..n {
-            let nn = [nr[[i, 0]], nr[[i, 1]], nr[[i, 2]]];
-            let d = nn[0] * t1[i][0] + nn[1] * t1[i][1] + nn[2] * t1[i][2];
-            let mut t = [t1[i][0] - nn[0] * d, t1[i][1] - nn[1] * d, t1[i][2] - nn[2] * d];
-            let mut tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-            for axis in 0..2 {
-                if !(tl < 1e-12) {
-                    break;
-                }
-                let mut e = [0f64; 3];
-                e[axis] = 1.0;
-                t = [e[0] - nn[0] * nn[axis], e[1] - nn[1] * nn[axis], e[2] - nn[2] * nn[axis]];
-                tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-            }
-            let dv = if tl > 0.0 { tl } else { 1.0 };
-            for c in 0..3 {
-                t[c] /= dv;
-            }
-            let cr = [nn[1] * t[2] - nn[2] * t[1], nn[2] * t[0] - nn[0] * t[2], nn[0] * t[1] - nn[1] * t[0]];
-            let s = cr[0] * t2[i][0] + cr[1] * t2[i][1] + cr[2] * t2[i][2];
-            out[[i, 0]] = t[0];
-            out[[i, 1]] = t[1];
-            out[[i, 2]] = t[2];
-            out[[i, 3]] = if s < 0.0 { -1.0 } else { 1.0 };
-        }
-        out
-    });
+    let out = release(py, ix.shape()[0] * 20, || cdaeshade::core::tangents(
+        v.nrows(), ix.nrows(), |i| [v[[i, 0]], v[[i, 1]], v[[i, 2]]], |i| [uv[[i, 0]], uv[[i, 1]]],
+        |i| [nr[[i, 0]], nr[[i, 1]], nr[[i, 2]]],
+        |i| [ix[[i, 0]] as usize, ix[[i, 1]] as usize, ix[[i, 2]] as usize], |x| x));
+    let out = numpy::ndarray::Array2::from_shape_vec((v.nrows(), 4), out).unwrap();
     out.into_pyarray(py)
 }
 
@@ -6912,6 +6673,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck_radii, m)?)?;      // (390: BNE_DECK_K_SPEED)
     m.add_function(wrap_pyfunction!(roadgeom::deck_crest_radii, m)?)?;
+    riverflow::register(m)?;
     m.add_function(wrap_pyfunction!(underpass::underpass_offsets, m)?)?;
     m.add_function(wrap_pyfunction!(coarseease::ease_coarse, m)?)?;
     m.add_function(wrap_pyfunction!(junctionsnap::snap_junctions, m)?)?;
@@ -6958,9 +6720,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gradesep::gradesep_rails_over_portals, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::lines_covered, m)?)?;
+    shorepoints::register(m)?;
     m.add_function(wrap_pyfunction!(shore::shore_steps, m)?)?;
     m.add_function(wrap_pyfunction!(shore::carve_segments, m)?)?;
     m.add_function(wrap_pyfunction!(vegmask::mask_polys, m)?)?;
+    riverlines::register(m)?;
     m.add_function(wrap_pyfunction!(ambience::audio_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(ambience::audio_biome, m)?)?;
     m.add_function(wrap_pyfunction!(ambience::sound_boxes, m)?)?;
@@ -7024,7 +6788,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(subpoly::pool_stations, m)?)?;
     // (504: roads.sub_polyline and its many-ring batch)
     m.add_function(wrap_pyfunction!(reframe_segs, m)?)?;
-    m.add_function(wrap_pyfunction!(bc7_encode, m)?)?;
+    bc7::register(m)?;
     m.add_function(wrap_pyfunction!(inside_blockers, m)?)?;
     m.add_function(wrap_pyfunction!(densify, m)?)?;
     m.add_function(wrap_pyfunction!(measure_row, m)?)?;
@@ -7066,15 +6830,20 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(chaingraph::deck_constraints, m)?)?;
     m.add_function(wrap_pyfunction!(building_walls, m)?)?;
     m.add_function(wrap_pyfunction!(float_predictor_f32, m)?)?;
+    cog::register(m)?;
     m.add_function(wrap_pyfunction!(segment_crossings, m)?)?;
     m.add_function(wrap_pyfunction!(under_decks, m)?)?;
     m.add_function(wrap_pyfunction!(road_through, m)?)?;
     m.add_function(wrap_pyfunction!(face_normal_sum, m)?)?;
     m.add_function(wrap_pyfunction!(first_use, m)?)?;
+    cdaebody::register(m)?;
+    cdaeshade::register(m)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_parts, m)?)?;
+    cdaeshape::register(m)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_slots, m)?)?;
     m.add("MESH_VERTICES_MAX", meshparts::MAX_VERTICES)?;
     m.add("SNAP_JUNCTIONS_ABI", 2)?;        // (2: snap_junctions' oneway; grading._Junctions checks it)
+    cdaematerials::register(m)?;
     m.add_function(wrap_pyfunction!(mesh_part_ends, m)?)?;
     m.add_function(wrap_pyfunction!(near_crossers, m)?)?;
     m.add_function(wrap_pyfunction!(clip_polyline, m)?)?;
@@ -7142,6 +6911,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     threedshape::register(m)?;
     threedyaw::register(m)?;
     m.add_class::<cachemap::CoverIndex>()?;
+    terrainkey::register(m)?;
+    terraintex::register(m)?;
     m.add_function(wrap_pyfunction!(cachemap::cover_rect_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(abutfill::abut_between, m)?)?;
     m.add_function(wrap_pyfunction!(areacover::area_tiles, m)?)?;
@@ -7188,9 +6959,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(geocontent::geo_owns, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::clip_tris_convex, m)?)?;
     m.add_function(wrap_pyfunction!(f32z::f32_pack, m)?)?;
+    photopng::register(m)?;
     m.add_function(wrap_pyfunction!(f32z::f32_unpack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
+    cdaereader::register(m)?;
     m.add_function(wrap_pyfunction!(cdaez::cdae_pack, m)?)?;
     m.add_function(wrap_pyfunction!(cdaez::cdae_unpack, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::cdae_zstats, m)?)?;
@@ -7213,6 +6986,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fartex::core_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(fartex::season_img, m)?)?;
     m.add_class::<snowlook::SnowLook>()?;
+    surfacephoto::register(m)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_ela, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_evergreen, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_perm_possible, m)?)?;
@@ -7225,6 +6999,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(photojpeg::photo_jpeg, m)?)?;
     m.add_function(wrap_pyfunction!(fartex::jpeg_rgb, m)?)?;
     m.add_class::<traffic::Routes>()?;
+    riverindex::register(m)?;
     m.add_class::<clearance::Clearance>()?;
     m.add_class::<clearance::DeckLevels>()?;
     m.add_function(wrap_pyfunction!(dirtsteps::dirt_step_clamp, m)?)?;
@@ -7428,6 +7203,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // without the GIL; grade_points itself on the same pair arithmetic, without the GIL too; that branch's 211)
     // 217: planset::plan_merge trims the trimmed plans' banks / widens with their lines (tbank / twiden; a bank left
     // as long as the untrimmed line read the next plans' values in the pack); plan_trim_mouths gone (unused)
+    farpvs::prepare::register(m)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs, m)?)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs_tex_px, m)?)?;
     // 218: farpvs::far_pvs (the far field's potentially visible set: far tiles hidden behind terrain keep a small
@@ -7442,6 +7218,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(layerfold::layer_stats, m)?)?;
     m.add_function(wrap_pyfunction!(layerfold::layer_fold, m)?)?;
     // 221: the stations' small geometry (busstations.contains / dist_to_path, railstations._crossings): stationgeom (that branch's 222)
+    imagerymask::register(m)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_contains, m)?)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_path_dist, m)?)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_crossings, m)?)?;
@@ -7555,6 +7332,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cellgrid::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_xy, m)?)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_cell, m)?)?;
+    imageryprep::register(m)?;
         // 259: tunnel entrances (portal: portal_mesh, tunnel_cover_mesh, portal_style)
     m.add_function(wrap_pyfunction!(portal::portal_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::tunnel_cover_mesh, m)?)?;
@@ -7579,6 +7357,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     followprof::register(m)?;
     raildeck::register(m)?;
     farlocal::register(m)?;
+    farcover::register(m)?;
     terrainready::register(m)?;
     profileenable::register(m)?;
     profilemsg::register(m)?;
@@ -7587,6 +7366,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     reloadfiles::register(m)?;
     reloadpipe::register(m)?;
     provisional::register(m)?;
+    prewarm::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
     regionaldem::register(m)?;
     steamruntime::register(m)?;
@@ -7685,6 +7465,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // PaintPolys, PaintFields, paint_photo, pil_raster; server/paintlist.py, surface.paint_square), roadtone's coverage
     // loop shared with it
     paintlist::register(m)?;
+    surfacepolygons::register(m)?;
     // 652: the ground photos' tone paint on several threads (paintpar.rs), their steps' times
     paintpar::register(m)?;
     // 296 (on 295; written as 294 on 290): the stage claims with an owner token, the process's start time and an
@@ -7712,6 +7493,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (HorizonGrid.radius), farpvs::far_pvs_tex_px (farpvs.Set.tex_px / hidden for many tiles, without the GIL);
     // far_global_select's view errors looked up in the caller's dict (not copied whole at every pose)
     farsel::register(m)?;
+    farhorizon::register(m)?;
     // (304 also) far_select_nodes and far_global_select return the selection's slack (the move under which it stays the
     // same: earthd's selection gate skips only selections that could not change)
     // 305: pmt_find_many / pmt_ranges (Mapterhorn's regional elevation archives read by range reads instead of its
@@ -8030,11 +7812,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_hits, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_distance, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_bridge_ends, m)?)?;
+    featurebounds::register(m)?;
     // 487: the full port's railways._span_underpasses / _clip / _underpass_masks / _underpass_distance (railspans: a
     // node window's parts over the road tunnels and cut to the window in one call)
     m.add_function(wrap_pyfunction!(structures::heights::structure_heights, m)?)?;
     // 488: road revamp RS step S2b part 1 (structures::heights::structure_heights: one joint height solve per
     // structure, BNE_DECK_STRUCT=shadow's JSON alone; given 485-489, past 487 so that a 487 module fails the start check)
+    buildingfilter::register(m)?;
     m.add_function(wrap_pyfunction!(osmml::osm_over_ml, m)?)?;
     // 489: OpenStreetMap over machine-learned building outlines (osmml::osm_over_ml: an ML outline where OSM maps a
     // cell's buildings, or overlapping an OSM one, left out; the user, 2026-11-18). 488 is another branch's
@@ -8221,6 +8005,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::block_up, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_quantize, m)?)?;
     relief::register(m)?;
+    planio::register(m)?;
+    terrainio::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_mask, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_write_ter, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_carve, m)?)?;
@@ -8228,10 +8014,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(layerfold::block_fold_policy, m)?)?;
     m.add_function(wrap_pyfunction!(layerfold::block_fold, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_warp, m)?)?;
+    m.add("SURFACE_CLASS_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(landcover::landcover_in_box, m)?)?;
+    m.add_function(wrap_pyfunction!(landcover::landcover_needs_climate, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_classify, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_lawns, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_sand, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::koppen_samples, m)?)?;
+    climate::register(m)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_chunk_grid, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::build_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_base_photo, m)?)?;
@@ -8298,6 +8088,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 625: SnowLook / snow_ela / snow_perm_possible / snow_evergreen, finish_far_photo(snow=) (snowlook.rs: the winter
     // W2 snow on the ground photos, server/snowcover.py)
     snow::py::register(m)?;
+    weather_derive::register(m)?;
     // 640 (W3, see the end): snowroad.rs, server/snowroad.py
     snowroad::py::register(m)?;
     // 626: road M5 rounds 2-3 (roadsys: twins, widen_out, class / sign / rail clearance floors, mapped ranges,

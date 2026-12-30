@@ -56,6 +56,7 @@ import zipfile
 import numpy as np
 
 import bc7
+import fast
 import pacer
 import snowcover
 import staging
@@ -100,9 +101,7 @@ class Pack:
         return f"Pack({self.kind} {self.key} {self.px}px {self.what})"
 
 
-def key(sources):
-    """The cache file name (no .dds) of a packed texture of these four VFS paths (terraincache.xxh64)."""
-    return f"{terraincache.xxh64(''.join(sources).encode()):016x}"
+key = terraincache.pack_key
 
 
 def slot_packs(fields, slot, px, what=""):
@@ -508,11 +507,16 @@ def channels(data, px):
         return None
 
 
+def _prefill_kernel():
+    fast.require(703, "terrain prefill")
+    if getattr(fast._ef, "TERRAIN_PREFILL_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain prefill needs TERRAIN_PREFILL_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def pack_image(kind, imgs):
     """The RGBA uint8 image of a pack from its four sources' RGB arrays (R G B A order, Pack.sources)."""
-    if kind == "color":
-        return np.ascontiguousarray(np.concatenate([imgs[0], imgs[3][..., :1]], 2))
-    return np.ascontiguousarray(np.stack([imgs[0][..., 0], imgs[1][..., 0], imgs[2][..., 0], imgs[3][..., 1]], 2))
+    return _prefill_kernel().terrain_pack_rgba(kind == "color", imgs)
 
 
 def hold():
@@ -529,9 +533,9 @@ def hold():
 def box_mips(img):
     """The mip chain of a square power-of-two RGBA image down to 1x1: 2x2 means of the stored values, rounded."""
     chain = [np.asarray(img, np.uint8)]
+    kernel = _prefill_kernel()
     while chain[-1].shape[0] > 1:
-        a = chain[-1].astype(np.uint16)
-        chain.append(((a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2] + 2) >> 2).astype(np.uint8))
+        chain.append(kernel.terrain_box_mip(chain[-1]))
         pacer.pace()
         hold()                  # (a teleport's first block meanwhile: it waits, not the block)
     return chain
