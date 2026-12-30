@@ -108,7 +108,7 @@ MIN_VERSION = 743 # (743: the private cliff assets, the provisional terrain and 
 # BNE_V2_HOST=on), SCHED_ABI 1: SchedCore, with v2host.py's Sched and Lane in place of the native ones. The far field:
 # FAR_RESTORE_ABI 1 (PR #2438: farrestore.py waits and reads, FarRestorePlan decides), FAR_DELTA_ABI 1 (PR #2441:
 # far_group_deltas_f32), FAR_SIGHT_ABI 1 (PR #2442: far_horizon_distance, _extent and _radius), FAR_PUMP_ABI 1 (PR #2447:
-# earthd.py's _pump_far is FarState.pump); PR #2448 has no new name. The mod's bridge decks (deckspans.py):
+# earthd.py's _pump_far is FarState.pump); PRs #2448 and #2446 (cut_ground, the same bytes) have no new name. The mod's bridge decks (deckspans.py):
 # BRIDGE_STEPS_ABI 1 (PR #2452), DECK_SPANS_ABI 1 (PR #2450) and BRIDGE_LANE_ABI 1 (PR #2449).
 # 717 (the lanes of 2026-12-28 together; none of their own numbers was released): roadsys prof.rs QP_FORMAT 17 (PR #2137: no road dug under the sea; HEIGHTS_KERNEL / SURFACE_KERNEL / POOL_KERNEL / CEIL_KERNEL 717, BNE_ROADSYS 28); survey_relief (relief.rs, SURVEY_RELIEF_ABI 1, earthd.survey_q) and demsample.rs' kept buffers (the same samples);
 # ... 713 (PRs #2272-#2279): frontage_refine, line_thin, line_thin_xy, seg_dists, ring_area2 (their Python is gone), loop_crossed_any and over_tunnels (openclear.rs), and without a new call deckground.rs' and segment_crossings' boxes, countrymap.rs' run boxes, islands.rs' way home, restore_tiles.rs' photo digest;

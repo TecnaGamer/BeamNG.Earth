@@ -8377,7 +8377,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // FAR_RESTORE_ABI 1 (FarRestorePlan in place of restore_batches / _publish / _finished); the swap groups' heights compared as
     // they are, single precision too (PR #2441), FAR_DELTA_ABI 1 (far_group_deltas_f32); the horizon's distance, extent and
     // radius (PR #2442), FAR_SIGHT_ABI 1; the build pump's calls into the server in earthd.py (PR #2447), FAR_PUMP_ABI 1
-    // (FarState.pump is set from there); the rebase cover's boxes indexed (PR #2448, the same results, no new name). The
+    // (FarState.pump is set from there); the rebase cover's boxes indexed (PR #2448, the same results, no new name);
+    // the far ground's cut mixes each source row once (cut_ground, PR #2446, the same bytes, no new name). The
     // mod's bridge decks (deckspans.py's numpy, the same results): BRIDGE_STEPS_ABI 1 (bridge_step_tiles, PR #2452),
     // DECK_SPANS_ABI 1 (deck_chains, deck_indices, deck_line_dist, deck_message, PR #2450) and BRIDGE_LANE_ABI 1
     // (bridge_lane_pick, bridge_on_path, PR #2449).
