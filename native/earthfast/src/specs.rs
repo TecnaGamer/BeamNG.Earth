@@ -26,13 +26,14 @@ use crate::{dual_side_core, polyline_dist_core};
 
 type P = [f64; 2];
 
-// kinds: roads._KINDS' order
-const PAVED: i8 = 0;
-const GRAVEL: i8 = 2;
-
+#[allow(dead_code)]     // (winding: the native server's)
+mod bends;
 mod lanes;
+mod passes;
 mod town;
 mod width;
+use bends::switchbacks;
+use passes::{med_truthy, Base, Bends, Mapped, Pass, Rules, Sp, Swedish, Winding, GRAVEL};
 use width::*;
 
 /// The constants the width rules read (roads.py's), in one object made once per process (roads._road_rules).
@@ -52,32 +53,6 @@ impl std::ops::Deref for RoadRules {
 
 fn prm_get(prm: &HashMap<String, f64>, k: &str) -> PyResult<f64> {
     prm.get(k).copied().ok_or_else(|| PyValueError::new_err(format!("RoadRules: no {k}")))
-}
-
-/// One road's spec as the kernels carry it (roads.Spec's fields; walk is always 2.5 here, france / state / street
-/// are the Python's).
-#[derive(Clone)]
-struct Sp {
-    width: f64,
-    w32: bool,              // width is the width rule's np.float32 itself
-    kind: i8,
-    urban: bool,
-    cls: usize,
-    oneway: bool,
-    dir: i64,
-    kmh: Option<f64>,
-    gap: Option<f64>,
-    median: Option<f64>,
-    lanes: Option<i64>,
-    surf: i32,
-    link: bool,
-    sides: i8,
-    parking: bool,
-    mountain: bool,
-}
-
-fn med_truthy(m: Option<f64>) -> bool {
-    m.is_some_and(truthy)
 }
 
 /// A layer's columns (roads._spec_inputs) and geometry.
@@ -172,28 +147,36 @@ impl<'a> Layer<'a> {
         [self.ll[[k, 0]], self.ll[[k, 1]]]
     }
 
-    fn rule_w(&self, i: usize) -> Option<f64> {
-        if self.has_w[i] && 1.0 <= self.wv[i] && self.wv[i] <= 40.0 {
-            return Some(self.wv[i]);
-        }
-        let o = self.osm_w[i];
-        if o.is_finite() { Some(o) } else { None }
+    /// The width the map gives feature i.
+    fn mapped(&self, i: usize) -> Mapped {
+        Mapped { rule: self.has_w[i].then(|| self.wv[i]), osm: Some(self.osm_w[i]).filter(|v| v.is_finite()) }
     }
 
     /// _rule_value(width) is not None or _osm(width) is not None.
     fn mapped_w(&self, i: usize) -> bool {
-        self.has_w[i] || self.osm_w[i].is_finite()
+        self.mapped(i).any()
     }
 
-    /// The width rule's raw value (np.float32: flag) or OSM's, as _rural_connectors and the primary rule pass it.
-    fn raw_w(&self, i: usize) -> (Option<f64>, bool) {
-        if self.has_w[i] {
-            (Some(self.wv[i]), true)
-        } else if self.osm_w[i].is_finite() {
-            (Some(self.osm_w[i]), false)
-        } else {
-            (None, false)
-        }
+    fn rules<'r>(&self, rules: &'r RoadRules) -> Rules<'r> {
+        Rules { widths: &rules.rules, built: self.built }
+    }
+
+    /// What feature i's spec starts from, with this lane count.
+    fn base(&self, i: usize, lanes: Option<i64>) -> Base {
+        Base { cls: self.cls[i] as usize, kind: self.skind[i], surf: self.stok[i], oneway: self.has_ow[i],
+               dir: self.dir(i), lanes, link: self.link[i], mapped: self.mapped(i) }
+    }
+
+    /// The first and last of all of feature i's points.
+    fn ends(&self, i: usize) -> Option<[P; 2]> {
+        let (a, b) = self.all_pts(i);
+        (b > a).then(|| [self.pt(a), self.pt(b - 1)])
+    }
+
+    /// The points of feature i's first ring.
+    fn first_line(&self, i: usize) -> Vec<P> {
+        let p = self.ro[self.po[i]];
+        (self.co[p]..self.co[p + 1]).map(|k| self.pt(k)).collect()
     }
 
     fn dir(&self, i: usize) -> i64 {
@@ -281,22 +264,18 @@ struct Prm {
     dual_cos: f64,
     street_dual_overlap: bool,
     cell: Option<[f64; 4]>,         // the layer's map cell (lon0, lat0, lon1, lat1): dual's pairs are looked for in it
-    mountain_on: bool,
-    mountain_switchbacks: f64,
-    mountain_span: f64,
-    mountain_turn: f64,
-    mountain_road: f64,
-    mountain_max_lanes: f64,
+    bends: Bends,
     se_town_kmh: f64,
-    winding_on: bool,
-    winding_deg_km: f64,
-    winding_min_m: f64,
-    winding_step: f64,
 }
 
 impl Prm {
     fn new(p: &HashMap<String, f64>) -> PyResult<Prm> {
         let g = |k: &str| prm_get(p, k);
+        let pass = Pass { switchbacks: g("MOUNTAIN_SWITCHBACKS")?, span: g("MOUNTAIN_SPAN_M")?,
+                          turn: g("MOUNTAIN_TURN_DEG")?, road: g("MOUNTAIN_ROAD_M")? };
+        let winding = Winding { deg_km: p.get("WINDING_DEG_PER_KM").copied().unwrap_or(f64::INFINITY),
+                                min_m: p.get("WINDING_MIN_M").copied().unwrap_or(f64::INFINITY),
+                                step: p.get("WINDING_STEP_M").copied().unwrap_or(20.0) };
         Ok(Prm {
             min_part: g("MIN_PART")?, town: town::Town {
                 sample_m: g("URBAN_SAMPLE_M")?, share: g("URBAN_SHARE")?, beside_m: g("URBAN_BESIDE_M")?,
@@ -304,59 +283,30 @@ impl Prm {
                 both_share: g("URBAN_BOTH_SHARE")?, street_share: g("REGIONAL_BESIDE_SHARE")?, edge_m: g("EDGE_M")?,
             },
             dual_gap0: g("DUAL_GAP_M0")?, dual_gap1: g("DUAL_GAP_M1")?,
-            dual_share: g("DUAL_SHARE")?, dual_cos: g("DUAL_COS")?, mountain_on: g("MOUNTAIN_ON")? != 0.0,
+            dual_share: g("DUAL_SHARE")?, dual_cos: g("DUAL_COS")?,
             street_dual_overlap: p.get("STREET_DUAL_OVERLAP").copied().unwrap_or(0.0) != 0.0,
             cell: match ["CELL_LON0", "CELL_LAT0", "CELL_LON1", "CELL_LAT1"].map(|k| p.get(k).copied()) {
                 [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
                 _ => None,
             },
-            mountain_switchbacks: g("MOUNTAIN_SWITCHBACKS")?, mountain_span: g("MOUNTAIN_SPAN_M")?,
-            mountain_turn: g("MOUNTAIN_TURN_DEG")?, mountain_road: g("MOUNTAIN_ROAD_M")?,
-            mountain_max_lanes: g("MOUNTAIN_MAX_LANES")?, se_town_kmh: g("SE_TOWN_MAX_KMH")?,
-            winding_on: p.get("WINDING_ON").copied().unwrap_or(0.0) != 0.0,
-            winding_deg_km: p.get("WINDING_DEG_PER_KM").copied().unwrap_or(f64::INFINITY),
-            winding_min_m: p.get("WINDING_MIN_M").copied().unwrap_or(f64::INFINITY),
-            winding_step: p.get("WINDING_STEP_M").copied().unwrap_or(20.0),
+            bends: Bends {
+                pass: (g("MOUNTAIN_ON")? != 0.0).then_some(pass),
+                winding: (p.get("WINDING_ON").copied().unwrap_or(0.0) != 0.0).then_some(winding),
+                max_lanes: g("MOUNTAIN_MAX_LANES")?,
+            },
+            se_town_kmh: g("SE_TOWN_MAX_KMH")?,
         })
     }
 }
 
-mod bends;
-use bends::switchbacks;
-pub use bends::winding;
-
 /// The Swedish reading (roads._swedish_specs) of the specs in place.
 fn swedish(l: &Layer, rules: &RoadRules, prm: &Prm, out: &mut [Option<Sp>], widths_only: bool) {
-    if l.n == 0 || !l.sweden.iter().any(|&b| b) {
-        return;
-    }
-    for j in 0..l.n {
-        if !l.sweden[j] {
-            continue;
+    let r = l.rules(rules);
+    for (j, sp) in out.iter_mut().enumerate().filter(|&(j, _)| l.sweden[j]) {
+        if let Some(sp) = sp {
+            let tag = l.se_tag[j].then(|| (l.se_kind[j], l.se_tok[j]));
+            sp.swedish(&r, l.mapped(j), Swedish { tag, aisle: l.aisle[j], town_kmh: prm.se_town_kmh, widths_only });
         }
-        let Some(sp) = out[j].as_mut() else { continue };
-        let mapped = sp.link || l.mapped_w(j);
-        let urban = sp.urban && !(sp.kmh.unwrap_or(0.0) >= prm.se_town_kmh);
-        let (mut kind, mut surf) = (sp.kind, sp.surf);
-        if !widths_only {
-            if surf < 0 && l.se_tag[j] {
-                kind = l.se_kind[j];
-                surf = l.se_tok[j];
-            } else if surf < 0 && !urban && rules.has(sp.cls, F_SEG) && sp.lanes.is_none_or(|v| v == 0) && !mapped
-                && !l.aisle[j] {
-                kind = GRAVEL;
-            }
-        }
-        if !mapped && !rules.has(sp.cls, F_MOTORWAY) && !rules.has(sp.cls, F_TRACK) {
-            let (w, _) = rules.cw(sp.cls, !rules.has(sp.cls, F_SENS), false, None, sp.oneway,
-                                  sp.lanes.map(|v| v as f64), false);
-            sp.width = w;
-            sp.w32 = false;
-        }
-        sp.urban = urban;
-        sp.kind = kind;
-        sp.surf = surf;
-        sp.parking = false;
     }
 }
 
@@ -599,26 +549,10 @@ fn spec_cols<'py>(py: Python<'py>, d: &Bound<'py, PyDict>, specs: &[Option<Sp>],
     Ok(())
 }
 
-/// The base spec of a road (no level ranges, rural: _bridge_specs' / _structure_width's), with free. deck: a bridge's,
-/// not a tunnel's (a one-way street's is deck_least wide at least, but no wider for it than the distance to a parallel
-/// one-way bridge: Layer::deck_room).
+/// The base spec of a bridge or tunnel (Base::structure). deck: a bridge's, not a tunnel's.
 fn base_bridge(l: &Layer, rules: &RoadRules, i: usize, lanes: Option<i64>, deck: bool) -> (Sp, bool) {
-    let c = l.cls[i] as usize;
-    let mut rule_w = l.rule_w(i);
-    let kind = l.skind[i];
-    let ow = l.has_ow[i];
-    let link = l.link[i];
-    if rule_w.is_none() && link {
-        rule_w = Some(rules.link_width(lanes.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 })));
-    }
-    let (mut w, _) = rules.cw(c, l.built(kind), false, rule_w, ow, lanes.map(|v| v as f64), link);
-    if deck && rule_w.is_none() {
-        let room = l.deck_room.as_ref().map_or(f64::INFINITY, |r| r[i]);
-        w = w.max(rules.deck_least(c, l.built(kind), ow, lanes, link).min(room));
-    }
-    (Sp { width: w, w32: false, kind, urban: false, cls: c, oneway: ow, dir: l.dir(i), kmh: None, gap: None,
-          median: None, lanes, surf: l.stok[i], link, sides: -1, parking: true, mountain: false },
-     ow || rule_w.is_some())
+    let room = deck.then(|| l.deck_room.as_ref().map_or(f64::INFINITY, |r| r[i]));
+    l.base(i, lanes).structure(&l.rules(rules), room)
 }
 
 type Geom<'py> = (PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, i64>, PyReadonlyArray1<'py, i64>,
@@ -766,55 +700,35 @@ impl RoadRules {
             }
         }
         let mut out: Vec<Option<Sp>> = vec![None; n];
-        struct Ask { i: usize, rule_w: Option<f64>, lanes: Option<i64>, dir: i64, kmh: Option<f64>, gap: Option<f64> }
-        let mut asks: Vec<Ask> = Vec::new();
+        let r = l.rules(self);
+        // the spec of feature i with this surface, in town or not
+        let ground = |i: usize, base: Base, urban: bool| {
+            let mut sp = base.ground(&r, urban, (rtab.as_ref(), l.region.as_ref().map_or(0, |v| v[i])));
+            sp.kmh = passes::speed(l.has_k[i].then(|| l.kv[i]), l.osm_ms[i]);
+            sp.gap = l.ncon.as_ref().and_then(|v| passes::junction_gap(v[i], l.lens[i]));
+            sp
+        };
+        let mut asks: Vec<(usize, Base)> = Vec::new();
         for (t, &i) in idx.iter().enumerate() {
-            let c = l.cls[i] as usize;
-            let mut rule_w = l.rule_w(i);
-            let ln = lanes[t];
-            let mut kind = l.skind[i];
-            let ow = l.has_ow[i];
-            let link = l.link[i];
-            if rule_w.is_none() && link {
-                rule_w = Some(self.link_width(ln.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 })));
-            }
-            let dir = l.dir(i);
-            let mut kmh = if l.has_k[i] && l.kv[i] > 0.0 { Some(l.kv[i]) } else { None };
-            let mut gap = None;
-            if let Some(nc) = l.ncon.as_ref() {
-                if nc[i] >= 2 && !l.lens[i].is_nan() {
-                    gap = Some(l.lens[i] / ((nc[i] - 1) as f64));
-                }
-            }
-            if kmh.is_none() && l.osm_ms[i].is_finite() {
-                kmh = Some(l.osm_ms[i]);
-            }
-            if urban_fn.is_some() && l.built(kind) {
-                let (a, b) = l.all_pts(i);
-                if b > a {
-                    asks.push(Ask { i, rule_w, lanes: ln, dir, kmh, gap });
-                    continue;
-                }
+            let mut base = l.base(i, lanes[t]);
+            if urban_fn.is_some() && l.built(base.kind) && l.ends(i).is_some() {
+                asks.push((i, base));
+                continue;
             }
             if regional[i] {
-                kind = GRAVEL;
+                base.kind = GRAVEL;
             }
-            let (w, _) = self.cw(c, l.built(kind), false, rule_w, ow, ln.map(|v| v as f64), link);
-            let w = region_width(self, rtab.as_ref(), l.region.as_ref().map(|v| v[i]).unwrap_or(0), c, l.built(kind),
-                                 false, rule_w, ow, ln, link, w);
-            out[i] = Some(Sp { width: w, w32: false, kind, urban: false, cls: c, oneway: ow, dir, kmh, gap,
-                               median: None, lanes: ln, surf: l.stok[i], link, sides: -1, parking: true,
-                               mountain: false });
+            out[i] = Some(ground(i, base, false));
         }
         let mut frontage = vec![[f64::NAN; 2]; n];
         let mut developed_both: HashMap<usize, bool> = HashMap::new();
         if !asks.is_empty() {
             let urban_fn = urban_fn.unwrap();
-            let lines: Vec<(usize, usize)> = asks.iter().map(|q| l.all_pts(q.i)).collect();
+            let lines: Vec<(usize, usize)> = asks.iter().map(|q| l.all_pts(q.0)).collect();
             // (a motorway's or trunk road's built-up land further out, URBAN_HIGHWAY_BESIDE_M: WorldCover's built-up
             // fringe of a wide rural freeway's own pavement reached the 30 m probes, I-25 at the Colorado / Wyoming line,
             // wyo-backroads' PR #1117)
-            let highway: Vec<bool> = asks.iter().map(|q| self.has(l.cls[q.i] as usize, F_MOTORWAY | F_TRUNK)).collect();
+            let highway: Vec<bool> = asks.iter().map(|q| self.has(q.1.cls, F_MOTORWAY | F_TRUNK)).collect();
             let probes = py.detach(|| {
                 let (mut probes, mut ll) = (town::Probes::default(), Vec::new());
                 for (&(a, b), &highway) in lines.iter().zip(&highway) {
@@ -832,47 +746,27 @@ impl RoadRules {
             let u_all = ua.as_array().to_vec();
             let votes = probes.votes(&prm.town, &u_all)
                 .map_err(|e| PyValueError::new_err(format!("road_specs: urban_fn: {e}")))?;
-            for (q, vote) in asks.iter().zip(votes) {
-                let i = q.i;
-                let c = l.cls[i] as usize;
+            for ((i, mut base), vote) in asks.into_iter().zip(votes) {
                 if let Some(edge) = vote.edge {
                     frontage[i] = edge;
                 }
                 developed_both.insert(i, vote.both);
-                let urban = vote.urban;
-                let mut kind = l.skind[i];
                 // (a village's or subdivision's street: built-up land beside it, roads.REGIONAL_BESIDE_SHARE; a
                 // service road keeps the rule: a farm driveway runs through its farmyard's built-up land)
-                if regional[i] && !urban && !(vote.street && !self.has(c, F_SERVICE)) {
-                    kind = GRAVEL;
+                if regional[i] && !vote.urban && !(vote.street && !self.has(base.cls, F_SERVICE)) {
+                    base.kind = GRAVEL;
                 }
-                let ow = l.has_ow[i];
-                let (w, _) = self.cw(c, l.built(kind), urban, q.rule_w, ow, q.lanes.map(|v| v as f64), l.link[i]);
-                // (the region's measured default widths: roads.WIDTH_TABLE)
-                let w = region_width(self, rtab.as_ref(), l.region.as_ref().map(|v| v[i]).unwrap_or(0), c, l.built(kind),
-                                     urban, q.rule_w, ow, q.lanes, l.link[i], w);
-                out[i] = Some(Sp { width: w, w32: false, kind, urban, cls: c, oneway: ow, dir: q.dir, kmh: q.kmh,
-                                   gap: q.gap, median: None, lanes: q.lanes, surf: l.stok[i], link: l.link[i],
-                                   sides: -1, parking: true, mountain: false });
+                out[i] = Some(ground(i, base, vote.urban));
             }
         }
         let towns: Vec<bool> = out.iter().map(|s| s.as_ref().is_some_and(|s| s.urban)).collect();
         let out = py.detach(|| {
             let mut out = out;
             swedish(&l, self, &prm, &mut out, false);
-            // _rings
-            for i in 0..n {
-                let Some(sp) = out[i].as_mut() else { continue };
-                if !l.built(sp.kind) || !l.ring[i] {
-                    continue;
+            for i in (0..n).filter(|&i| l.ring[i]) {
+                if let Some(sp) = out[i].as_mut() {
+                    sp.ring(&r, l.mapped(i), Some(l.radius[i]).filter(|v| !v.is_nan()));
                 }
-                let mapped = if l.has_w[i] && 1.0 <= l.wv[i] && l.wv[i] <= 40.0 { Some(l.wv[i]) }
-                             else if l.osm_w[i].is_finite() { Some(l.osm_w[i]) } else { None };
-                let r = if l.radius[i].is_nan() { None } else { Some(l.radius[i]) };
-                sp.width = pmax(mapped.unwrap_or(0.0), self.ring_w(sp.lanes.map(|v| v as f64), r));
-                sp.w32 = false;
-                sp.urban = false;
-                sp.median = None;
             }
             let mut others = HashMap::new();
             dual(&l, self, &prm, &mut out, european, left_hand, &mut others);
@@ -883,84 +777,28 @@ impl RoadRules {
                      && !developed_both.get(&j).copied().unwrap_or(true)) {
                     continue;
                 }
-                let (raw, is32) = l.raw_w(j);
-                let (w, own) = self.cw(sp.cls, l.built(sp.kind), false, raw, sp.oneway, sp.lanes.map(|v| v as f64),
-                                       sp.link);
                 let mut s2 = sp.clone();
-                s2.urban = false;
+                s2.rural(&r, l.mapped(j));
+                let w = s2.width;
                 let (w2, keep) = match others.get(&j).filter(|_| prm.street_dual_overlap) {
                     Some(&(ow, olanes)) => pair_width(&l, self, &s2, w, sp.median.unwrap(), j, ow, olanes),
                     None => dual_width(&l, self, &s2, w, sp.median.unwrap(), j),
                 };
-                let sp = out[j].as_mut().unwrap();
-                sp.urban = false;
-                sp.width = w2;
-                sp.w32 = keep && own && is32;
+                s2.width = w2;
+                s2.w32 &= keep;
+                out[j] = Some(s2);
             }
-            rural_connectors(&l, self, &prm, &mut out);
-            // _osm_sidewalks
-            for i in 0..n {
-                if let Some(sp) = out[i].as_mut() {
-                    if l.built(sp.kind) && l.sides[i] >= 0 {
-                        sp.sides = l.sides[i];
-                    }
-                }
+            let links = passes::rural_connectors(self, n, |i| out[i].as_ref(), |i| l.ends(i), |i| l.lens[i],
+                                                 2.0 * prm.town.beside_m);
+            for i in links {
+                out[i].as_mut().unwrap().rural(&r, l.mapped(i));
             }
-            if prm.mountain_on {
-                for i in 0..n {
-                    let Some(sp) = out[i].as_mut() else { continue };
-                    if sp.urban || !self.has(sp.cls, F_MTN) || sp.kind != PAVED || sp.oneway || med_truthy(sp.median)
-                        || (sp.lanes.unwrap_or(0) as f64) > prm.mountain_max_lanes {
-                        continue;
-                    }
-                    if l.mapped_w(i) {
-                        continue;
-                    }
-                    let a = l.co[l.ro[l.po[i]]];
-                    let b = l.co[l.ro[l.po[i] + 1]];
-                    if b < a + 3 {
-                        continue;
-                    }
-                    let ll: Vec<P> = (a..b).map(|k| l.pt(k)).collect();
-                    if (switchbacks(&ll, prm.mountain_span, prm.mountain_turn) as f64) < prm.mountain_switchbacks {
-                        continue;
-                    }
-                    if prm.mountain_road < sp.width {
-                        sp.width = prm.mountain_road;
-                        sp.w32 = false;
-                    }
-                    sp.mountain = true;
-                }
-            }
-            // winding rural roads (touge, alpine roads without hairpins enough for a pass road; a one-way mountain road
-            // of two lanes, Irohazaka's, too): at most the region's winding width (roads.WINDING_*)
-            if prm.winding_on {
-                if let Some(rt) = rtab.as_ref() {
-                    for i in 0..n {
-                        let Some(sp) = out[i].as_mut() else { continue };
-                        if sp.urban || sp.mountain || sp.kind != PAVED || sp.link || med_truthy(sp.median)
-                            || self.has(sp.cls, F_MOTORWAY) || l.mapped_w(i)
-                            || (sp.lanes.unwrap_or(0) as f64) > prm.mountain_max_lanes {
-                            continue;
-                        }
-                        let reg = l.region.as_ref().map(|v| v[i]).unwrap_or(0);
-                        let cap = rt.get(reg, sp.cls, 4);
-                        if !cap.is_finite() || cap >= sp.width {
-                            continue;
-                        }
-                        let a = l.co[l.ro[l.po[i]]];
-                        let b = l.co[l.ro[l.po[i] + 1]];
-                        if b < a + 3 {
-                            continue;
-                        }
-                        let ll: Vec<P> = (a..b).map(|k| l.pt(k)).collect();
-                        let (deg_km, len) = winding(&ll, prm.winding_step);
-                        if len >= prm.winding_min_m && deg_km >= prm.winding_deg_km {
-                            sp.width = cap;
-                            sp.w32 = false;
-                        }
-                    }
-                }
+            let bends = Bends { winding: prm.bends.winding.filter(|_| rtab.is_some()), ..prm.bends };
+            for (i, sp) in out.iter_mut().enumerate() {
+                let Some(sp) = sp else { continue };
+                sp.sidewalks(&r, l.sides[i]);
+                let cap = rtab.as_ref().map_or(f64::NAN, |t| t.get(l.region.as_ref().map_or(0, |v| v[i]), sp.cls, 4));
+                sp.bends(&r, &bends, l.mapped_w(i), cap, || l.first_line(i));
             }
             out
         });
@@ -1000,22 +838,10 @@ impl RoadRules {
         swedish(&l, self, &prm, &mut out, true);
         for i in 0..n {
             let Some(sp) = out[i].as_mut() else { continue };
-            let gm = gmed[i];
-            if gm.is_nan() {
-                continue;
+            if !gmed[i].is_nan() {
+                let ground_w = ground_w.as_ref().map_or(f64::NAN, |g| g[i]);
+                sp.divided(&l.rules(self), free[i], gmed[i], gdir[i], ground_w);
             }
-            let w = if free[i] { sp.width } else {
-                self.cw(sp.cls, l.built(sp.kind), false, None, true, sp.lanes.map(|v| v as f64), sp.link).0
-            };
-            sp.oneway = true;
-            sp.dir = gdir[i];
-            sp.median = Some(gm);
-            // (as wide as its road, whose width the pair's room was shared by: the ground specs' widths, where given)
-            sp.width = match ground_w.as_ref().map(|g| g[i]).filter(|g| g.is_finite()) {
-                Some(g) => pmin(w, pmax(g, self.cap(gm, w, None, None))),
-                None => self.cap(gm, w, None, None),
-            };
-            sp.w32 = false;
         }
         let d = PyDict::new(py);
         spec_cols(py, &d, &out, &self.names)?;
@@ -1114,68 +940,5 @@ impl RoadRules {
         d.set_item("changed", changed.into_pyarray(py))?;
         spec_cols(py, &d, &sp, &self.names)?;
         Ok(d)
-    }
-}
-
-/// _rural_connectors on the specs in place.
-fn rural_connectors(l: &Layer, rules: &RoadRules, prm: &Prm, out: &mut [Option<Sp>]) {
-    let n = l.n;
-    let cand: Vec<usize> = (0..n).filter(|&i| out[i].as_ref().is_some_and(|s| s.link && s.urban
-        && rules.has(s.cls, F_RCAND))).collect();
-    let rural: Vec<usize> = (0..n).filter(|&i| out[i].as_ref().is_some_and(|s| !s.urban && s.oneway
-        && med_truthy(s.median) && rules.has(s.cls, F_RDIV))).collect();
-    if cand.is_empty() || rural.len() < 2 {
-        return;
-    }
-    let ends = |i: usize| -> Option<[P; 2]> {
-        let (a, b) = l.all_pts(i);
-        if b > a { Some([l.pt(a), l.pt(b - 1)]) } else { None }
-    };
-    let mut points: Vec<P> = Vec::new();
-    let mut owners: Vec<usize> = Vec::new();
-    for &i in &rural {
-        if let Some(e) = ends(i) {
-            points.extend(e);
-            owners.push(i);
-            owners.push(i);
-        }
-    }
-    if points.is_empty() {
-        return;
-    }
-    let lat: Vec<f64> = points.iter().map(|p| p[1]).collect();
-    let scale = [111320.0 * np_mean(&lat).to_radians().dcos(), 110540.0];
-    for &i in &cand {
-        let Some(e) = ends(i) else { continue };
-        if l.lens[i] > 2.0 * prm.town.beside_m {
-            continue;
-        }
-        let mut att: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
-        for (j, ej) in e.iter().enumerate() {
-            for (p, q) in points.iter().enumerate() {
-                let (dx, dy) = ((ej[0] - q[0]) * scale[0], (ej[1] - q[1]) * scale[1]);
-                if (dx * dx + dy * dy).sqrt() < 2.5 && !att[j].contains(&owners[p]) {
-                    att[j].push(owners[p]);
-                }
-            }
-        }
-        if att[0].is_empty() || att[1].is_empty() {
-            continue;
-        }
-        let mut all = att[0].clone();
-        for o in &att[1] {
-            if !all.contains(o) {
-                all.push(*o);
-            }
-        }
-        if all.len() < 2 {
-            continue;
-        }
-        let sp = out[i].as_mut().unwrap();
-        let (raw, is32) = l.raw_w(i);
-        let (w, own) = rules.cw(sp.cls, l.built(sp.kind), false, raw, sp.oneway, sp.lanes.map(|v| v as f64), sp.link);
-        sp.urban = false;
-        sp.width = w;
-        sp.w32 = own && is32;
     }
 }

@@ -18,6 +18,7 @@ pub mod locations;
 pub mod measured;
 mod pairing;
 mod parallel;
+mod passes;
 pub mod policy;
 pub mod preview;
 pub mod regional;

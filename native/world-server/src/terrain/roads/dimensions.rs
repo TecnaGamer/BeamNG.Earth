@@ -7,8 +7,10 @@ use std::sync::OnceLock;
 #[allow(dead_code)]
 #[rustfmt::skip]
 #[path = "../../../../earthfast/src/specs/width.rs"]
-mod formulas;
-use formulas::{named_flags, region_width, ClassRow, RegionTab, WidthRules, F_PARK};
+pub(super) mod formulas;
+use formulas::{
+    named_flags, region_width, ClassRow, RegionTab, WidthRules, F_MTN, F_PARK, F_SEG, F_SENS,
+};
 
 pub(super) const PARKING: f64 = 2.3;
 /// roads.py's WIDTH_PLATFORM_X.
@@ -61,17 +63,16 @@ const MEASURED: [Measured; 19] = [
 ];
 
 /// The constants of server/roads.py, from _road_rules and WIDTH_TABLE there.
-fn rules() -> &'static (WidthRules, RegionTab) {
+pub(super) fn rules() -> &'static (WidthRules, RegionTab) {
     static RULES: OnceLock<(WidthRules, RegionTab)> = OnceLock::new();
     RULES.get_or_init(|| {
-        // Of the class sets only F_PARK is filled in: the others read as false.
         let row = |&(name, w, ow, lw, ua, es): &Class| ClassRow {
             w,
             ow,
             lw,
             ua,
             es,
-            flags: named_flags(name) | if parks(name) { F_PARK } else { 0 },
+            flags: named_flags(name) | sets(name),
         };
         let rules = WidthRules {
             index: (CLASSES.iter().enumerate())
@@ -113,8 +114,22 @@ fn rules() -> &'static (WidthRules, RegionTab) {
     })
 }
 
+/// The class sets of roads.py that the shared rules read. HIGHWAYS, DUAL_CLASSES
+/// and REGIONAL_CLASSES are not filled in: they read as false.
+fn sets(class: &str) -> u32 {
+    let parking = if parks(class) { F_PARK } else { 0 };
+    parking
+        | match class {
+            "unclassified" => F_MTN | F_SEG | F_SENS,
+            "secondary" | "tertiary" => F_MTN,
+            "service" | "unknown" => F_SEG | F_SENS,
+            "residential" | "living_street" => F_SENS,
+            _ => 0,
+        }
+}
+
 /// The order of roads.py's WIDTH_REGIONS.
-fn place(region: Region) -> i64 {
+pub(super) fn place(region: Region) -> i64 {
     match region {
         Region::Other => 0,
         Region::Us => 1,
