@@ -236,7 +236,7 @@ fn rounded(v: f64, scale: f64) -> f64 {
     }
     let product = v * scale;
     let n = if product.fract().abs() == 0.5 {
-        let residual = v.mul_add(scale, -product);
+        let residual = libm::fma(v, scale, -product);
         if residual < 0. {
             product.floor()
         } else if residual > 0. {
