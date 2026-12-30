@@ -17,7 +17,7 @@ Everything here applies to country `SK` only; US and other European countries' o
 
 ## Typography & Slovak diacritics
 
-`D-DIN.ttf` and `D-DINCondensed.ttf` are missing 14 Slovak characters (`čďĺľňŕťČĎĹĽŇŔŤ`). For `SK`, `townentry._sk_font` uses the already-bundled `server/data/fonts/Overpass-Bold.ttf` (with `FiraSansCondensed-Medium.ttf` fallback), and `dirsigns.py` already uses `Overpass-Bold.ttf` and `FiraSansCondensed-Medium.ttf` — both have complete coverage for all Slovak diacritics (`áäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ`).
+`D-DIN.ttf` and `D-DINCondensed.ttf` are missing 14 Slovak characters (`čďĺľňŕťČĎĹĽŇŔŤ`). For `SK`, `townentry._sk_font` uses the already-bundled `server/data/fonts/Overpass-Bold.ttf` (with `FiraSansCondensed-Medium.ttf` fallback), and `dirsigns.py` already uses the same two files; both have all Slovak letters (`áäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ`). Town signs draw these letters as the font has them (`Ľ` in its own shape), where other countries' signs draw a plain letter and its accent. A name in Cyrillic (a Rusyn village's) takes the system's typeface, as in any other country.
 
 ## Known limits
 
@@ -26,4 +26,5 @@ Everything here applies to country `SK` only; US and other European countries' o
 - **End-of-speed-limit discs (`SK:263`):** The native `speed_sign_place` / `speed_sign_mesh` kernel posts speed limits (`SK:253` style) but does not emit grey end-of-limit discs.
 - **OSM `traffic_sign` code wiring:** `server/signcodes.py` parses `SK:...` tags cleanly, but live sign tiles currently infer signs from road ways and infrastructure points rather than reading `traffic_sign` node tags outside the FR/DE lane shards.
 - **Primary-text verification:** `SK` rows in `sign_osm_codes.json` (`verified: []`), `dirsigns_styles.json` (`verified: false`), and `sign_systems.json` (`lateral`, `mount`, `gap_m`, `order` inherited from `CZ`) should be double-checked against the official text of Vyhláška MV SR č. 30/2020 Z. z. on `slov-lex.sk`.
+- **Town sign look:** capitals and the black inner border are taken from the author's reading of the decree; `docs/EUROPE_INFRASTRUCTURE.md` lists a blue border for Slovakia. To compare with photos.
 - **In-game verification:** Not yet driven in BeamNG.drive.

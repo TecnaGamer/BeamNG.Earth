@@ -1869,7 +1869,8 @@ def _bg_font(size):
 
 @functools.lru_cache(maxsize=64)
 def _sk_font(size):
-    """Overpass Bold at size px for Slovak town signs (full Slovak UTF-8 diacritics); Fira Sans Condensed / _font fallback."""
+    """Overpass Bold at size px for Slovak town signs, else Fira Sans Condensed: both have every accented Latin letter
+    of Slovakia's names. None without either file (the sign is then drawn as any other country's)."""
     from PIL import ImageFont
     fonts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "fonts")
     for name in ("Overpass-Bold.ttf", "FiraSansCondensed-Medium.ttf"):
@@ -1877,7 +1878,7 @@ def _sk_font(size):
             return ImageFont.truetype(os.path.join(fonts_dir, name), size)
         except OSError:
             continue
-    return _font(size, "Ž")
+    return None
 
 
 # (and Icelandic's ð and þ and Maltese's ħ, that no accent makes either: Ólafsfjörður drew a box, 2026-10-30;
@@ -2945,14 +2946,15 @@ def _face_plain(name, group, local="", country="", style=None, **_):
 
     def text(lines, x0, y0, x1, y1, ink, paper, size):
         """lines centred in the box, one size, as large as size and the box allow."""
-        lines = [mark_text(t) for t in lines]
+        # (Slovakia's font has the accented letters themselves, Ľ in its own shape and not an L under a caron: drawn as
+        # they are; a Cyrillic name, a Rusyn village's, as in any other country)
+        own = [country == "SK" and not NONLATIN.search(t) and _sk_font(size) is not None for t in lines]
+        lines = [(t, {}) if o else mark_text(t) for t, o in zip(lines, own)]
         while size > 8:
             if country == "BG":
                 fonts = [_bg_font(size) for _ in lines]
-            elif country == "SK":
-                fonts = [_sk_font(size) for _ in lines]
             else:
-                fonts = [_font(size, t) for t, _ in lines]
+                fonts = [_sk_font(size) if o else _font(size, t) for (t, _), o in zip(lines, own)]
             boxes = [_marks_box(d, t, mk, f, size) for (t, mk), f in zip(lines, fonts)]
             gap = 0.15 * size
             th = sum(bx[3] - bx[1] for bx in boxes) + gap * (len(boxes) - 1)

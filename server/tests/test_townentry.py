@@ -846,9 +846,21 @@ class NorthAndBalkansTest(unittest.TestCase):
         entry_arr, exit_arr = np.asarray(entry), np.asarray(exit_)
         self.assertFalse((entry_arr == ts.FACE_RED).all(axis=2).any())
         self.assertTrue((exit_arr == ts.FACE_RED).all(axis=2).any())
-        sample = "áäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ"
         font = ts._sk_font(36)
-        self.assertIsNotNone(font.getbbox(sample))
+        box = bytes(font.getmask("\ue000"))      # (a letter the font has not: its empty box)
+        for ch in "áäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽőűŐŰ":     # (and the Hungarian names' of the south)
+            self.assertNotEqual(bytes(font.getmask(ch)), box, ch)
+
+    def test_slovakia_draws_its_letters_themselves_and_other_scripts_as_elsewhere(self):
+        """Ľubotín's Ľ is the font's own letter, not an L under a drawn caron; a Cyrillic name never takes the Latin
+        font; without the font files the sign is drawn as any other country's."""
+        with mock.patch.object(ts, "mark_text", side_effect=AssertionError("marks drawn by hand")):
+            ts.face_image("Ľubotín", ts.G_ENTRY, country="SK")
+        with mock.patch.object(ts, "_font", wraps=ts._font) as font:
+            ts.face_image("Чабалівці", ts.G_ENTRY, country="SK")
+            self.assertTrue(font.called)
+        with mock.patch.object(ts, "_sk_font", return_value=None):
+            ts.face_image("Žilina", ts.G_ENTRY, country="SK")
 
     def test_seats_and_neighbours_signs(self):
         """A bashkia's, an opština's, a Kosovar komuna's seat (one of its names); Andorra's, Liechtenstein's and San
