@@ -1,8 +1,10 @@
 //! Offline sessions. With bundled-mod the launcher prepares the
 //! installed copy from its own bundle unless --keep-mod was selected.
+mod status;
 use super::{invalid, platform::Shutdown};
 use earth_launcher::{
     app_settings::{self, AppSettings},
+    catalogs::Catalog,
     command::{Installation, Plan, Program},
     entry::Options,
     monitor,
@@ -10,6 +12,7 @@ use earth_launcher::{
     service::{self, Config, Event, Generation, Host, Outcome},
 };
 use earth_world::{server_flags::Error, startup::Settings};
+use status::Status;
 use std::{
     env, fs,
     io::{self, Write},
@@ -22,6 +25,7 @@ struct Manual<'a> {
     first: Option<(Plan, AppSettings)>,
     home: &'a Path,
     app: &'a Path,
+    status: Status,
     shutdown: Shutdown,
     port: u16,
     #[cfg(feature = "bundled-mod")]
@@ -100,9 +104,7 @@ impl Host for Manual<'_> {
     }
 
     fn notify(&mut self, event: Event<'_>) -> io::Result<()> {
-        if let Event::Phase(text) = event {
-            writeln!(io::stderr().lock(), "{text}")?;
-        }
+        self.status.notify(&mut io::stderr().lock(), event);
         Ok(())
     }
     fn ready(&mut self, tail: &[u8]) -> io::Result<()> {
@@ -115,6 +117,7 @@ impl Host for Manual<'_> {
         out.write_all(b"\n")?;
         out.flush()?;
         drop(out);
+        self.notify(Event::Ready)?;
         #[cfg(feature = "bundled-mod")]
         if let Some(game) = &mut self.game {
             if !self.shutdown.requested() {
@@ -138,6 +141,7 @@ impl Host for Manual<'_> {
         self.shutdown.requested()
     }
     fn request_stop(&mut self, child: &mut Child) -> io::Result<bool> {
+        self.status.stopping(&mut io::stderr().lock());
         request_stop(child)
     }
 }
@@ -311,7 +315,6 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         || (options.no_game && options.game_dir.is_some())
         || options.beammp_launcher.is_some()
         || (options.no_game && options.launch.is_some())
-        || options.language.is_some()
     {
         return Err(invalid("offline manual mode cannot change launch preferences or clear the cache. Pass --cache-dir after -- for this session"));
     }
@@ -355,7 +358,12 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         return Err(invalid("manual cached terrain requires --offline"));
     }
     let port = first.port;
+    let status = Status::new(
+        Catalog::manual(options, || saved.user_dir()),
+        options.no_game,
+    );
     let mut host = Manual {
+        status,
         #[cfg(feature = "bundled-mod")]
         game: if options.no_game {
             None
@@ -386,6 +394,7 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
     lock.try_lock()
         .map_err(|e| io::Error::other(format!("cannot lock cached server log: {e}")))?;
     let config = Config::new(logs.join("cached-server.log"), port);
+    host.status.starting(&mut io::stderr().lock());
     match service::run(options, &config, &mut host)? {
         Outcome::Cancelled => Ok(()),
         Outcome::Exited(status) if status.success() => Ok(()),
