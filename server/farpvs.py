@@ -114,6 +114,15 @@ def _visibility():
     return fast._ef
 
 
+def require_rays():
+    native = _visibility()
+    fast.require(738, "far visibility rays")
+    fast.require_abi("FAR_RAYS_ABI", 1, "far visibility rays")
+    if not callable(getattr(native, "far_pvs_misses", None)):
+        raise fast.NativeMissing(f"Missing far visibility rays kernel. {fast.REBUILD}")
+    return native
+
+
 class Rings:
     """The elevation rings of one anchor (heights above sea level): [(lo, hi, x0, y0, cell)], nested, square, centred
     on the anchor's origin; reach: the last one's half-size."""
@@ -182,18 +191,17 @@ class Field:
                     out[q] = got
                 else:
                     todo.append(q)
-        views, at = [], []
-        for q in todo:
-            x, y = keys[q][0] * VP_STEP, keys[q][1] * VP_STEP
-            g = self.rings.ground_hi(x, y)
-            if g is not None:
-                views.append((x, y, g + EYE_CLASSES[eye_class]))
-                at.append(q)
-        if views:
-            vis = _visibility().far_pvs(self.rings.rings, np.array(views, np.float64), AZIMUTHS, GRAN, D0,
-                                        self.rings.reach * 3.0, R_OCC, R_TGT, packed=True)
+        if not todo:
+            return out
+        # Trace outside both cache locks. An index is relative to the misses,
+        # including repeated keys and viewpoints outside every ring.
+        at, vis = require_rays().far_pvs_misses(
+            self.rings.rings, [keys[q] for q in todo], VP_STEP, EYE_CLASSES, eye_class,
+            (AZIMUTHS, GRAN, D0, self.rings.reach * 3.0, R_OCC, R_TGT))
+        if at:
             with self.lock:
-                for k, q in enumerate(at):
+                for k, index in enumerate(at):
+                    q = todo[index]
                     # Give each LRU entry independent storage. A single surviving
                     # view must not retain the entire miss batch.
                     got = [v[k, 0].copy() for v in vis]

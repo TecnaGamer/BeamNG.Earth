@@ -21,6 +21,7 @@ MODULES = (
     "test_netfetch", "test_mapdata", "test_rangeread", "test_grading", "test_deck_ground", "test_roadz", "test_roadz_inputs", "test_measured_lanes",
     "test_road_seams", "test_drivability", "test_determinism", "test_npyguard", "test_roadgeo", "test_roadlayoutcache", "test_jobworker", "test_fast", "test_snowpack", "test_restart",
     "test_rule_row_slice_refs",
+    "test_far_rays",
     "test_revisit", "test_revisit_side", "test_revisitpack", "test_plancache", "test_bake_formats", "test_chunkcache", "test_pools",
     "test_plan_neutral", "test_seamprobe", "test_ground_rules", "test_cip_pin",
     "test_prefetch_chain", "test_preload_place", "test_demand", "test_roadwidth", "test_roadcorners",

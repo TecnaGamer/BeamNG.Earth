@@ -1,5 +1,5 @@
 //! NumPy adapter for the far field's terrain maps and reachable views.
-mod core;
+pub(super) mod core;
 use self::core::{Ring, Slopes};
 use numpy::{
     ndarray::Array2, Element, IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2,
@@ -140,6 +140,7 @@ fn far_pvs_tables<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    super::bridge::register(m)?;
     m.add("FAR_VISIBILITY_ABI", 1)?;
     super::camera_api::register(m)?;
     m.add_function(wrap_pyfunction!(far_pvs_raster, m)?)?;

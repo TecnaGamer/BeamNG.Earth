@@ -18,6 +18,8 @@ pub mod roads;
 pub mod sight;
 pub mod slope;
 pub mod surface;
+#[path = "../../earthfast/src/farpvs/prepare/core.rs"]
+pub mod visibility;
 pub mod zoom;
 
 #[path = "../../earthfast/src/farpvs/sizing.rs"]

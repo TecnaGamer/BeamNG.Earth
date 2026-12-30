@@ -16032,6 +16032,7 @@ def run(ap, args):
         farpvsmod.require_sizing()
         fast.rockface_api()
         fast.far_owner_api()
+        farpvsmod.require_rays()
         import bridgetypes
         bridgetypes.supports_api("the world server")    # (without it every bridge stood without its piers)
         farpvsmod.require_camera()

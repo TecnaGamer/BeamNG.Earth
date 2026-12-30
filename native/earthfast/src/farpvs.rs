@@ -14,12 +14,16 @@ mod camera_api;
 pub mod prepare;
 use crate::dm::Dm;
 
-use numpy::ndarray::Array3;
-use numpy::{IntoPyArray, PyArray3, PyReadonlyArray2};
+mod bridge;
+pub use bridge::far_pvs;
+use numpy::PyReadonlyArray2;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-/// One ring: its (min, max) heights interleaved ([j * n + i], row j north), its south-west corner and cell size.
+// Adapt the original interleaved test fixtures to the same native trace.
+#[cfg(test)]
+use numpy::ndarray::Array3;
+#[cfg(test)]
 struct Ring {
     lohi: Vec<[f32; 2]>,
     x0: f64,
@@ -28,120 +32,19 @@ struct Ring {
     n: usize,
 }
 
-/// The visibility of every ring's cells in blocks of `gran` cells (one byte a block, 1: some cell of it seen) from each
-/// of the viewpoints views (k, 3: x, y, eye height above sea level): per ring a (k, blocks, blocks) array. For each
-/// viewpoint `azimuths` rays, each marched through the rings in order (ring r while the ray is surely inside it, then
-/// the next; steps of the ring's cell), from d0 m out to rmax m, with the running horizon (the highest occluder angle so
-/// far) and an early end once nothing in reach can rise above it (zmax: the highest target anywhere). rings: (lo, hi,
-/// x0, y0, cell): n x n rasters of the min / max heights above sea level of the cells [x0 + i cell, x0 + (i + 1) cell)
-/// x [y0 + j cell, ...) (row j north), nested (each the next's middle). r_occ / r_tgt: the earth's radius the
-/// occluders' / targets' drop goes by (d^2 / 2r). packed: mark each visible block directly in a big-endian
-/// bit vector as in numpy.packbits, returning (k, 1, ceil(blocks * blocks / 8)) arrays for the viewpoint cache.
-#[pyfunction]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-#[pyo3(signature = (rings, views, azimuths, gran, d0, rmax, r_occ, r_tgt, *, packed=false))]
-pub fn far_pvs<'py>(py: Python<'py>, rings: Vec<(PyReadonlyArray2<'py, f32>, PyReadonlyArray2<'py, f32>, f64, f64, f64)>,
-                    views: PyReadonlyArray2<'py, f64>, azimuths: usize, gran: usize, d0: f64, rmax: f64, r_occ: f64,
-                    r_tgt: f64, packed: bool) -> PyResult<Vec<Bound<'py, PyArray3<u8>>>> {
-    if rings.is_empty() || gran == 0 || azimuths == 0 {
-        return Err(PyValueError::new_err("far_pvs: rings, gran > 0 and azimuths > 0"));
-    }
-    let mut rs = Vec::with_capacity(rings.len());
-    for (lo, hi, x0, y0, cell) in rings.iter() {
-        let (l, h) = (lo.as_array(), hi.as_array());
-        let n = l.nrows();
-        if l.ncols() != n || h.shape() != l.shape() || !(*cell > 0.0) {
-            return Err(PyValueError::new_err("far_pvs: square lo / hi rasters of the same size and a cell > 0"));
-        }
-        let lohi = l.iter().zip(h.iter()).map(|(&a, &b)| [a, b]).collect();
-        rs.push(Ring { lohi, x0: *x0, y0: *y0, cell: *cell, n });
-    }
-    let v = views.as_array();
-    if v.ncols() != 3 {
-        return Err(PyValueError::new_err("far_pvs: views (k, 3): x, y, eye"));
-    }
-    let views: Vec<[f64; 3]> = v.rows().into_iter().map(|r| [r[0], r[1], r[2]]).collect();
-    let trace = if packed { run::<true> } else { run::<false> };
-    let out = py.detach(|| trace(&rs, &views, azimuths, gran, d0, rmax, r_occ, r_tgt));
-    Ok(out.into_iter().map(|a| a.into_pyarray(py)).collect())
-}
-
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn run<const PACKED: bool>(rs: &[Ring], views: &[[f64; 3]], azimuths: usize, gran: usize, d0: f64, rmax: f64, r_occ: f64, r_tgt: f64)
        -> Vec<Array3<u8>> {
-    let gns: Vec<usize> = rs.iter().map(|r| r.n.div_ceil(gran)).collect();
-    let mut vis: Vec<Array3<u8>> = gns.iter().map(|&g| {
-        let (h, w) = if PACKED { (1, (g * g).div_ceil(8)) } else { (g, g) };
-        Array3::zeros((views.len(), h, w))
+    use prepare::core::{self, rays};
+    let planes: Vec<(Vec<_>, Vec<_>)> = rs.iter().map(|r| r.lohi.iter().map(|&[l, h]| (l, h)).unzip()).collect();
+    let rings: Vec<_> = rs.iter().zip(&planes).map(|(r, (lo, hi))| core::Ring {
+        lo, hi, n: r.n, x0: r.x0, y0: r.y0, cell: r.cell,
     }).collect();
-    let zmax = rs.iter().flat_map(|r| r.lohi.iter().map(|p| p[1])).fold(f32::MIN, f32::max) as f64;
-    let (ko, kt) = (0.5 / r_occ, 0.5 / r_tgt);
-    let dirs: Vec<(f64, f64)> = (0..azimuths).map(|k| {
-        let a = (k as f64 + 0.5) * std::f64::consts::TAU / azimuths as f64;
-        (a.dcos(), a.dsin())
-    }).collect();
-    let last = rs.len() - 1;
-    for (vi, &[px, py, eye]) in views.iter().enumerate() {
-        // how far each inner ring surely holds a ray from this viewpoint (its edge's nearest distance, less a cell;
-        // the next ring goes on from there); the last one: to where the ray leaves it (or rmax)
-        let cuts: Vec<f64> = rs.iter().map(|r| {
-            let w = r.n as f64 * r.cell;
-            (px - r.x0).min(r.x0 + w - px).min(py - r.y0).min(r.y0 + w - py) - r.cell
-        }).collect();
-        // the highest a target can reach at d or beyond: a / d - d kt with a = zmax - eye, falling with d for a > 0;
-        // for a <= 0 rising to its peak -2 sqrt(-a kt) at d = sqrt(-a / kt), then falling
-        let a = zmax - eye;
-        let (peak_d, peak) = if a <= 0.0 { ((-a / kt).sqrt(), -2.0 * (-a * kt).sqrt()) } else { (0.0, 0.0) };
-        let mut outs: Vec<_> = vis.iter_mut().map(|g| g.index_axis_mut(numpy::ndarray::Axis(0), vi)).collect();
-        for &(c, s) in &dirs {
-            let mut hor = f64::NEG_INFINITY;
-            let mut d = d0;
-            'ray: for (k, r) in rs.iter().enumerate() {
-                let cut = if k == last {
-                    let w = r.n as f64 * r.cell;
-                    let exit = |p: f64, lo: f64, u: f64| {
-                        if u > 1e-12 { (lo + w - p) / u } else if u < -1e-12 { (lo - p) / u } else { f64::INFINITY }
-                    };
-                    exit(px, r.x0, c).min(exit(py, r.y0, s)).min(rmax)
-                } else {
-                    cuts[k]
-                };
-                let g = outs[k].as_slice_mut().expect("a fresh standard-layout array");
-                let gn = gns[k];
-                let inv = 1.0 / r.cell;
-                let (fx, fy) = ((px - r.x0) * inv, (py - r.y0) * inv);
-                let n = r.n;
-                while d < cut {
-                    let id = 1.0 / d;
-                    let bound = if a <= 0.0 && d < peak_d { peak } else { a * id - d * kt };
-                    if hor > bound {
-                        break 'ray;             // nothing farther can rise above the horizon
-                    }
-                    let i = (fx + c * d * inv).floor();
-                    let j = (fy + s * d * inv).floor();
-                    if i >= 0.0 && j >= 0.0 && (i as usize) < n && (j as usize) < n {
-                        let (i, j) = (i as usize, j as usize);
-                        let [lo, hi] = r.lohi[j * n + i];
-                        if (hi as f64 - eye) * id - d * kt > hor {
-                            // The production 4x4 blocks need no variable integer divisions per visible sample.
-                            let block = if gran == 4 { (j / 4) * gn + i / 4 } else { (j / gran) * gn + i / gran };
-                            if PACKED {
-                                g[block / 8] |= 128 >> (block % 8);
-                            } else {
-                                g[block] = 1;
-                            }
-                        }
-                        let o = (lo as f64 - eye) * id - d * ko;
-                        if o > hor {
-                            hor = o;
-                        }
-                    }
-                    d += r.cell;
-                }
-            }
-        }
-    }
-    vis
+    let rules = rays::Rules { azimuths, gran, d0, rmax, r_occ, r_tgt };
+    rays::trace::<PACKED>(&rings, views, rules).unwrap().into_iter().map(|b| {
+        Array3::from_shape_vec((views.len(), b.height, b.width), b.data).unwrap()
+    }).collect()
 }
 
 // --- a set's texture sizes (farpvs.Set.tex_px / hidden) ---------------------------------------------------------------
