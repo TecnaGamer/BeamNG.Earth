@@ -23,6 +23,8 @@ pub mod requests;
 #[allow(clippy::new_without_default)]
 #[path = "../../earthfast/src/host/stream/core.rs"]
 pub mod stream;
+#[path = "../../earthfast/src/host/pose_policy.rs"]
+pub mod pose_policy;
 pub mod sweep;
 #[path = "../../earthfast/src/host/farcover.rs"]
 pub mod far_cover;
