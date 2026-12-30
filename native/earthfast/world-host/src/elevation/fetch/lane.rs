@@ -222,24 +222,31 @@ impl Packs {
                 inner.log(archive(todo[0]), "offline, and a tile is not on disk");
                 return Err(Refused::Failed);
             }
-            self.bind(end, cancel)?;
+            self.bind(&todo, end, cancel)?;
             self.ferry(&todo, end, cancel)?;
         }
     }
 
     /// Load archives.json, or renew it once a day. An old one stays in use if
-    /// no new one comes.
-    fn bind(&self, end: f64, cancel: &dyn Fn() -> bool) -> Result<(), Refused> {
+    /// no new one comes. One whose copies of an archive are all other files now
+    /// is out of date before the day ends.
+    fn bind(&self, keys: &[Key], end: f64, cancel: &dyn Fn() -> bool) -> Result<(), Refused> {
         let inner = &self.0;
+        let changed = {
+            let lane = inner.lane();
+            let regions = keys.iter().filter_map(|&key| lane.regions.get(&cell(key)));
+            regions.into_iter().any(|(_, region)| !region.valid())
+        };
         let short = {
             let (mut bound, now) = (inner.bound(), inner.clock.now());
             let age = bound.now.as_ref().map(|(_, at)| now - at);
-            if age.is_some_and(|age| age >= AGE) && now - bound.tried >= RETRY {
+            let old = |age: f64| age >= AGE || changed;
+            if age.is_some_and(old) && now - bound.tried >= RETRY {
                 bound.tried = now;
             }
             match age {
                 None => None,
-                Some(age) if age < AGE || now >= bound.tried + SHORT => return Ok(()),
+                Some(age) if !old(age) || now >= bound.tried + SHORT => return Ok(()),
                 Some(_) => Some(bound.tried + SHORT),
             }
         };
@@ -904,6 +911,52 @@ mod tests {
         assert_eq!(s.asked(), "archives.json");
         assert!(s.logged("6-31-24.pmtiles"));
         s.quiet();
+    }
+
+    #[test]
+    fn bindings_are_read_again_once_every_copy_has_changed() {
+        let s = set(1);
+        let keys = there(HOME);
+        assert_eq!(s.get(&keys[..1]), Ok(()));
+        s.quiet();
+        s.asked();
+        // The archive is another file now, and the tile host does not know yet.
+        let new = "\"b\"";
+        *s.web.tag.lock().unwrap() = new;
+        assert_eq!(s.get(&keys[1..2]), Err(Refused::Failed));
+        assert_eq!(s.asked(), "6-31-24 tiles");
+        s.quiet();
+        for _ in 0..2 {
+            // One request in ten minutes, and none to the archive.
+            s.clock.sleep(HOLD);
+            assert_eq!(s.get(&keys[1..2]), Err(Refused::Failed));
+            assert_eq!(s.asked(), "archives.json");
+            s.clock.sleep(HOLD);
+            assert_eq!(s.get(&keys[1..2]), Err(Refused::Failed));
+            assert_eq!(s.asked(), "");
+            s.clock.sleep(RETRY - 2. * HOLD);
+        }
+        // Now it does. The day of the old bindings is not over.
+        s.clock.sleep(HOLD);
+        *s.web.bindings.lock().unwrap() = bindings(&s.web.files, new);
+        assert_eq!(s.get(&keys[1..2]), Ok(()));
+        let again = "archives.json, 6-31-24 head, 6-31-24 leaf, 6-31-24 tiles";
+        assert_eq!(s.asked(), again);
+        s.quiet();
+        // After a restart, too, with the old ones on disk.
+        *s.web.tag.lock().unwrap() = "\"c\"";
+        let later = open(
+            &s.temp,
+            "http://host/",
+            Some(s.web.clone()),
+            s.clock.clone(),
+        );
+        let get = || later.deeper(&keys[2..3], &|_| true, &|| false);
+        assert_eq!(get(), Err(Refused::Failed));
+        *s.web.bindings.lock().unwrap() = bindings(&s.web.files, "\"c\"");
+        s.clock.sleep(HOLD);
+        assert_eq!(get(), Ok(()));
+        until(|| later.0.lane().threads == 0 && later.0.board().threads == 0);
     }
 
     #[test]
