@@ -9943,7 +9943,7 @@ class Server:
     @staticmethod
     def _retirement():
         fast.require(738, "anchor retirement")
-        fast.require_abi("ANCHOR_RETIRE_ABI", 1, "anchor retirement")
+        fast.require_abi("ANCHOR_RETIRE_ABI", 2, "anchor retirement")
         return fast._ef
 
     def schedule_prune(self, keep_from):

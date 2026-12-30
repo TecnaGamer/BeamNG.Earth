@@ -29,7 +29,7 @@ type Columns<'py> = (
 );
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("VEG_VINES_ABI", 1)?;
+    m.add("VEG_VINES_ABI", 2)?;
     m.add_class::<Vineyard>()
 }
 

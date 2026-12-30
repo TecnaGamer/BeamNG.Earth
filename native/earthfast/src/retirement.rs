@@ -119,7 +119,7 @@ fn anchor_retire<'py>(s: &Bound<'py, PyAny>, cutoff: u64) -> PyResult<(Vec<Batch
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("ANCHOR_RETIRE_ABI", 1)?;
+    m.add("ANCHOR_RETIRE_ABI", 2)?;
     m.add_function(wrap_pyfunction!(anchor_schedule, m)?)?;
     m.add_function(wrap_pyfunction!(anchor_cutoff, m)?)?;
     m.add_function(wrap_pyfunction!(anchor_compact, m)?)?;

@@ -2689,7 +2689,7 @@ def _field_rings(feats, cls_name, min_m2):
 
 def _vineyard_kernel():
     fast.require(738, "vineyard rows")
-    fast.require_abi("VEG_VINES_ABI", 1, "vineyard rows")
+    fast.require_abi("VEG_VINES_ABI", 2, "vineyard rows")
     return fast._ef.Vineyard(
         (VINE_ALONG_M, VINE_ACROSS_M, VINE_JOIN_M, VINE_ROW_M, VINE_SEG_M),
         (VINE_FILL_STEP_M, VINE_FILL_MIN, VINE_FILL_OVER, VINE_FILL_MAX_SAMPLES),
