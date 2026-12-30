@@ -145,5 +145,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(far_pvs_reachable, m)?)?;
     m.add_function(wrap_pyfunction!(far_pvs_ground, m)?)?;
     m.add_function(wrap_pyfunction!(far_pvs_tables, m)?)?;
+    super::size_api::register(m)?;
     Ok(())
 }

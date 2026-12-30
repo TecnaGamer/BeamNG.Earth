@@ -15809,6 +15809,7 @@ def run(ap, args):
             raise fast.NativeMissing("Road appearance requires a rebuilt earthfast module.")
         fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
         fast.slot_api()
+        farpvsmod.require_sizing()
         fast.rockface_api()
         fast.far_owner_api()
         import bridgetypes
