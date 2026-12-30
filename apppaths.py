@@ -473,13 +473,19 @@ def confirm(title, text, yes, no, run=None):
     "none" (no such window here). yes, no: the buttons' texts on Windows; on Linux only ALLOW_WORD typed gives "yes"."""
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
-
-    def invoke(argv, extra):
-        return run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                   stderr=subprocess.PIPE, timeout=CONFIRM_S + 5, **kw)
-
-    return launcher_kernel("APP_CONFIRM_ABI", "permission dialog").app_confirm(
-        _confirm_commands(title, text, yes, no), invoke, ALLOW_WORD)
+    kernel = launcher_kernel("APP_CONFIRM_ABI", "permission dialog")
+    for tool, argv, extra in _confirm_commands(title, text, yes, no):
+        try:
+            r = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, timeout=CONFIRM_S + 5, **kw)
+        except subprocess.TimeoutExpired:
+            return "timeout"
+        except (OSError, subprocess.SubprocessError):
+            continue
+        got = kernel.app_confirm_answer(tool, r.returncode, r.stdout or b"", r.stderr or b"", ALLOW_WORD)
+        if got:
+            return got
+    return "none"
 
 
 _REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")     # (addons._REPO)
