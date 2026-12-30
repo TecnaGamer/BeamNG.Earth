@@ -3,6 +3,11 @@ use std::io;
 
 pub(super) use os::Shutdown;
 
+pub(super) fn local_date() -> io::Result<String> {
+    let stamp = os::timestamp()?;
+    Ok(format!("{}-{}-{}", &stamp[..4], &stamp[4..6], &stamp[6..8]))
+}
+
 fn parent_id() -> Option<u32> {
     std::env::var("BNGEARTH_PARENT")
         .ok()?
