@@ -10877,11 +10877,19 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     fast.require(194, "plan_bridges_joined")
     bl = _f64_lines(all_bridges)
 
+    def road_from(e):
+        """Does a ground road of roads.PIN_ROAD_M or more go on from the bridge end e (2,)?"""
+        at = np.flatnonzero(dnp.hypot(*(gends - e).T) <= roadsmod.PIN_M) // 2
+        return any(float(dnp.hypot(*np.diff(ground_lines[g][:, :2], axis=0).T).sum()) >= roadsmod.PIN_ROAD_M
+                   for g in at.tolist())
+
     def joined_ends(own):
-        """(first, last): does another bridge part (not own) have an end within 0.75 m of own's first / last point."""
+        """(first, last): does another bridge part (not own) have an end within 0.75 m of own's first / last point and
+        no ground road go on from there: with one it is an abutment, as the decks' own profile has it (roads._ground_pins).
+        Two bridges that begin at one end of a street left that end on the ground, the deck low over the motorway."""
         own = np.asarray(own, np.float64)[:, :2]
         a, b = fast._ef.plan_bridges_joined(bl, own, np.ascontiguousarray(own[[0, -1]]), 0.75, True)
-        return bool(a), bool(b)
+        return bool(a) and not road_from(own[0]), bool(b) and not road_from(own[-1])
     joined = joined_ends(line)
     # (not a junction at an abutment; at a joint with the chain's next part the crossing is mid-bridge: Commerce
     # Street's bridge over I-95 in Springfield VA, split 2 m from where the motorway passes under, GitHub #138)
