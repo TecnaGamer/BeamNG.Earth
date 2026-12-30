@@ -894,6 +894,11 @@ class ShaderStoreTest(unittest.TestCase):
     READY = 9.5             # s after its start the stand-in has loaded its mods
 
     def setUp(self):
+        # (what the start options' record reads of the environment: GitHub's Python sets LD_LIBRARY_PATH, which a test
+        # that calls may_load without the start's environment does not hand over)
+        env = {k: v for k, v in os.environ.items()
+               if k not in (*launcher.STEER_VARS, "LD_LIBRARY_PATH") and not k.startswith("VK_")}
+        self.enterContext(mock.patch.dict(os.environ, env, clear=True))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = tmp.name
