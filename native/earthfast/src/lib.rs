@@ -261,6 +261,7 @@ mod gridinterp;
 mod imageryprep;
 mod dejunction;
 mod streetlabels;
+mod highwayroutes;
 mod host;
 mod server_flags;
 mod perfclean;
@@ -7225,6 +7226,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     place_names::register(m)?;
     placecandidates::register(m)?;
     places_api::register(m)?;
+    highwayroutes::register(m)?;
     routeahead::register(m)?;
     routegeometry::register(m)?;
     routestations::register(m)?;
