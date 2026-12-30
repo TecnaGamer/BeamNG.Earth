@@ -280,6 +280,10 @@ export const settingsSchema = [
         options: [ { label: "settings.option.off", value: "off" }, { label: "settings.option.withRoute", value: "route" }, { label: "settings.option.always", value: "always" } ] },
       { id: "navVoice", type: "select", default: "voice", name: "settings.item.navVoice.name", desc: "settings.item.navVoice.desc",
         options: [ { label: "settings.option.off", value: "off" }, { label: "settings.option.chime", value: "chime" }, { label: "settings.option.voice", value: "voice" } ] },
+      { id: "navVoiceName", type: "voice", default: "", name: "settings.item.navVoiceName.name", desc: "settings.item.navVoiceName.desc", showIf: c => c.navVoice === "voice" },
+      { id: "navVoiceSpeed", type: "float", min: 50, max: 200, step: 5, default: 100, name: "settings.item.navVoiceSpeed.name", desc: "settings.item.navVoiceSpeed.desc", showIf: c => c.navVoice === "voice" },
+      { id: "navVoiceVolume", type: "float", min: 0, max: 100, step: 5, default: 100, name: "settings.item.navVoiceVolume.name", desc: "settings.item.navVoiceVolume.desc", showIf: c => c.navVoice === "voice" },
+      { id: "navVoiceTest", type: "voicetest", name: "settings.item.navVoiceTest.name", desc: "settings.item.navVoiceTest.desc", showIf: c => c.navVoice !== "off" },
       { id: "minimapZoom", type: "select", default: "normal", name: "settings.item.minimapZoom.name", desc: "settings.item.minimapZoom.desc",
         options: [ { label: "settings.option.closest", value: "closest" }, { label: "settings.option.closer", value: "closer" }, { label: "settings.option.normal", value: "normal" }, { label: "settings.option.farther", value: "farther" }, { label: "settings.option.farthest", value: "farthest" } ] },
       { id: "minimapNames", type: "bool", default: true, name: "settings.item.minimapNames.name", desc: "settings.item.minimapNames.desc" },
@@ -597,6 +601,11 @@ function luaValue(val) {
 
 export function showWelcome() {
   engineLua("if beamngEarth_settings and beamngEarth_settings.showWelcome then beamngEarth_settings.showWelcome() end")
+}
+
+// The turn announcements' Test button: the game says one as the settings are now
+export function testVoice() {
+  engineLua("if beamngEarth_settings and beamngEarth_settings.uiVoiceTest then beamngEarth_settings.uiVoiceTest() end")
 }
 
 // Feedback buttons: settings.lua closes the menu, then opens the report window or starts the profiler

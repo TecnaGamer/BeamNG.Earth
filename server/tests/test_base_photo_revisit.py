@@ -2,11 +2,13 @@
 place loaded again in a fresh server takes the photo and the game's packed copy from there instead of painting it
 again (its roofs' mask alone was 12.7 s on Windows, up to 47 s on a Steam Deck, the first block of a warm level load;
 game perf report 2026-11-12). Kept only when final; a photo still to come or stale is painted again."""
+import contextlib
 import io
 import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -112,6 +114,47 @@ class BasePhotoRevisitTest(unittest.TestCase):
                                                   384.0), bk)
         srv2.base_px = 128
         self.assertNotEqual(srv2.base_revisit_key(a3, 0.0, 384.0), bk)
+
+    def test_the_photo_on_screen_never_gets_a_new_file_time(self):
+        """A load of the same place touches the kept photo (its age in the cache). Hard-linked with the session's, that
+        photo became newer than its packed copy while on screen, and the game packed it again on its main thread: 7.9 s,
+        "because cache outdated" (2026-12-15). With links (Linux, Windows on one drive) and without (another drive)."""
+        def no_link(*_a, **_k):
+            raise OSError("no hard links here")
+        for i, links in enumerate((True, False)):
+            with self.subTest(links=links), contextlib.ExitStack() as cm:
+                if not links:
+                    cm.enter_context(mock.patch.object(os, "link", no_link))
+                srv = fake_server(os.path.join(self.tmp.name, f"links{i}"), 64)
+                a1, a3 = (SimpleNamespace(id=n, lat=39.28, lon=-76.59, zooms=[17]) for n in (1, 3))
+                rgb = np.full((64, 64, 3), 90, np.uint8)
+                then = time.time() - 600
+
+                def dated(name, t):             # (the photo, then its packed copy: the order they are written in)
+                    photo, pack = os.path.join(srv.out_dir, name), srv._base_pack_path(name)
+                    os.utime(photo, (t, t))
+                    os.utime(pack, (t + 1, t + 1))
+                    return photo, pack, os.stat(photo).st_mtime_ns
+
+                def shown_ok(shown):
+                    for photo, pack, t in shown:
+                        self.assertEqual(os.stat(photo).st_mtime_ns, t, "the photo on screen got a new file time")
+                        self.assertLess(os.stat(photo).st_mtime, os.stat(pack).st_mtime)
+                # painted, shown and kept; then the place again under another anchor: loaded while the first is shown
+                first = painted(srv, a1, 0.0, 384.0, rgb)
+                bk = srv.base_revisit_key(a1, 0.0, 384.0)
+                srv._base_kept(a1, 0.0, 384.0, ())
+                shown = [dated(first, then)]
+                srv._base_keep(a1, 0.0, 384.0, bk, first, (revisit.Build(),))
+                got = srv._base_revisited(a3, 0.0, 384.0, bk, [])
+                self.assertIsNotNone(got)
+                shown_ok(shown)
+                # ... and the one taken from the cache is on screen itself when the place is loaded once more
+                shown.append(dated(got, then + 60))
+                self.assertIsNotNone(srv._base_revisited(a1, 0.0, 384.0, bk, [], 1))
+                shown_ok(shown)
+                with open(shown[0][0], "rb") as a, open(shown[1][0], "rb") as b:
+                    self.assertEqual(a.read(), b.read(), "the same photo")
 
     @mock.patch.object(earthd.genground, "ON", True)
     def test_slope_spacing_invalidates_both_photos(self):

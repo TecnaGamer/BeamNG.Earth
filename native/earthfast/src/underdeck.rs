@@ -14,7 +14,14 @@ use pyo3::prelude::*;
 #[pyfunction]
 pub fn bank_top(z: PyReadonlyArray1<'_, f64>, h: f64, ends: bool) -> usize {
     let z: Vec<f64> = z.as_array().iter().copied().collect();
-    roadsys::banks::top(&z, h, ends).unwrap_or(0)
+    roadsys::banks::top(&z, h, ends, roadsys::banks::GRADE).unwrap_or(0)
+}
+
+/// bank_top for a road of class cls (a busway or tram line climbs less than a street: roadsys banks::grade_of).
+#[pyfunction]
+pub fn bank_top_of(z: PyReadonlyArray1<'_, f64>, h: f64, ends: bool, cls: &str) -> usize {
+    let z: Vec<f64> = z.as_array().iter().copied().collect();
+    roadsys::banks::top(&z, h, ends, roadsys::banks::grade_of(cls)).unwrap_or(0)
 }
 
 /// numpy's binary_search_with_guess (numpy/_core/src/multiarray/compiled_base.c), as np.interp calls it.

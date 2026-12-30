@@ -1721,6 +1721,136 @@ class HungDumpTest(unittest.TestCase):
         self.assertIn("None", r.stdout)                 # (and the job ran to its end: not stopped)
 
 
+    def run_code(self, code):
+        import subprocess, textwrap
+        code = "import sys, os\nsys.path.insert(0, %r)\n" % os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                         "..") + textwrap.dedent(code)
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+
+    def test_threads_running_python_meanwhile(self):
+        """Hundreds of dumps while 20 threads call and return: faulthandler's own timer, which reads their frames as
+        they run, ended the process with a segmentation fault here."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.002"
+            import pools, threading, time
+            src = "def f(a):\\n return [g(a) for _ in range(3)]\\ndef g(a): return a\\nf(1)"
+            def rec(k):
+                return 0 if k == 0 else 1 + rec(k - 1)
+            def work():
+                while True:
+                    exec(compile(src, "<x>", "exec"), {})
+                    rec(12)
+                    time.sleep(0)
+            for _ in range(20):
+                threading.Thread(target=work, daemon=True).start()
+            for _ in range(200):
+                pools._call(time.sleep, (0.04,), {})
+            print("alive", flush=True)
+            os._exit(0)
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "alive"), r.stderr[-2000:])
+        # (that dumps were written at all; how many of the 200 depends on the machine: 102 to 144 when it was idle)
+        self.assertGreater(r.stderr.count("Timeout ("), 20)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "a libc call that keeps the GIL")
+    def test_a_process_whose_gil_is_held(self):
+        """No Python timer runs there: faulthandler's own one tells where it hangs."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.2"
+            import ctypes, pools
+            pools.HUNG_DUMP_STUCK_S = 0.3
+            usleep = ctypes.PyDLL(None).usleep
+            pools._call(usleep, (900000,), {})
+            print("alive")
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "alive"), r.stderr[-2000:])
+        self.assertIn("Timeout (0:00:00.500000)!", r.stderr)
+        self.assertIn("pools.py", r.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "resource limits")
+    def test_without_a_temporary_file(self):
+        """No descriptor left (a worker that leaks them), or the disk full: the stacks all the same."""
+        for limit in ("RLIMIT_NOFILE, (3, 3)", "RLIMIT_FSIZE, (0, 0)"):
+            r = self.run_code("""
+                os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+                import faulthandler, pools, resource, signal, tempfile, time
+                tempfile.gettempdir()
+                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                resource.setrlimit(resource.%s)
+                print(pools._call(time.sleep, (1.0,), {}))
+            """ % limit)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "None"), r.stderr)
+            self.assertIn("Timeout (", r.stderr, limit)
+            self.assertIn("Thread", r.stderr, limit)
+
+    def test_a_short_job_leaves_nothing_armed(self):
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+            import pools, threading, time
+            pools.HUNG_DUMP_STUCK_S = 0.1
+            for _ in range(50):
+                n = pools._call(abs, (-3,), {})
+            print(n)
+            time.sleep(0.8)
+            print(threading.active_count(), pools._dumper.jobs)
+        """)
+        # (2: the process's one dump thread, kept, not one a job)
+        self.assertEqual((r.returncode, r.stdout.split(), r.stderr), (0, ["3", "2", "[]"], ""))
+
+    def test_a_dump_that_could_not_be_armed_leaves_nothing_behind(self):
+        """faulthandler's own timer refused (no thread to be had) after ours was set: the job runs without a dump, and
+        none is written long after it ended."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+            import faulthandler, pools, time
+            def refused(*a, **k):
+                raise RuntimeError("unable to start watchdog thread")
+            faulthandler.dump_traceback_later = refused
+            print(pools._call(abs, (-3,), {}))
+            time.sleep(0.8)
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "3", ""))
+
+    def test_jobs_after_a_pause_and_two_at_once_are_told(self):
+        """One thread for every job: it slept past its first job with nothing to wait for, then two jobs at once run
+        long: each one's stacks; a short one between them is not told."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.4"
+            import pools, threading, time
+            pools._call(abs, (-3,), {})
+            time.sleep(0.8)
+            two = [threading.Thread(target=pools._call, args=(time.sleep, (t,), {})) for t in (0.9, 0.9)]
+            two[0].start()
+            time.sleep(0.1)
+            two[1].start()
+            for t in two:
+                t.join()
+            pools._call(abs, (-3,), {})
+            time.sleep(0.6)
+            print(threading.active_count())
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "2"), r.stderr)
+        self.assertEqual(r.stderr.count("Timeout ("), 2, r.stderr)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "fork")
+    def test_a_forked_child_has_a_dump_thread_of_its_own(self):
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+            import pools, time
+            pools._call(abs, (-3,), {})
+            time.sleep(0.6)     # (the parent's thread asleep in the lock's queue: the child gets a copy of that)
+            pid = os.fork()
+            if not pid:
+                pools._call(abs, (-3,), {})
+                time.sleep(0.6)         # (its thread asleep with no job: the next one has to wake it, not the parent's)
+                pools._call(time.sleep, (0.8,), {})
+                os._exit(0)
+            print(os.waitpid(pid, 0)[1])
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "0"), r.stderr)
+        self.assertEqual(r.stderr.count("Timeout ("), 1, r.stderr)
+
+
 class RecycleFutTest(unittest.TestCase):
     def test_recycle_on_a_job_is_refused_once_it_is_done(self):
         """recycle(fut=) (the watchdog's, earthd's hung-tile callers): the processes are killed only while the job the
