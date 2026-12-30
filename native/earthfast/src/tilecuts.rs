@@ -385,30 +385,110 @@ pub fn nearest_segments<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, a
     let mut dd = vec![0.0f64; n];
     let mut q = Array2::<f64>::zeros((n, 2));
     for i in 0..n {
-        let (x, y) = (p[[i, 0]], p[[i, 1]]);
-        let (mut best, mut bd, mut bq) = (usize::MAX, 0.0, (0.0, 0.0));
-        for j in 0..s {
-            let t = clip(((x - a[[j, 0]]) * d[[j, 0]] + (y - a[[j, 1]]) * d[[j, 1]]) / l2[j], 0.0, 1.0);
-            let (qx, qy) = (a[[j, 0]] + t * d[[j, 0]], a[[j, 1]] + t * d[[j, 1]]);
-            let dist = (qx - x).dhypot(qy - y);
-            if dist.is_nan() {
-                best = j;
-                bd = dist;
-                bq = (qx, qy);
-                break;
-            }
-            if best == usize::MAX || dist < bd {
-                best = j;
-                bd = dist;
-                bq = (qx, qy);
-            }
-        }
-        kk[i] = best as i64;
-        dd[i] = bd;
-        q[[i, 0]] = bq.0;
-        q[[i, 1]] = bq.1;
+        let segments = (0..s).map(|j| Segment {
+            x: a[[j, 0]], y: a[[j, 1]], dx: d[[j, 0]], dy: d[[j, 1]], l2: l2[j],
+        });
+        let best = nearest(p[[i, 0]], p[[i, 1]], segments);
+        kk[i] = best.k as i64;
+        dd[i] = best.distance;
+        q[[i, 0]] = best.foot[0];
+        q[[i, 1]] = best.foot[1];
     }
     Ok((kk.into_pyarray(py), dd.into_pyarray(py), q.into_pyarray(py)))
+}
+
+/// A segment's origin, direction and squared length. Callers choose their own floor for l2.
+#[derive(Clone, Copy)]
+struct Segment {
+    x: f64,
+    y: f64,
+    dx: f64,
+    dy: f64,
+    l2: f64,
+}
+
+struct Projection {
+    k: usize,
+    distance: f64,
+    foot: [f64; 2],
+    t: f64,
+}
+
+/// Match numpy argmin(hypot(foot - p)): first tie, first NaN. Comparing squared distances
+/// instead can resolve a rounded tie to a different segment and change the interpolated height.
+fn nearest(x: f64, y: f64, segments: impl Iterator<Item = Segment>) -> Projection {
+    let mut best = Projection { k: 0, distance: f64::INFINITY, foot: [0.0; 2], t: 0.0 };
+    for (k, s) in segments.enumerate() {
+        let t = clip(((x - s.x) * s.dx + (y - s.y) * s.dy) / s.l2, 0.0, 1.0);
+        let foot = [s.x + t * s.dx, s.y + t * s.dy];
+        let distance = (foot[0] - x).dhypot(foot[1] - y);
+        if k == 0 || distance < best.distance || distance.is_nan() {
+            best = Projection { k, distance, foot, t };
+            if distance.is_nan() {
+                break;
+            }
+        }
+    }
+    best
+}
+
+/// Fence panels against one road or bridge. Keep the winning fraction as well as the foot:
+/// projecting the rounded foot back onto the segment would not reproduce the same height.
+/// Storage is linear in the two input lengths, including for the three wall clearance probes.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn fence_projection<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, line: PyReadonlyArray2<'py, f64>)
+    -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let (p, line) = (pts.as_array(), line.as_array());
+    if p.ncols() != 2 || line.ncols() < 2 || line.nrows() < 2 {
+        return Err(pyo3::exceptions::PyValueError::new_err("fence_projection: expected XY points and at least two line vertices"));
+    }
+    let segments: Vec<_> = (0..line.nrows() - 1).map(|i| {
+        let (x, y) = (line[[i, 0]], line[[i, 1]]);
+        let (dx, dy) = (line[[i + 1, 0]] - x, line[[i + 1, 1]] - y);
+        let sq = dx * dx + dy * dy;
+        Segment { x, y, dx, dy, l2: if sq < 1e-12 { 1e-12 } else { sq } }
+    }).collect();
+    let n = p.nrows();
+    let mut indices = Vec::with_capacity(n);
+    let mut distances = Vec::with_capacity(n);
+    let mut feet = Array2::<f64>::zeros((n, 2));
+    let mut fractions = Vec::with_capacity(n);
+    for i in 0..n {
+        let best = nearest(p[[i, 0]], p[[i, 1]], segments.iter().copied());
+        indices.push(best.k as i64);
+        distances.push(best.distance);
+        feet[[i, 0]] = best.foot[0];
+        feet[[i, 1]] = best.foot[1];
+        fractions.push(best.t);
+    }
+    Ok((indices.into_pyarray(py), distances.into_pyarray(py), feet.into_pyarray(py), fractions.into_pyarray(py)))
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    #[test]
+    fn earliest_foot_and_clamped_fraction() {
+        let a = Segment { x: 0., y: 0., dx: 4., dy: 0., l2: 16. };
+        let b = Segment { x: 4., y: 0., dx: 0., dy: 4., l2: 16. };
+        let hit = nearest(3., 1., [a, b].into_iter());
+        assert_eq!((hit.k, hit.foot, hit.distance, hit.t), (0, [3., 0.], 1., 0.75));
+        assert_eq!(nearest(-2., 0., [a].into_iter()).t, 0.);
+        assert_eq!(nearest(8., 0., [a].into_iter()).t, 1.);
+    }
+
+    #[test]
+    fn degenerate_and_first_nan() {
+        let a = Segment { x: 1., y: 2., dx: 0., dy: 0., l2: 1e-12 };
+        let b = Segment { x: f64::NAN, ..a };
+        let hit = nearest(1., 2., [a].into_iter());
+        assert_eq!((hit.foot, hit.t), ([1., 2.], 0.));
+        let hit = nearest(1., 2., [a, b, b].into_iter());
+        assert_eq!(hit.k, 1);
+        assert!(hit.distance.is_nan());
+    }
 }
 
 /// numpy's clip(v, lo, hi): NaN stays NaN.
