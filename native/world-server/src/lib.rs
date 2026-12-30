@@ -10,5 +10,6 @@ pub mod placement;
 pub mod rebase;
 pub mod server_flags;
 pub mod staging;
+pub mod sign_pavement;
 pub mod startup;
 pub mod terrain;

@@ -279,44 +279,7 @@ pub fn offset_polyline<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, d:
     Ok(out.into_pyarray(py))
 }
 
-/// offset_polyline's maths on xy points in place (k >= 2; d: one offset for all or one per point).
-pub(crate) fn offset_xy(xy: &mut [[f64; 2]], dd: &[f64]) {
-    let k = xy.len();
-    if k < 2 {
-        return;
-    }
-    // (the unit left normal of each segment: t / max(|t|, 1e-9) turned left)
-    let nrm: Vec<(f64, f64)> = (0..k - 1).map(|i| {
-        let (tx, ty) = (xy[i + 1][0] - xy[i][0], xy[i + 1][1] - xy[i][1]);
-        let mut l = tx.dhypot(ty);
-        if l < 1e-9 {
-            l = 1e-9;
-        }
-        let (tx, ty) = (tx / l, ty / l);
-        (-ty, tx)
-    }).collect();
-    for i in 0..k {
-        let (vx, vy) = if i == 0 {
-            nrm[0]
-        } else if i == k - 1 {
-            nrm[k - 2]
-        } else {
-            let (a, b) = (nrm[i - 1], nrm[i]);
-            let (mut mx, mut my) = (a.0 + b.0, a.1 + b.1);
-            let mut ml = mx.dhypot(my);
-            if ml < 1e-9 {
-                ml = 1e-9;
-            }
-            mx /= ml;
-            my /= ml;
-            let c = clip(mx * b.0 + my * b.1, 0.5, 1.0);
-            (mx / c, my / c)
-        };
-        let di = if dd.len() == 1 { dd[0] } else { dd[i] };
-        xy[i][0] += vx * di;
-        xy[i][1] += vy * di;
-    }
-}
+pub(crate) use crate::signpavement::core::offset_xy;
 
 /// railways' ground memo (point_ground / grade_plans): heights by point key (x, y in cm, int64 pairs), the dict
 /// {(x, y): z} it was without a Python tuple and dict lookup per point (~1.6 % of a 16-tile Fells Point probe's CPU,
