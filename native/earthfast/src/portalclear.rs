@@ -1,13 +1,13 @@
-//! Road-layer index and portal extensions. The layer memo owns the NumPy
-//! arrays. Only nearby lines are copied into each portal's local frame.
+//! Portal extensions over the road-layer index. The layer memo owns the NumPy
+//! arrays. Only nearby lines are copied into each portal's local frame. What reads
+//! the map (specs, level parts) can wait for a cell: Python asks it (roads.py).
 mod core;
 
 use core::{Portal, Settings, P};
-use numpy::ndarray::ShapeBuilder;
-use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::ndarray::{Array2, ShapeBuilder};
+use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
 
 type Obj<'py> = Bound<'py, PyAny>;
 const BOUNDS: [&str; 4] = ["minx", "maxx", "miny", "maxy"];
@@ -69,49 +69,14 @@ fn bounds(v: &Obj<'_>) -> PyResult<[f64; 4]> {
     Ok(b)
 }
 
+/// (min lon, max lon, min lat, max lat) of each line.
 #[pyfunction]
-fn portal_roads<'py>(
+fn portal_bounds<'py>(
     py: Python<'py>,
-    feats: &Obj<'py>,
-    specs: &Obj<'py>,
-    ground: &Obj<'py>,
-    classes: &Obj<'py>,
-    race_on: bool,
-    margin: f64,
-) -> PyResult<Bound<'py, PyDict>> {
-    let parts = PyList::empty(py);
-    let (mut ids, mut widths, mut race, mut bb) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for j in 0..feats.len()? {
-        let spec = specs.get_item(j)?;
-        if spec.is_none() {
-            continue;
-        }
-        let cls = spec.getattr("cls")?;
-        let track = race_on && cls.eq("raceway")?;
-        if !classes.contains(&cls)? && !track {
-            continue;
-        }
-        for part in ground.call1((feats, j, "ground"))?.try_iter()? {
-            let a = array(&part?)?;
-            ids.push(j as i64);
-            widths.push(
-                spec.getattr("width")?.extract::<f64>()? / 2. + if track { margin } else { 0. },
-            );
-            race.push(track);
-            parts.append(&a)?;
-            bb.extend(bounds(&a)?);
-        }
-    }
-    let index = PyDict::new(py);
-    index.set_item("j", PyArray1::from_slice(py, &ids))?;
-    index.set_item("parts", parts)?;
-    let data = PyArray1::from_slice(py, &bb).call_method1("reshape", (-1, 4))?;
-    for (j, name) in BOUNDS.iter().enumerate() {
-        index.set_item(name, data.get_item((py.Ellipsis(), j))?)?;
-    }
-    index.set_item("hw", widths)?;
-    index.set_item("race", race)?;
-    Ok(index)
+    parts: Vec<Obj<'py>>,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let rows = parts.iter().map(bounds).collect::<PyResult<Vec<_>>>()?;
+    Ok(Array2::from_shape_fn((rows.len(), 4), |(i, j)| rows[i][j]).into_pyarray(py))
 }
 
 fn nearby(
@@ -169,116 +134,90 @@ fn portal_crosses(py: Python<'_>, a: &Obj<'_>, b: &Obj<'_>) -> PyResult<bool> {
     Ok(py.detach(|| core::crosses(&a, &b)))
 }
 
-#[pyfunction(signature=(feats,i,parts,tunnel_specs,index,params,continues,end=None))]
-fn portal_clear<'py>(
-    feats: &Obj<'py>,
-    i: i64,
-    parts: &Obj<'py>,
-    tunnel_specs: &Obj<'py>,
-    index: &Obj<'py>,
-    params: (f64, f64, f64, bool, f64, f64, f64, f64, f64),
-    continues: &Obj<'py>,
-    end: Option<(bool, f64, bool)>,
-) -> PyResult<Obj<'py>> {
-    let py = feats.py();
-    if !parts.is_truthy()? {
-        return Ok(parts.clone());
+/// Metres along a tunnel part.
+#[pyfunction]
+fn portal_length(ring: &Obj<'_>) -> PyResult<f64> {
+    let ring = points(&array(ring)?)?;
+    if ring.is_empty() {
+        return Err(PyIndexError::new_err(
+            "index 0 is out of bounds for axis 0 with size 0",
+        ));
     }
-    let (shoulder, frame, underpass, race_on, race_max, join, clear, max_extension, grade) = params;
+    Ok(core::length(&ring))
+}
+
+/// One end of a tunnel part, `half` the width of its portal's face.
+#[pyclass]
+struct PortalEnd {
+    portal: Portal,
+    ring: Vec<P>,
+    start: bool,
+    column_major: bool,
+    cfg: Settings,
+}
+
+/// None for a part under a metre long.
+#[pyfunction]
+fn portal_end(
+    ring: &Obj<'_>,
+    start: bool,
+    half: f64,
+    params: (f64, f64, f64, f64),
+) -> PyResult<Option<PortalEnd>> {
+    let (join, clear, max_extension, grade) = params;
+    if !max_extension.is_finite() {
+        return Err(PyValueError::new_err("invalid portal extension limit"));
+    }
     let cfg = Settings {
         join,
         clear,
         max_extension,
         grade,
     };
-    if !max_extension.is_finite() {
-        return Err(PyValueError::new_err("invalid portal extension limit"));
-    }
-    let half = if let Some((_, half, _)) = end {
-        half
-    } else {
-        let spec = tunnel_specs.call1((feats,))?.get_item(i)?;
-        if spec.is_none() {
-            return Ok(parts.clone());
+    let original = array(ring)?;
+    let ring = points(&original)?;
+    let strides = original.cast::<PyArray2<f64>>()?.strides();
+    let column_major = strides[0].unsigned_abs() < strides[1].unsigned_abs();
+    Ok(
+        Portal::at(&ring, start, half, &cfg).map(|portal| PortalEnd {
+            portal,
+            ring,
+            start,
+            column_major,
+            cfg,
+        }),
+    )
+}
+
+#[pymethods]
+impl PortalEnd {
+    /// The part carried on until this end is clear of the roads of `index`
+    /// (roads._portal_roads), None where it stays. i: the part's own feature.
+    fn clear<'py>(
+        &mut self,
+        py: Python<'py>,
+        index: &Obj<'py>,
+        i: i64,
+        race_only: bool,
+    ) -> PyResult<Option<Bound<'py, PyArray2<f64>>>> {
+        nearby(&mut self.portal, index, i, race_only, &self.cfg)?;
+        let mut ring = self.ring.clone();
+        if !self.portal.extend(&mut ring, self.start, &self.cfg) {
+            return Ok(None);
         }
-        spec.getattr("width")?.extract::<f64>()? / 2. + shoulder + frame
-    };
-    let out = PyList::empty(py);
-    for part in parts.try_iter()? {
-        let original = array(&part?)?;
-        let mut ring = points(&original)?;
-        if ring.is_empty() {
-            return Err(PyIndexError::new_err(
-                "index 0 is out of bounds for axis 0 with size 0",
-            ));
-        }
-        let race_only = if let Some((_, _, race)) = end {
-            race
-        } else {
-            let distance = core::length(&ring);
-            if distance <= underpass {
-                false
-            } else if race_on && distance <= race_max {
-                true
-            } else {
-                out.append(original)?;
-                continue;
-            }
-        };
         // NumPy vstack keeps column-major order when only one point
         // is appended to a column-major ring. A longer addition is C-order.
-        let strides = original.cast::<PyArray2<f64>>()?.strides();
-        let mut column_major = strides[0].unsigned_abs() < strides[1].unsigned_abs();
-        let mut changed = false;
-        for start in [true, false] {
-            if end.is_some_and(|(first, _, _)| first != start) {
-                continue;
-            }
-            // Consult the current ring, including an extension at the opposite end.
-            if ring.len() < 2 {
-                return Err(PyIndexError::new_err("tunnel part has no second point"));
-            }
-            let (tip, back) = if start {
-                (0, 1)
-            } else {
-                (ring.len() - 1, ring.len() - 2)
-            };
-            if continues
-                .call1((
-                    feats,
-                    PyArray1::from_slice(py, &ring[tip]),
-                    PyArray1::from_slice(py, &ring[back]),
-                ))?
-                .is_truthy()?
-            {
-                continue;
-            }
-            let Some(mut portal) = Portal::at(&ring, start, half, &cfg) else {
-                continue;
-            };
-            // The layer memo replays short reads. Ask separately for each
-            // eligible end and only after passing the one-metre cutoff.
-            nearby(&mut portal, &index.call1((feats,))?, i, race_only, &cfg)?;
-            let previous = ring.len();
-            changed |= portal.extend(&mut ring, start, &cfg);
-            column_major &= ring.len() <= previous + 1;
-        }
-        if changed {
-            let xy = numpy::ndarray::Array2::from_shape_fn(
-                (ring.len(), 2).set_f(column_major),
-                |(r, c)| ring[r][c],
-            );
-            out.append(PyArray2::from_array(py, &xy))?;
-        } else {
-            out.append(original)?;
-        }
+        let column_major = self.column_major && ring.len() <= self.ring.len() + 1;
+        let xy = Array2::from_shape_fn((ring.len(), 2).set_f(column_major), |(r, c)| ring[r][c]);
+        Ok(Some(PyArray2::from_array(py, &xy)))
     }
-    Ok(out.into_any())
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("PORTAL_CLEAR_ABI", 2)?;
-    m.add_function(wrap_pyfunction!(portal_roads, m)?)?;
+    m.add("PORTAL_CLEAR_ABI", 3)?;
+    m.add_class::<PortalEnd>()?;
+    m.add_function(wrap_pyfunction!(portal_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(portal_length, m)?)?;
     m.add_function(wrap_pyfunction!(portal_crosses, m)?)?;
-    m.add_function(wrap_pyfunction!(portal_clear, m)?)
+    m.add_function(wrap_pyfunction!(portal_end, m)?)
 }

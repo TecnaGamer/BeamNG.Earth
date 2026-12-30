@@ -83,7 +83,7 @@ class LowRoadsPort(unittest.TestCase):
                 self.assertEqual(bits(want), bits(got), case)
                 kept += len(want)
                 tubes += tunnel is not None and len(want) > 0
-        self.assertIn("low_road_filter", names)
+        self.assertIn("low_road_shortlist", names)
         self.assertGreater(kept, 3000)
         self.assertGreater(tubes, 50)
 
@@ -97,7 +97,7 @@ class LowRoadsPort(unittest.TestCase):
                 want = answer(ref.low_roads, *args)
                 self.assertEqual(want, answer(seatiles.low_roads, *args), case)
                 kept += want[0] == "array" and want[2][0] > 0
-        self.assertLessEqual({"low_road_samples", "low_road_raw", "low_road_filter"}, names)
+        self.assertLessEqual({"low_road_samples", "low_road_shortlist"}, names)
         self.assertGreater(kept, 80)
 
     def test_cells(self):

@@ -792,8 +792,8 @@ def shed_asked(mb):
 
 def _memory_blocks():
     import fast
-    fast.require(726, "worker memory table")
-    fast.require_abi("MEM_BLOCK_ABI", 1, "worker memory table")
+    fast.require(738, "worker memory table")
+    fast.require_abi("MEM_BLOCK_ABI", 2, "worker memory table")
     if fast._ef.MEM_BLOCK_BYTES != (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size:
         raise fast.NativeMissing("Incompatible worker memory table. " + fast.REBUILD)
     return fast._ef
@@ -802,10 +802,11 @@ def _memory_blocks():
 def tree_init():
     """Create the readings, watchdog header and retirement slots before starting workers."""
     global _tree_shm, _tree_owner
+    import netstate
     native = _memory_blocks()
     tree_close()
     try:
-        _tree_shm = native.memory_block()
+        _tree_shm = netstate.own_block(native.memory_block)
         _tree_owner = True
         os.environ[TREE_ENV] = _tree_shm.name
         return _tree_shm.name
@@ -817,8 +818,9 @@ def tree_init():
 def tree_close():
     global _tree_shm, _tree_owner, _tree_slot
     if _tree_shm is not None:
+        import netstate
         try:
-            _tree_shm.close()
+            netstate.drop_block(_tree_shm)
         except OSError:
             pass
         _tree_shm = _tree_slot = None

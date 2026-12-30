@@ -1,13 +1,12 @@
-//! Bridge deck easing. Keep the original array for unmodified parts and pass the
-//! same two-column view to the terrain sampler, once per eligible part in order.
+//! Bridge deck easing. A part's moving average and the lift over its ground are
+//! two calls: Python asks the terrain between them (that can wait for a download).
 pub(super) mod core;
 use self::core::Settings;
 use crate::dm::Dm;
-use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::{
     exceptions::{PyIndexError, PyOverflowError, PyValueError},
     prelude::*,
-    types::PyList,
 };
 
 type Config = (f64, f64, f64, f64);
@@ -67,43 +66,19 @@ fn arcs(xy: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     Ok(s)
 }
 
+type Column<'py> = Bound<'py, PyArray1<f64>>;
+
+/// A part's stations and eased heights, None for one too short to ease.
 #[pyfunction]
 fn deck_ease<'py>(
     py: Python<'py>,
-    lines: &Bound<'py, PyAny>,
-    zs: &Bound<'py, PyAny>,
-    ground_fn: &Bound<'py, PyAny>,
-    lift: f64,
+    xy: &Bound<'py, PyAny>,
+    z: &Bound<'py, PyAny>,
     span: usize,
-    cfg: Config,
-) -> PyResult<Bound<'py, PyList>> {
-    let cfg = Settings::from(cfg);
-    let array = py.import("numpy")?.getattr("asarray")?;
-    let two = py.import("builtins")?.getattr("slice")?.call1((2,))?;
-    let out = PyList::empty(py);
-    for (line, z) in lines.try_iter()?.zip(zs.try_iter()?) {
-        let line = line?;
-        let source = array.call1((z?, "float64"))?;
-        let heights = vector(&source)?;
-        if heights.len() < 3 || heights.iter().any(|x| !x.is_finite()) {
-            out.append(source)?;
-            continue;
-        }
-        let xy = array.call1((line, "float64"))?.get_item((py.Ellipsis(), &two))?;
-        let s = arcs(&xy)?;
-        let Some(eased) = py.detach(|| core::ease(&s, &heights, span)).map_err(error)? else {
-            out.append(source)?;
-            continue;
-        };
-        // The callback can raise or inspect the input. Do not hold a borrowed view across it.
-        let mut floor = vector(&ground_fn.call1((xy,))?)?;
-        for y in &mut floor {
-            *y += lift;
-        }
-        let y = py.detach(|| core::lift(&s, eased, floor, 8, &cfg)).map_err(error)?;
-        out.append(PyArray1::from_slice(py, &y))?;
-    }
-    Ok(out)
+) -> PyResult<Option<(Column<'py>, Column<'py>)>> {
+    let (s, z) = (arcs(xy)?, vector(z)?);
+    let eased = py.detach(|| core::ease(&s, &z, span)).map_err(error)?;
+    Ok(eased.map(|y| (s.into_pyarray(py), y.into_pyarray(py))))
 }
 
 #[pyfunction]
@@ -141,7 +116,7 @@ fn deck_no_sag<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("DECK_EASING_ABI", 1)?;
+    m.add("DECK_EASING_ABI", 2)?;
     m.add_function(wrap_pyfunction!(deck_ease, m)?)?;
     m.add_function(wrap_pyfunction!(deck_lift_smooth, m)?)?;
     m.add_function(wrap_pyfunction!(deck_no_sag, m)?)?;

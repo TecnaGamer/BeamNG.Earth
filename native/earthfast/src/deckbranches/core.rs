@@ -6,39 +6,30 @@ pub type Step = (usize, bool);
 pub type Point = [f64; 2];
 pub type End = (f64, f64);
 
-/// Edge groups in first-appearance order, and each edge's (group, local index).
-pub struct Groups {
-    pub parts: Vec<Vec<usize>>,
-    pub index: Vec<(usize, usize)>,
-}
-
-impl Groups {
-    pub fn new(nodes: usize, edges: &[Edge]) -> Self {
-        fn root(parent: &mut [usize], mut a: usize) -> usize {
-            while parent[a] != a {
-                parent[a] = parent[parent[a]];
-                a = parent[a];
-            }
-            a
+/// The parts of each connected group, groups in first-appearance order.
+pub fn groups(nodes: usize, edges: &[Edge]) -> Vec<Vec<usize>> {
+    fn root(parent: &mut [usize], mut a: usize) -> usize {
+        while parent[a] != a {
+            parent[a] = parent[parent[a]];
+            a = parent[a];
         }
-        let mut parent: Vec<_> = (0..nodes).collect();
-        for &(a, b, _) in edges {
-            let x = root(&mut parent, a);
-            parent[x] = root(&mut parent, b);
-        }
-        let mut parts = Vec::new();
-        let mut index = Vec::with_capacity(edges.len());
-        let mut groups = vec![None; nodes];
-        for (k, &(a, _, _)) in edges.iter().enumerate() {
-            let group = *groups[root(&mut parent, a)].get_or_insert_with(|| {
-                parts.push(Vec::new());
-                parts.len() - 1
-            });
-            index.push((group, parts[group].len()));
-            parts[group].push(k);
-        }
-        Self { parts, index }
+        a
     }
+    let mut parent: Vec<_> = (0..nodes).collect();
+    for &(a, b, _) in edges {
+        let x = root(&mut parent, a);
+        parent[x] = root(&mut parent, b);
+    }
+    let mut parts = Vec::new();
+    let mut groups = vec![None; nodes];
+    for (k, &(a, _, _)) in edges.iter().enumerate() {
+        let group = *groups[root(&mut parent, a)].get_or_insert_with(|| {
+            parts.push(Vec::new());
+            parts.len() - 1
+        });
+        parts[group].push(k);
+    }
+    parts
 }
 
 pub fn direction([x, y]: Point) -> Point {
@@ -74,6 +65,10 @@ pub struct Solved(Vec<Option<Junction>>);
 impl Solved {
     pub fn new(n: usize) -> Self {
         Self((0..n).map(|_| None).collect())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
     }
 
     pub fn contains(&self, node: usize) -> bool {
@@ -130,9 +125,8 @@ mod tests {
     use super::*;
     #[test]
     fn connected_parts_keep_input_order() {
-        let groups = Groups::new(5, &[(1, 2, 2.), (3, 4, 1.), (0, 1, 3.)]);
-        assert_eq!(groups.parts, [vec![0, 2], vec![1]]);
-        assert_eq!(groups.index, [(0, 0), (1, 0), (0, 1)]);
+        let groups = groups(5, &[(1, 2, 2.), (3, 4, 1.), (0, 1, 3.)]);
+        assert_eq!(groups, [vec![0, 2], vec![1]]);
     }
     #[test]
     fn station_gradient_on_uneven_grid() {

@@ -60,32 +60,19 @@ pub struct Filter {
     pub player: Point,
     pub radius: f64,
     pub max_raw: f64,
-    pub max_grade: f64,
-    pub shore: f64,
+    pub max_tunnel: f64,
 }
 
 impl Filter {
     /// Reject high samples and points outside the bounding square before
     /// computing exact distances. A scalar raw height broadcasts.
-    #[cfg(test)]
     pub fn append(
-        &self,
-        out: &mut Vec<Point>,
-        xy: &[f64],
-        raw: Option<&[f64]>,
-        hypot: Hypot,
-    ) -> Option<()> {
-        self.append_masked(out, &mut Vec::new(), xy, raw, None, 0., hypot)
-    }
-
-    pub fn append_masked(
         &self,
         out: &mut Vec<Point>,
         under: &mut Vec<bool>,
         xy: &[f64],
         raw: Option<&[f64]>,
         tunnel: Option<&[bool]>,
-        max_tunnel: f64,
         hypot: Hypot,
     ) -> Option<()> {
         if raw.is_some() && tunnel.is_some_and(|v| v.len() != 1 && v.len() != xy.len() / 2) {
@@ -98,8 +85,8 @@ impl Filter {
             let mut bore = false;
             if let Some(r) = raw {
                 let z = if r.len() == 1 { r[0] } else { r[i] };
-                bore =
-                    z < max_tunnel && tunnel.is_some_and(|v| v[if v.len() == 1 { 0 } else { i }]);
+                bore = z < self.max_tunnel
+                    && tunnel.is_some_and(|v| v[if v.len() == 1 { 0 } else { i }]);
                 if !(z < self.max_raw || bore) {
                     continue;
                 }
@@ -112,80 +99,6 @@ impl Filter {
             }
         }
         Some(())
-    }
-
-    #[cfg(test)]
-    pub fn probe<E>(
-        &self,
-        points: &mut Vec<Point>,
-        mut grade: impl FnMut(&[Point]) -> Result<Vec<f64>, E>,
-        mut sea: impl FnMut(&[Point], Point) -> Result<Vec<bool>, E>,
-    ) -> Result<(), E> {
-        let mut mask = vec![false; points.len()];
-        self.probe_masked(points, &mut mask, 0., |p, _| grade(p), sea)
-    }
-
-    pub fn probe_masked<E>(
-        &self,
-        points: &mut Vec<Point>,
-        under: &mut Vec<bool>,
-        half: f64,
-        mut grade: impl FnMut(&[Point], &[bool]) -> Result<Vec<f64>, E>,
-        mut sea: impl FnMut(&[Point], Point) -> Result<Vec<bool>, E>,
-    ) -> Result<(), E> {
-        if points.is_empty() {
-            return Ok(());
-        }
-        let mut levels = grade(points, under)?.into_iter();
-        let mut keep = |points: &mut Vec<Point>, retain: &mut dyn FnMut(bool) -> bool| {
-            let (mut src, mut dst) = (0, 0);
-            points.retain(|_| {
-                let bore = under[src];
-                src += 1;
-                if !retain(bore) {
-                    return false;
-                }
-                under[dst] = bore;
-                dst += 1;
-                true
-            });
-            under.truncate(dst);
-        };
-        keep(points, &mut |bore| {
-            bore || levels.next().is_some_and(|z| z < self.max_grade)
-        });
-        let d = self.shore;
-        let a = 0.7 * d;
-        // Probe the road, then the cardinal and diagonal offsets in order.
-        // Compact at every step so a rejected point is never queried again.
-        for offset in [
-            [0., 0.],
-            [d, 0.],
-            [-d, 0.],
-            [0., d],
-            [0., -d],
-            [a, a],
-            [-a, a],
-            [a, -a],
-            [-a, -a],
-        ] {
-            if points.is_empty() {
-                break;
-            }
-            let mut wet = sea(points, offset)?.into_iter();
-            keep(points, &mut |_| wet.next() == Some(false));
-        }
-        if under.iter().any(|&b| b) {
-            for [dx, dy] in [[half, 0.], [-half, 0.], [0., half], [0., -half]] {
-                for (i, &bore) in under.iter().enumerate() {
-                    if bore {
-                        let [x, y] = points[i];
-                        points.push([x + dx, y + dy]);
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 }
 
@@ -201,8 +114,7 @@ mod tests {
             player: [0., 0.],
             radius: 5.,
             max_raw: 5.,
-            max_grade: -0.5,
-            shore: 32.,
+            max_tunnel: 8.,
         }
     }
 
@@ -228,39 +140,16 @@ mod tests {
 
     #[test]
     fn boundaries_and_chunk_order() {
-        let mut v = Vec::new();
-        filter()
-            .append(
-                &mut v,
-                &[3., 4., 0., 1., 1., 2.],
-                Some(&[0., 5., f64::NAN]),
-                norm,
-            )
-            .unwrap();
-        filter()
-            .append(&mut v, &[-5., 0., 4., 4.], Some(&[4.]), norm)
-            .unwrap();
-        assert_eq!(v, [[3., 4.], [-5., 0.]]);
-        assert!(filter()
-            .append(&mut v, &[1., 0.], Some(&[]), norm)
-            .is_none());
-    }
-
-    #[test]
-    fn stops_when_every_cut_is_wet() {
-        let mut p = vec![[0., 0.], [1., 1.], [2., 2.]];
-        let mut calls = Vec::new();
-        filter()
-            .probe::<()>(
-                &mut p,
-                |_| Ok(vec![-0.5, -1., -1.]),
-                |p, offset| {
-                    calls.push((p.len(), offset));
-                    Ok(vec![true, false])
-                },
-            )
-            .unwrap();
-        assert_eq!(calls, [(2, [0., 0.]), (1, [32., 0.])]);
-        assert!(p.is_empty());
+        let (mut v, mut under) = (Vec::new(), Vec::new());
+        let mut add = |xy: &[f64], raw: Option<&[f64]>, tunnel: Option<&[bool]>| {
+            filter().append(&mut v, &mut under, xy, raw, tunnel, norm)
+        };
+        let xy = [3., 4., 0., 1., 1., 2.];
+        add(&xy, Some(&[0., 5., f64::NAN]), None).unwrap();
+        add(&[-5., 0., 4., 4.], Some(&[4.]), None).unwrap();
+        add(&xy, Some(&[8., 7., 7.]), Some(&[true, true, false])).unwrap();
+        assert!(add(&[1., 0.], Some(&[]), None).is_none());
+        assert_eq!(v, [[3., 4.], [-5., 0.], [0., 1.]]);
+        assert_eq!(under, [false, false, true]);
     }
 }

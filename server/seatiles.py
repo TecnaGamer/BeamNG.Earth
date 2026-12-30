@@ -134,10 +134,15 @@ def road_points(frame, lines, step=LOW_ROAD_STEP_M):
 
 def _road_native():
     import fast
-    fast.require(716, "sea tiles' low roads")
-    if getattr(fast._ef, "LOW_ROADS_ABI", None) != 2:
-        raise fast.NativeMissing(f"low roads need LOW_ROADS_ABI 2: {fast.REBUILD}")
+    fast.require(738, "sea tiles' low roads")
+    fast.require_abi("LOW_ROADS_ABI", 3, "sea tiles' low roads")
     return fast._ef
+
+
+def _geodetic(frame, e, n):
+    """(lat, lon) of frame xy e, n, float64 (k,)."""
+    la, lo, _ = frame.enu_to_geodetic(e, n, np.zeros(len(e)))
+    return np.asarray(la, np.float64).reshape(-1), np.asarray(lo, np.float64).reshape(-1)
 
 
 def road_cell(frame, lines, raw_at, bores):
@@ -146,19 +151,37 @@ def road_cell(frame, lines, raw_at, bores):
     under = road_points(frame, bores)
     tunnel = np.r_[np.zeros(len(pts), bool), np.ones(len(under), bool)]
     pts = np.concatenate([pts, under])
-    raw = _road_native().low_road_raw(frame, pts, raw_at, True)
-    return None if raw is None else (pts, raw, tunnel)
+    raw = np.asarray(raw_at(*_geodetic(frame, pts[:, 0], pts[:, 1])), np.float64).reshape(-1)
+    return (pts, raw, tunnel) if np.isfinite(raw).all() else None
 
 
 def low_cells(frame, x, y, cells, ground_at, sea_at, radius=LOW_ROAD_RADIUS_M):
-    """Probe nearby low points directly from the cached cells in plan order."""
-    config = (radius, SEA_E + LOW_ROAD_RAW_M, SEA_E - LOW_ROAD_M, LOW_ROAD_SHORE_M,
-              SEA_E + LOW_TUNNEL_RAW_M, LOW_TUNNEL_HALF_M)
+    """Probe nearby low points directly from the cached cells in plan order. ground_at and sea_at are asked here, never
+    from the native call: the DEM can wait for a download (.agents/skills/port-module/SKILL.md, step 4)."""
     chunks = [(np.require(pts, np.float64, "CA").reshape(-1, 2),
                None if raw is None else np.require(raw, np.float64, "CA").reshape(-1),
                None if not mask or mask[0] is None else np.require(mask[0], bool, "CA").reshape(-1))
               for pts, raw, *mask in cells]
-    return _road_native().low_road_filter(frame, chunks, (x, y), config, ground_at, sea_at)
+    q, under = _road_native().low_road_shortlist(chunks, (x, y), (radius, SEA_E + LOW_ROAD_RAW_M,
+                                                                  SEA_E + LOW_TUNNEL_RAW_M))
+    if not len(q):
+        return q
+    la, lo = _geodetic(frame, q[:, 0], q[:, 1])
+    low = under.copy()
+    if not under.all():
+        low[~under] = np.asarray(ground_at(la[~under], lo[~under]), np.float64).reshape(-1) < SEA_E - LOW_ROAD_M
+    q, under = q[low], under[low]
+    d = LOW_ROAD_SHORE_M
+    for dx, dy in ((0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d), (.7 * d, .7 * d), (-.7 * d, .7 * d),
+                   (.7 * d, -.7 * d), (-.7 * d, -.7 * d)):
+        if not len(q):
+            break
+        dry = ~np.asarray(sea_at(*_geodetic(frame, q[:, 0] + dx, q[:, 1] + dy)), bool).reshape(-1)
+        q, under = q[dry], under[dry]
+    if under.any():
+        h = LOW_TUNNEL_HALF_M
+        q = np.concatenate([q] + [q[under] + np.array(o) for o in ((h, 0.0), (-h, 0.0), (0.0, h), (0.0, -h))])
+    return q
 
 
 def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RADIUS_M, tunnel=None):
@@ -177,7 +200,7 @@ def low_roads(frame, x, y, lines, ground_at, sea_at, raw_at=None, radius=LOW_ROA
     pts = road_points(frame, lines, step)
     raw = None
     if raw_at is not None and len(pts):
-        raw = _road_native().low_road_raw(frame, pts, raw_at, False)
+        raw = raw_at(*_geodetic(frame, pts[:, 0], pts[:, 1]))
     return low_points(frame, x, y, pts, ground_at, sea_at, raw, radius)
 
 

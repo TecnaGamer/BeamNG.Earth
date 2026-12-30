@@ -67,13 +67,41 @@ def hosts():
     return _HOSTS
 
 
+def _track(step, name):
+    if name is not None:
+        from multiprocessing import resource_tracker
+        getattr(resource_tracker, step)(name, "shared_memory")
+
+
+def own_block(make):
+    """make()'s new shared block (budget's too), registered with multiprocessing's resource tracker, which removes it
+    should this process die. Not from the native call: the tracker can be started, or a dead one waited for, right here
+    (.agents/skills/port-module/SKILL.md, step 4)."""
+    block = make()
+    try:
+        _track("register", block.tracked)
+    except BaseException:
+        block.close()
+        raise
+    return block
+
+
+def drop_block(block):
+    """Close a block of own_block or an attached one, which has no name to unregister."""
+    name = block.tracked
+    try:
+        block.close()
+    finally:
+        _track("unregister", name)
+
+
 def init():
     """Make a zeroed block before the server starts its workers."""
     global _shm
     native = _blocks()
     close()
     try:
-        _shm = native.net_block()
+        _shm = own_block(native.net_block)
         os.environ[ENV] = _shm.name
         return _shm.name
     except Exception:
@@ -83,8 +111,8 @@ def init():
 
 def _blocks():
     import fast
-    fast.require(726, "download progress memory")
-    fast.require_abi("NET_BLOCK_ABI", 1, "download progress memory")
+    fast.require(738, "download progress memory")
+    fast.require_abi("NET_BLOCK_ABI", 2, "download progress memory")
     if fast._ef.NET_BLOCK_BYTES != SLOT.size * SLOTS:
         raise fast.NativeMissing("Incompatible download progress block. " + fast.REBUILD)
     return fast._ef
@@ -94,7 +122,7 @@ def close():
     global _shm, _slot
     if _shm is not None:
         try:
-            _shm.close()
+            drop_block(_shm)
         except OSError:
             pass
         _shm = _slot = None

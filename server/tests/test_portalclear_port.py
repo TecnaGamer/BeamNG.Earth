@@ -94,7 +94,7 @@ class PortalClearPort(unittest.TestCase):
                     longer = want != answer(list, parts)
                     moved += longer
                     kept += not longer
-            self.assertLessEqual({"portal_clear", "portal_roads"}, names)
+            self.assertLessEqual({"portal_bounds", "portal_end", "portal_length"}, names)
         self.assertGreater(moved, 100)
         self.assertGreater(kept, 100)
 

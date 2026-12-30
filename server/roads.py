@@ -2917,17 +2917,14 @@ PORTAL_CLASSES = {"motorway", "trunk", "primary", "secondary"}
 
 @functools.cache
 def _portal_kernel():
-    fast.require(716, "tunnel portal clearance")
-    if getattr(fast._ef, "PORTAL_CLEAR_ABI", None) != 2:
-        raise fast.NativeMissing(f"tunnel portal clearance needs PORTAL_CLEAR_ABI 2. {fast.REBUILD}")
+    fast.require(738, "tunnel portal clearance")
+    fast.require_abi("PORTAL_CLEAR_ABI", 3, "tunnel portal clearance")
     return fast._ef
 
 
 def _portal_settings():
     import grading
-    import roadmesh
-    return (roadmesh.TUNNEL_SHOULDER, roadmesh.PORTAL_FRAME, UNDERPASS_MAX_M, racedig.ON, racedig.MAX_PART_M,
-            PORTAL_JOIN_M, PORTAL_CLEAR_M, PORTAL_EXTEND_MAX_M, grading.T_MAX)
+    return PORTAL_JOIN_M, PORTAL_CLEAR_M, PORTAL_EXTEND_MAX_M, grading.T_MAX
 
 
 def _clear_portals(feats, i, parts):
@@ -2937,7 +2934,24 @@ def _clear_portals(feats, i, parts):
     ground graded with it (grading.T_MAX beyond its edge: the floor at a mouth is that ground's height, and a mouth on
     the road's level put the tube's end over the road); an end that does not clear within PORTAL_EXTEND_MAX_M stays.
     Pure."""
-    return _portal_kernel().portal_clear(feats, i, parts, tunnel_specs, _portal_roads, _portal_settings(), _tunnel_part_goes_on)
+    if not parts:
+        return parts
+    ts = tunnel_specs(feats)
+    if ts[i] is None:
+        return parts
+    import roadmesh
+    half = ts[i].width / 2 + roadmesh.TUNNEL_SHOULDER + roadmesh.PORTAL_FRAME
+    out = []
+    for ring in parts:
+        ring = np.asarray(ring, np.float64)
+        length = _portal_kernel().portal_length(ring)
+        # (a longer tube under a racetrack: its portals off the track's band, racedig; the other roads as before)
+        race_only = not length <= UNDERPASS_MAX_M
+        if not race_only or racedig.ON and length <= racedig.MAX_PART_M:
+            for at_start in (True, False):
+                ring = _clear_end(feats, i, ring, at_start, half, race_only)
+        out.append(ring)
+    return out
 
 
 def _crosses(a, b):
@@ -2950,8 +2964,22 @@ def _portal_roads(feats):
     order, and their half widths: made once per layer for _clear_end (each tunnel end looked over every feature: 0.85 s
     of 8 Midtown tiles). Kept through _layer_memo (tq480: made short, e.g. on the layer's lidar rule, it replays)."""
     def make():
-        return _portal_kernel().portal_roads(feats, road_specs(feats), _parts_by_level, PORTAL_CLASSES,
-                                             racedig.ON, racedig.BAND_MARGIN_M)
+        rs = road_specs(feats)
+        js, parts, hws, race = [], [], [], []
+        for j in range(len(feats)):
+            if rs[j] is None:
+                continue
+            is_race = racedig.ON and rs[j].cls == "raceway"       # (a portal off a racetrack's band: racedig)
+            if rs[j].cls not in PORTAL_CLASSES and not is_race:
+                continue
+            for g in _parts_by_level(feats, j, "ground"):
+                js.append(j)
+                parts.append(np.asarray(g, np.float64))
+                hws.append(rs[j].width / 2 + (racedig.BAND_MARGIN_M if is_race else 0.0))
+                race.append(is_race)
+        bb = _portal_kernel().portal_bounds(parts)
+        return {"j": np.asarray(js, np.int64), "parts": parts, "minx": bb[:, 0], "maxx": bb[:, 1], "miny": bb[:, 2],
+                "maxy": bb[:, 3], "hw": hws, "race": race}
     return _layer_memo(feats, "_portal_roads", make)
 
 
@@ -2979,8 +3007,14 @@ def _tunnel_part_goes_on(feats, p0, back):
 
 
 def _clear_end(feats, i, ring, at_start, half, race_only=False):
-    return _portal_kernel().portal_clear(feats, i, [ring], tunnel_specs, _portal_roads, _portal_settings(), _tunnel_part_goes_on,
-                                         (at_start, half, race_only))[0]
+    """ring with one end carried on until it is clear (_clear_portals). The map's parts are read here, never from the
+    native call: a neighbour's cell can wait for its build (.agents/skills/port-module/SKILL.md, step 4)."""
+    p0, back = (ring[0], ring[1]) if at_start else (ring[-1], ring[-2])
+    if _tunnel_part_goes_on(feats, p0, back):
+        return ring
+    end = _portal_kernel().portal_end(ring, at_start, half, _portal_settings())
+    got = None if end is None else end.clear(_portal_roads(feats), i, race_only)
+    return ring if got is None else got
 
 
 # surfaces that belong to the ground layer, not to a road decal: rock and grass are rough, mask-driven terrain
@@ -5733,9 +5767,8 @@ def _chain_graph(lines):
 
 @functools.cache
 def _bridge_kernel():
-    fast.require(716, "bridge chain solving")
-    if getattr(fast._ef, "BRIDGE_CHAIN_ABI", None) != 2:
-        raise fast.NativeMissing(f"bridge chain solving needs BRIDGE_CHAIN_ABI 2. {fast.REBUILD}")
+    fast.require(738, "bridge chain solving")
+    fast.require_abi("BRIDGE_CHAIN_ABI", 3, "bridge chain solving")
     return fast._ef
 
 
@@ -5946,9 +5979,8 @@ def deck_profile(lines, ground_fn, crossings=(), clear=None, grade=None, lift=No
 
 @functools.cache
 def _deck_fit_kernel():
-    fast.require(716, "bridge deck fit")
-    if getattr(fast._ef, "DECK_FIT_ABI", None) != 2:
-        raise fast.NativeMissing(f"bridge deck fit needs DECK_FIT_ABI 2. {fast.REBUILD}")
+    fast.require(738, "bridge deck fit")
+    fast.require_abi("DECK_FIT_ABI", 3, "bridge deck fit")
     return fast._ef
 
 
@@ -5986,9 +6018,42 @@ def _lower_over(lines, zs, env, crossings, tol=None, free=None):
 def _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, crest, fast=False,
                   level_clear=None, curve=True):
     """deck_profile's solve (crest as there, used as given; curve False: the ground envelope's profile)."""
-    return _deck_fit_kernel().deck_fit(
-        lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, crest, fast, level_clear, curve,
-        (deck_profile_once, _deck_crossings, _deck_stacks, _merge_overlaps, _ease, _no_merge, bridge_profile_mode))
+    zs = deck_profile_once(lines, ground_fn, crossings, clear, grade, lift, pins=pins, curve=curve, crest=crest,
+                           fast=fast)
+    n_road = len(crossings)
+    if levels is None or len(lines) < 2:
+        return zs
+    over = _deck_crossings(lines)
+    stacks = _deck_stacks(lines, levels, widths) if widths is not None else []
+    if not over and not stacks:
+        zs = _merge_overlaps(lines, zs, widths, levels, pins=pins) if widths is not None and not _no_merge() else zs
+        return _ease(lines, zs, ground_fn, lift) if bridge_profile_mode() == "curve" else zs
+    arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln[:, :2], axis=0).T))] for ln in lines]
+    # curve mode: one round. Its grades carry a requirement along the line to the parts joined to it whatever their
+    # level, so a ramp under the upper deck rose with it and lifted it again each round (the Morrison Bridge 21 ->
+    # 41 m over the Willamette, 2026-10-19)
+    for _ in range(1 if bridge_profile_mode() == "curve" else 4):
+        extra = []
+        # (LEVEL_SPACING: the clearance of the lower part's own road, level_clear; else `clear`)
+        for i, j, si, sj in over:
+            if levels[i] == levels[j]:
+                continue
+            hi, lo, sh, sl = (i, j, si, sj) if levels[i] > levels[j] else (j, i, sj, si)
+            extra.append((hi, sh, float(dnp.interp(sl, arcs[lo], zs[lo])),
+                          None if level_clear is None else level_clear[lo], levels[hi]))
+        for hi, sh, lo, sl in stacks:               # a deck over another along it (an upper roadway)
+            extra.append((hi, sh, float(dnp.interp(sl, arcs[lo], zs[lo])),
+                          None if level_clear is None else level_clear[lo], levels[hi]))
+        if not extra:
+            break
+        new = deck_profile_once(lines, ground_fn, list(crossings) + extra, clear, grade, lift, n_road=n_road,
+                                levels=levels, pins=pins, curve=curve, crest=crest, fast=fast)
+        if all(np.allclose(a, b, atol=0.02, equal_nan=True) for a, b in zip(new, zs)):
+            zs = new
+            break
+        zs = new
+    zs = _merge_overlaps(lines, zs, widths, levels, pins=pins) if widths is not None and not _no_merge() else zs
+    return _ease(lines, zs, ground_fn, lift) if bridge_profile_mode() == "curve" else zs
 
 
 def _no_merge():
@@ -6238,9 +6303,8 @@ def bridge_profile_mode():
 
 @functools.cache
 def _deck_path_kernel():
-    fast.require(703, "bridge paths")
-    if getattr(fast._ef, "DECK_PATH_ABI", None) != 1:
-        raise fast.NativeMissing(f"bridge paths need DECK_PATH_ABI 1. {fast.REBUILD}")
+    fast.require(738, "bridge paths")
+    fast.require_abi("DECK_PATH_ABI", 2, "bridge paths")
     return fast._ef
 
 
@@ -6310,10 +6374,19 @@ def _path_curve(lines, order, ground_fn, crossings, spans, clear, lift, max_grad
     the ground's height, the approach grade from the ground beyond it) or (z, grade dz/ds arriving) (a
     junction with a part already solved). Returns {part: heights}, the path's polyline (m, 2), its grid s,
     heights z. None if degenerate."""
-    return _deck_path_kernel().deck_path_curve(
-        lines, order, ground_fn, crossings, spans, clear, lift, max_grade, crest, ends, curve_profile, RoadClear,
-        (DECK_CURVE_STEP, APPROACH_GRADE, AT_GRADE_REACH_M, AT_GRADE_M, DECK_MAX_GRADE, DECK_ROAD_HALF,
-         DECK_CLEAR_REACH_M))
+    path = _deck_path_kernel().deck_path(lines, order, DECK_CURVE_STEP)
+    if path is None:
+        return None
+    # (the ground is asked here, never from a native call: it can wait for a download or for another process's plan)
+    xy = path.queries()
+    gz = np.asarray(ground_fn(xy), np.float64)
+    rows = [(cr[0], cr[1], cr[2], cr[3] if len(cr) > 3 and cr[3] is not None else clear, _road_crossing(cr))
+            for cr in crossings]
+    s, req, cap, (z0, g0), (zL, gL) = path.constrain(
+        gz, ends, rows, spans, lift,
+        (APPROACH_GRADE, AT_GRADE_REACH_M, AT_GRADE_M, DECK_MAX_GRADE, DECK_ROAD_HALF, DECK_CLEAR_REACH_M))
+    z = curve_profile(s, gz[:len(s)], req, z0, zL, g0, gL, max_grade, lift, cap=cap, crest_r=path.crest(crest))
+    return path.project(z), xy[:len(s)], s, z
 
 
 def _path_crest(info, crest):
@@ -6351,9 +6424,8 @@ def _deck_paths(lines, nodes, edges, need, fast_ends):
 
 @functools.cache
 def _branch_kernel():
-    fast.require(703, "branched bridge decks")
-    if getattr(fast._ef, "DECK_BRANCHES_ABI", None) != 1:
-        raise fast.NativeMissing(f"branched bridge decks need DECK_BRANCHES_ABI 1. {fast.REBUILD}")
+    fast.require(738, "branched bridge decks")
+    fast.require_abi("DECK_BRANCHES_ABI", 2, "branched bridge decks")
     return fast._ef
 
 
@@ -6370,9 +6442,63 @@ def deck_curve(lines, ground_fn, crossings=(), spans=(), clear=None, lift=None, 
     ground_fn."""
     clear = DECK_ROAD_CLEAR if clear is None else clear
     lift = DECK_CLEAR if lift is None else lift
-    return _branch_kernel().deck_branches(
-        lines, ground_fn, crossings, spans, clear, lift, max_grade, pins, crest, fast,
-        (_curve_graph, _simple_path, _path_curve, _deck_paths, deck_profile_once, bridge_profile_mode))
+    if not lines:
+        return None
+    args = (ground_fn, crossings, spans, clear, lift, max_grade, crest)
+    graph = _curve_graph(lines, pins)
+    order = _simple_path(lines, graph)
+    if order is not None:
+        got = _path_curve(lines, order, *args)
+        return None if got is None else [got[0][k] for k in range(len(lines))]
+    nodes, edges, _ = graph
+    chain = _branch_kernel().DeckBranches(len(nodes), [(a, b, s[-1]) for a, b, s in edges])
+    out = [None] * len(lines)
+    # parts not joined at all (a chain also holds the decks crossing it, solved together for the deck-over-deck
+    # rule): each joined group on its own (2026-10-19: one crossing deck sent a whole interchange to the legacy
+    # profile)
+    groups = chain.groups()
+    if len(groups) > 1:
+        for ks in groups:
+            idx = {k: i for i, k in enumerate(ks)}
+            sc = None if crest is None else [crest[k] for k in ks]
+            sub = deck_curve([lines[k] for k in ks], ground_fn,
+                             [(idx[cr[0]],) + tuple(cr[1:]) for cr in crossings if cr[0] in idx],
+                             [(idx[k], a0, a1, z) for k, a0, a1, z in spans if k in idx], clear, lift, max_grade, pins,
+                             sc, fast)
+            if sub is None:
+                sub = deck_profile_once([lines[k] for k in ks], ground_fn,
+                                        [(idx[cr[0]],) + tuple(cr[1:]) for cr in crossings if cr[0] in idx], clear, None,
+                                        lift, pins=pins, crest=sc, fast=fast)
+                if bridge_profile_mode() == "curve" and sub is not None and any(
+                        s is None for s in sub):
+                    return None
+            for k, z in zip(ks, sub):
+                out[k] = z
+        return out
+    # the trunk: of the abutment-to-abutment paths, the one carrying the highest requirement (the span over the
+    # river: solved first, so a branch never pins it low), then the longest. (2026-10-19: the Crescent City
+    # Connection's river decks were branches of a longer, low line through the approaches and stayed 17 m up)
+    need = {}
+    for cr in crossings:
+        k, zc = cr[0], cr[2]
+        cl = cr[3] if len(cr) > 3 and cr[3] is not None else clear
+        need[k] = max(need.get(k, -np.inf), zc + cl)
+    for k, _, _, zmin in spans:
+        need[k] = max(need.get(k, -np.inf), zmin)
+    paths = _deck_paths(lines, nodes, edges, need, fast)
+    if not paths:
+        return None
+    for i, order in enumerate(paths):
+        ends = chain.ends(lines, order) if i else (None, None)
+        got = _path_curve(lines, order, *args, ends=ends)
+        if got is None:
+            return None
+        res, xy, s, z = got
+        for k, v in res.items():
+            out[k] = v
+        if i + 1 < len(paths):
+            chain.record(order, s, z, xy)
+    return out
 
 
 DECK_EASE_M = 24.0      # m, the moving average run over each part after the merges (deck_profile, curve mode)
@@ -6380,9 +6506,8 @@ DECK_EASE_M = 24.0      # m, the moving average run over each part after the mer
 
 @functools.cache
 def _easing_kernel():
-    fast.require(703, "bridge deck easing")
-    if getattr(fast._ef, "DECK_EASING_ABI", None) != 1:
-        raise fast.NativeMissing(f"bridge deck easing needs DECK_EASING_ABI 1. {fast.REBUILD}")
+    fast.require(738, "bridge deck easing")
+    fast.require_abi("DECK_EASING_ABI", 2, "bridge deck easing")
     return fast._ef
 
 
@@ -6395,8 +6520,18 @@ def _ease(lines, zs, ground_fn, lift=None):
     average on a 1 m grid with its end heights kept (a linear correction) and never under the ground + lift:
     blending a part with its neighbour where their surfaces overlap left 2.5-4.3 % grade changes between deck
     points (Steel, Broadway, 2026-10-19). Pure given ground_fn."""
-    return _easing_kernel().deck_ease(lines, zs, ground_fn, DECK_CLEAR if lift is None else lift,
-                                      round(DECK_EASE_M), _lift_settings())
+    lift = DECK_CLEAR if lift is None else lift
+    out = []
+    for ln, z in zip(lines, zs):
+        z, got = np.asarray(z, np.float64), None
+        if len(z) >= 3 and np.isfinite(z).all():
+            xy = np.asarray(ln, np.float64)[:, :2]
+            got = _easing_kernel().deck_ease(xy, z, round(DECK_EASE_M))
+        if got is not None:
+            s, eased = got
+            z = _lift_smooth(s, eased, np.asarray(ground_fn(xy), np.float64) + lift)
+        out.append(z)
+    return out
 
 
 LIFT_GRADE = 0.03       # _lift_smooth: a lift over the ground is run out along the deck at this grade ...
@@ -6514,6 +6649,14 @@ def _pin(nodes, deg, pins):
     return _bridge_kernel().bridge_pins(nodes, deg, pins, PIN_M)
 
 
+def _bridge_chain(lines, end_z, pins):
+    """The kernel's chain of lines and the heights end_z gives at its abutments: asked here, never from the native call
+    (the ground can wait for a download)."""
+    chain = _bridge_kernel().BridgeChain(lines, pins, PIN_M)
+    xy = chain.ends()
+    return chain, np.asarray(end_z(xy), np.float64) if len(xy) else np.zeros(0)
+
+
 def deck_heights(lines, end_z, pins=None):
     """Deck heights of chained bridge parts. lines: polylines (k, 2) in metres (one per bridge part);
     parts sharing an end point (within 0.5 m) are joined. end_z(xy (m, 2)) -> heights of the ground at
@@ -6522,14 +6665,19 @@ def deck_heights(lines, end_z, pins=None):
     straight line). Weighting every point, a part from an abutment to a joint of three parts rose ~16 % off its
     abutment and flattened toward the joint, 38 % once smoothed: US-24's deck near Buena Vista CO, 1.1 m up in its
     first 3 m, 2026-10-27. Returns one height array per line. Pure given end_z."""
-    return _bridge_kernel().bridge_solve(lines, end_z, pins, PIN_M, True)
+    if not lines:
+        return []
+    chain, ez = _bridge_chain(lines, end_z, pins)
+    return chain.heights(ez)
 
 
 def _end_dists(lines, end_z, pins=None):
     """The chain of lines (joined at end points within 0.5 m): its edges (start node, end node, arc (k,)),
     the heights end_z gives at its ends (points of one line only) and per end the distance along the chain
     to every node. Pure given end_z."""
-    return _bridge_kernel().bridge_solve(lines, end_z, pins, PIN_M, False)
+    chain, ez = _bridge_chain(lines, end_z, pins)
+    edges, dist = chain.distances()
+    return edges, ez, dist
 
 
 TUNNEL_COVER = 8.0      # m from the floor up to the ground over it wanted inside a tunnel (the tube's 6.5 m and rock)

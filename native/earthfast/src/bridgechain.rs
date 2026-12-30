@@ -1,5 +1,6 @@
-//! BridgeProfiles' connected decks: convert coordinates once and call the
-//! ground sampler with abutments in their original discovery order.
+//! BridgeProfiles' connected decks: `BridgeChain` converts coordinates once and
+//! lists its abutments in their original discovery order. Python asks the ground
+//! there, which can wait for a download, and hands the heights back.
 mod core;
 
 use core::{Chain, Line, Spec, Tie, P};
@@ -152,50 +153,59 @@ fn profiles<'py>(py: Python<'py>, zs: Vec<Vec<f64>>) -> PyResult<Bound<'py, PyLi
     PyList::new(py, zs.into_iter().map(|z| PyArray1::from_slice(py, &z)))
 }
 
-#[pyfunction]
-fn bridge_solve<'py>(
-    py: Python<'py>,
-    parts: &Obj<'py>,
-    end_z: &Obj<'py>,
-    pins: &Obj<'py>,
-    radius: f64,
-    heights: bool,
-) -> PyResult<Obj<'py>> {
-    let lines = lines(parts, true)?;
-    if lines.is_empty() && heights {
-        return Ok(PyList::empty(py).into_any());
+#[pyclass]
+struct BridgeChain(Chain);
+
+type Edge<'py> = (usize, usize, Obj<'py>);
+
+#[pymethods]
+impl BridgeChain {
+    #[new]
+    fn new(parts: &Obj<'_>, pins: &Obj<'_>, radius: f64) -> PyResult<Self> {
+        Ok(Self(Chain::new(
+            lines(parts, true)?,
+            &pin_xy(pins)?,
+            radius,
+        )))
     }
-    let chain = Chain::new(lines, &pin_xy(pins)?, radius);
-    let n = chain.ends.len();
-    let ez = if n == 0 {
-        PyArray1::from_slice(py, &[] as &[f64]).into_any()
-    } else {
-        let xy =
-            numpy::ndarray::Array2::from_shape_fn((n, 2), |(i, j)| chain.nodes[chain.ends[i]][j]);
-        doubles(&end_z.call1((xy.into_pyarray(py),))?)?
-    };
-    if heights {
-        let z = vector(&ez)?;
-        if z.len() < n {
+
+    /// The abutments, (n, 2).
+    fn ends<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        let Chain { nodes, ends, .. } = &self.0;
+        numpy::ndarray::Array2::from_shape_fn((ends.len(), 2), |(i, j)| nodes[ends[i]][j])
+            .into_pyarray(py)
+    }
+
+    /// Each part's heights from the ground's at the abutments.
+    fn heights<'py>(&self, py: Python<'py>, ends: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
+        let z = vector(ends)?;
+        if z.len() < self.0.ends.len() {
             return Err(PyIndexError::new_err("missing bridge abutment heights"));
         }
-        let levels = py.detach(|| chain.heights(&z));
-        return Ok(profiles(py, levels)?.into_any());
+        let levels = py.detach(|| self.0.heights(&z));
+        profiles(py, levels)
     }
-    let dist = py.detach(|| chain.distances());
-    let edges = PyList::empty(py);
-    for (a, b, line) in chain.edges {
-        let s = if line.single {
-            PyArray1::from_slice(py, &line.s.iter().map(|&v| v as f32).collect::<Vec<_>>())
-                .into_any()
-        } else {
-            PyArray1::from_slice(py, &line.s).into_any()
-        };
-        edges.append((a, b, s))?;
+
+    /// Each part's (start node, end node, arcs), and per abutment the distance
+    /// along the chain to every node.
+    fn distances<'py>(&self, py: Python<'py>) -> PyResult<(Vec<Edge<'py>>, Bound<'py, PyList>)> {
+        let dist = py.detach(|| self.0.distances());
+        let edges = self
+            .0
+            .edges
+            .iter()
+            .map(|(a, b, line)| {
+                let s = if line.single {
+                    PyArray1::from_slice(py, &line.s.iter().map(|&v| v as f32).collect::<Vec<_>>())
+                        .into_any()
+                } else {
+                    PyArray1::from_slice(py, &line.s).into_any()
+                };
+                (*a, *b, s)
+            })
+            .collect();
+        Ok((edges, profiles(py, dist)?))
     }
-    Ok((edges, ez, profiles(py, dist)?)
-        .into_pyobject(py)?
-        .into_any())
 }
 
 #[pyfunction]
@@ -283,9 +293,9 @@ fn bridge_tie<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("BRIDGE_CHAIN_ABI", 2)?;
+    m.add("BRIDGE_CHAIN_ABI", 3)?;
     m.add_function(wrap_pyfunction!(bridge_tie, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_pins, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_distances, m)?)?;
-    m.add_function(wrap_pyfunction!(bridge_solve, m)?)
+    m.add_class::<BridgeChain>()
 }

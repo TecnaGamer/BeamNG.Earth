@@ -1,12 +1,13 @@
-//! Bridge path adapters. The graph, ground sampling and vertical profile callbacks
-//! remain shared with the branching deck solver.
+//! Bridge path adapters. `DeckPath` says where a path needs the ground's height,
+//! Python asks the terrain (that can wait for a download), `constrain` turns the
+//! answers into the vertical curve's bounds and `project` its heights into parts.
 mod core;
-use self::core::{Ends, Path, Point, Rules};
+use self::core::{End, Ends, Path, Point, Rules};
 use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods,
 };
 use pyo3::{
-    exceptions::{PyIndexError, PyOverflowError, PyValueError},
+    exceptions::{PyOverflowError, PyValueError},
     prelude::*,
     types::PyDict,
 };
@@ -83,140 +84,111 @@ fn deck_path_crest(info: &Bound<'_, PyDict>, crest: &Bound<'_, PyAny>) -> PyResu
     radius(crest, core::longest(parts.into_iter()))
 }
 
-type Config = (f64, f64, f64, f64, f64, f64, f64);
-type Output<'py> = (
-    Bound<'py, PyDict>,
-    Bound<'py, PyArray2<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyAny>,
-);
+type Config = (f64, f64, f64, f64, f64, f64);
+type Column<'py> = Bound<'py, PyArray1<f64>>;
+/// The grid's stations, the heights asked there, the caps, both ends' (z, grade).
+type Bounds<'py> = (Column<'py>, Column<'py>, Column<'py>, End, End);
 
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-fn deck_path_curve<'py>(
-    py: Python<'py>,
-    lines: &Bound<'py, PyAny>,
+#[pyclass]
+struct DeckPath {
+    path: Path,
     order: Vec<(i64, bool)>,
-    ground_fn: &Bound<'py, PyAny>,
-    crossings: &Bound<'py, PyAny>,
-    spans: &Bound<'py, PyAny>,
-    clear: f64,
-    lift: f64,
-    max_grade: &Bound<'py, PyAny>,
-    crest: &Bound<'py, PyAny>,
-    ends: Ends,
-    profile: &Bound<'py, PyAny>,
-    road_clear: &Bound<'py, PyAny>,
-    cfg: Config,
-) -> PyResult<Option<Output<'py>>> {
-    let (step, approach, reach, junction, grade, half, corridor) = cfg;
-    if !(approach >= 0.) || half < 0. || corridor < 0. {
-        return Err(PyValueError::new_err("invalid deck path settings"));
-    }
-    let rules = Rules {
-        approach,
-        reach,
-        junction,
-        grade,
-        half,
-        corridor,
-    };
+}
+
+/// None for a path shorter than a metre.
+#[pyfunction]
+fn deck_path(
+    py: Python<'_>,
+    lines: &Bound<'_, PyAny>,
+    order: Vec<(i64, bool)>,
+    step: f64,
+) -> PyResult<Option<DeckPath>> {
     let mut input = Vec::with_capacity(order.len());
     for &(k, r) in &order {
         input.push((k, r, points(&lines.get_item(k)?)?));
     }
-    let Some(mut path) = py.detach(|| Path::make(input, step)).map_err(|msg| {
+    let path = py.detach(|| Path::make(input, step)).map_err(|msg| {
         if msg == "cannot convert float infinity to integer" {
             PyOverflowError::new_err(msg)
         } else {
             PyValueError::new_err(msg)
         }
-    })?
-    else {
-        return Ok(None);
-    };
-    let n = path.stations.len();
-    let raw = ground_fn.call1((matrix(py, &path.query)?,))?;
-    let ground = py.import("numpy")?.call_method1("asarray", (raw, "float64"))?;
-    let samples = heights(&ground)?;
-    let g = samples.as_slice()?;
-    if g.is_empty() {
-        return Err(PyIndexError::new_err("index 0 is out of bounds for axis 0 with size 0"));
+    })?;
+    Ok(path.map(|path| DeckPath { path, order }))
+}
+
+#[pymethods]
+impl DeckPath {
+    /// The points on the grid, then one 12 m out from either end.
+    fn queries<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        matrix(py, &self.path.query)
     }
-    for (i, end) in [ends.0, ends.1].iter().enumerate() {
-        let outside = g.len().saturating_sub(n);
-        if end.is_none() && outside <= i {
-            return Err(PyIndexError::new_err(format!(
-                "index {i} is out of bounds for axis 0 with size {outside}"
-            )));
+
+    /// `ground`: the heights at the points of `queries`. `crossings`: (part,
+    /// arc, height, clearance, whether a road's).
+    #[allow(clippy::too_many_arguments)]
+    fn constrain<'py>(
+        &self,
+        py: Python<'py>,
+        ground: &Bound<'py, PyAny>,
+        ends: Ends,
+        crossings: Vec<(i64, f64, f64, f64, bool)>,
+        spans: Vec<(i64, f64, f64, f64)>,
+        lift: f64,
+        cfg: Config,
+    ) -> PyResult<Bounds<'py>> {
+        let (approach, reach, junction, grade, half, corridor) = cfg;
+        if !(approach >= 0.) || half < 0. || corridor < 0. {
+            return Err(PyValueError::new_err("invalid deck path settings"));
         }
-    }
-    if g.len() < n {
-        return Err(PyValueError::new_err("fp and xp are not of the same length."));
-    }
-    let mut roads = Vec::new();
-    for crossing in crossings.try_iter()? {
-        let cr = crossing?;
-        let extra = if cr.len()? > 3 {
-            cr.get_item(3)?
-        } else {
-            py.None().into_bound(py)
+        let rules = Rules {
+            approach,
+            reach,
+            junction,
+            grade,
+            half,
+            corridor,
         };
-        // A signed RoadClear is a float, but still gets the wider road corridor.
-        let road = extra.is_none() || extra.is_instance(road_clear)?;
-        let clearance = if extra.is_none() { clear } else { extra.extract()? };
-        roads.push((
-            cr.get_item(0)?.extract()?,
-            cr.get_item(1)?.extract()?,
-            cr.get_item(2)?.extract()?,
-            clearance,
-            road,
-        ));
-    }
-    let spans = spans.try_iter()?.map(|v| v?.extract()).collect::<PyResult<Vec<_>>>()?;
-    let c = py.detach(|| path.constrain(g, ends, lift, &roads, &spans, &rules));
-    drop(samples);
-    let s = PyArray1::from_slice(py, &path.stations);
-    let kw = PyDict::new(py);
-    // Transfer the two full-grid buffers to NumPy instead of keeping
-    // duplicate vectors alive for the duration of the profile callback.
-    kw.set_item("cap", c.cap.into_pyarray(py))?;
-    kw.set_item("crest_r", radius(crest, path.crest())?)?;
-    let grid = ground.get_item(py.import("builtins")?.getattr("slice")?.call1((n,))?)?;
-    let z = profile.call(
-        (
-            &s,
-            grid,
+        let samples = heights(ground)?;
+        let g = samples.as_slice()?;
+        if g.len() != self.path.query.len() {
+            return Err(PyValueError::new_err("expected one ground height a deck path point"));
+        }
+        let c = py.detach(|| self.path.constrain(g, ends, lift, &crossings, &spans, &rules));
+        Ok((
+            PyArray1::from_slice(py, &self.path.stations),
             c.required.into_pyarray(py),
-            c.start.0,
-            c.end.0,
-            c.start.1,
-            c.end.1,
-            max_grade,
-            lift,
-        ),
-        Some(&kw),
-    )?;
-    drop(kw);
-    drop(ground);
-    let result = heights(&z)?;
-    let y = result.as_slice()?;
-    if y.len() != n {
-        return Err(PyValueError::new_err("fp and xp are not of the same length."));
+            c.cap.into_pyarray(py),
+            c.start,
+            c.end,
+        ))
     }
-    let out = PyDict::new(py);
-    for (k, _) in order {
-        out.set_item(k, path.project(k, y).into_pyarray(py))?;
+
+    /// The crest radius of the path's longest part.
+    fn crest(&self, crest: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
+        radius(crest, self.path.crest())
     }
-    path.query.truncate(n);
-    let xy = numpy::ndarray::Array2::from_shape_vec((n, 2), path.query.into_flattened()).expect("two coordinates");
-    Ok(Some((out, xy.into_pyarray(py), s, z)))
+
+    /// Each part's heights from the path's (z at its stations).
+    fn project<'py>(&self, py: Python<'py>, z: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+        let z = heights(z)?;
+        let z = z.as_slice()?;
+        if z.len() != self.path.stations.len() {
+            return Err(PyValueError::new_err("fp and xp are not of the same length."));
+        }
+        let out = PyDict::new(py);
+        for &(k, _) in &self.order {
+            out.set_item(k, self.path.project(k, z).into_pyarray(py))?;
+        }
+        Ok(out)
+    }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("DECK_PATH_ABI", 1)?;
+    m.add("DECK_PATH_ABI", 2)?;
     m.add_function(wrap_pyfunction!(deck_simple_path, m)?)?;
-    m.add_function(wrap_pyfunction!(deck_path_curve, m)?)?;
+    m.add_class::<DeckPath>()?;
+    m.add_function(wrap_pyfunction!(deck_path, m)?)?;
     m.add_function(wrap_pyfunction!(deck_path_crest, m)?)?;
     m.add_function(wrap_pyfunction!(deck_path_direction, m)?)?;
     Ok(())

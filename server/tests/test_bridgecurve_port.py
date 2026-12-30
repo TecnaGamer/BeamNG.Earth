@@ -196,7 +196,7 @@ class BridgeCurvePort(unittest.TestCase):
                     solved += want[0] == "tuple"
             short = ([np.array([[0.0, 0.0], [0.4, 0.0]])], [(0, False)], ground_of(rng), (), (), 5.3, 0.3, None)
             self.assertEqual(answer(ref._path_curve, *short), answer(roads._path_curve, *short))
-        self.assertIn("deck_path_curve", names)
+        self.assertIn("deck_path", names)
         self.assertGreater(solved, 300)
 
     def test_deck_curve(self):
@@ -218,9 +218,26 @@ class BridgeCurvePort(unittest.TestCase):
                     none += want[0] == "NoneType"
                     branched += want[0] == "list" and ref._simple_path(lines) is None
             self.assertEqual(answer(ref.deck_curve, [], ground), answer(roads.deck_curve, [], ground))
-        self.assertIn("deck_branches", names)
+        self.assertIn("DeckBranches", names)
         self.assertGreater(solved, 200)
         self.assertGreater(branched, 100)
+
+    def test_deck_heights(self):
+        rng = np.random.default_rng(951)
+        joints = 0
+        with Reached(roads, "_bridge_kernel") as names:
+            for case in range(200):
+                lines, ground = network(rng), ground_of(rng)
+                ends = [ln[k, :2] for ln in lines for k in (0, -1)]
+                pins = None if case % 3 else [e + rng.uniform(-0.4, 0.4, 2) for e in ends if rng.random() < 0.3]
+                self.assertEqual(answer(ref.deck_heights, lines, ground, pins),
+                                 answer(roads.deck_heights, lines, ground, pins), case)
+                want = ref._end_dists(lines, ground, pins)
+                self.assertEqual(answer(lambda: want), answer(roads._end_dists, lines, ground, pins), case)
+                joints += len(want[1]) > 2
+            self.assertEqual(answer(ref._end_dists, [], ground), answer(roads._end_dists, [], ground))
+        self.assertIn("BridgeChain", names)
+        self.assertGreater(joints, 50)
 
     def test_easing(self):
         rng = np.random.default_rng(941)
