@@ -50,7 +50,7 @@ def towns():
 
 
 def _native():
-    fast.require(735, "random road starts")
+    fast.require(739, "random road starts")
     fast.require_abi("RANDOM_ROAD_ABI", 1, "random road starts")
     return fast._ef
 

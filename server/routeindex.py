@@ -178,7 +178,7 @@ def index_records(ways, coords, relations=None):
 
 
 def spacing_kernel():
-    fast.require(735, "route shield spacing")
+    fast.require(739, "route shield spacing")
     fast.require_abi("SHIELD_SPACING_ABI", 1, "route shield spacing")
     return fast._ef
 

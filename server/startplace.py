@@ -38,7 +38,7 @@ def _resolve(user_dir, preload):
     if not user_dir:
         return None
     import fast
-    fast.require(726, "level start place")
+    fast.require(739, "level start place")
     fast.require_abi("START_PLACE_ABI", 2, "level start place")
     plan = fast._ef.start_place(_read(user_dir, GAME_STATE))
     # Selected place first, then last position, then recent. A missed

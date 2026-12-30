@@ -339,7 +339,7 @@ def structures_xy(frame, x0, y0, x1, y1, margin=60.0):
 
 # --- the plant stream -------------------------------------------------------------------------------------------------
 def _stream():
-    fast.require(NEED, "power plant stream")
+    fast.require(739, "power plant stream")
     fast.require_abi("PLANT_STREAM_ABI", PLANT_STREAM_ABI, "power plant stream")
     return fast._ef
 

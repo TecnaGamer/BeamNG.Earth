@@ -363,7 +363,7 @@ def _rdp(p, tol):
 
 
 def _profiles():
-    fast.require(735, "AI navigation profiles")
+    fast.require(739, "AI navigation profiles")
     fast.require_abi("NAV_PROFILE_ABI", 1, "AI navigation profiles")
     return fast._ef
 
