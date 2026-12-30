@@ -4,6 +4,7 @@ import itertools
 import os
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -137,6 +138,15 @@ class BudgetTest(unittest.TestCase):
         with mock.patch.object(budget, "total_gb", return_value=24.0):
             budget.apply(False)
         self.assertEqual(mapdata.MEM_MB, budget.SMALL_MAPDATA_MB, "a 24 GB PC: the limit's 214 MB lifted to the small tier's")
+
+
+class ProfileCopiesTest(unittest.TestCase):
+    def test_both_crates_have_the_same_profile(self):
+        """membudget/profile.rs is in two crates, earthfast and the Rust world server library: one text."""
+        native = Path(__file__).resolve().parents[2] / "native"
+        a, b = ((native / crate / "src/membudget/profile.rs").read_text(encoding="utf-8")
+                for crate in ("earthfast", "world-server"))
+        self.assertEqual(a, b)
 
 
 class LeanTierTest(unittest.TestCase):
