@@ -49,6 +49,19 @@ class GroundCut(unittest.TestCase):
                 self.assertIsNone(canopy)
                 np.testing.assert_array_equal(ground, by_texel(tiles, *at))
 
+    def test_squares_in_any_memory_layout(self):
+        """Squares that are a cut of a larger picture, upside down or in Fortran order: their pixels, not their bytes."""
+        rng = np.random.default_rng(11)
+        side, spacing = 16, 2.0
+        whole = rng.integers(0, 256, (3 * side, 3 * side, 4), dtype=np.uint8)
+        tiles = [whole[5:5 + side, 3:3 + side, :3], whole[2 * side - 1:side - 1:-1, side:2 * side, 2::-1],
+                 np.asfortranarray(whole[:side, -side:, 1:]), np.ascontiguousarray(whole[-side:, :side, :3])]
+        self.assertEqual([t.flags.c_contiguous for t in tiles], [False, False, False, True])
+        at = (2, 2, side, 24, 20.0, 20.0, 24.0, 0.0, 2 * side * spacing, spacing)
+        ground, canopy = fast._ef.cut_ground([(t, t[:, ::-1]) for t in tiles], *at)
+        np.testing.assert_array_equal(ground, by_texel(tiles, *at))
+        np.testing.assert_array_equal(canopy, by_texel([t[:, ::-1] for t in tiles], *at))
+
 
 if __name__ == "__main__":
     unittest.main()
