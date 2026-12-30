@@ -9942,9 +9942,8 @@ class Server:
 
     @staticmethod
     def _retirement():
-        fast.require(703, "anchor retirement")
-        if getattr(fast._ef, "ANCHOR_RETIRE_ABI", None) != 1:
-            raise fast.NativeMissing(f"anchor retirement needs ANCHOR_RETIRE_ABI 1: {fast.REBUILD}")
+        fast.require(738, "anchor retirement")
+        fast.require_abi("ANCHOR_RETIRE_ABI", 1, "anchor retirement")
         return fast._ef
 
     def schedule_prune(self, keep_from):
@@ -9984,7 +9983,14 @@ class Server:
             self._prune_timer.cancel()
             self._prune_timer = None
         # Run the largest unblocked cutoff, then compact the set including any busy-anchor retries.
-        self._retirement().anchor_cutoffs(self)
+        # (prune() lists folders and queues deletes: two native calls with it between them, none round it)
+        kernel, held = self._retirement(), set(self.held_anchors())
+        cutoff, left = kernel.anchor_cutoff(self._prune_ready, held)
+        if cutoff is not None:
+            self._prune_ready = left
+            self.prune(cutoff)              # (a busy anchor: _prune_again adds it back)
+        if self._prune_ready:
+            self._prune_ready = kernel.anchor_compact(self._prune_ready, held, self._known_anchor_ids())
         if self._prune_ready and self._prune_timer is None:
             self._prune_timer = asyncio.get_running_loop().call_later(self.prune_recheck, self._prune_pass)
 

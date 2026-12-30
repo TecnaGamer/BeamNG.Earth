@@ -17,32 +17,35 @@ fn anchor_schedule(s: &Bound<'_, PyAny>, cutoff: u64) -> PyResult<bool> {
     Ok(pruning::has_older(cutoff, &known))
 }
 
-#[pyfunction]
-fn anchor_cutoffs(s: &Bound<'_, PyAny>) -> PyResult<()> {
-    // A pose can report an unknown integral ID of either sign. Saturation
-    // preserves its order relative to the server's positive issued IDs.
-    let mut held = Ids::new();
-    for v in s.call_method0("held_anchors")?.try_iter()? {
+/// A pose can report an unknown integral ID of either sign. Saturation
+/// preserves its order relative to the server's positive issued IDs.
+fn held_ids(held: &Bound<'_, PyAny>) -> PyResult<Ids> {
+    let mut ids = Ids::new();
+    for v in held.try_iter()? {
         let v = v?;
-        let n = match v.extract::<u64>() {
+        ids.insert(match v.extract::<u64>() {
             Ok(n) => n,
             Err(_) if v.lt(0i32)? => 0,
             Err(_) => u64::MAX,
-        };
-        held.insert(n);
+        });
     }
-    let mut ready = s.getattr("_prune_ready")?.extract::<Ids>()?;
-    if let Some(cutoff) = pruning::take_ready(&mut ready, &held) {
-        s.setattr("_prune_ready", ready)?;
-        s.call_method1("prune", (cutoff,))?;
-        // A busy anchor can requeue its own cutoff from inside prune().
-        ready = s.getattr("_prune_ready")?.extract::<Ids>()?;
-    }
-    if !ready.is_empty() {
-        let known = s.call_method0("_known_anchor_ids")?.extract::<Ids>()?;
-        pruning::compact(&mut ready, &held, &known);
-    }
-    s.setattr("_prune_ready", ready)
+    Ok(ids)
+}
+
+/// The cutoff to prune now, if any, and the ready cutoffs left after it.
+/// The caller prunes: that lists folders and must not run under this frame.
+#[pyfunction]
+fn anchor_cutoff(mut ready: Ids, held: &Bound<'_, PyAny>) -> PyResult<(Option<u64>, Ids)> {
+    let cutoff = pruning::take_ready(&mut ready, &held_ids(held)?);
+    Ok((cutoff, ready))
+}
+
+/// The ready cutoffs worth keeping, after the prune: a busy anchor can
+/// requeue its own cutoff there.
+#[pyfunction]
+fn anchor_compact(mut ready: Ids, held: &Bound<'_, PyAny>, known: Ids) -> PyResult<Ids> {
+    pruning::compact(&mut ready, &held_ids(held)?, &known);
+    Ok(ready)
 }
 
 type Keys<'py> = Vec<Bound<'py, PyAny>>;
@@ -118,7 +121,8 @@ fn anchor_retire<'py>(s: &Bound<'py, PyAny>, cutoff: u64) -> PyResult<(Vec<Batch
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ANCHOR_RETIRE_ABI", 1)?;
     m.add_function(wrap_pyfunction!(anchor_schedule, m)?)?;
-    m.add_function(wrap_pyfunction!(anchor_cutoffs, m)?)?;
+    m.add_function(wrap_pyfunction!(anchor_cutoff, m)?)?;
+    m.add_function(wrap_pyfunction!(anchor_compact, m)?)?;
     m.add_function(wrap_pyfunction!(anchor_retire, m)?)?;
     Ok(())
 }

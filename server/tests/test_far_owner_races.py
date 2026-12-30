@@ -22,7 +22,9 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from _plainkernel import PlainKernel  # noqa: E402
 import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
 import fast  # noqa: E402
@@ -1742,6 +1744,38 @@ class AnchorCutoffs(unittest.TestCase):
             self.assertEqual(called, [(4, {7, 8, 10, 11})])
             self.assertEqual(s._prune_ready, {4, 8, 10, 11})
             loop.return_value.call_later.assert_called_once_with(0.1, s._prune_pass)
+
+    def _pass(self, ready, held, answers):
+        """One _prune_pass with a stand-in kernel: (the steps in order, the native calls' arguments, _prune_ready)."""
+        s = earthd.Server.__new__(earthd.Server)
+        s._prune_ready, s._prune_timer, s.prune_recheck = set(ready), None, 0.1
+        s.held_anchors = lambda: held
+        s.anchors, s.connections = {6: None, 10: None}, []
+        got = []
+        kernel = PlainKernel(**{name: lambda *a, answer=answer: got.append(a) or answer
+                                for name, answer in answers.items()})
+
+        def prune(cutoff):                  # (lists folders, queues deletes, and asks again for a busy anchor)
+            kernel.idle(f"prune {cutoff}")
+            held.add(99)                    # (what a game holds meanwhile counts at the next pass)
+            s._prune_again(cutoff)
+        s.prune = prune
+        with mock.patch.object(s, "_retirement", return_value=kernel), \
+                mock.patch.object(asyncio, "get_running_loop"):
+            s._prune_pass()
+        return kernel.log, got, s._prune_ready
+
+    def test_prune_runs_between_two_native_calls(self):
+        log, got, ready = self._pass({4, 7, 8}, {4, 9}, {"anchor_cutoff": (4, {7, 8}), "anchor_compact": {4, 8}})
+        self.assertEqual(log, ["anchor_cutoff", "prune 4", "anchor_compact"])
+        self.assertEqual(got, [({4, 7, 8}, {4, 9}), ({4, 7, 8}, {4, 9}, {6, 10})])
+        self.assertEqual(ready, {4, 8})
+
+    def test_a_blocked_cutoff_prunes_nothing(self):
+        log, got, ready = self._pass({7, 8}, {4}, {"anchor_cutoff": (None, {7, 8}), "anchor_compact": {8}})
+        self.assertEqual(log, ["anchor_cutoff", "anchor_compact"])
+        self.assertEqual(got, [({7, 8}, {4}), ({7, 8}, {4}, {6, 10})])
+        self.assertEqual(ready, {8})
 
     def test_retirement_indexes_only_unowned_entries_in_publication_order(self):
         s = earthd.Server.__new__(earthd.Server)
