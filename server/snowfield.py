@@ -197,6 +197,20 @@ def window(recs, times, now):
     return recs[first:], times[first:], i - first
 
 
+def every_hour(recs, times, now):
+    """(records, the current row, its time) of the PAST_H hours before now's hour and that one, one row an hour by the clock:
+    an hour that is not in recs is a row without values. For a kernel that counts its hours in rows (snowice.rs
+    day_window). The rows stand at the minute the records do (half past, where the local time does)."""
+    import snow as snowmod
+    hour = int(now // 3600) * 3600
+    utc = hour - (hour - times[0]) % 3600
+    k = PAST_H - (utc - np.array(times, np.int64)) // 3600
+    had = (k >= 0) & (k <= PAST_H)
+    out = np.full((PAST_H + 1, recs.shape[1]), snowmod.MISSING, np.int32)
+    out[k[had]] = recs[had]
+    return out, PAST_H, utc
+
+
 def ims_url(day):
     return IMS_URL.format(y=day.year, doy=day.timetuple().tm_yday)
 
@@ -705,7 +719,8 @@ class SnowField:
             k_lo, rows, states, _runs = ef.snowfield_table(recs, upto, int(z_cell), lat_e2, zmin, zmax, seed,
                                                            today, k0, before, k0, cell.states, clear=clear,
                                                            k0_clear=k0)
-            ice, lakes = self._lake_ice(cell, obs_days, recs, upto, times[upto], int(z_cell), lat_e2, k_lo, rows)
+            # (the hours to the last midnight by the clock: a missing one moves no lake in the middle of a day)
+            ice, lakes = self._lake_ice(cell, obs_days, *every_hour(recs, times, now), int(z_cell), lat_e2, k_lo, rows)
             look = tuple(tuple(int(v) for v in (r[0], r[1], r[2], r[3], r[4], r[6], *i[1:])) for r, i in zip(rows, ice))
             new = road_next = None
             if any(r[1] > 0 or r[3] > 0 for r in look):

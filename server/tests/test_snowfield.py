@@ -752,6 +752,82 @@ class FieldTest(FieldFakes, unittest.TestCase):
         self.assertEqual([r[6:] for r in self.cell_rows(sf, f)], ice["none"])
         self.assertEqual(len(days), 2)
 
+    def dry_frost(self, frost):
+        """ice(now, lost, null, late): the lakes' ice of the anchor's cell in a field that starts at now, nothing known
+        before. A dry, bare land at -0.05 degC (at 1,500 m) but for one hour of -40 degC, frost (its time). lost: hours that
+        are in no answer; null: hours answered without values; late: the weather comes that many seconds later."""
+        import urllib.parse
+        sf, f = self.field(0.0, 0.0, 2, cap=1e9, near_km=10.0, far_km=11.0)
+
+        def ice(now, lost=(), null=(), late=0):
+            def fetch_json(url, kind="background"):
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                h0 = int(now // 3600) * 3600
+                times = [h0 + 3600 * k for k in range(-int(q["past_hours"][0]), int(q["forecast_hours"][0]))]
+                times = [t for t in times if t not in lost]
+                of = lambda v: [None if t in null else v(t - late) for t in times]
+                t2m = of(lambda t: -40.0 if t == frost else -0.05)
+                h = {"time": times, "temperature_2m": t2m, "dew_point_2m": t2m, "soil_temperature_0cm": t2m,
+                     **{k: of(lambda t: 0.0) for k in ("precipitation", "snowfall_water_equivalent", "snow_depth",
+                                                       "shortwave_radiation", "wind_speed_10m", "cloud_cover")}}
+                return [{"hourly": h, "elevation": 1500.0, "utc_offset_seconds": 0}
+                        for _ in q["latitude"][0].split(",")]
+            self.now, f.fetch_json = now, fetch_json
+            f.cells, f.refreshed, f.fcache = {}, {}, {}
+            self.run_ring(f, 39.9, -105.1)
+            return f.cells[sf.cell_of(39.9, -105.1)].ice
+        return ice
+
+    def test_a_missing_hour_moves_no_lake_during_the_day(self):
+        """tq728: the ice's 216 hours end at the last midnight whatever hour of the day is missing in the answer, and
+        begin 215 before it whatever is missing earlier: an hour that is not there is an hour without values. Counted in
+        records the window lay an hour early: one of -40 degC came in at its start, or dropped out at its end."""
+        day, hour = self.T0 - 12 * 3600, 3600
+        for frost in (-216, -23):
+            ice = self.dry_frost(day + frost * hour)
+            want = ice(day)
+            self.assertNotEqual(ice(day, late=hour), want, "(an hour's shift shows)")
+            for h in range(24):
+                with self.subTest(frost=frost, missing="none", hour=h):
+                    self.assertEqual(ice(day + h * hour), want)
+            for h in (15, 23):
+                for k in range(1, h + 1):
+                    with self.subTest(frost=frost, missing=k, hour=h):
+                        self.assertEqual(ice(day + h * hour, lost=[day + k * hour]), want)
+            # midnight's own, one before it, and four: the same all day long
+            for lost in ((0,), (-1,), (-100,), (-215,), (-9, -50, -51, -120)):
+                lost = [day + k * hour for k in lost]
+                null = ice(day, null=lost)
+                for h in (0, 1, 2, 12, 23):
+                    with self.subTest(frost=frost, missing=[(t - day) // hour for t in lost], hour=h):
+                        self.assertEqual(ice(day + h * hour, lost=lost), null)
+
+    def test_whole_answers_give_the_ice_they_gave(self):
+        """every_hour changes nothing where no hour is missing, also where the hours begin at half past (India) or at a
+        quarter to (Nepal), and in an answer that begins late."""
+        import snow
+        import snowfield as sf
+        ef, r = need(), np.random.default_rng(728)
+        k, rows, _st, _runs = ef.snowfield_table(window([(246, 200, 0, 0)]), 239, 1500, 3987, 1500, 3500, [(1500, 0)])
+        seen = set()
+        for minute in (0, 1800, 2700):
+            for h in range(24):
+                for past in (240, 200, 60, 20):
+                    now = self.T0 + 3600 * h + 60 * int(r.integers(60))
+                    hour = now // 3600 * 3600
+                    times = [hour + minute + 3600 * i for i in range(-past, 7)]
+                    recs = np.full((len(times), NF), MISSING, np.int32)
+                    recs[:, F["t"]] = r.integers(-900, 500) + r.integers(-800, 800, len(times))
+                    recs, times, upto = sf.window(recs, times, now)
+                    self.assertEqual(upto, snow.hour_index(times, now))
+                    full, row, utc = sf.every_hour(recs, times, now)
+                    self.assertEqual((utc, full.shape), (times[upto], (sf.PAST_H + 1, NF)))
+                    old, new = (ef.snowice_rows(a, i, t // 3600 % 24, 1500, 3987, k, rows)
+                                for a, i, t in ((recs, upto, times[upto]), (full, row, utc)))
+                    self.assertEqual(old, new, (minute, h, past))
+                    seen.add(tuple(old[0]))
+        self.assertGreater(len(seen), 50)
+
     def test_a_failed_ring_keeps_the_lakes_ice(self):
         sf, f = self.field(2.0, 0.0, 4)
         rows = self.cell_rows(sf, f)
