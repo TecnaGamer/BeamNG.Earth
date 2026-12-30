@@ -370,6 +370,7 @@ mod layerfold;
 mod terrainblock;
 mod relief;
 mod blockgrid;
+mod chunkcache;
 mod blockphoto;
 mod farstandin;
 mod landcover;
@@ -7407,6 +7408,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(blockstore::blockstore_put_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockstore::blockstore_get_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockstore::blockstore_prune, m)?)?;
+    blockstore::writer::register(m)?;  // BlockWriter, BLOCK_WRITER_ABI 1 (server/blockcache.py; PR #1866)
     // 275 (on 274; was 270 on its branch): a cached place's far field put back in one call (farrestore: far_restore, far_shape_stamp;
     // server/farrestore.py; 269 was left for the block chunk cache)
     m.add_function(wrap_pyfunction!(farrestore::far_restore, m)?)?;
@@ -8031,6 +8033,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farstandin::far_standin, m)?)?;   // 597
     m.add_function(wrap_pyfunction!(landcover::landcover_samples, m)?)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_cached_grid, m)?)?;
+    chunkcache::register(m)?;  // ChunkCache, CHUNK_CACHE_ABI 2: block_chunk_grid / block_cached_grid take it (PR #1835)
     m.add_function(wrap_pyfunction!(terrainblock::block_params, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_height_at, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_dry_west, m)?)?;

@@ -534,6 +534,43 @@ class BlockCacheTest(unittest.TestCase):
         self.assertFalse(blockcache._writer.write(gone, [b"\1" * 32], u, None))
         self.assertFalse(os.path.exists(gone))
 
+    def test_the_writer_keeps_the_bytes_of_the_two_calls_it_joined(self):
+        """Chunk snapshots and the .ter's own index give the files blockstore_put_heights and blockstore_put_block
+        gave from the stacked chunks and the holes' mask."""
+        rng, n, ef = np.random.default_rng(3), 64, blockcache.fast._ef
+        hole, meta = heightmap.TER_HOLE, b'{"surface": true}'
+        chunks = [rng.normal(50.0, 9.0, (n, n)) for _ in range(3)]
+        chunks[1][0, :2] = np.nan, -0.0
+        keys = [bytes([i + 1]) * 32 for i in range(3)]
+        pre = rng.integers(0, 20, (n, n)).astype(np.uint8)
+        pre[5, 5:9] = hole
+        ter = pre.copy()
+        ter[10:13, 7:30] = hole
+        for i, (idx, post) in enumerate(((pre, ter), (pre, pre), (None, ter), (pre, None), (None, None))):
+            old, new = (os.path.join(self.tmp, f"{side}{i}") for side in ("old", "new"))
+            os.makedirs(old)
+            os.makedirs(new)
+            holes = None
+            if post is not None:
+                h = post == hole
+                if idx is not None:
+                    h &= idx != hole
+                holes = h if h.any() else None
+            d, key = blockcache.folder(old), b"\7" * 32
+            ef.blockstore_put_heights(d, keys, np.stack(chunks), blockcache.HEIGHTS_LEVEL)
+            ef.blockstore_put_block(d, key, n, idx, holes, meta, blockcache.BLOCK_LEVEL)
+            self.assertTrue(blockcache._Writer().write(new, keys, chunks, (key, n, idx, post, meta), hole))
+
+            def files(top):
+                out = {}
+                for at, _, names in os.walk(top):
+                    for name in names:
+                        with open(os.path.join(at, name), "rb") as fh:
+                            out[os.path.relpath(os.path.join(at, name), top)] = fh.read()
+                return out
+            self.assertEqual(len(files(old)), 4)
+            self.assertEqual(files(old), files(new))
+
     def test_budget(self):
         self.assertEqual(blockcache.budget_mb(None), blockcache.DEFAULT_MB)
         self.assertEqual(blockcache.budget_mb(20e9), 2000.0)
