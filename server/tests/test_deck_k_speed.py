@@ -34,6 +34,22 @@ def overpass(L=900.0, step=4.0):
 
 
 class DeckKSpeedTest(unittest.TestCase):
+    def test_free_ends_use_a_strict_join_radius(self):
+        a = np.array([[0., 0.], [1., 0.], [10., 0.]])
+        b = np.array([[-5., 0.], [-0.75, 0.]])
+        z = [np.array([10., 0., 0.]), np.zeros(2)]
+        self.assertEqual(roads._end_step([a, b], z), 2.0)
+        b[-1, 0] = -0.749
+        self.assertEqual(roads._end_step([a, b], z), 0.0)
+        self.assertEqual(roads._end_step([b, a[::-1]], [z[1], z[0][::-1]]), 0.0)
+
+    def test_guards_compare_only_finite_neighbours(self):
+        a = overpass(8.)
+        z = np.array([3., np.nan, 6.])
+        self.assertTrue(roads._no_worse([a], [z], [np.array([3., np.inf, 6.])]))
+        self.assertFalse(roads._no_worse([a], [z], [np.array([3., 4., 6.])]))
+        self.assertEqual(roads._curve_grade([a, a], [z, np.array([1., 2., 3.])]), 0.25)
+
     def test_ground_reuse_preserves_batches_and_retries_short_reads(self):
         import revisit
         calls = []

@@ -252,12 +252,28 @@ class KeptStandInTest(unittest.TestCase):
             self.assertIsNone(dem._mirror_get(key))
 
     def test_evicted_marks_go(self):
+        # Future.result can wake its reader before the worker calls _finish.
+        # Observe publication of the stand-in before starting its evictors,
+        # and both replacements before inspecting the LRU and its marks.
+        short, first, second = [(12, x, 0) for x in range(3)]
+        published = {k: threading.Event() for k in (short, first, second)}
+
+        class Observed(StandInDem):
+            def _finish(self, key, fut):
+                super()._finish(key, fut)
+                published[key].set()
+
         with tempfile.TemporaryDirectory() as d:
-            dem = StandInDem(d, failing={(12, 0, 0)})
+            dem = Observed(d, failing={short})
             dem.mem_tiles = 2
-            in_thread(lambda: dem.tiles([(12, 0, 0)]))
-            in_thread(lambda: dem.tiles([(12, 1, 0), (12, 2, 0)]))
-            self.assertNotIn((12, 0, 0), dem._lru)
+            in_thread(lambda: dem.tiles([short]))
+            self.assertTrue(published[short].wait(5))
+            self.assertIn(short, dem._lru_short)
+            in_thread(lambda: dem.tiles([first, second]))
+            for key in (first, second):
+                self.assertTrue(published[key].wait(5))
+            self.assertEqual(set(dem._lru), {first, second})
+            self.assertNotIn(short, dem._lru)
             self.assertEqual(dem._lru_short, {})
 
 
