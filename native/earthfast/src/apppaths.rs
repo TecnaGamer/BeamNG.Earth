@@ -141,25 +141,23 @@ fn app_linux_question<'py>(
     Ok(commands)
 }
 
+/// The dialog programs to look for, in order. Python looks for them on PATH, which can wait for a network drive.
 #[pyfunction]
-fn app_dialog_tools(
+fn app_dialog_candidates(
     display: bool,
     gamescope: bool,
     desktop: &str,
     order: Option<Vec<String>>,
-    which: &Bound<'_, PyAny>,
-) -> PyResult<Vec<String>> {
-    let mut found = Vec::new();
-    for name in core::tools_in_order(display, gamescope, desktop, order) {
-        if which.call1((name.as_str(),))?.is_truthy()? {
-            found.push(name);
-        }
-    }
-    Ok(found)
+) -> Vec<String> {
+    core::tools_in_order(display, gamescope, desktop, order)
 }
 
+/// The file or folder window's command and extra environment. Python finds the program, starts it and waits for it.
+/// script: Windows, only for PowerShell.
 #[pyfunction]
-fn app_dialog_command<'py>(
+#[pyo3(signature = (windows, want, title, start, name, tool, script=None))]
+#[allow(clippy::too_many_arguments)]
+fn app_picker_command<'py>(
     py: Python<'py>,
     windows: bool,
     want: &str,
@@ -167,27 +165,13 @@ fn app_dialog_command<'py>(
     start: &Bound<'py, PyString>,
     name: &str,
     tool: &str,
-    which: &Bound<'py, PyAny>,
-    script: &Bound<'py, PyAny>,
+    script: Option<String>,
 ) -> PyResult<Option<(Vec<String>, Bound<'py, PyDict>)>> {
     let folder = want == "folder";
     let start = start.to_string_lossy();
     let start = start.as_ref();
     let cmd = if windows {
-        let mut ps = which.call1(("powershell",))?;
-        if !ps.is_truthy()? {
-            ps = which.call1(("powershell.exe",))?;
-        }
-        if !ps.is_truthy()? {
-            return Ok(None);
-        }
-        core::windows_command(
-            ps.extract()?,
-            title,
-            start,
-            name,
-            script.call1((folder,))?.extract()?,
-        )
+        core::windows_command(tool, title, start, name, folder, script)
     } else {
         let Some(c) = core::linux_command(tool, folder, title, start) else {
             return Ok(None);
@@ -206,55 +190,10 @@ fn app_dialog_result(code: i64, output: &str) -> (&'static str, Option<&str>) {
     core::result(code, output)
 }
 
-struct Console<'a, 'py> {
-    read: &'a Bound<'py, PyAny>,
-    browse: &'a Bound<'py, PyAny>,
-    notice: &'a Bound<'py, PyAny>,
-    accept: &'a Bound<'py, PyAny>,
-}
-
-impl<'py> core::Console for Console<'_, 'py> {
-    type Error = PyErr;
-    type Value = Bound<'py, PyAny>;
-    fn read(&mut self, window: bool) -> PyResult<Option<String>> {
-        let answer = self.read.call1((window,))?;
-        if answer.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(
-            answer.cast::<PyString>()?.to_string_lossy().into_owned(),
-        ))
-    }
-    fn browse(&mut self) -> PyResult<(String, Option<String>)> {
-        self.browse.call0()?.extract()
-    }
-    fn notice(&mut self, index: usize, path: Option<&str>) -> PyResult<()> {
-        self.notice.call1((index, path))?;
-        Ok(())
-    }
-    fn accept(&mut self, path: &str) -> PyResult<Option<Self::Value>> {
-        let answer = self.accept.call1((path,))?;
-        Ok(answer.is_truthy()?.then_some(answer))
-    }
-}
-
+/// See core::path_entry. Python asks, opens the window and checks the path: each of them can wait.
 #[pyfunction]
-fn app_path_prompt<'py>(
-    tries: i64,
-    read: &Bound<'py, PyAny>,
-    browse: &Bound<'py, PyAny>,
-    notice: &Bound<'py, PyAny>,
-    accept: &Bound<'py, PyAny>,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    core::prompt(
-        &mut Console {
-            read,
-            browse,
-            notice,
-            accept,
-        },
-        tries,
-    )
+fn app_path_entry(input: &Bound<'_, PyString>, window: bool) -> Option<String> {
+    core::path_entry(&input.to_string_lossy(), window).map(str::to_owned)
 }
 
 mod approvals;
@@ -272,9 +211,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(app_launch_mode, m)?)?;
     m.add("APP_LINUX_QUESTION_ABI", 1)?;
     m.add_function(wrap_pyfunction!(app_linux_question, m)?)?;
-    m.add_function(wrap_pyfunction!(app_dialog_tools, m)?)?;
-    m.add_function(wrap_pyfunction!(app_dialog_command, m)?)?;
+    m.add("APP_PICKER_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(app_dialog_candidates, m)?)?;
+    m.add_function(wrap_pyfunction!(app_picker_command, m)?)?;
     m.add_function(wrap_pyfunction!(app_dialog_result, m)?)?;
-    m.add_function(wrap_pyfunction!(app_path_prompt, m)?)?;
+    m.add_function(wrap_pyfunction!(app_path_entry, m)?)?;
     approvals::register(m)
 }
