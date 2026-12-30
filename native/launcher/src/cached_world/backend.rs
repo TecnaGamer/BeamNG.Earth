@@ -128,6 +128,7 @@ impl Backend for Cached {
             return;
         }
         match r.kind {
+            "plants" => super::plants::respond(r.msg, r.reply),
             "prepare_terrain" => {
                 if !self.has_room(&r) {
                     r.refuse_follow("terrain workers or file capacity busy");
