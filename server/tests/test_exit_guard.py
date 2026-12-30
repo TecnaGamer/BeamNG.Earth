@@ -3,7 +3,9 @@ earthfast 622): CPython before 3.14 ended every thread taking the GIL during fin
 unwind through the kernel's Rust frames that crashed (SIGSEGV) or hung the process at exit (2026-11-24: test_deshadow
 under the packaged app's Python 3.12, the de-shadow worker in its horizon march). Each case is a child process whose
 daemon threads are in a kernel when the main thread returns: it must exit 0, promptly. Without the hook (trunk
-5ef8805f, Python 3.12.13) both cases' children crashed at exit 6 times in 6 (SIGSEGV); 3.14 never did."""
+5ef8805f, Python 3.12.13) both cases' children crashed at exit 6 times in 6 (SIGSEGV); 3.14 never did.
+The horizon march calls nothing back since PR #2422 (fast.shadow_horizon paces between its native calls), so the cases
+with Python on top of Rust frames use colormatch's blur (earthfast.colour_blur), which calls pacer.pace from Rust."""
 import os
 import subprocess
 import sys
@@ -23,6 +25,7 @@ CHILD = textwrap.dedent("""
     import fast
     case = {case!r}
     hp = np.random.default_rng(1).random((420, 420), dtype=np.float32) * 100
+    image = np.random.default_rng(2).random((128, 128, 3), dtype=np.float32)
     started = threading.Barrier({threads} + 1)
 
     def nothing():
@@ -33,16 +36,18 @@ CHILD = textwrap.dedent("""
 
     def worker():
         started.wait()
-        cb = slow_callback if case == "callback" else nothing
-        while True:                 # the horizon march: GIL released for each batch, pace called between them
-            fast._ef.shadow_horizon(hp, 1.0, 200, 20, 37.0, 190.0, 1.0, 1, cb)
+        while case == "callback":   # colormatch's blur: Python called back from the kernel, before and after each pass
+            fast._ef.colour_blur(image, 5.0, 3, slow_callback, None)
+        while True:                 # the horizon march: GIL released for each step, nothing called back
+            fast.shadow_horizon(hp, 1.0, 200, 20, 37.0, 190.0, 1.0, 1, nothing)
 
-    for _ in range({threads}):
-        threading.Thread(target=worker, daemon=True).start()
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range({threads})]
+    for t in threads:
+        t.start()
     started.wait()
     time.sleep(0.25)                # all of them busy in the kernel
     junk = [[i] for i in range(100000)]     # work for the final garbage collection
-    print("exit", flush=True)
+    print("exit" if all(t.is_alive() for t in threads) else "a worker died", flush=True)
 """)
 
 
@@ -76,16 +81,18 @@ class ExitWithKernelThreadsTest(unittest.TestCase):
         once (the attach / detach bookkeeping of the patch balances)."""
         import numpy as np
         import threading
-        hp = np.zeros((64, 64), np.float32)
+        image = np.zeros((32, 32, 3), np.float32)
+        paced = []                  # (a kernel that calls Python from its Rust frames: both sides of the bookkeeping)
 
         def calls():
             for _ in range(200):
-                fast._ef.shadow_horizon(hp, 1.0, 20, 10, 10.0, 15.0, 1.0, 1, lambda: None)
+                fast._ef.colour_blur(image, 5.0, 1, lambda: paced.append(1), None)
         ts = [threading.Thread(target=calls) for _ in range(4)]
         for t in ts:
             t.start()
         for t in ts:
             t.join()
+        self.assertEqual(len(paced), 4 * 200 * 4)       # (before and after each of the blur's two passes)
         self.assertEqual(fast._ef.exit_guard_counts(), (1, 0, 0))     # (this call itself: inside, not away)
 
 

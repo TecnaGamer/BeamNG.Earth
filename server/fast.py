@@ -22,8 +22,8 @@ AVAILABLE = _ef is not None
 # --- the exit: no thread on top of the kernels' Rust frames while the interpreter finalizes -------------------------
 # CPython before 3.14 (the packaged app's 3.12) ends every other thread that takes the GIL during finalization with
 # pthread_exit(), on Linux a forced unwind through all the thread's frames. A background thread in a kernel then (the
-# de-shadow worker's horizon march, an imagery fetch thread's decode, a paced analysis sleeping in pacer.pace under
-# sun_scores, a DEM fetch called back from dem.sample) was unwound through Rust frames: undefined behaviour that crashed
+# de-shadow worker's horizon march, an imagery fetch thread's decode, a colour match sleeping in pacer.pace under
+# colour_blur, a DEM fetch called back from dem.sample) was unwound through Rust frames: undefined behaviour that crashed
 # (SIGSEGV in the final garbage collection) or hung the process at exit (2026-11-24, test_deshadow under 3.12; earthd
 # and its pool processes exit the same way). The vendored PyO3's exit_guard (earthfast 622, begin_exit) parks those
 # threads instead, as 3.14 does itself. Registered at the module's first import: atexit runs its hooks last-in
@@ -358,11 +358,6 @@ def shadow_horizon(heights, res, pad, n, az, stop, growth, batch, pace):
         pace()
         march.advance(heights)
     return march.finish()
-
-
-if getattr(_ef, "SHADOW_BATCH_ABI", None) == 1:
-    # Keep the existing entry point for direct callers, including the shutdown harness.
-    _ef.shadow_horizon = shadow_horizon
 
 
 def native(version, what):
