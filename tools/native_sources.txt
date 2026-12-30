@@ -134,6 +134,7 @@ native/world-server/src/server_flags/convert.rs server/earthargs.py:IMAGERY_RETI
 native/world-server/src/server_flags/convert.rs server/earthargs.py:IMAGERY_SOURCES 64abf36a16dc
 native/world-server/src/server_flags/convert.rs server/earthargs.py:MAX_CAP_GB c92f0d213373
 native/world-server/src/server_flags/paths.rs native/launcher/src/app_paths.rs:* efaffba01bd4
+native/world-server/src/startup.rs server/earthargs.py:build_parser 5ca7a3236f27
 native/world-server/src/terrain/cover.rs server/surface.py:BUSH a8bf313431b7
 native/world-server/src/terrain/cover.rs server/surface.py:CLASS_MATERIAL 98121492eac9
 native/world-server/src/terrain/cover.rs server/surface.py:LAWN_PATCH_M 6e9e40e49189
