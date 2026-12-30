@@ -1717,11 +1717,6 @@ def dirt_bumps(xy, spec, n, ext=(0, 0), step=PROFILE_STEP, gain=None):
     return np.pad(out, ext)
 
 
-def _slip_width(spec):
-    """Is it a motorway's or trunk's slip road with its lanes known: its ground held by its own width (_plan)?"""
-    return bool(_is_link(spec) and getattr(spec, "lanes", None) and spec.cls in ("motorway", "trunk"))
-
-
 def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_xy=None, bank_ext=None, banked=True,
           coarse=False, bank_abut=None, rough=None, lean=None):
     """ext: (before, after), samples of z past the part's ends (plan_roads): smoothed with it, then dropped. step: m
@@ -1776,10 +1771,6 @@ def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_
                                                   spec.oneway)) \
         if built and not getattr(spec, "mountain", False) and spec.cls not in ("motorway", "trunk") \
         and getattr(spec, "street", None) is None else width
-    # (a motorway's slip road with its lanes known holds no more than its own width: one of 8.3 m held its
-    # class's 13.4 and cut 0.6 m into the edge of the ramp beside it, Boston's Bowker Overpass)
-    if _slip_width(spec):
-        paint = min(paint, spec.width)
     if spec.median:             # a divided road's carriageway: never over the other one
         width = max(spec.width, roadsmod.dual_cap(spec.median, width))
         paint = max(spec.width, roadsmod.dual_cap(spec.median, paint))
@@ -11754,10 +11745,7 @@ def share_corridors(plans, specs, decks=()):
     fast.require(234, "plan_share_corridors")
     ps = [p for _f, p in plans]
     xy, off, z = _plan_lines(ps)
-    # (a slip road by its class's width, as before its ground was held by its own (_plan): two one-lane ramps 3 m apart,
-    # their lines 1.4 m apart in height, were left at two heights, and their shoulders tilted each other's lane 13 %)
-    rh = np.array([max(float(p.road_half), float(p.half) - shoulder(sp)) if _slip_width(sp) else float(p.road_half)
-                   for p, sp in zip(ps, specs)], np.float64)
+    rh = np.array([float(p.road_half) for p in ps], np.float64)
     key = np.array([_corridor_key(p, sp, f) for (f, p), sp in zip(plans, specs)], np.int64)
     if (key >= 0).sum() < 2:
         return 0

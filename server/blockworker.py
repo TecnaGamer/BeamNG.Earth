@@ -2590,8 +2590,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         deck_parts = list(bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
         if _bridge_fps:
             deck_parts = buildingsmod.bridge_stub_parts(_bridge_fps, deck_parts)
-        guardrail_decks = [{"n": np.column_stack((xy, z)), "w": spec.width}
-                           for _fid, spec, xy, z, _lon in deck_parts]
+        guardrail_decks = guardrailsmod.deck_lines(
+            deck_parts, roadsmod.deck_shift_fn(frame, cells, urban, _s.widths, left_hand))
         guardrail_rows = guardrailsmod.forest_rows(frame, infra_fn, box, elev,
                                                    decks=guardrail_decks, parapets=parapets,
                                                    bridge_rails=roadmeshmod.BRIDGE_RAILS,
@@ -3183,7 +3183,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
     # collision must never fill in while the repaired tile is loading. Its skin key also includes this key.
     import deckseat
     deck_key = ("profiled-deck-slab-v1",) if _profiled_deck_slabs() else ()
-    deck_key += ("guardrail-deck-lanes-v1",)     # (the rails across a deck's lanes dropped, tq337)
+    deck_key += ("guardrail-deck-lanes-v2",)     # (the rails across a deck's lanes dropped, tq337; v2: in one-way lanes too)
     if deckseat.active():
         import heightmap
         deck_key += (("local-seat-content", deckseat.FORMAT, float(heightmap.SQUARE)),)

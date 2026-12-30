@@ -4493,8 +4493,8 @@ class Server:
         try:
             deck_parts = list(bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
             deck_parts = buildingsmod.bridge_stub_parts(_bridge_fps, deck_parts)
-            guardrail_decks = [{"n": np.column_stack((xy, z)), "w": spec.width}
-                               for _fid, spec, xy, z, _lon in deck_parts]
+            guardrail_decks = guardrailsmod.deck_lines(deck_parts, roadsmod.deck_shift_fn(
+                anchor.frame, cells, urban, self.road_widths, self.left_hand(anchor)))
             guardrail_rows = guardrailsmod.forest_rows(anchor.frame, infra_fn, box, elev,
                                                        decks=guardrail_decks, parapets=parapets,
                                                        bridge_rails=roadmeshmod.BRIDGE_RAILS,
