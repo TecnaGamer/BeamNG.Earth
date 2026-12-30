@@ -346,6 +346,7 @@ mod placecandidates;
 mod places_api;
 mod routeahead;
 mod routegeometry;
+mod routestations;
 mod routeprovider;
 mod routeresponse;
 mod shieldspacing;
@@ -7226,6 +7227,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     places_api::register(m)?;
     routeahead::register(m)?;
     routegeometry::register(m)?;
+    routestations::register(m)?;
     routeprovider::register(m)?;
     routeresponse::register(m)?;
     shieldspacing::register(m)?;
