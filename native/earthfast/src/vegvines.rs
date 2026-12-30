@@ -1,5 +1,6 @@
-//! Vineyard adapters. Only the terrain callback needs the interpreter while
-//! generating a parcel. Group placement, row filling and ranking run detached.
+//! Vineyard adapters. `queries` says where a parcel needs the ground's height,
+//! Python asks the DEM (that can wait for a download) and `plant` gets the
+//! answers. Group placement, row filling and ranking run detached.
 mod core;
 mod geometry;
 use crate::dm::Dm;
@@ -12,8 +13,12 @@ use numpy::{
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 type Grid<'py> = PyReadonlyArray2<'py, f64>;
+type Heights<'py> = PyReadonlyArray1<'py, f64>;
+/// Key, ring, holes and the ground's heights, None when nobody can say.
+type Parcel<'py> = (u64, Grid<'py>, Vec<Grid<'py>>, Option<Heights<'py>>);
 type Column<'py, T> = Bound<'py, PyArray1<T>>;
 type Gradient<'py> = (Column<'py, f64>, f64, Column<'py, f64>, Column<'py, f64>);
+type Coordinates<'py> = (Column<'py, f64>, Column<'py, f64>);
 type Columns<'py> = (
     Column<'py, f64>,
     Column<'py, f64>,
@@ -50,6 +55,12 @@ fn field(xy: Grid<'_>, holes: Vec<Grid<'_>>) -> PyResult<Field> {
     Ok(Field { outer, holes })
 }
 
+/// Web Mercator metres per ground metre at the parcel's first point.
+fn scale(field: &Field) -> f64 {
+    let lat = lonlat(field.outer.points[0])[1];
+    1. / lat.to_radians().dcos().max(0.05)
+}
+
 fn mask<'a>(
     blocked: Option<&'a PyReadonlyArray2<'_, bool>>,
     geo: Option<Bounds>,
@@ -74,31 +85,14 @@ struct Vineyard {
 }
 
 impl Vineyard {
-    fn fall(
-        &self,
-        py: Python<'_>,
-        field: &Field,
-        area: f64,
-        sec: f64,
-        cb: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Option<Fall>> {
-        let Some(cb) = cb else { return Ok(None) };
-        let Some((lat, lon)) = py.detach(|| self.cfg.slope.queries(field, area, sec)) else {
-            return Ok(None);
-        };
-        let n = lat.len();
-        let result = cb.call1((lat.into_pyarray(py), lon.into_pyarray(py)))?;
-        if result.is_none() {
-            return Ok(None);
-        }
-        let values = result.extract::<PyReadonlyArray1<'_, f64>>()?;
-        let z = values.as_slice()?;
-        if z.len() != n {
-            return Err(PyValueError::new_err(format!(
-                "cannot reshape array of size {} into shape (4,{})",
-                z.len(),
-                n / 4
-            )));
+    /// `z`: the ground's heights at the points of `queries`, in their order.
+    fn fall(&self, z: Option<&Heights<'_>>) -> PyResult<Option<Fall>> {
+        let Some(z) = z else { return Ok(None) };
+        let z = z.as_slice()?;
+        if z.is_empty() || !z.len().is_multiple_of(4) {
+            return Err(PyValueError::new_err(
+                "expected four vineyard heights a point",
+            ));
         }
         Ok(Some(self.cfg.slope.fall(z)))
     }
@@ -172,17 +166,32 @@ impl Vineyard {
         core::run_cos(slope)
     }
 
-    fn fall_axis<'py>(
+    /// Latitudes and longitudes of the heights that say how a parcel falls,
+    /// or None when it is too small to tell.
+    #[pyo3(signature = (xy, holes, area, sec=None))]
+    fn queries<'py>(
         &self,
         py: Python<'py>,
         xy: Grid<'py>,
         holes: Vec<Grid<'py>>,
         area: f64,
-        sec: f64,
-        cb: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Option<Gradient<'py>>> {
+        sec: Option<f64>,
+    ) -> PyResult<Option<Coordinates<'py>>> {
         let field = field(xy, holes)?;
-        Ok(self.fall(py, &field, area, sec, cb)?.map(|f| {
+        if field.outer.points.len() < 3 {
+            return Ok(None);
+        }
+        let sec = sec.unwrap_or_else(|| scale(&field));
+        Ok(py
+            .detach(|| self.cfg.slope.queries(&field, area, sec))
+            .map(|(lat, lon)| (lat.into_pyarray(py), lon.into_pyarray(py))))
+    }
+    fn fall_axis<'py>(
+        &self,
+        py: Python<'py>,
+        z: Option<Heights<'py>>,
+    ) -> PyResult<Option<Gradient<'py>>> {
+        Ok(self.fall(z.as_ref())?.map(|f| {
             (
                 f.axis.to_vec().into_pyarray(py),
                 f.slope,
@@ -196,12 +205,10 @@ impl Vineyard {
         py: Python<'py>,
         xy: Grid<'py>,
         holes: Vec<Grid<'py>>,
-        area: f64,
-        sec: f64,
-        cb: Option<&Bound<'py, PyAny>>,
+        z: Option<Heights<'py>>,
     ) -> PyResult<(Column<'py, f64>, f64)> {
         let field = field(xy, holes)?;
-        let fall = self.fall(py, &field, area, sec, cb)?;
+        let fall = self.fall(z.as_ref())?;
         let (u, s) = self.cfg.slope.axis(&field, fall);
         Ok((u.to_vec().into_pyarray(py), s))
     }
@@ -248,23 +255,20 @@ impl Vineyard {
     fn plant<'py>(
         &self,
         py: Python<'py>,
-        fields: &Bound<'py, PyAny>,
+        fields: Vec<Parcel<'py>>,
         blocked: Option<PyReadonlyArray2<'py, bool>>,
         geo: Option<Bounds>,
         bounds: Option<Bounds>,
-        cb: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Option<Columns<'py>>> {
         let mask = mask(blocked.as_ref(), geo)?;
         let mut cell = Cell::default();
-        for item in fields.try_iter()? {
-            let (key, xy, holes, area) = item?.extract::<(u64, Grid<'_>, Vec<Grid<'_>>, f64)>()?;
+        for (key, xy, holes, z) in fields {
             let field = field(xy, holes)?;
             if field.outer.points.len() < 3 {
                 continue;
             }
-            let lat = lonlat(field.outer.points[0])[1];
-            let sec = 1. / lat.to_radians().dcos().max(0.05);
-            let fall = self.fall(py, &field, area, sec, cb)?;
+            let sec = scale(&field);
+            let fall = self.fall(z.as_ref())?;
             py.detach(|| {
                 self.cfg
                     .plant(&field, sec, fall, key, mask.as_ref(), bounds, &mut cell)

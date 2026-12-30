@@ -11,6 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _plainkernel import PlainKernel  # noqa: E402
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
 import vegetation as veg  # noqa: E402
@@ -1853,6 +1854,45 @@ class VineyardTest(unittest.TestCase):
         cols = int(np.ceil((float(x.max()) + pad - x0) / dx))
         rows = int(np.ceil((y1 - float(y.min()) + pad) / dx))
         return frame, feats, ring, Raster(np.zeros((rows, cols), np.uint8), x0, y1, dx), np.zeros((rows, cols), bool)
+
+    def test_the_dem_is_asked_under_no_native_call(self):
+        # a height may wait for a download: the fields' points out, the heights asked in their order, all planted at once
+        from unittest import mock
+        rings = [np.array([[0., 0.], [90., 0.], [90., 90. + i]]) for i in range(4)]
+        hole = np.array([[1., 1.], [2., 1.], [2., 2.]])
+        fields = [(f"vy-{i}", ring, [hole, hole[:2]] if i == 1 else [], 4000. + i) for i, ring in enumerate(rings)]
+        queries = []
+
+        def points(xy, holes, area, sec):
+            queries.append((xy, len(holes), area, sec))
+            return None if xy is rings[2] else (np.full(8, area), np.arange(8.))
+        planted = []
+        kernel = PlainKernel(queries=points, plant=lambda *a: planted.append(a))
+
+        def heights(lat, lon):
+            kernel.idle(f"heights {lat[0]:.0f}")
+            return None if lat[0] == 4001. else lat + lon
+        with mock.patch.object(veg, "_vineyard_kernel", return_value=kernel), \
+                mock.patch.object(veg, "_field_rings", side_effect=lambda *a: iter(fields)):
+            self.assertEqual(len(veg.vineyard_items(None, None, None, None, heights)), 0)
+            self.assertEqual(kernel.log, ["queries", "heights 4000", "queries", "heights 4001", "queries", "queries",
+                                          "heights 4003", "plant"])
+            self.assertEqual([q[1:] for q in queries], [(0, 4000., None), (1, 4001., None), (0, 4002., None),
+                                                        (0, 4003., None)])
+            (got, *rest), = planted
+            self.assertEqual(rest, [None, None, None])
+            self.assertEqual([g[0] for g in got], [veg._fid_key(f[0]) for f in fields])
+            self.assertTrue(all(g[1] is ring for g, ring in zip(got, rings)))
+            self.assertEqual([len(g[2]) for g in got], [0, 1, 0, 0])
+            self.assertIsNone(got[1][3], "the DEM cannot say")
+            self.assertIsNone(got[2][3], "too small to tell")
+            np.testing.assert_array_equal(got[0][3], 4000. + np.arange(8.))
+            np.testing.assert_array_equal(got[3][3], 4003. + np.arange(8.))
+            kernel.log.clear()
+            veg.vineyard_items(None, None, None)
+            self.assertEqual(kernel.log, ["plant"], "no DEM: nothing asked")
+            with self.assertRaisesRegex(ValueError, "7 heights for 8 points"):
+                veg.vineyard_items(None, None, None, None, lambda lat, lon: lat[1:])
 
     def test_native_rows_query_one_ordered_height_batch(self):
         from unittest.mock import Mock, patch

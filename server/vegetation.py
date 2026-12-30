@@ -2688,9 +2688,8 @@ def _field_rings(feats, cls_name, min_m2):
 
 
 def _vineyard_kernel():
-    fast.require(703, "vineyard rows")
-    if getattr(fast._ef, "VEG_VINES_ABI", None) != 1:
-        raise fast.NativeMissing(f"vineyard rows need VEG_VINES_ABI 1: {fast.REBUILD}")
+    fast.require(738, "vineyard rows")
+    fast.require_abi("VEG_VINES_ABI", 1, "vineyard rows")
     return fast._ef.Vineyard(
         (VINE_ALONG_M, VINE_ACROSS_M, VINE_JOIN_M, VINE_ROW_M, VINE_SEG_M),
         (VINE_FILL_STEP_M, VINE_FILL_MIN, VINE_FILL_OVER, VINE_FILL_MAX_SAMPLES),
@@ -2707,15 +2706,17 @@ def _vine_holes(holes):
     return rings
 
 
-def _vine_dem(heights):
-    if heights is None:
+def _vine_heights(kernel, xy, holes, area, heights, sec=None):
+    """heights(lat, lon) at the points that say how a field falls, or None. Asked here and never from a native call:
+    the DEM may wait for a download (.agents/skills/port-module/SKILL.md, step 4). holes: _vine_holes'."""
+    points = None if heights is None else kernel.queries(xy, holes, area, sec)
+    z = None if points is None else heights(*points)
+    if z is None:
         return None
-
-    def sample(lat, lon):
-        z = heights(lat, lon)
-        return None if z is None else np.asarray(z, np.float64).ravel()
-
-    return sample
+    z = np.asarray(z, np.float64).ravel()
+    if len(z) != len(points[0]):
+        raise ValueError(f"{len(z)} heights for {len(points[0])} points of a vineyard")
+    return z
 
 
 def _vine_mask(chm, blocked):
@@ -2731,12 +2732,14 @@ def _canonical_axis(u):
 
 def _fall_axis(xy, holes, area, heights, sec):
     """Terrain gradient tensor's major axis, mean slope and the two gradient columns, or None."""
-    return _vineyard_kernel().fall_axis(np.asarray(xy, np.float64), _vine_holes(holes), area, sec, _vine_dem(heights))
+    kernel = _vineyard_kernel()
+    return kernel.fall_axis(_vine_heights(kernel, np.asarray(xy, np.float64), _vine_holes(holes), area, heights, sec))
 
 
 def _row_axis(xy, holes, area, heights, sec):
     """Vineyard row direction and along-row slope, snapping shallow and near-parallel slopes to the field edge."""
-    return _vineyard_kernel().row_axis(np.asarray(xy, np.float64), _vine_holes(holes), area, sec, _vine_dem(heights))
+    kernel, xy, holes = _vineyard_kernel(), np.asarray(xy, np.float64), _vine_holes(holes)
+    return kernel.row_axis(xy, holes, _vine_heights(kernel, xy, holes, area, heights, sec))
 
 
 def _row_cos(slope):
@@ -2746,10 +2749,12 @@ def _row_cos(slope):
 
 def vineyard_items(feats, chm, blocked, bounds=None, heights=None):
     """Place grouped vines and single-row segments within the parcel, leaving roads and buildings clear."""
-    fields = ((_fid_key(fid), xy, _vine_holes(holes), area)
-              for fid, xy, holes, area in _field_rings(feats, "vineyard", VINE_MIN_M2))
+    kernel, fields = _vineyard_kernel(), []
+    for fid, xy, holes, area in _field_rings(feats, "vineyard", VINE_MIN_M2):
+        holes = _vine_holes(holes)
+        fields.append((_fid_key(fid), xy, holes, _vine_heights(kernel, xy, holes, area, heights)))
     box = None if bounds is None else (*_to3857(*bounds[:2]), *_to3857(*bounds[2:]))
-    got = _vineyard_kernel().plant(fields, *_vine_mask(chm, blocked), box, _vine_dem(heights))
+    got = kernel.plant(fields, *_vine_mask(chm, blocked), box)
     if got is None:
         return _empty()
     x, y, height, group, rank, yaw = got
