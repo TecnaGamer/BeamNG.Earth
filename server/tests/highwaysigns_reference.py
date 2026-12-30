@@ -1355,8 +1355,13 @@ class streamedroutes:
         return out
 
 
+
+class highwaysigns:
+    pass        # as it was; its guide_layout calls the others
+
+
 _FROZEN = {part.__name__: part for part in (highwayroutes, exitsigns, throughsigns, signlayout, signroads, signcontext,
-                                            milemarkers, routemarkers, routeindex, streamedroutes)}
+                                            milemarkers, routemarkers, routeindex, streamedroutes, highwaysigns)}
 _old = {}
 
 
