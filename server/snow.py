@@ -222,20 +222,7 @@ def w2_table(raw, prev_bins):
     ground's cover a P0..P4 road keeps (by its condition). raw["relief"] (the cell's highest ground, m: Service's
     cell_relief), when there: no row above it (snow.rs band_table_relief: the kernel's bands past the cell's real
     ground are extrapolated, and the photos hold the top row for every higher mountain in view)."""
-    bands = [list(b) for b in raw["bands"]]
-    relief = raw.get("relief")
-    if relief is None:
-        rows, road = fast._ef.snow_band_table(bands, list(prev_bins), raw["conds"])
-        bins = [int(r[2]) for r in rows]
-    else:
-        fast.require(NATIVE_RELIEF, "the snow bands cut to the relief")
-        rows, road, bins = fast._ef.snow_band_table_relief(bands, list(prev_bins), raw["conds"], int(relief))
-        bins = [int(b) for b in bins]
-    rows = tuple(tuple(int(v) for v in r) for r in rows)
-    look = raw.get("look")
-    if look:        # (W3: the lanes', wheel tracks' and edges' shares per class)
-        road = tuple(int(look["shares"][c][z]) for z in range(3) for c in range(5))
-    return rows, tuple(int(v) for v in road), bins
+    return fast.snow_tables().snow_w2_table(raw, prev_bins)
 
 
 def cell_relief(dem, lat, lon):
