@@ -4,7 +4,8 @@
 The world server's own process makes a small shared memory block (init) before its worker processes start; they find
 it by name (the environment, BNGE_NETSTATE) and each takes a slot: its pid, the requests it has in flight and the bytes
 it has received. netfetch marks every request (begin / end); the server's process sums the slots (snapshot) for the
-mod's load_progress. The native counters are required. Reporting to shared memory is best effort.
+mod's load_progress. Best effort everywhere: no block, a full table, no native counters or any error only means nothing
+is shown. No request may fail for its progress.
 """
 import functools
 import os
@@ -148,8 +149,8 @@ def _publish(activity):
 def begin(host=None):
     """A request of this process went out (netfetch)."""
     with _lock:
-        activity = _per_host.get()
         try:
+            activity = _per_host.get()
             activity.begin(host)
             _publish(activity)
         except Exception:
@@ -159,14 +160,14 @@ def begin(host=None):
 def end(nbytes=0, host=None):
     """It came back (nbytes received) or failed."""
     with _lock:
-        activity = _per_host.get()
         try:
-            size = int(nbytes or 0)
-        except Exception:
-            # Completion precedes byte conversion. A bad count publishes nothing.
-            activity.end(0, None)
-            return
-        try:
+            activity = _per_host.get()
+            try:
+                size = int(nbytes or 0)
+            except Exception:
+                # Completion precedes byte conversion. A bad count publishes nothing.
+                activity.end(0, None)
+                return
             activity.end(size, host)
             _publish(activity)
         except Exception:
@@ -176,8 +177,8 @@ def end(nbytes=0, host=None):
 def wait(host, on):
     """Start or stop waiting on this host's own request limit."""
     with _lock:
-        activity = _per_host.get()
         try:
+            activity = _per_host.get()
             activity.wait(host, bool(on))
             _publish(activity)
         except Exception:
@@ -189,9 +190,8 @@ def snapshot(detail=False):
     shm = _attach()
     if shm is None:
         return (0, 0, None, 0) if detail else (0, 0)
-    ef = _native()
     try:
-        act, got, top, waiting = ef.net_snapshot(bytes(shm.buf[:SLOTS * SLOT.size]), detail)
+        act, got, top, waiting = _native().net_snapshot(bytes(shm.buf[:SLOTS * SLOT.size]), detail)
     except Exception:
         return (0, 0, None, 0) if detail else (0, 0)
     if not detail:
