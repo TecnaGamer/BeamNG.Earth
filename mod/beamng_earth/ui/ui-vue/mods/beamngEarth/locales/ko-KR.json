@@ -858,7 +858,7 @@
   "settings.item.ghostTrafficParked.name": "주차 차량",
   "settings.item.ghostTrafficParked.desc": "지도에 표시된 주차 공간에 충돌 판정이 없는 차량을 배치합니다. 도시 기능과 별개이며 0 또는 게임 기본 주차 기능 사용 시 꺼집니다.",
   "settings.item.ghostTraffic.name": "하이브리드 교통",
-  "settings.item.ghostTraffic.desc": "가까운 차량은 물리 효과가 적용되는 AI 차량으로 전환될 수 있습니다. 설정을 변경하면 교통을 자동으로 다시 불러옵니다. 교통량 자동 조절은 설정한 한도를 넘지 않습니다. 싱글 플레이 전용입니다.",
+  "settings.item.ghostTraffic.desc": "가까운 차량은 물리 효과가 적용되는 AI 차량으로 전환될 수 있습니다. 설정을 변경하면 교통을 자동으로 다시 불러옵니다. 교통량 자동 조절은 설정한 한도를 넘지 않습니다. 싱글 플레이 전용입니다. 실제 차량 모양은 다음에 BeamNG.Earth 앱을 시작한 뒤에 나타나며, 그때까지는 단순한 모양으로 표시됩니다.",
   "settings.item.ghostTrafficSource.name": "교통 차량 종류",
   "settings.item.ghostTrafficSource.desc": "주행 및 주차 차량을 선택합니다. Agent Traffic 모드를 사용할 수 없으면 BeamNG 차량을 사용합니다. 물리 차량을 불러오려면 정차하세요.",
   "settings.option.trafficStock": "BeamNG",

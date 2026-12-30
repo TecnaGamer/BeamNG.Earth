@@ -1,6 +1,6 @@
 # Hybrid road traffic
 
-In single player, enable **World > Hybrid road traffic** in Earth settings. Enable roads and the server road graph. No other traffic add-on or user-generated model cache is required. Start with stock traffic off to make testing easier. When BeamMP is active this system stays off.
+Experimental and off by default: while it is off, nothing of it is loaded and no car is converted. In single player, enable **World > Hybrid road traffic** in Earth settings. The real car shapes appear after the next start of the app; until then the cars are simple silhouettes. Enable roads and the server road graph. No other traffic add-on or user-generated model cache is required. Start with stock traffic off to make testing easier. When BeamMP is active this system stays off.
 
 ## How it works
 
@@ -14,7 +14,7 @@ While stopped, wait for the physical pool to load. A moving player can reuse a c
 
 Choose **World > Traffic vehicles**. BeamNG is the default. Agent Traffic selects compatible cars from the installed mod. Mixed balances the two sources across physical slots. With one slot only one moving model can be promoted. Set the physical limit to zero to see the full visual selection. Parking uses the same source.
 
-Enable Agent Traffic in the mod manager, close the game, then run the Earth server normally. It looks for `mods/repo/agent_traffic_mod.zip` in the BeamNG.drive user folder. The first launch with the mod enabled prepares up to 18 selected configurations from three vehicle families, even when BeamNG is selected. This lets you change the source in game. The local cache lives under `temp/beamngEarth/shapes/ambient_agent/`. Keep it out of source control and releases.
+Enable Agent Traffic in the mod manager, close the game, then run the Earth server normally. It looks for `mods/repo/agent_traffic_mod.zip` in the BeamNG.drive user folder. The first launch with the mod enabled and Hybrid road traffic on prepares up to 18 selected configurations from three vehicle families, even when BeamNG is selected. This lets you change the source in game. The local cache lives under `temp/beamngEarth/shapes/ambient_agent/`. Keep it out of source control and releases.
 
 Switch sources while stopped. The change clears the old fleet and preloads the new one once stationary. The total traffic and physics limits are shared. Earth uses Agent vehicles directly and does not start the mod's own traffic tool. Avoid spawning a second fleet with that tool. If no supported cars are available Earth uses BeamNG cars. Restart the server and game after installing, updating or enabling the ZIP.
 
@@ -30,7 +30,7 @@ Build 800 supports a separate Ghost Traffic extension. While that extension is p
 
 The nearest detail keeps every selected triangle, with separate positions, normals and UVs at seams. Only the two more distant levels use spatial clustering. The second cache recipe replaces version 1 automatically after a normal restart.
 
-On a normal launch with the game closed, `start.py` and the launcher prepare eight stock vehicle configurations. The first run reads the installed game's `content/vehicles/simple_traffic.zip`. Earth selects rest-state body parts from each driving configuration, fits the corresponding parked wheels at the suspension offsets, and compiles three visual detail levels. Cars with wheel animation use a separate body and two rotating axle pairs. Parked cars and the other moving cars use one combined shape each.
+With Hybrid road traffic switched on in the saved settings, `start.py` (when its Python has numpy) and the launcher (with the game closed) prepare eight stock vehicle configurations. The first run reads the installed game's `content/vehicles/simple_traffic.zip`. Earth selects rest-state body parts from each driving configuration, fits the corresponding parked wheels at the suspension offsets, and compiles three visual detail levels. Cars with wheel animation use a separate body and two rotating axle pairs. Parked cars and the other moving cars use one combined shape each.
 
 The game installation stays read-only. Compiled shapes and their manifest are local to the player under `temp/beamngEarth/shapes/ambient_stock/` in the user folder. Exclude that entire folder from uploads and PRs. The launcher checks the archive inventory, generator version and output hashes on subsequent starts. If game detection fails, set `BEAMNG_DIR` to the game root or put its path on one line in `settings/beamngEarth/ambient-game-dir.txt` in the user folder.
 

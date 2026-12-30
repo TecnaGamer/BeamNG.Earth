@@ -865,7 +865,7 @@
   "settings.item.ghostTrafficParked.name": "Parked cars",
   "settings.item.ghostTrafficParked.desc": "Visual cars without collision physics in mapped street spaces and lots. Works with Living Cities off. Set to zero to disable. Yields to the game's own parked cars.",
   "settings.item.ghostTraffic.name": "Hybrid road traffic",
-  "settings.item.ghostTraffic.desc": "Nearby cars can switch to physical AI vehicles. Settings reload traffic automatically. Adaptive traffic adjusts the total up to your limit. Single player only.",
+  "settings.item.ghostTraffic.desc": "Nearby cars can switch to physical AI vehicles. Settings reload traffic automatically. Adaptive traffic adjusts the total up to your limit. Single player only. The real car shapes appear after the next start of the BeamNG.Earth app; until then the cars are simple shapes.",
   "settings.item.ghostTrafficSource.name": "Traffic vehicles",
   "settings.item.ghostTrafficSource.desc": "Choose the cars for moving and parked traffic. Agent Traffic requires the enabled mod. If unavailable, Earth uses BeamNG cars. Stop to load new physical cars.",
   "settings.option.trafficStock": "BeamNG",

@@ -101,9 +101,7 @@ def main():
     # folder's packages, without running the installer again (2026-10-15: easy setup)
     if install_now:
         install.install_mod(mod_dir, True, dry_run=False, env=install_env(first[0], cmd[4:]))
-        import ambientstock
-        from launcher import game_install_dir
-        ambientstock.prepare(game_install_dir, mod_dir, install.say)
+        prepare_traffic(user_dir, mod_dir)
 
     install.say(f"BeamNG.Earth {install.version()}: starting the world server")
     install.say(f"  BeamNG.drive user folder: {user_dir}")
@@ -135,6 +133,24 @@ def server_command(py, user_dir, args_extra, help_text, telemetry=False):
     the lines below and every restart use the profile), the recommended flags this server version does not have, and
     (text, status) when earthd would refuse the command or answer its --help instead of serving (profile None then)."""
     return _native().source_command(sys.modules[__name__], py, user_dir, args_extra, help_text, bool(telemetry))
+
+
+def prepare_traffic(user_dir, mod_dir):
+    """The stock cars converted for the hybrid road traffic, only while its saved setting is on (user_dir: the served
+    folder, mod_dir: the game's). This Python is not the server's .venv: without numpy or the native module nothing is
+    started, since a failed conversion throws away the good one of an earlier start."""
+    from launcher import game_install_dir, hybrid_traffic_on, start_settings
+    if not hybrid_traffic_on(start_settings(user_dir)[0]):
+        return
+    try:
+        import modtextures
+        modtextures.native()
+        import cdae  # noqa: F401  (numpy with it)
+    except Exception as e:
+        install.say(f"Hybrid road traffic: the car shapes stay as they are, this Python cannot convert them ({e}).")
+        return
+    import ambientstock
+    ambientstock.prepare(game_install_dir, mod_dir, install.say)
 
 
 def install_env(server_env_, options=()):

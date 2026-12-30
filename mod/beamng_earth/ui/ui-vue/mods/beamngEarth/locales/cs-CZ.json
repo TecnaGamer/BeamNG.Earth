@@ -879,7 +879,7 @@
   "settings.item.ghostTrafficParked.name": "Zaparkovaná auta",
   "settings.item.ghostTrafficParked.desc": "Auta bez kolizí na vyznačených místech. Nulou je vypnete. Přednost má parkování ve hře.",
   "settings.item.ghostTraffic.name": "Hybridní provoz",
-  "settings.item.ghostTraffic.desc": "Blízká auta mohou přejít na fyzikální simulaci. Změny nastavení obnoví provoz. Jen pro jednoho hráče.",
+  "settings.item.ghostTraffic.desc": "Blízká auta mohou přejít na fyzikální simulaci. Změny nastavení obnoví provoz. Jen pro jednoho hráče. Skutečné tvary aut se objeví po příštím spuštění aplikace BeamNG.Earth, do té doby mají auta jednoduché tvary.",
   "settings.item.ghostTrafficSource.name": "Vozidla v provozu",
   "settings.item.ghostTrafficSource.desc": "Platí pro jedoucí i zaparkovaná auta. Není-li mod Agent Traffic dostupný, použijí se auta BeamNG. Pro načtení fyziky zastavte.",
   "settings.option.trafficStock": "BeamNG",

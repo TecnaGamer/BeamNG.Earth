@@ -104,7 +104,7 @@ export const settingsSchema = [
       { id: "rumbleStrips", type: "bool", default: true, name: "settings.item.rumbleStrips.name", desc: "settings.item.rumbleStrips.desc" },
       { id: "townSigns", type: "bool", default: true, name: "settings.item.townSigns.name", desc: "settings.item.townSigns.desc" },
       { id: "adaptiveTraffic", type: "bool", default: false, name: "settings.item.adaptiveTraffic.name", desc: "settings.item.adaptiveTraffic.desc" },
-      { id: "ghostTraffic", type: "bool", default: true, name: "settings.item.ghostTraffic.name", desc: "settings.item.ghostTraffic.desc" },
+      { id: "ghostTraffic", type: "bool", default: false, name: "settings.item.ghostTraffic.name", desc: "settings.item.ghostTraffic.desc" },
       { id: "ghostTrafficSource", type: "select", default: "stock", name: "settings.item.ghostTrafficSource.name", desc: "settings.item.ghostTrafficSource.desc",
         options: [ { label: "settings.option.trafficStock", value: "stock" }, { label: "settings.option.trafficAgent", value: "agent" }, { label: "settings.option.trafficMixed", value: "mixed" } ] },
       { id: "ghostTrafficAmount", type: "float", min: 8, max: 240, step: 1, default: 72, name: "settings.item.ghostTrafficAmount.name", desc: "settings.item.ghostTrafficAmount.desc" },

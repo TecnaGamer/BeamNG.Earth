@@ -858,7 +858,7 @@
   "settings.item.ghostTrafficParked.name": "停放车辆",
   "settings.item.ghostTrafficParked.desc": "在地图标注的车位放置无碰撞的装饰车辆。关闭活力城市时也可使用。设为 0 或启用游戏原生停车功能时关闭。",
   "settings.item.ghostTraffic.name": "混合车流",
-  "settings.item.ghostTraffic.desc": "附近的车辆可以切换为带物理模拟的 AI 车辆。修改设置后会自动重新加载车流。自适应车流量不会超过总数上限。仅限单人游戏。",
+  "settings.item.ghostTraffic.desc": "附近的车辆可以切换为带物理模拟的 AI 车辆。修改设置后会自动重新加载车流。自适应车流量不会超过总数上限。仅限单人游戏。真实车辆外形会在下次启动 BeamNG.Earth 应用后显示，在此之前车辆为简单外形。",
   "settings.item.ghostTrafficSource.name": "车流车型",
   "settings.item.ghostTrafficSource.desc": "选择行驶和停放的车辆。Agent Traffic 模组不可用时将使用 BeamNG 车辆。请停车以加载物理车辆。",
   "settings.option.trafficStock": "BeamNG",

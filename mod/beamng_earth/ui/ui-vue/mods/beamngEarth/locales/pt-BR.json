@@ -872,7 +872,7 @@
   "settings.item.ghostTrafficParked.name": "Carros estacionados",
   "settings.item.ghostTrafficParked.desc": "Carros decorativos sem colisão em vagas mapeadas, mesmo com Cidades vivas desligado. Desativa com zero ou com o estacionamento do jogo.",
   "settings.item.ghostTraffic.name": "Trânsito híbrido",
-  "settings.item.ghostTraffic.desc": "Carros próximos podem virar veículos de IA com física. Alterar as configurações recarrega o tráfego automaticamente. O tráfego adaptativo respeita o limite total. Apenas para um jogador.",
+  "settings.item.ghostTraffic.desc": "Carros próximos podem virar veículos de IA com física. Alterar as configurações recarrega o tráfego automaticamente. O tráfego adaptativo respeita o limite total. Apenas para um jogador. As formas reais dos carros aparecem após a próxima inicialização do aplicativo BeamNG.Earth; até lá, os carros têm formas simples.",
   "settings.item.ghostTrafficSource.name": "Veículos do trânsito",
   "settings.item.ghostTrafficSource.desc": "Escolha os carros em circulação e estacionados. Se o mod Agent Traffic estiver indisponível, o Earth usará carros do BeamNG. Pare para carregar veículos com física.",
   "settings.option.trafficStock": "BeamNG",

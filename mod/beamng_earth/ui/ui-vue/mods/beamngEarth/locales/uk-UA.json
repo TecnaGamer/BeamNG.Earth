@@ -879,7 +879,7 @@
   "settings.item.ghostTrafficParked.name": "Припарковані авто",
   "settings.item.ghostTrafficParked.desc": "Авто без зіткнень на місцях для паркування. Нуль вимикає їх. Ігрова система паркування має пріоритет.",
   "settings.item.ghostTraffic.name": "Гібридний рух",
-  "settings.item.ghostTraffic.desc": "Авто поблизу можуть перейти на фізичну симуляцію. Зміна налаштувань оновлює рух. Лише для одного гравця.",
+  "settings.item.ghostTraffic.desc": "Авто поблизу можуть перейти на фізичну симуляцію. Зміна налаштувань оновлює рух. Лише для одного гравця. Справжні моделі авто з'являться після наступного запуску застосунку BeamNG.Earth, до того авто мають спрощену форму.",
   "settings.item.ghostTrafficSource.name": "Автомобілі в потоці",
   "settings.item.ghostTrafficSource.desc": "Для рухомих і припаркованих авто. Якщо мод Agent Traffic недоступний, використовуються авто BeamNG. Для завантаження фізики зупиніться.",
   "settings.option.trafficStock": "BeamNG",

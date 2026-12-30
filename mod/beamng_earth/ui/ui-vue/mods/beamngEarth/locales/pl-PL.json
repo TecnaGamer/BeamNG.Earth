@@ -879,7 +879,7 @@
   "settings.item.ghostTrafficParked.name": "Zaparkowane auta",
   "settings.item.ghostTrafficParked.desc": "Dekoracyjne auta bez kolizji na miejscach z mapy. Działa też bez Żywych miast. Wyłącza się przy 0 lub po włączeniu parkowania w grze.",
   "settings.item.ghostTraffic.name": "Ruch hybrydowy",
-  "settings.item.ghostTraffic.desc": "Pobliskie auta mogą zmieniać się w pojazdy SI z fizyką. Zmiany ustawień automatycznie wczytują ruch ponownie. Ruch adaptacyjny respektuje łączny limit. Tylko dla jednego gracza.",
+  "settings.item.ghostTraffic.desc": "Pobliskie auta mogą zmieniać się w pojazdy SI z fizyką. Zmiany ustawień automatycznie wczytują ruch ponownie. Ruch adaptacyjny respektuje łączny limit. Tylko dla jednego gracza. Prawdziwe kształty aut pojawią się po następnym uruchomieniu aplikacji BeamNG.Earth; do tego czasu auta mają uproszczone kształty.",
   "settings.item.ghostTrafficSource.name": "Pojazdy w ruchu",
   "settings.item.ghostTrafficSource.desc": "Wybierz samochody w ruchu i na parkingach. Gdy mod Agent Traffic jest niedostępny, Earth użyje aut BeamNG. Zatrzymaj się, aby wczytać pojazdy z fizyką.",
   "settings.option.trafficStock": "BeamNG",

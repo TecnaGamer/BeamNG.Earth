@@ -872,7 +872,7 @@
   "settings.item.ghostTrafficParked.name": "Voitures garées",
   "settings.item.ghostTrafficParked.desc": "Décor sans collision sur les places cartographiées, même sans Villes vivantes. Désactivé à zéro ou avec le stationnement du jeu.",
   "settings.item.ghostTraffic.name": "Trafic hybride",
-  "settings.item.ghostTraffic.desc": "Les voitures proches peuvent passer en IA avec physique. Les changements rechargent automatiquement le trafic. Le trafic adaptatif respecte la limite totale. En solo uniquement.",
+  "settings.item.ghostTraffic.desc": "Les voitures proches peuvent passer en IA avec physique. Les changements rechargent automatiquement le trafic. Le trafic adaptatif respecte la limite totale. En solo uniquement. Les vraies formes des voitures apparaissent au prochain démarrage de l'application BeamNG.Earth ; d'ici là, les voitures ont des formes simples.",
   "settings.item.ghostTrafficSource.name": "Véhicules du trafic",
   "settings.item.ghostTrafficSource.desc": "Choisissez les véhicules en circulation et en stationnement. Si le mod Agent Traffic est indisponible, Earth utilise les voitures de BeamNG. Arrêtez-vous pour charger les véhicules physiques.",
   "settings.option.trafficStock": "BeamNG",

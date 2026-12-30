@@ -865,7 +865,7 @@
   "settings.item.ghostTrafficParked.name": "Geparkte Autos",
   "settings.item.ghostTrafficParked.desc": "Dekorative Autos ohne Kollision auf kartierten Stellplätzen. Auch ohne lebendige Städte. Bei 0 oder aktivem Spiel-Parksystem aus.",
   "settings.item.ghostTraffic.name": "Hybridverkehr",
-  "settings.item.ghostTraffic.desc": "Nahe Fahrzeuge können zu KI-Fahrzeugen mit Physik werden. Änderungen laden den Verkehr automatisch neu. Adaptiver Verkehr passt die Anzahl bis zum gewählten Limit an. Nur im Einzelspieler.",
+  "settings.item.ghostTraffic.desc": "Nahe Fahrzeuge können zu KI-Fahrzeugen mit Physik werden. Änderungen laden den Verkehr automatisch neu. Adaptiver Verkehr passt die Anzahl bis zum gewählten Limit an. Nur im Einzelspieler. Die echten Fahrzeugformen erscheinen nach dem nächsten Start der BeamNG.Earth-App; bis dahin haben die Autos einfache Formen.",
   "settings.item.ghostTrafficSource.name": "Verkehrsfahrzeuge",
   "settings.item.ghostTrafficSource.desc": "Auswahl für fahrende und geparkte Autos. Ohne aktivierten Agent Traffic-Mod nutzt Earth BeamNG-Fahrzeuge. Zum Laden neuer Physikfahrzeuge anhalten.",
   "settings.option.trafficStock": "BeamNG",

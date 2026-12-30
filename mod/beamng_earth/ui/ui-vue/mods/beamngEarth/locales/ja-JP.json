@@ -858,7 +858,7 @@
   "settings.item.ghostTrafficParked.name": "駐車車両",
   "settings.item.ghostTrafficParked.desc": "地図上の駐車スペースに衝突判定のない車を表示します。活気ある街がオフでも有効です。0 またはゲーム標準の駐車機能で無効になります。",
   "settings.item.ghostTraffic.name": "ハイブリッド交通",
-  "settings.item.ghostTraffic.desc": "近くの車は物理演算付きのAI車両に切り替わります。設定変更時に交通を自動で再読み込みします。交通量の自動調整では設定した上限を超えません。シングルプレイ専用です。",
+  "settings.item.ghostTraffic.desc": "近くの車は物理演算付きのAI車両に切り替わります。設定変更時に交通を自動で再読み込みします。交通量の自動調整では設定した上限を超えません。シングルプレイ専用です。実際の車の形は、次回BeamNG.Earthアプリを起動した後に表示されます。それまでは簡易的な形で表示されます。",
   "settings.item.ghostTrafficSource.name": "交通車両の種類",
   "settings.item.ghostTrafficSource.desc": "走行車と駐車車両を選びます。Agent Traffic の MOD が使えない場合は BeamNG の車両を使用します。物理車両の読み込みには停車してください。",
   "settings.option.trafficStock": "BeamNG",

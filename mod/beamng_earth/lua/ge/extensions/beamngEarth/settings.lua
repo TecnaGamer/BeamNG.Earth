@@ -232,7 +232,9 @@ M.SCHEMA = {
   -- wheel ruts, drifts, ice and bare spots on winter roads, felt by each tyre (wintergrip.lua; the add-on Winter Road
   -- Grip, built in): OFF by default, and nothing to do without Winter
   winterGrip = { kind = 'bool', default = false, label = 'Winter road details' },
-  ghostTraffic = { kind = 'bool', default = true, label = 'Hybrid road traffic' },
+  -- visual cars on the roads round the player, the nearest ones physical AI cars (ghosttraffic.lua, ghosts/; PR #2335):
+  -- OFF by default, and not loaded then
+  ghostTraffic = { kind = 'bool', default = false, label = 'Hybrid road traffic' },
   ghostTrafficSource = { kind = 'enum', default = 'stock', values = { 'stock', 'agent', 'mixed' }, label = 'Traffic vehicles' },
   ghostTrafficAmount = { kind = 'number', default = 72, min = 8, max = 240, debounceSave = true, label = 'Total traffic limit' },
   ghostTrafficRadius = { kind = 'number', default = 320, min = 150, max = 500, debounceSave = true, label = 'Traffic radius (m)' },
@@ -940,6 +942,9 @@ M.APPLY = {
   -- on (not in modScript.lua), so off they take no memory, no hook and no time. The game unloads it when a level is
   -- left; onClientPostStartMission applies the setting again.
   trafficStyles = function(v) optional('beamngEarth_trafficstyles', 'beamngEarth/trafficstyles', v) end,
+  -- the hybrid road traffic (ghosttraffic.lua), likewise. Its modules are under ghosts/: 'beamngEarth/ghost' would also
+  -- forget ghostroads.lua, which navgraph.lua uses.
+  ghostTraffic = function(v) optional('beamngEarth_ghosttraffic', 'beamngEarth/ghosts/', v) end,
   -- the live air traffic: on only with the consent given (airtraffic.setEnabled checks it again)
   airTraffic = function(v)
     local at = rawget(_G, 'beamngEarth_airtraffic')

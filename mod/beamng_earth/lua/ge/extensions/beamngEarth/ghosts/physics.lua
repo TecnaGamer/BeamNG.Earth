@@ -48,6 +48,7 @@ local function owned(c)
   if players.controlled(c.id, v, occupied) then
     M.forget(c.id)
     v:setDynDataFieldbyName(field, 0, '')
+    v.playerUsable = true
     v:queueLuaCommand('ai.setMode("disabled")')
     M.taken = M.taken + 1
     return
@@ -284,6 +285,9 @@ local function preload(focus,vehicles,total,capacity,api)
   serial=serial+1
   local c={id=id,cfg=cfg,token='earth_'..serial..'_'..id,parked=clock,active=false}
   v:setDynDataFieldbyName(field,0,c.token)
+  -- Tab passes it by, as the game's own traffic (gameplay/traffic.lua), unless the player allows switching to traffic.
+  local game=rawget(_G,'settings')
+  v.playerUsable=game and game.getValue and game.getValue('trafficEnableSwitching') and true or false
   cars[id]=c
   if not owned(c) then return end
   -- Calibrate our ground-centred mesh to the installed vehicle's own
