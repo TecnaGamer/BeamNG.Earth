@@ -4472,10 +4472,13 @@ class _Planner:
                 # into its two carriageways past Wezep's A28 deck, 19 m off its abutment, held the ramp's 1:2 fill to
                 # 3.3 m of 4.7, its deck end 1 m under the ramp, a dip where the deck met it, the user 2026-11-01)
                 solved = len(got) > 6 and bool(got[5])
+                # (over a freeway too, _jr_at: a driveway 15 m beside the ramp held the 1:2 fill, and with it the deck, to
+                # half the height it needs over the lanes)
+                walled = measured or solved or (JUNCTION_RAISE_ON and self._jr_at(e))
                 # (a motorway's or trunk's ramp at XS_FIXED_GRADE: a hump at 5 % on a freeway, Perth's Mitchell
                 # Freeway rising 3-4 m to each of its street bridges, the user 2026-11-01)
                 a = approach_add(p.xy, at_end, lift, p.half, others,
-                                 MEASURED_SIDE_RUN if measured or solved else SLOPE_RUN,
+                                 MEASURED_SIDE_RUN if walled else SLOPE_RUN,
                                  XS_FIXED_GRADE if solved and _never_raised(specs[i]) else None,
                                  fill_z=p.z if APPROACH_FILL else None)
                 _la, _lo, _ = self.frame.enu_to_geodetic(np.array([e[0]]), np.array([e[1]]), 0.0)
@@ -5849,12 +5852,12 @@ class _Planner:
         if got is None:
             return 0.0
         lift, others, approaches = got[:3]
+        walled = (len(got) > 4 and got[4] is not None) or (len(got) > 6 and got[5]) or \
+            (JUNCTION_RAISE_ON and self._jr_at(xy))         # (as _lift_approaches)
         best = 0.0
         for line, half in approaches:
             at_end = bool(dnp.hypot(*(line[-1] - xy)) <= dnp.hypot(*(line[0] - xy)))
-            a = approach_add(line, at_end, lift, half, others,
-                             MEASURED_SIDE_RUN if (len(got) > 4 and got[4] is not None) or (len(got) > 6 and got[5])
-                             else SLOPE_RUN)
+            a = approach_add(line, at_end, lift, half, others, MEASURED_SIDE_RUN if walled else SLOPE_RUN)
             if a is not None:
                 best = max(best, float(a[-1] if at_end else a[0]))
             if JR_CARRY and JUNCTION_RAISE_ON and JR_RAISE and best < lift:
