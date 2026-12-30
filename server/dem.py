@@ -659,6 +659,18 @@ def decode_terrarium(data, size):
     return fast._ef.dem_decode(bytes(data), size, _read_image)
 
 
+def _measured_files(lat, lon):
+    """Per point: measured heights of open3dEarth's terrain files (o3iground.py) there? Not to be had now: no, and
+    the reading build is not kept."""
+    if not o3iground.active():
+        return np.zeros(np.shape(lat), bool)
+    try:
+        return o3iground.measured_at(lat, lon)
+    except (o3iground.Refused, o3iground.Unread):
+        revisit.fault(here=True)
+        return np.zeros(np.shape(lat), bool)
+
+
 class ProbeTiles(dict):
     """One build's raw decodes (Dem.sample's decoded). raw: a cached-only read since it was last cleared took a tile as
     the source sent it (Mapterhorn or AWS), without what the terrain's own copy gets (_make_tile: the Canadian and
@@ -1096,7 +1108,7 @@ class Dem:
         where the opt-in Canadian lidar reads. grading.ease_coarse (GitHub #414). True over Hong Kong's DTM (hkdtm.py)
         too: the grading's lidar-terrain underpass rules dug Sha Tin's roads 4-6 m under its unmeasured viaducts there
         (ground roads p90 4.8 m off the DTM, 0.2 m with the coarse rules)."""
-        if self._measured_files(lat, lon).any():
+        if _measured_files(lat, lon).any():
             return False
         idx = self._coverage()
         if idx is None:
@@ -1107,17 +1119,6 @@ class Dem:
         if (self.lidarbc is not None or HRDEM_NEAR) and hrdemmod.in_bounds(GLOBAL_ZOOM, *_tile_xy(lat, lon, GLOBAL_ZOOM)):
             return False
         return True
-
-    def _measured_files(self, lat, lon):
-        """Per point: measured heights of open3dEarth's terrain files (o3iground.py) there? Not to be had now: no, and
-        the reading build is not kept."""
-        if not o3iground.active():
-            return np.zeros(np.shape(lat), bool)
-        try:
-            return o3iground.measured_at(lat, lon)
-        except (o3iground.Refused, o3iground.Unread):
-            revisit.fault(here=True)
-            return np.zeros(np.shape(lat), bool)
 
     def _archive_items(self):
         """The file list's regional archives (mtarchive.archives_of), or None while there is no list."""
@@ -2271,7 +2272,7 @@ class Dem:
                 if got:
                     out |= (xs == k[0]) & (ys == k[1])
                     break
-        return out | self._measured_files(lat, lon)
+        return out | _measured_files(lat, lon)
 
     def sample_raw12(self, lat, lon):
         """Bilinear heights (m) of the raw z12 surface model (Mapterhorn's z12 tiles as they are: no ground filter, no

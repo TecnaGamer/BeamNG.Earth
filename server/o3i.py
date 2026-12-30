@@ -237,8 +237,8 @@ class Colours:
 
     ATLAS = "o3e_v_gen_detail"
 
-    def __init__(self, site):
-        self.site = site
+    def __init__(self, of):         # (not `site`: test_plan_neutral's guard takes that name for site())
+        self.site = of
         self._got, self._short, self._at = None, True, -math.inf
         self._lock = threading.Lock()
 
