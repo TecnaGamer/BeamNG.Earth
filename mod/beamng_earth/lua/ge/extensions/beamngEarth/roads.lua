@@ -1410,10 +1410,7 @@ function M.putOnRails(couplings, geodesy)
       for k = 1, #cars do if group[k] == from then group[k] = to end end
     end
   end
-  -- (rebase.recoupleCommand: a car coupled at both ends is attached at one while the other came off)
-  for _, c in ipairs(kept) do
-    for _, o in ipairs(kept) do c.both = c.both or o ~= c and (o.veh == c.veh or o.trailer == c.veh) end
-  end
+  require('beamngEarth/rebase').markCoupledEnds(kept)
   local others = {}
   for k = 0, be:getObjectCount() - 1 do
     local o = be:getObject(k)

@@ -242,10 +242,20 @@ end
 -- 0.6 m away (vehicle/controller/couplings/fifthwheel.lua: state 'detaching'), so the couplings known before the move
 -- (core_trailerRespawn's registry; it keeps an entry through a break, onCouplerDetached returns on breakForce > 0) are
 -- attached again after it, a few times over RECOUPLE_AT, with obj:attachExternalCoupler as the fifth wheel itself does
--- (its onCouplerAttached then sets it attached), only where the vehicle reports nothing attached.
+-- (its onCouplerAttached then sets it attached), only where the coupling is free.
 M.RECOUPLE_AT = { 0, 0.15, 0.4, 0.8, 1.5, 2.5 }   -- s after the rebase's phase 2
 
--- The couplings now: { { veh, trailer, node, trailerNode } } (head vehicle id, trailer id, their coupler node cids).
+-- A trailer or wagon can still be hitched at the front when its rear coupling comes off.
+function M.markCoupledEnds(couplings)
+  local count = {}
+  for _, c in ipairs(couplings) do
+    count[c.veh] = (count[c.veh] or 0) + 1
+    count[c.trailer] = (count[c.trailer] or 0) + 1
+  end
+  for _, c in ipairs(couplings) do c.both = count[c.veh] > 1 end
+end
+
+-- The couplings now: { { veh, trailer, node, trailerNode, both } } (head vehicle id, trailer id, their coupler node cids).
 function M.couplings()
   local out = {}
   local tr = rawget(_G, 'core_trailerRespawn')
@@ -259,6 +269,7 @@ function M.couplings()
     end
   end
   table.sort(out, function(a, b) return a.veh < b.veh end)
+  M.markCoupledEnds(out)
   return out
 end
 
