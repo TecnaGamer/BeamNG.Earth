@@ -15,6 +15,7 @@ pub mod route_marker;
 pub mod rebase;
 pub mod route_stations;
 pub mod server_flags;
+pub mod sign_geometry;
 pub mod staging;
 pub mod sign_pavement;
 pub mod startup;

@@ -189,6 +189,7 @@ mod groundpaint;
 mod medians;
 mod deautobahn;
 mod navprofile;
+mod signgeometry;
 mod speedsigns;
 mod roadsigns;
 mod signpavement;
@@ -6968,6 +6969,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(medians::median_modules, m)?)?;
     m.add_function(wrap_pyfunction!(medians::median_rows, m)?)?;
     navprofile::register(m)?;
+    signgeometry::register(m)?;
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_place, m)?)?;
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(deautobahn::autobahn_signs, m)?)?;
