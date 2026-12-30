@@ -11,11 +11,9 @@ the Add-ons page; "Start with BeamNG.Earth" (autostart) starts it when the serve
 check first, every time (addons.Addons._blocked: the installed file's source, installed.json "source", and the player's
 permission).
 """
-import contextlib
 import json
 import logging
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -30,7 +28,7 @@ LAUNCHER = os.path.join(os.path.dirname(HERE), "launcher.py")
 STATE = "installed.json"
 LOG = "run.log"
 LOG_MAX = 4 << 20           # a run's log is cut back to its last part past this many bytes (at the next start)
-_SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,120}\.py")
+STOP_WAIT_S = 3.0           # Stop: this long after terminate() before the process is killed
 
 # What reading a zip someone else made can raise (tq273, Codex r273, r273b): a bad or truncated archive (BadZipFile,
 # EOFError, OSError), damaged compressed data (zlib.error, lzma.LZMAError, compression.zstd.ZstdError on Python 3.14),
@@ -94,6 +92,17 @@ def _companion_kernel():
     return fast._ef
 
 
+def _store_kernel():
+    import fast
+    fast.require(734, "companion records")
+    fast.require_abi("ADDON_STORE_ABI", 1, "companion records")
+    return fast._ef
+
+
+def safe_file(name):
+    return _store_kernel().store_safe_file(name)
+
+
 class Runner:
     """The companions' processes: one at most per add-on, ended with the server (stop_all, and their own parent
     watch)."""
@@ -116,55 +125,42 @@ class Runner:
 
     # --- what is installed ---
     def state(self, aid):
-        try:
-            with open(os.path.join(self.dir(aid), STATE), encoding="utf-8") as f:
-                d = json.load(f)
-            return d if isinstance(d, dict) and _SAFE.fullmatch(str(d.get("file", ""))) else None
-        except (OSError, ValueError, RecursionError):
-            return None
+        return _store_kernel().store_state(os.path.join(self.dir(aid), STATE), json)
 
     def save_state(self, aid, **kw):
-        p = os.path.join(self.dir(aid), STATE)
+        path = os.path.join(self.dir(aid), STATE)
         with self.saving:
-            d = self.state(aid) or {}
-            d.update(kw)
-            os.makedirs(self.dir(aid), exist_ok=True)
-            with open(p + ".tmp", "w", encoding="utf-8") as f:
-                json.dump(d, f)
-            os.replace(p + ".tmp", p)
+            _store_kernel().store_save(self, aid, path, kw, os)
+
+    @staticmethod
+    def _write_record(path, record):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(record, f)
 
     def installed(self, aid):
-        st = self.state(aid)
-        return st if st and os.path.isfile(os.path.join(self.dir(aid), st["file"])) else None
+        return _store_kernel().store_installed(self, aid)
 
     def removes(self, aid):
         """How often aid was removed here: an install begun before the last time puts nothing in place."""
-        return self._removes.get(aid, 0)
+        return _store_kernel().store_removes(self._removes, aid)
 
     def end_installs(self, aid):
         """An install or update of aid under way puts nothing in place and starts nothing (removes)."""
         with self.starting:
-            self._removes[aid] = self.removes(aid) + 1
+            _store_kernel().store_end_installs(self, aid)
 
     def remove(self, aid):
         """Stop it and delete its files (its data folder too: the add-on's own records live beside it). A start under
         way ends first, so what it started is stopped."""
-        import shutil
         with self.starting:
-            self.end_installs(aid)          # (first: an install that misses a file knows why)
-            self.stop(aid)
-            shutil.rmtree(self.dir(aid), ignore_errors=True)
+            _store_kernel().store_remove(self, aid, False, STATE, os)
 
     def drop_record(self, aid):
         """Stop it and delete its record (STATE) alone: a program file without one is not installed and never starts.
         Everything else in its folder stays (the player's own data); an empty folder goes. OSError when the record
         cannot be deleted."""
         with self.starting:
-            self.stop(aid)
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(os.path.join(self.dir(aid), STATE))
-            with contextlib.suppress(OSError):          # (not empty, or none)
-                os.rmdir(self.dir(aid))
+            _store_kernel().store_remove(self, aid, True, STATE, os)
 
     # --- running ---
     def running(self, aid):
@@ -224,11 +220,4 @@ class Runner:
         return os.path.join(self.dir(aid), LOG)
 
     def log_tail(self, aid, n=20):
-        try:
-            with open(os.path.join(self.dir(aid), LOG), "rb") as f:
-                f.seek(0, os.SEEK_END)
-                f.seek(max(0, f.tell() - 16384))
-                text = f.read().decode("utf-8", "replace").replace("\r", "\n")
-        except OSError:
-            return []
-        return [ln for ln in text.split("\n") if ln.strip()][-n:]
+        return _store_kernel().store_log_tail(os.path.join(self.dir(aid), LOG), n)

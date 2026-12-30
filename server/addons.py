@@ -805,7 +805,7 @@ class Addons:
                 raise AddonError("no release with the add-on's file was found")
             self._approved(best, offer)
             a = best["asset"]
-            if not addonrun._SAFE.fullmatch(a["name"]):
+            if not addonrun.safe_file(a["name"]):
                 raise AddonError(f"not a Python file: {a['name']}")
             if a["size"] > DL_MAX:
                 raise AddonError("the file is too large")
@@ -1017,7 +1017,7 @@ class Addons:
                "trust": "latest"}
         if any(n.lower().endswith(".zip") for n in names):
             raw.update(kind="beamng-mod", asset=r"\.zip$", modFile=f"{aid}.zip")
-        elif any(addonrun._SAFE.fullmatch(n) for n in names):
+        elif any(addonrun.safe_file(n) for n in names):
             raw.update(kind="companion", asset=r"\.py$", run={"args": []})
         else:
             raw.update(kind="link", asset="")
