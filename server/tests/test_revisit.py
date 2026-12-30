@@ -17,6 +17,19 @@ import revisitpack  # noqa: E402
 
 
 class RevisitTest(unittest.TestCase):
+    def test_enabling_mapped_footpaths_does_not_reuse_old_meshes_or_terrain(self):
+        kinds = ("roads", "roadsg", "rskin", "block", "basephoto", "far")
+        with tempfile.TemporaryDirectory() as d, ExitStack() as cleanup:
+            cleanup.callback(revisitpack.reset)
+            with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "off"}), mock.patch.object(revisit, "_code", []):
+                keys = {kind: revisit.key(kind, "same place") for kind in kinds}
+                for kind, key in keys.items():
+                    self.assertTrue(revisit.store(d, kind, key, {"fixture": b"old"}))
+            with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "on"}), mock.patch.object(revisit, "_code", []):
+                for kind, key in keys.items():
+                    self.assertEqual(revisit.load(d, kind, key)[0]["fixture"], b"old")
+                    self.assertIsNone(revisit.load(d, kind, revisit.key(kind, "same place")))
+
     def test_an_item_comes_back_and_names_swap(self):
         with tempfile.TemporaryDirectory() as d, ExitStack() as cleanup:
             cleanup.callback(revisitpack.reset)  # close pack handles before removing the directory on Windows

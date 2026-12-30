@@ -126,6 +126,49 @@ class MedianTest(unittest.TestCase):
         mids = (m[:, 3] + m[:, 5]) / 2
         self.assertFalse(((mids > 0) & (mids < 22)).any())
 
+    def test_never_in_the_lanes_of_overlapping_carriageways(self):
+        """Carriageways drawn over each other: the barrier may stand on their median shoulders, never in the lanes the
+        AI drives (a motorway's lanes lie towards the median: half its mean shoulder there, roads.edge_margin). It was
+        let 2.5 m in, up to 1 m into the inner lanes: traffic spawned and drove in the wall. At most on the edge line:
+        0.10 m past its middle."""
+        import navgraph
+        stood = {False: 0, True: 0}
+        for lanes, width in ((2, 14.0), (3, 18.0), (4, 22.0)):
+            for left_hand in (False, True):
+                for gap in np.arange(0.0, -6.0, -0.1):
+                    near = pair(gap, width, lanes=lanes)
+                    if left_hand:                   # (mirrored: the median on the travel's right)
+                        near = [(f, sp, xy * (-1.0, 1.0, 1.0), lon) for f, sp, xy, lon in near]
+                    m = mods(near, "GB" if left_hand else "US", left_hand=left_hand)
+                    if not len(m):
+                        continue
+                    stood[left_hand] += 1
+                    for _fid, sp, xy, _lon in near:
+                        # (the lanes' middle is driving_offset to the left of the line)
+                        lane = float(xy[0, 0]) - roads.driving_offset(sp)
+                        side = np.abs(m[:, [2, 4]] - lane).min()
+                        self.assertGreaterEqual(side, navgraph.driving_width(sp) / 2 + 0.25 - 0.10 - 1e-6, (lanes, left_hand, gap))
+        self.assertTrue(all(n >= 70 for n in stood.values()), stood)       # (both sides really had walls)
+        self.assertGreater(len(mods(pair(-1.5, 14.0, lanes=2))), 70, "still a wall where it fits on the shoulders")
+
+    def test_closely_spaced_carriageways_keep_their_wall_between_the_edge_lines(self):
+        """Opposing carriageways whose edges overlap but whose edge lines do not: the wall fits between the two lines, so
+        it stands (its room was the median shoulder less 0.5 m: none past 1.5 m of overlap, opposing traffic with
+        nothing between). Where the lines leave it no room, none."""
+        half = 0.25                                             # (the concrete wall's: medians.rs half_width)
+        for lanes, width in ((2, 14.0), (3, 18.0), (4, 22.0)):
+            for gap in (-1.0, -1.6, -2.0, -2.3):
+                near = pair(gap, width, lanes=lanes)
+                m = mods(near)
+                self.assertGreater(len(m), 70, (lanes, gap))
+                (_, nb, right, _), (_, sb, left, _) = near
+                right_line = right[0, 0] - (nb.width / 2 - roads.edge_inset(nb, nb.dir))
+                left_line = left[0, 0] + (sb.width / 2 - roads.edge_inset(sb, sb.dir))
+                self.assertLessEqual(m[:, [2, 4]].max() + half, right_line - roads.EDGE_LINE["w"] / 2 + 1e-6)
+                self.assertGreaterEqual(m[:, [2, 4]].min() - half, left_line + roads.EDGE_LINE["w"] / 2 - 1e-6)
+            for gap in (-2.8, -3.0, -4.3):                      # (the lines under 0.3 m apart, on each other, crossed)
+                self.assertEqual(len(mods(pair(gap, width, lanes=lanes))), 0, (lanes, gap))
+
     def test_never_in_a_carriageway(self):
         # a ramp leaving into the median and a carriageway overlapping the other: nothing on their pavement
         ramp = ("r", spec("motorway", 6.0, 1, link=True), np.array([[2.0, -50.0, 0.0], [2.0, 50.0, 0.0]]), 0.0)
@@ -136,7 +179,7 @@ class MedianTest(unittest.TestCase):
                 if -50 <= y <= 50:
                     self.assertGreater(abs(x0 - 2.0), 3.0 + medians.OPENING_M - 0.01)
         self.assertEqual(len(mods(pair(-4.0))), 0)  # carriageways overlapping past their shoulders: no room
-        self.assertEqual(len(mods(pair(-1.0, urban=True, width=10.0))), 0)    # (no shoulders in town)
+        self.assertEqual(len(mods(pair(-1.0, urban=True, width=9.4))), 0)    # (no shoulders in town)
 
     def test_mapped_barrier_stands_for_it(self):
         mapped = [[0, 0.0, y, 0.0, 90.0, 0, 0.9, 0.5, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0]

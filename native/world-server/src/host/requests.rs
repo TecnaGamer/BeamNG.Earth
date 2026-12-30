@@ -74,7 +74,7 @@ routes! {
     "update_now" => Task update_now Fields(&[Value("version")]);
     "addons_list" => Task addons_list Fields(&[Flag("refresh")]);
     "addon_detail" => Task addon_detail Fields(&[Value("id"), Flag("refresh")]);
-    "addon_install" => Task addon_install Fields(&[Value("id"), Flag("consent"), Flag("mp")]);
+    "addon_install" => Task addon_install Fields(&[Value("id"), Flag("consent"), Flag("mp"), Value("offer")]);
     "addon_add" => Task addon_add Fields(&[Value("repo")]);
     "addon_options" => Task addon_options Fields(&[Value("id"), Value("values")]);
     "addon_forget" => Task addon_forget Fields(&[Value("id")]);
@@ -90,6 +90,16 @@ routes! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lost `offer` (the SHA-256 of the file the player approved) would switch its check off without an error.
+    #[test]
+    fn an_install_passes_every_field_of_the_table() {
+        // (the fields of server/protocol_table.json)
+        assert_eq!(
+            route("addon_install").unwrap().payload,
+            Fields(&[Value("id"), Flag("consent"), Flag("mp"), Value("offer")])
+        );
+    }
 
     #[test]
     fn unknown_handlers_are_never_selected_by_name() {

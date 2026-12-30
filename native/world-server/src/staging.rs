@@ -74,6 +74,13 @@ impl Drop for Pending {
     }
 }
 
+/// Another program, such as a virus scanner, still has the file open. A sharing
+/// or lock violation of Windows is no PermissionDenied in Rust.
+pub fn held(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+}
+
 /// Write a new file beside the game user folder, then rename it into the
 /// current session. Only for trusted absolute paths supplied by the host.
 /// Closing the handle before the rename is required on Windows.
@@ -125,7 +132,7 @@ pub fn publish_game(
                 pending.0 = None;
                 return Ok(());
             }
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            Err(e) if held(&e) => {
                 let Some(ms) = delays.next() else {
                     return Err(e);
                 };
@@ -175,6 +182,36 @@ mod tests {
         tile.publish(&path).unwrap();
         assert_eq!(fs::read(&path).unwrap(), expected);
         assert!(publish_game(Path::new("temp/relative.ter"), |_| panic!()).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_still_published() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("bne-held-{}", std::process::id()));
+        let path = root.join("current/temp/beamngEarth/s1/hm.ter");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        publish_game(&path, |file| {
+            file.write_all(b"whole")?;
+            // Like a virus scanner: others may read and write, but not rename.
+            let new = root
+                .join("beamngEarth_staging")
+                .read_dir()?
+                .next()
+                .unwrap()?;
+            let scanner = fs::File::options()
+                .read(true)
+                .share_mode(3)
+                .open(new.path())?;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(scanner);
+            });
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"whole");
         fs::remove_dir_all(root).unwrap();
     }
 }

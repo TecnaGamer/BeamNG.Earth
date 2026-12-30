@@ -94,25 +94,14 @@ fn preload(raw: &std::ffi::OsStr) -> OsString {
 #[cfg(unix)]
 fn linux(cmd: &mut Command) {
     use std::{os::unix::process::CommandExt, process::Stdio};
-    for key in [
-        "SteamAppId",
-        "SteamGameId",
-        "SteamOverlayGameId",
-        "APPDIR",
-        "APPIMAGE",
-        "ARGV0",
-        "OWD",
-        "LD_LIBRARY_PATH_ORIG",
-    ] {
+    for key in ["SteamAppId", "SteamGameId", "SteamOverlayGameId"] {
         cmd.env_remove(key);
     }
-    if env::var_os("APPIMAGE").is_some() {
-        if let Some(orig) = env::var_os("LD_LIBRARY_PATH_ORIG") {
-            cmd.env("LD_LIBRARY_PATH", orig);
-        } else {
-            cmd.env_remove("LD_LIBRARY_PATH");
-        }
-    }
+    earth_launcher::childenv::game_environment(
+        cmd,
+        env::var_os("APPIMAGE").is_some(),
+        env::var_os(earth_launcher::childenv::SAVED_PATH),
+    );
     if let Some(raw) = env::var_os("LD_PRELOAD") {
         let clean = preload(&raw);
         if clean.is_empty() {
@@ -170,13 +159,13 @@ impl Game {
             ));
         }
         if options.build == Some("proton")
-            || options.gpu == "discrete"
+            || (!cfg!(target_os = "linux") && options.gpu == "discrete")
             || ["BNGE_GAME_ARGS", "BNGE_GAME_WRAPPER"]
                 .iter()
                 .any(|k| env::var_os(k).is_some_and(|v| !v.is_empty()))
             || steam_runtime::gamescope(|key| Ok::<_, io::Error>(env::var(key).ok()))?
         {
-            return Err(invalid("this offline path requires native desktop launch without GPU overrides, game arguments or wrappers"));
+            return Err(invalid("this offline path requires native desktop launch without game arguments or wrappers; --gpu discrete requires Linux"));
         }
         let root = options
             .game_dir
@@ -243,7 +232,7 @@ impl Game {
         })
     }
 
-    pub(super) fn start(&mut self) -> io::Result<()> {
+    pub(super) fn start(&mut self, graphics: earth_launcher::gpu::Variables) -> io::Result<()> {
         // Readiness can repeat after a settings restart.
         if self.started.is_some() {
             return Ok(());
@@ -256,6 +245,7 @@ impl Game {
         }
         self.process = Some(
             self.command
+                .envs(graphics.iter().copied())
                 .spawn()
                 .map_err(|e| io::Error::new(e.kind(), format!("starting BeamNG.drive: {e}")))?,
         );

@@ -113,6 +113,117 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(src.cells([Key()], wait=False, pending=pend), [])
         self.assertEqual(pend, [])
 
+    def test_a_failed_file_is_asked_again_after_a_delay(self):
+        """One failed read left every later cell of the server's run without its tables."""
+        now, asked, ok = [1000.0], [], [False]
+
+        def version(kind):
+            asked.append(kind)
+            if not ok[0]:
+                raise OSError("no answer")
+            return "etag", object()
+        src = source(None)
+        del src._cell                       # (the real one)
+        src.clock, src._version, src._cells = (lambda: now[0]), version, {}
+        src._query = lambda remote, bounds, kind: []
+        k = Key()
+        k.bounds = lambda: (0.0, 0.0, 1.0, 1.0)
+
+        def read():
+            src.prefetch([k])
+            for t in list(src._threads.values()):
+                t.join(5)
+        with mock.patch.multiple(picnicsource, _rows_load=lambda *a: None, _rows_save=lambda *a: None), \
+                mock.patch("cip.any_reader", return_value=None), mock.patch("cip.side_json", return_value=None):
+            read()
+            self.assertEqual((len(asked), src._ready), (1, {}))
+            now[0] += picnicsource.DOWN_S - 1
+            read()
+            self.assertIsNone(src._cell(k, "demand"))
+            self.assertEqual(len(asked), 1, "not asked again within the delay")
+            now[0] += 2
+            read()
+            self.assertEqual(len(asked), 2, "asked again after it")
+            now[0] += picnicsource.DOWN_S - 1
+            read()
+            self.assertEqual(len(asked), 2, "a second failure starts the delay anew")
+            now[0] += 2
+            ok[0] = True
+            read()
+            self.assertEqual((len(asked), list(src._ready)), (3, [(14, 1, 2)]))
+            read()
+            self.assertEqual(len(asked), 3, "read: not asked again")
+
+    def test_a_tile_built_while_the_file_is_down_is_kept_only_until_it_is_asked_again(self):
+        """The review of dev-batch-1227g: one failed read, and the tiles of the next ten minutes were kept without their
+        tables for good. Not pending: the late pool built each of them three times more, for an offline player too."""
+        import tempfile
+        now, wall, ok, built = [1000.0], [1.8e9], [False], []
+
+        def read(key, kind):
+            if ok[0]:
+                return ["tables"]
+            src._failed()
+        src = source(read)
+        src.clock = lambda: now[0]
+        k = Key()
+
+        def visit(folder):
+            """A road tile's: from the kept ones, else built (its picnic cells asked as there) and kept if it may be."""
+            got = revisit.load(folder, "roads", "k")
+            if got is not None:
+                return got[1]["tables"]
+            built.append(now[0])
+            src.prefetch([k])
+            for t in list(src._threads.values()):
+                t.join(5)
+            pend = []
+            with revisit.scope() as f:
+                tables = src.cells([k], wait=False, pending=pend)
+                picnic.pending_fault(pend)
+            self.assertEqual(pend, [], "no late builds for it")
+            keep, until = f.kept_until()
+            if keep:
+                revisit.store(folder, "roads", "k", {"a.json": b"{}"}, {"tables": tables}, until=until)
+            return tables
+
+        def later(s):
+            now[0] += s
+            wall[0] += s
+        with tempfile.TemporaryDirectory() as d, mock.patch("time.time", lambda: wall[0]), \
+                mock.patch.object(revisit, "ON", True):
+            self.assertEqual(visit(d), [], "the read failed")
+            later(5)
+            other = Key(14, 1, 3)               # (a tile whose cell was never asked: no read while down)
+            with revisit.scope() as f:
+                self.assertEqual(src.cells([other], wait=False, pending=[]), [])
+            self.assertEqual(f.kept_until(), (True, wall[0] + picnicsource.DOWN_S - 5))
+            later(5)
+            self.assertEqual((visit(d), len(built)), ([], 1), "offline: the same tile is not built again and again")
+            later(picnicsource.DOWN_S)
+            self.assertEqual((visit(d), len(built)), ([], 2), "asked again, failed again")
+            ok[0] = True
+            later(picnicsource.DOWN_S + 1)
+            self.assertEqual((visit(d), len(built)), ([["tables"]], 3), "with its tables")
+            later(10 * picnicsource.DOWN_S)
+            self.assertEqual((visit(d), len(built)), ([["tables"]], 3), "and kept")
+
+    def test_the_wide_rows_failed_or_down_are_pending(self):
+        # (PR #1154's review: with the local points of interest on, a tile built without the file's rows was kept)
+        for down in (False, True):
+            src, k, pend = source(lambda key, kind: None), Key(), []
+            src.wide, src._down = True, down
+            src.prefetch([k])
+            for t in src._threads.values():
+                t.join(5)
+            self.assertEqual(src.cells([k], wait=False, pending=pend), [])
+            self.assertEqual(pend, [k], f"down {down}: not kept")
+        src, pend = source(lambda key, kind: ["feats"]), []
+        src.wide = True
+        src.prefetch([k])
+        src._threads[(14, 1, 2)].join(5)
+        self.assertEqual((src.cells([k], wait=False, pending=pend), pend), ([["feats"]], []))
+
     def test_a_failure_elsewhere_keeps_a_running_read_pending(self):
         """Codex r1 P2-1: cell B's failure sets the source down while cell A's read still runs: A stays pending."""
         gate, started = threading.Event(), threading.Event()
@@ -707,8 +818,11 @@ class CallSitesTest(unittest.TestCase):
 
     def check(self, fn):
         rows, fns, faults = _calls(fn, "rows"), _calls(fn, "osm_fn"), _calls(fn, "pending_fault")
-        self.assertEqual((len(rows), len(fns), len(faults)), (1, 1, 1))
-        self.assertGreater(faults[0].lineno, rows[0].lineno)
+        # (localpoi.rows reads the same source after picnic.rows, its cells on the same list)
+        self.assertEqual((len(rows), len(fns), len(faults)), (1, 2, 1))
+        self.assertEqual([ast.unparse(f) for f in fns], ["picnic.osm_fn(osm, pend)"] * 2)
+        self.assertEqual(ast.unparse(faults[0]), "picnic.pending_fault(pend)")
+        self.assertGreater(faults[0].lineno, max(f.lineno for f in [*rows, *fns]))
         tries = [t for t in ast.walk(fn) if isinstance(t, ast.Try)
                  and any(n is rows[0] for s in t.body for n in ast.walk(s))]
         self.assertTrue(tries)
@@ -806,6 +920,66 @@ class GeotileTest(unittest.TestCase):
             t.join(5)
         res, _ = self.build("again", "c5", src)
         self.assertNotIn("picnic_pending", res[2])
+
+    def test_a_rock_face_waiting_for_its_photo_leaves_the_rest_whole(self):
+        """The near rock coloured before its photo was on disk (sheerrock._photo_wait): the content is not kept and the
+        late pool makes it again, with no live rebuild and a whole skin; once the photo is there it is kept."""
+        import cliffsettings
+        import sheerrock
+        early = [True]
+
+        def wall(*a):
+            if early:
+                revisit.fault(here=True)
+                a[-2].append(1)
+        with mock.patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings(projected=True)), \
+                mock.patch.object(sheerrock, "tile_mesh", wall):
+            res, files = self.build("grey", "c20")
+            self.assertIsNot(res[2].get("complete"), False)
+            self.assertEqual((res[2].get("photo_pending"), res[2].get("picnic_pending")), (1, None))
+            self.assertEqual(self.bw._picnic_pending_of(res), 1, "not the skin's fault either")
+            self.assertNotIn("surface_short", pickle.loads(files[self.bw.geo_names(self.tile.key)["inputs"]]))
+            self.assertFalse(self.kept("c20"))
+            early.clear()
+            res, _ = self.build("coloured", "c20")
+            self.assertNotIn("photo_pending", res[2])
+            self.assertTrue(self.kept("c20"))
+
+    def test_a_rock_face_without_any_photo_leaves_the_skin_without_an_end(self):
+        """The grey rock where no source has a photo is the answer for a day (sheerrock._photo_wait): the content is
+        kept until then, the road skin, which does not read it, without an end."""
+        import os
+        import time
+        import cliffsettings
+        import sheerrock
+        bw, ends = self.bw, {}
+        end = time.time() + 1000.
+        bw._s.cache_dir = str(self.root / "c21")
+        bw._s.md.picnic_osm = None
+        folder = self.root / "nophoto"
+        folder.mkdir()
+        store = revisit.store
+
+        def stored(cache_dir, kind, k, *a, until=None, **kw):
+            ends[kind] = until
+            return store(cache_dir, kind, k, *a, until=until, **kw)
+
+        def content():
+            return bw._geo_content(self.gx, self.gy, 15, str(folder), '/test', True, False, False, False, 0., None,
+                                   'FR', self.profile)
+        lat, lon = self.tile.frame.lat0, self.tile.frame.lon0
+        with mock.patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings(projected=True)), \
+                mock.patch.object(sheerrock, "tile_mesh", lambda *a: a[-1].append(end)), \
+                mock.patch.object(revisit, "store", stored):
+            ckey = bw._geo_content_key(self.tile.key, 15, True, False, False, False, 0., None, 'FR',
+                                       pole_profile=self.profile, models_dir=os.path.dirname(str(folder)))
+            with revisit.scope() as job:
+                bw._geo_skin(1, lat, lon, 15, self.gx, self.gy, str(folder), '/test', True, 0., 1 / 32, content, ckey)
+        self.assertEqual(ends["roadsg"], end)
+        self.assertIsNone(ends["rskin"], "the skin is kept, without the rock's end")
+        self.assertEqual(job.kept_until(), (True, None))
+        inputs = (folder / bw.geo_names(self.tile.key)["inputs"]).read_bytes()
+        self.assertNotIn("surface_until", pickle.loads(inputs))
 
     def test_picnic_and_another_fault_is_short_as_before(self):
         """A content short of its picnic cells AND of something else is short (class S): "complete" False, no

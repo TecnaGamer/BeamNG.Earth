@@ -18,6 +18,11 @@ order dependence (features come sorted by id from the reader).
 """
 import math
 import struct
+import sys
+import threading
+import time
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -31,6 +36,52 @@ POINT, LINE, POLYGON = 1, 2, 3
 
 
 _NO_ROWS = np.zeros(0, np.int64)
+
+# Features.xy_in's arrays kept per process, bytes over every layer together (least recently asked out, made again from
+# lonlat when asked for). Without it each layer kept its last two frames' and its ECEF, in
+# no limit's count: 107 MB of arrays in a road worker after one Yokohama map cell (2026-12-23).
+XY_MEMO_MB = 16.0
+# ... but an array asked for in the last XY_IDLE_S stays, over the limit or not: enu_xy asks once per ring, so a loop going
+# back and forth between two city cells' buildings (8 MB each) converted a whole layer again at every ring.
+XY_IDLE_S = 2.0
+_xy_kept = OrderedDict()            # (id(layer), frame key, "_ecef" for the ECEF) -> (weak reference to it, bytes, asked at)
+_xy_bytes = [0]
+_xy_last = [None]                   # the key asked last (a loop over one layer's rings asks for the same one)
+_xy_lock = threading.Lock()
+
+
+def _xy_keep(f, key, nbytes):
+    """Count layer f's converted coordinates under key as just used; past XY_MEMO_MB the least recently used go."""
+    k = (id(f), key)
+    if _xy_last[0] == k:
+        had = _xy_kept.get(k)
+        if had is not None and had[0]() is f:
+            return
+    now = time.monotonic()
+    with _xy_lock:
+        old = _xy_kept.pop(k, None)
+        _xy_kept[k] = (weakref.ref(f), nbytes, now)
+        _xy_last[0] = k
+        _xy_bytes[0] += nbytes - (old[1] if old is not None else 0)
+        while _xy_bytes[0] > XY_MEMO_MB * 1e6 and len(_xy_kept) > 1:
+            first = next(iter(_xy_kept))
+            ref, n, at = _xy_kept[first]
+            g = ref()
+            if g is not None and now - at < XY_IDLE_S:
+                break                   # (all the others were asked for later still)
+            del _xy_kept[first]
+            _xy_bytes[0] -= n
+            if g is not None:
+                gone = first[1]
+                (g.__dict__ if gone == "_ecef" else g.__dict__.get("_xy_in", {})).pop(gone, None)
+
+
+def _xy_gone(f, key):
+    """Layer f's converted coordinates under key were dropped by the layer itself: no longer counted."""
+    with _xy_lock:
+        old = _xy_kept.pop((id(f), key), None)
+        if old is not None:
+            _xy_bytes[0] -= old[1]
 
 
 @dataclass
@@ -138,14 +189,40 @@ class Features:
                 ecef = self.__dict__.get("_ecef")
                 if ecef is None:
                     ecef = self.__dict__["_ecef"] = fast._ef.lonlat_to_ecef(self.lonlat)
+                _xy_keep(self, "_ecef", ecef.nbytes)
                 got = fast._ef.ecef_to_frame(ecef, frame.origin, frame.rot)
             else:
                 e, n, _ = frame.geodetic_to_enu(self.lonlat[:, 1], self.lonlat[:, 0], 0.0)
                 got = np.stack([e, n], axis=1)
             if len(memo) >= 2:                  # an anchor or two at a time
-                memo.pop(next(iter(memo)))
+                first = next(iter(memo), None)
+                memo.pop(first, None)
+                _xy_gone(self, first)
             memo[key] = got
+        _xy_keep(self, key, got.nbytes)
         return got
+
+    def _measure(self, frame=None, *, centres=False):
+        import fast
+        fast.require(703, "feature bounds")
+        if getattr(fast._ef, "FEATURE_BOUNDS_ABI", None) != 1:
+            raise fast.NativeMissing("Map geometry needs FEATURE_BOUNDS_ABI 1, rebuild with python3 tools/build_native.py")
+        n = max(len(self.part_off) - 1, 0)
+        if not n or not len(self.lonlat):
+            if centres:
+                return np.full(n, np.nan), np.full(n, np.nan)
+            got = np.empty((n, 4))
+            got[:, :2], got[:, 2:] = np.inf, -np.inf
+            return got
+        offsets = _offsets(self)
+        xy = np.asarray(self.lonlat, np.float64) if frame is None else self.xy_in(frame)
+        # Normal frames supply float64 pairs. Keep a custom frame's accumulator
+        # dtype when it differs and preserve the original column stride for extrema.
+        summed = centres and xy.dtype != np.float64
+        data = np.require(np.cumsum(xy, axis=0) if summed else xy, dtype=np.float64, requirements=("C", "A"))
+        if centres:
+            return fast._ef.feature_centres(*offsets, data, summed)
+        return fast._ef.feature_boxes(*offsets, data, xy)
 
     def outer_centres(self, frame):
         """(cx, cy): per feature the mean of its first ring's points (the closing point left out) in frame, from
@@ -155,27 +232,10 @@ class Features:
         memo = self.__dict__.setdefault("_centres", {})
         got = memo.get(key)
         if got is None:
-            n = len(self.part_off) - 1
-            cx = np.full(n, np.nan)
-            cy = np.full(n, np.nan)
-            if n > 0 and len(self.lonlat):
-                p0 = self.part_off[:-1]
-                ok = self.part_off[1:] > p0
-                r0 = self.ring_off[np.minimum(p0, len(self.ring_off) - 2)]
-                ok &= self.ring_off[np.minimum(p0 + 1, len(self.ring_off) - 1)] > r0
-                c0 = self.coord_off[np.minimum(r0, len(self.coord_off) - 2)]
-                c1 = self.coord_off[np.minimum(r0 + 1, len(self.coord_off) - 1)]
-                ok &= (c1 - c0) >= 4
-                xy = self.xy_in(frame)
-                cs = np.vstack([np.zeros((1, 2)), np.cumsum(xy, axis=0)])
-                k = np.maximum(c1 - c0 - 1, 1)
-                sx = cs[np.where(ok, c1 - 1, 0), 0] - cs[np.where(ok, c0, 0), 0]
-                sy = cs[np.where(ok, c1 - 1, 0), 1] - cs[np.where(ok, c0, 0), 1]
-                cx = np.where(ok, sx / k, np.nan)
-                cy = np.where(ok, sy / k, np.nan)
+            got = self._measure(frame, centres=True)
             if len(memo) >= 2:
                 memo.pop(next(iter(memo)))
-            got = memo[key] = (cx, cy)
+            memo[key] = got
         return got
 
     def boxes(self, frame):
@@ -186,19 +246,7 @@ class Features:
         memo = self.__dict__.setdefault("_boxes", {})
         got = memo.get(key)
         if got is None:
-            n = len(self.part_off) - 1
-            got = np.empty((max(n, 0), 4))
-            got[:, :2], got[:, 2:] = np.inf, -np.inf
-            if n > 0 and len(self.lonlat):
-                c = self.coord_off[self.ring_off[self.part_off]]           # each feature's first coordinate
-                c0, c1 = c[:-1], c[1:]
-                xy = self.xy_in(frame)
-                has = c1 > c0
-                if has.any():
-                    got[has, 0] = _reduce(np.minimum, xy[:, 0], c0[has], c1[has])
-                    got[has, 1] = _reduce(np.minimum, xy[:, 1], c0[has], c1[has])
-                    got[has, 2] = _reduce(np.maximum, xy[:, 0], c0[has], c1[has])
-                    got[has, 3] = _reduce(np.maximum, xy[:, 1], c0[has], c1[has])
+            got = self._measure(frame)
             if len(memo) >= 2:
                 memo.pop(next(iter(memo)))
             got = memo[key] = got
@@ -210,20 +258,7 @@ class Features:
         every coordinate of the cell in each frame (xy_in)."""
         got = self.__dict__.get("_ll_boxes")
         if got is None:
-            n = len(self.part_off) - 1
-            got = np.empty((max(n, 0), 4))
-            got[:, :2], got[:, 2:] = np.inf, -np.inf
-            if n > 0 and len(self.lonlat):
-                c = self.coord_off[self.ring_off[self.part_off]]
-                c0, c1 = c[:-1], c[1:]
-                ll = np.asarray(self.lonlat, np.float64)
-                has = c1 > c0
-                if has.any():
-                    got[has, 0] = _reduce(np.minimum, ll[:, 0], c0[has], c1[has])
-                    got[has, 1] = _reduce(np.minimum, ll[:, 1], c0[has], c1[has])
-                    got[has, 2] = _reduce(np.maximum, ll[:, 0], c0[has], c1[has])
-                    got[has, 3] = _reduce(np.maximum, ll[:, 1], c0[has], c1[has])
-            self.__dict__["_ll_boxes"] = got
+            got = self.__dict__["_ll_boxes"] = self._measure()
         return got
 
     def localize(self, frame):
@@ -272,6 +307,19 @@ class Features:
         return f
 
 
+def _filter_kernel():
+    import fast
+    fast.require(703, "building and feature filters")
+    if getattr(fast._ef, "BUILDING_FILTER_ABI", None) != 1:
+        raise fast.NativeMissing("Map geometry needs BUILDING_FILTER_ABI 1, rebuild with python3 tools/build_native.py")
+    return fast._ef
+
+
+def _offsets(f):
+    return tuple(np.require(a, dtype=np.int64, requirements=("C", "A"))
+                 for a in (f.part_off, f.ring_off, f.coord_off))
+
+
 def drop_huge(f, max_m2):
     """f with every polygon whose outer ring encloses more than max_m2 collapsed onto its first point (a ring of no
     area: every reader leaves it out), or f itself when there is none. An OpenStreetMap "building" of 15.8 km2 roofed
@@ -279,53 +327,18 @@ def drop_huge(f, max_m2):
     n = len(f)
     if not n or not len(f.lonlat):
         return f
-    # every outer ring's area at once (a Python loop per building was ~0.14 s of each city layer's load, and the layers
-    # are loaded again and again: 2026-11-02)
-    part_off = np.asarray(f.part_off, np.int64)
-    ring_off = np.asarray(f.ring_off, np.int64)
-    coord_off = np.asarray(f.coord_off, np.int64)
-    ok = (np.asarray(f.kind)[:n] == POLYGON) & (part_off[1:n + 1] > part_off[:n])
-    cand = np.flatnonzero(ok)
-    r0 = ring_off[part_off[cand]]
-    a, b = coord_off[r0], coord_off[r0 + 1]
-    keep = (b - a) >= 3
-    cand, a, b = cand[keep], a[keep], b[keep]
-    huge = []
-    if len(cand):
-        ln = b - a
-        first = np.concatenate([[0], np.cumsum(ln)[:-1]])
-        idx = np.repeat(a - first, ln) + np.arange(int(ln.sum()))
-        nxt = idx + 1
-        ends = np.cumsum(ln) - 1
-        nxt[ends] = a                               # (the ring's last point to its first)
-        ll = np.asarray(f.lonlat, np.float64)
-        lat_mean = np.add.reduceat(ll[idx, 1], first) / ln
-        k = np.repeat(dnp.cos(np.radians(lat_mean)) * 111320.0, ln)
-        x, y = ll[idx, 0] * k, ll[idx, 1] * 110540.0
-        xn, yn = ll[nxt, 0] * k, ll[nxt, 1] * 110540.0
-        area = 0.5 * np.abs(np.add.reduceat(x * yn - y * xn, first))
-        huge = [int(i) for i in cand[area > max_m2]]
+    polygon = np.ascontiguousarray(np.asarray(f.kind)[:n] == POLYGON)
+    ll = np.require(f.lonlat, dtype=np.float64, requirements=("C", "A"))
+    huge = _filter_kernel().building_spans(polygon, *_offsets(f), ll, max_m2)
     if not huge:
         return f
     lonlat = np.array(f.lonlat, np.float64, copy=True)
     en = None if f.en is None else np.array(f.en, np.float64, copy=True)
-    for i in huge:
-        a = f.coord_off[f.ring_off[f.part_off[i]]]
-        b = f.coord_off[f.ring_off[f.part_off[i + 1]]]
+    for a, b in huge:
         lonlat[a:b] = lonlat[a]
         if en is not None:
             en[a:b] = en[a]
     return replace(f, lonlat=lonlat, en=en)
-
-
-def _ranges(a, b):
-    """The indices of the ranges [a[k], b[k]) one after another (int64)."""
-    ln = np.asarray(b, np.int64) - np.asarray(a, np.int64)
-    total = int(ln.sum())
-    if total == 0:
-        return np.zeros(0, np.int64)
-    first = np.concatenate([[0], np.cumsum(ln)[:-1]])
-    return np.repeat(np.asarray(a, np.int64) - first, ln) + np.arange(total, dtype=np.int64)
 
 
 def take(f, keep):
@@ -336,38 +349,108 @@ def take(f, keep):
         raise ValueError("take: keep needs a value per feature")
     if keep.all():
         return f
-    rows = np.flatnonzero(keep)
-    part_off = np.asarray(f.part_off, np.int64)
-    ring_off = np.asarray(f.ring_off, np.int64)
-    coord_off = np.asarray(f.coord_off, np.int64)
-    p0, p1 = part_off[rows], part_off[rows + 1]
-    parts = _ranges(p0, p1)
-    r0, r1 = ring_off[parts], ring_off[parts + 1]
-    rings = _ranges(r0, r1)
-    c0, c1 = coord_off[rings], coord_off[rings + 1]
-    coords = _ranges(c0, c1)
-    new_part_off = np.r_[0, np.cumsum(p1 - p0)].astype(np.int64)
-    new_ring_off = np.r_[0, np.cumsum(r1 - r0)].astype(np.int64)
-    new_coord_off = np.r_[0, np.cumsum(c1 - c0)].astype(np.int64)
+    kernel = _filter_kernel()
+    ll = np.require(f.lonlat, dtype=np.float64, requirements=("C", "A")).reshape(-1, 2)
+    rows, new_part_off, new_ring_off, new_coord_off, lonlat, en, new_index = kernel.feature_take(
+        np.ascontiguousarray(keep.ravel()), *_offsets(f), ll, bool(f.rules),
+        None if f.en is None else np.asarray(f.en))
     out = Features(f.layer, f.ids[rows], np.asarray(f.kind)[rows], new_part_off, new_ring_off, new_coord_off,
-                   np.asarray(f.lonlat, np.float64).reshape(-1, 2)[coords],
-                   None if f.en is None else np.asarray(f.en)[coords],
+                   lonlat, en,
                    None if f.own is None else np.asarray(f.own)[rows],
                    None if f.clipped is None else np.asarray(f.clipped)[rows])
-    out.attrs = {k: np.asarray(v)[rows] for k, v in f.attrs.items()}
-    new_index = np.full(len(f), -1, np.int64)
-    new_index[rows] = np.arange(len(rows))
+    out.attrs = {k: v.take_rows(rows) if isinstance(v, TextCol) else np.asarray(v)[rows] for k, v in f.attrs.items()}
     for k, r in f.rules.items():
-        fi = new_index[np.asarray(r.feature, np.int64)] if len(r.feature) else np.zeros(0, np.int64)
-        m = fi >= 0
-        out.rules[k] = RuleTable(fi[m].astype(np.int32), np.asarray(r.value)[m], np.asarray(r.start)[m],
-                                 np.asarray(r.end)[m])
+        features = np.require(r.feature, dtype=np.int64, requirements=("C", "A"))
+        fi, m = kernel.feature_rules(new_index, features)
+        out.rules[k] = RuleTable(fi, np.asarray(r.value)[m], np.asarray(r.start)[m], np.asarray(r.end)[m])
     return out
 
 
 def empty(layer):
     return Features(layer, np.zeros(0, "<U1"), np.zeros(0, np.uint8), np.zeros(1, np.int64),
                     np.zeros(1, np.int64), np.zeros(1, np.int64), np.zeros((0, 2), np.float64))
+
+
+class TextCol:
+    """A read-only text column (a fixed-width unicode array of one dimension) kept as its distinct values and each row's
+    number: the infrastructure's tags are up to 13 MB a cell, as wide as their longest, of ~100 distinct short texts.
+    Read as the array is: one row (an np.str_), rows by a slice, indices or a mask (an array), iteration, len, ==, dtype,
+    shape, nbytes (the array's: the caches that count it keep the same layers), and np.asarray, numpy's functions and
+    any other method or attribute of an array through the whole array, made for that read and let go. Not assignable."""
+    __slots__ = ("vals", "at", "dtype")
+    __hash__ = None
+    ndim = 1
+
+    def __init__(self, vals, at, dtype):
+        self.vals, self.at, self.dtype = vals, at, dtype        # (tuple of str, int32 row -> value, the array's dtype)
+
+    @classmethod
+    def of(cls, a):
+        """Array a as a TextCol when that is less than half its memory, else a itself."""
+        if a.ndim != 1 or a.dtype.kind != "U":
+            return a
+        seen = {}
+        at = np.fromiter((seen.setdefault(v, len(seen)) for v in a.tolist()), np.int32, len(a))
+        got = cls(tuple(seen), at, a.dtype)
+        return got if 2 * got.held() < a.nbytes else a
+
+    def held(self):
+        """Bytes it takes itself (nbytes: the array's)."""
+        return self.at.nbytes + sum(sys.getsizeof(v) + 8 for v in self.vals)
+
+    @property
+    def size(self):
+        return len(self.at)
+
+    @property
+    def shape(self):
+        return self.at.shape
+
+    @property
+    def nbytes(self):
+        return len(self.at) * self.dtype.itemsize
+
+    def take_rows(self, rows):
+        """The column of those rows (indices), kept the same way (take)."""
+        return TextCol(self.vals, self.at[rows], self.dtype)
+
+    def __len__(self):
+        return len(self.at)
+
+    def __getitem__(self, i):
+        at = self.at[i]
+        return np.array(self.vals, self.dtype)[at] if isinstance(at, np.ndarray) else np.str_(self.vals[at])
+
+    def __iter__(self):
+        return (np.str_(self.vals[k]) for k in self.at.tolist())
+
+    def __array__(self, dtype=None, copy=None):
+        if copy is False:
+            raise ValueError("TextCol: an array of it is a copy")
+        a = np.array(self.vals, self.dtype)[self.at] if self.vals else np.zeros(len(self.at), self.dtype)
+        if dtype is not None:
+            a = a.astype(dtype, copy=False)
+        if not copy:
+            a.setflags(write=False)     # (as the decoded section's own arrays)
+        return a
+
+    def __eq__(self, other):
+        return np.asarray(self) == other
+
+    def __ne__(self, other):
+        return np.asarray(self) != other
+
+    def __bool__(self):
+        return bool(np.asarray(self))
+
+    def __repr__(self):
+        return f"TextCol({np.asarray(self)!r})"
+
+    def __getattr__(self, name):
+        # (tolist, astype, flags, ...: the array's. Its own slots only while one is not set: a copy being made)
+        if name.startswith("__") or name in TextCol.__slots__:
+            raise AttributeError(name)
+        return getattr(np.asarray(self), name)
 
 
 def concat(a, b):
@@ -419,6 +502,30 @@ def concat(a, b):
         out.clipped = np.r_[a.clipped if a.clipped is not None else np.zeros(n_a, bool),
                             b.clipped if b.clipped is not None else np.zeros(len(b), bool)]
     return out
+
+
+_nones = np.full(4096, None, object)
+_nones.flags.writeable = False
+
+
+def none_column(n):
+    """An object column of n rows, every one None: read only, a piece of one array all of the process's share. (Most
+    joined tag columns are None all the way down: 30 of the 40 MB of object columns of 102 Yokohama road cells.)"""
+    global _nones
+    a = _nones
+    if len(a) < n:
+        a = np.full(max(n, 2 * len(a)), None, object)
+        a.flags.writeable = False
+        _nones = a
+    return a[:n]
+
+
+def share_nones(attrs):
+    """attrs' object columns holding None alone replaced by none_column's."""
+    for k, v in attrs.items():
+        if (isinstance(v, np.ndarray) and v.dtype == object and v.ndim == 1 and v.base is None and len(v)
+                and v[0] is None and v[-1] is None and all(x is None for x in v.tolist())):
+            attrs[k] = none_column(len(v))
 
 
 def text_column(values):
@@ -656,6 +763,14 @@ def _reduce(ufunc, v, a, b):
         idx = np.repeat(a - starts, n) + np.arange(int(n.sum()))
         return ufunc.reduceat(v[idx], starts)
     return ufunc.reduceat(v, a)
+
+
+def rows_near(boxes, box, pad=0.0, also=False):
+    """The rows whose box (boxes (n, 4) x0, y0, x1, y1: Features.boxes) comes within pad of box or touches that edge,
+    or is unknown (NaN), or is in the mask also; ascending."""
+    x0, y0, x1, y1 = box
+    return np.flatnonzero(~((boxes[:, 2] < x0 - pad) | (boxes[:, 0] > x1 + pad) | (boxes[:, 3] < y0 - pad)
+                            | (boxes[:, 1] > y1 + pad)) | also).tolist()
 
 
 def enu_xy(feats, frame, ring):

@@ -1190,7 +1190,7 @@ fn wet_roads_drop_the_old_anchor_even_during_a_slow_request() {
     until(&mut host, |f| f.requests == 2);
     assert_eq!(
         calls.recv_timeout(Duration::from_secs(5)).unwrap(),
-        (0., 0., 24, 6)
+        (0., 0., 24, 7)
     );
     let mut b = connect(&host);
     hello(&mut host, &mut b, full());
@@ -1205,7 +1205,7 @@ fn wet_roads_drop_the_old_anchor_even_during_a_slow_request() {
     assert_eq!(msg["winter"], false);
     assert_eq!(
         calls.recv_timeout(Duration::from_secs(5)).unwrap(),
-        (1., 0., 24, 6)
+        (1., 0., 24, 7)
     );
     send(&mut b, &json!({"type":"commit_anchor","anchorId":2}));
     send(

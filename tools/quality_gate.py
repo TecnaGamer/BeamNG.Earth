@@ -13,11 +13,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
     "test_localization", "test_protocol", "test_protocol_agreement", "test_geodesy", "test_cache",
-    "test_budget", "test_class_grid", "test_install", "test_updates", "test_selfupdate", "test_bmplaunch",
-    "test_launcher_linux", "test_launcher_lifecycle", "test_launcher_update", "test_process_lifecycle", "test_srvrestart",
+    "test_cpupin", "test_budget", "test_class_grid", "test_install", "test_updates", "test_selfupdate", "test_bmplaunch",
+    "test_launcher_linux", "test_launcher_lifecycle", "test_launcher_update", "test_process_lifecycle", "test_srvrestart", "test_start_supervisor",
+    "test_launcher_registry", "test_launcher_desktop", "test_windows_helpers",
     "test_connection_cleanup", "test_initial_loading", "test_tile_ownership", "test_matslots", "test_stream_reconnect",
-    "test_netfetch", "test_mapdata", "test_rangeread", "test_grading", "test_deck_ground", "test_roadz", "test_roadz_inputs",
-    "test_road_seams", "test_drivability", "test_determinism", "test_npyguard", "test_roadgeo", "test_fast", "test_snowpack", "test_restart",
+    "test_netfetch", "test_mapdata", "test_rangeread", "test_grading", "test_deck_ground", "test_roadz", "test_roadz_inputs", "test_measured_lanes",
+    "test_road_seams", "test_drivability", "test_determinism", "test_npyguard", "test_roadgeo", "test_roadlayoutcache", "test_jobworker", "test_fast", "test_snowpack", "test_restart",
+    "test_rule_row_slice_refs",
     "test_revisit", "test_revisit_side", "test_revisitpack", "test_plancache", "test_bake_formats", "test_chunkcache", "test_pools",
     "test_plan_neutral", "test_seamprobe", "test_ground_rules", "test_cip_pin",
     "test_prefetch_chain", "test_demand", "test_roadwidth", "test_roadcorners",
@@ -25,12 +27,24 @@ MODULES = (
     "test_host_package", "test_carriageway_solver",
     "test_portugal_imagery",
     "test_rail_crossing_assets",
+    "test_external_env", "test_addon_archive", "test_addonrun",
     "test_native_stress",
     "test_bridge_level_spans",
+    "test_linux_question",
+    "test_barriers", "test_boundary_rendering",
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
+    "test_apppaths", "test_env_keys",
     "test_check_locales_tool", "test_i18n_readable",
-    "test_species",
+    "test_species", "test_bridgerailings",
+    "test_hklamps",
+    "test_hkbuildings",
+    "test_worldlab",
+    "test_pull_reports", "test_check_player_reports",
+    "test_stock_hedges",
+    # The ports against the Python they replaced, bit for bit, on both systems
+    "test_weather_port", "test_beaches_port", "test_lowroads_port", "test_portalclear_port", "test_bridgecurve_port",
+    "test_native_frames",
 )
 
 
@@ -57,13 +71,18 @@ def main():
     print(f"Python {sys.version.split()[0]}, earthfast {fast._ef.VERSION}, "
           f"DuckDB {duckdb.__version__}, fsspec {fsspec.__version__}", flush=True)
     commands = [
+        [sys.executable, "tools/check_player_reports.py"],
         [sys.executable, "tools/check_locales.py", "--require-all"],
         [sys.executable, "tools/run_tests.py", *MODULES, "--par", str(args.par),
          "--timeout", str(args.timeout), "--logs", "build/quality-tests"],
         [sys.executable, "tools/run_lua_tests.py"],
         [sys.executable, "tools/native_server_gate.py"],
+        [sys.executable, "tools/native_drift.py"],
+        [sys.executable, "tools/native_compare.py"],
+        [sys.executable, "-m", "unittest", "tools.test_build_offline"],
         ["node", "--test", "mod/tests/test_mapmath.mjs", "server/tests/test_mapmath.mjs", "mod/tests/test_ui_lifecycle.mjs",
-         "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs", "mod/tests/test_i18n.mjs"],
+         "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs", "mod/tests/test_i18n.mjs", "mod/tests/test_autodrive_speed.mjs",
+         "mod/tests/test_map3d_screen.mjs"],
         ["cargo", "test", "--locked", "--manifest-path", "native/serverlist/Cargo.toml"],
         [sys.executable, "tools/package.py", "--beammp", "--out", "build/quality-packages"],
     ]

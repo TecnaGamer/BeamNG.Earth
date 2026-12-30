@@ -22,7 +22,7 @@
 use crate::geom::*;
 use crate::io::Place;
 use crate::net::{self, Net, Opts, K_ZONE, SUP_STRUCT};
-use crate::{mark, part, prof, product};
+use crate::{gorecut, mark, nosefill, part, prof, product};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const K_STRIP: u8 = 9;
@@ -49,8 +49,15 @@ const TWIN_PAR_COS: f64 = 0.9063077870366499;
 /// m a twin deck's face may lie above or below the free edge (decks side by side parting in height: no parapet
 /// between them until they are a level apart)
 pub const TWIN_DZ_M: f64 = 1.5;
+/// (#1457) m a twin deck lies lower for the higher one to keep its parapet: a car driving off its edge fell onto the other.
+pub const LEDGE_M: f64 = 0.5;
 /// m at most a strip widens to the map's paved half width
 pub const WIDEN_MAX_M: f64 = 8.0;
+/// m a strip's width changes at most per m along the edge (#1749: the map's paved width stepping by metres at a joint
+/// put a jog in the parapet; the wider side now tapers off over the narrower one)
+pub const WIDEN_RATE: f64 = 0.1;
+/// m a side road's mouth lies above or below the bridge it joins at most (the lanes of the bridge stay near even)
+pub const SIDE_STEP_M: f64 = 0.3;
 const CELL_M: f64 = 8.0;
 /// m past a ground end the ground it is brought onto is read (roadsys.END_PAST_M)
 pub const END_PAST_M: f64 = 0.5;
@@ -61,6 +68,7 @@ pub const BLEND_A: f64 = 0.0025;
 pub const BLEND_MIN_M: f64 = 8.0;
 pub const BLEND_LEN_MAX_M: f64 = 45.0;
 /// m between a structure stroke's knots (at most)
+pub const NOSE_LEVEL_M: f64 = 15.0;   // m of a ground road either side of a ramp deck's nose on it, held at the deck's height
 pub const KNOT_M: f64 = 1.0;
 
 pub struct DeckLine { pub feat: String, pub p: Vec<[f64; 3]> }
@@ -92,6 +100,9 @@ fn bbox_of(p: &[P2]) -> [f64; 4] {
 fn grow(b: [f64; 4], d: f64) -> [f64; 4] { [b[0] - d, b[1] - d, b[2] + d, b[3] + d] }
 
 fn inside(b: [f64; 4], p: P2) -> bool { p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] }
+
+/// A chain's edge line as drawn: its vertices and their outer ones (in Decks::v), these in the plane, their normals.
+struct Edged { inner: Vec<u32>, outer: Vec<u32>, pts3: Vec<[f64; 3]>, nrm: Vec<P2>, ledge: Vec<bool>, first: i32 }
 
 /// A deck line's height at q: (lateral offset, height) of the nearest point (past an end: the end grade carried on,
 /// up to EXT_M), or None.
@@ -173,8 +184,6 @@ impl Grid {
     }
 }
 
-/// Is cluster cl's junction on a structure (every arm on one at its end there)? Else it is the ground's: no deck face,
-/// and a structure ending at it ends on the ground.
 /// The structure strokes and their boxes grown by their widest mapped half width (widen_out's candidates).
 fn struct_boxes(net: &Net) -> Vec<(usize, [f64; 4])> {
     let mut out = Vec::new();
@@ -190,7 +199,7 @@ fn struct_boxes(net: &Net) -> Vec<(usize, [f64; 4])> {
 /// half width) of any structure stroke whose mapped band holds q, across it (within 60 deg of its normal), past q
 /// outward; at most WIDEN_MAX_M. own: the edge's stroke (its map level), usize::MAX for a zone's edge. (M5: any stroke's, not only the edge's own: a ramp mapped beside the main deck
 /// before its nose, its line 1.5 m past the main deck's faces, had the parapet across its mapped lanes, I-95)
-fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], q: P2, out: P2, own: usize) -> f64 {
+fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], cuts: &gorecut::Cuts, q: P2, out: P2, own: usize) -> f64 {
     let lvl = if own == usize::MAX { None } else { let st = &net.strokes[own]; Some(st.support_at(st.line.project(q, 0.0, st.len()).0).level) };
     let mut best = 0.0f64;
     for &(sj, b) in sts {
@@ -200,6 +209,7 @@ fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], q: P2, out: P2, own: usize) -
         if st.support_at(s_).kind != SUP_STRUCT { continue; }
         let part = st.parts.iter().find(|p| s_ >= p.s0 - 1e-6 && s_ <= p.s1 + 1e-6).unwrap_or(&st.parts[0]);
         let half = net.segs[net.edges[part.edge].seg].pave * 0.5;
+        let half = half.min(cuts.half(sj, s_, if off >= 0.0 { 0 } else { 1 }));
         if !(half > 0.0) || absf(off) >= half { continue; }
         // (a stroke running along the edge (within 25 deg) at its own map level: never one crossing it or one over it,
         // whose mapped band filled the gap between two carriageways round a ramp crossing them, I-95)
@@ -207,19 +217,132 @@ fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], q: P2, out: P2, own: usize) -
         let t = st.line.at(s_).1;
         let c = dot(out, [-t[1], t[0]]);
         if absf(c) < TWIN_PAR_COS { continue; }
-        let ext = if c > 0.0 { half - off } else { half + off };
+        let ext = if c > 0.0 { half.min(cuts.half(sj, s_, 0)) - off } else { half.min(cuts.half(sj, s_, 1)) + off };
         if ext > best { best = ext; }
     }
     best.min(WIDEN_MAX_M)
 }
 
-fn zone_struct(net: &Net, lay: &part::Layout, cl: usize) -> bool {
+/// m a free edge's strip may widen at point q, facing out, before it passes a shoulder drawn in (gorecut.rs) of a
+/// structure stroke whose mapped band holds q: a tapering strip stops there too (Lake Street's ramp in Chicago, #1785:
+/// tapered back out over the Kennedy Expressway's lane). Infinite where none is drawn in.
+fn cut_room(net: &Net, sts: &[(usize, [f64; 4])], cuts: &gorecut::Cuts, q: P2, out: P2) -> f64 {
+    let mut room = f64::INFINITY;
+    if cuts.is_empty() { return room; }
+    for &(sj, b) in sts {
+        if !inside(b, q) { continue; }
+        let st = &net.strokes[sj];
+        let (s, off) = st.line.project(q, 0.0, st.len());
+        if st.support_at(s).kind != SUP_STRUCT { continue; }
+        let part = st.parts.iter().find(|p| s >= p.s0 - 1e-6 && s <= p.s1 + 1e-6).unwrap_or(&st.parts[0]);
+        let half = net.segs[net.edges[part.edge].seg].pave * 0.5;
+        if absf(off) >= half { continue; }
+        let t = st.line.at(s).1;
+        let c = dot(out, [-t[1], t[0]]);
+        if absf(c) < TWIN_PAR_COS { continue; }
+        let cut = cuts.half(sj, s, if c > 0.0 { 0 } else { 1 });
+        if cut < half { room = room.min((if c > 0.0 { cut - off } else { cut + off }).max(0.0)); }
+    }
+    room
+}
+
+/// Is cluster cl's junction on a structure (every arm on one at its end there)? Else it is the ground's: no deck face,
+/// and a structure ending at it ends on the ground.
+/// So is one where more roads come in on a bridge than off it (#1748: a turnaround's ground road meets a motorway mapped
+/// as bridge right across it: the ground draws no road the map calls a bridge, and nobody drew the 17 m between).
+pub(crate) fn zone_struct(net: &Net, lay: &part::Layout, cl: usize) -> bool {
     let arms = &lay.arms[cl];
-    !arms.is_empty() && arms.iter().all(|a| {
+    let on = arms.iter().filter(|a| {
         let st = &net.strokes[a.stroke];
         let s = if a.start { st.cut0 } else { st.len() - st.cut1 };
         st.support_at(s).kind == SUP_STRUCT
-    })
+    }).count();
+    on > 0 && (on == arms.len() || (on >= 2 && on > arms.len() - on))
+}
+
+/// m between the rows of a bridge drawn on into a junction's mouth, and m its ground may lie under the deck there with
+/// nothing more to draw (the hand-over's own tolerance)
+const MOUTH_STEP_M: f64 = 1.0;
+const MOUTH_GROUND_M: f64 = crate::handover::END_TOL_M;
+
+/// A bridge whose end lies inside the mouth of a junction on the ground: the junction takes the road over some metres
+/// before its node, the bridge's last ones with it, and its faces are the ground's, which is raised only from the
+/// bridge's end on. Nothing was drawn between: a slot across the whole road, 1.4 m long and 4 m deep at Randolph Street
+/// (GitHub #1785). The deck goes on to its end, in the lanes it has, as far as the ground there lies under it. The rows
+/// drawn are returned.
+fn mouths_on(net: &Net, lay: &part::Layout, pr: &crate::prof::Profiles, d: &[bool], near: [f64; 4], g_of: &dyn Fn(&[P2]) -> Vec<f64>,
+             built: &mut part::Built) -> usize {
+    struct Row { p: Vec<P2>, z: f64 }
+    let mut mouths: Vec<(usize, bool, u32, Vec<Row>)> = Vec::new();        // (stroke, at its start, structure, rows)
+    let mut qs: Vec<P2> = Vec::new();
+    for (cl, arms) in lay.arms.iter().enumerate() {
+        if arms.len() < 2 || zone_struct(net, lay, cl) { continue; }
+        for a in arms {
+            let st = &net.strokes[a.stroke];
+            if !d[a.stroke] || st.absorbed || pr.z[a.stroke].is_empty() || built.rows[a.stroke].is_empty() { continue; }
+            if (if a.start { st.snap0 } else { st.snap1 }).is_some() { continue; }
+            let cut = if a.start { st.cut0 } else { st.len() - st.cut1 };
+            let Some(u) = st.sup.iter().find(|u| u.kind == SUP_STRUCT && cut > u.s0 && cut < u.s1) else { continue };
+            let end = if a.start { u.s0.max(0.0) } else { u.s1.min(st.len()) };
+            let len = absf(end - cut);
+            if !(len > 0.05) || !inside(near, st.line.at(cut).0) { continue; }
+            let n = (len / MOUTH_STEP_M).ceil() as usize;
+            let mut off = Vec::new();
+            st.offsets(cut, &mut off);
+            let mut rows = Vec::with_capacity(n);
+            for i in 1..=n {
+                let s = cut + (end - cut) * i as f64 / n as f64;
+                let mut p = Vec::new();
+                st.row_points(s, &off, &mut p);
+                qs.extend_from_slice(&p);
+                rows.push(Row { p, z: pr.at(a.stroke, s) });
+            }
+            mouths.push((a.stroke, a.start, u.sid, rows));
+        }
+    }
+    if mouths.is_empty() { return 0; }
+    let g = g_of(&qs);
+    let (mut at, mut made) = (0usize, 0usize);
+    for (si, start, sid, rows) in &mouths {
+        // (to the last row with ground under it, and the one after)
+        let mut last = None;
+        for (i, r) in rows.iter().enumerate() {
+            let low = (0..r.p.len()).any(|k| g.get(at + k).map(|&z| z.is_finite() && z < r.z - MOUTH_GROUND_M).unwrap_or(false));
+            if low { last = Some(i); }
+            at += r.p.len();
+        }
+        let Some(last) = last else { continue };
+        let st = &net.strokes[*si];
+        let from = if *start { &built.rows[*si][0] } else { built.rows[*si].last().unwrap() };
+        let mut prev = from.b.clone();
+        let m = &mut built.mesh;
+        let n = rows.len().min(last + 2);
+        // (its last row on the ground it meets there, each boundary by itself, eased in from the junction's row)
+        let k0 = at - rows.iter().map(|r| r.p.len()).sum::<usize>() + rows[..n - 1].iter().map(|r| r.p.len()).sum::<usize>();
+        let onto = |k: usize| -> f64 {
+            let dz = g.get(k0 + k).copied().unwrap_or(f64::NAN) - rows[n - 1].z;
+            if absf(dz) <= MOUTH_GROUND_M { dz } else { 0.0 }
+        };
+        for (i, r) in rows.iter().take(n).enumerate() {
+            let mut next: Vec<u32> = Vec::with_capacity(r.p.len());
+            for (k, &p) in r.p.iter().enumerate() {
+                // (boundaries one point at the junction's row stay one)
+                if k > 0 && prev[k] == prev[k - 1] { next.push(next[k - 1]); continue; }
+                let q = mm2(p);
+                m.v.push([q[0], q[1], mm(r.z + onto(k) * (i + 1) as f64 / n as f64)]);
+                next.push((m.v.len() - 1) as u32);
+            }
+            for (k, sl) in st.slots.iter().enumerate() {
+                let (a, b, c, e) = (prev[k], prev[k + 1], next[k + 1], next[k]);
+                if a == b { continue; }
+                let tag = part::Tag { kind: sl.kind, sup: SUP_STRUCT, piece: net::piece_of(st.uid), slot: k as u16, sid: *sid };
+                for t in if *start { [[c, b, a], [c, a, e]] } else { [[b, c, e], [b, e, a]] } { m.t.push(t); m.tag.push(tag); }
+            }
+            prev = next;
+            made += 1;
+        }
+    }
+    made
 }
 
 /// Station s brought inside structure interval u (its feature's, not a neighbour's at a shared end).
@@ -423,6 +546,48 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             blend_max_mm = blend_max_mm.max(absf(mis) * 1000.0);
         }
     }
+    // a ground road coming into a junction on a bridge (zone_struct): its mouth at the ground really there, the deck's
+    // height SIDE_STEP_M either way at most (its own profile knows nothing of the graded ground: the junction's faces
+    // dipped 0.7 m towards it across the bridge's lanes, #1748)
+    let mut side: Vec<(usize, f64, P2, f64)> = Vec::new();      // (stroke, station, point, the deck's height)
+    for (cl, arms) in lay.arms.iter().enumerate() {
+        if arms.is_empty() || !zone_struct(&net, &lay, cl) { continue; }
+        let at = |a: &part::ArmInfo| { let st = &net.strokes[a.stroke]; if a.start { st.cut0 } else { st.len() - st.cut1 } };
+        let on = |a: &part::ArmInfo| net.strokes[a.stroke].support_at(at(a)).kind == SUP_STRUCT;
+        let (mut z, mut n) = (0.0, 0.0);
+        for a in arms { if on(a) && !pr.z[a.stroke].is_empty() { z += pr.at(a.stroke, at(a)); n += 1.0; } }
+        if !(n > 0.0) { continue; }
+        for a in arms {
+            if on(a) || pr.z[a.stroke].is_empty() { continue; }
+            let p = net.strokes[a.stroke].line.at(at(a)).0;
+            if inside(near, p) { side.push((a.stroke, at(a), p, z / n)); }
+        }
+    }
+    if !side.is_empty() {
+        let gz = g_of(&side.iter().map(|x| x.2).collect::<Vec<_>>());
+        for (k, &(si, s, _p, zd)) in side.iter().enumerate() {
+            let want = match gz.get(k) { Some(&g) if g.is_finite() => clampf(g, zd - SIDE_STEP_M, zd + SIDE_STEP_M), _ => zd };
+            let (h, dz) = (pr.h[si], want - pr.at(si, s));
+            for i in 0..pr.z[si].len() { if absf(i as f64 * h - s) <= h + 1.0 { pr.z[si][i] += dz; } }
+        }
+    }
+    // a ramp's deck whose nose lies on a road on the ground: that road's surface there at the deck's height, which its
+    // last row takes (a road off the decks has only this read's solve, far from its graded ground: the row stood 1 to
+    // 5 m off, a hump in the ramp's last metres at a tile's edge, #1762)
+    for si in 0..ns {
+        if !need[si] || pr.z[si].is_empty() { continue; }
+        let st = &net.strokes[si];
+        for (sn, s) in [(st.snap0, st.cut0), (st.snap1, st.len() - st.cut1)] {
+            let Some(sn) = sn else { continue };
+            let i = ((s / pr.h[si]).round() as usize).min(pr.z[si].len() - 1);
+            let t = sn.trunk;
+            if !fixed[si][i] || st.support_at(s).kind != SUP_STRUCT || pr.z[t].is_empty() { continue; }
+            let (h, dz) = (pr.h[t], pr.at(si, s) - pr.at(t, sn.s));
+            for k in 0..pr.z[t].len() { if !fixed[t][k] && absf(k as f64 * h - sn.s) <= h + NOSE_LEVEL_M { pr.z[t][k] += dz; } }
+        }
+    }
+    // a deck's shoulder drawn in where it hangs low over the lanes of a road beside it (gorecut.rs)
+    let gore_cuts = gorecut::draw_in(&mut net, &pr, &need, near, g_of);
     // a structure interval near the tile with a knot no deck line holds: a fallback (today's deck for its feature)
     let mut matched: BTreeMap<(usize, u32), bool> = BTreeMap::new();
     let mut fallback: BTreeSet<String> = BTreeSet::new();
@@ -443,8 +608,9 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
         }
     }
     let t2 = crate::cpu_now();
-    let built = part::mesh(&net, &lay, &pr, Some(&d));
+    let mut built = part::mesh(&net, &lay, &pr, Some(&d));
     let (marks, _mc) = mark::marks(&net, &built.mesh, &built.rows, &place.style, Some(&d));
+    let mouth_rows = mouths_on(&net, &lay, &pr, &d, near, g_of, &mut built);
     let t3 = crate::cpu_now();
     let m = &built.mesh;
     let mut stroke_of: BTreeMap<u32, usize> = BTreeMap::new();
@@ -525,7 +691,10 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     let sboxes = struct_boxes(&net);
     type FreeE = (u32, i32, f64, f64, usize);
     let mut free: BTreeMap<u32, Vec<FreeE>> = BTreeMap::new();
+    let mut ledges: BTreeSet<(u32, u32)> = BTreeSet::new();      // (a twin's edges, start and end, over the other deck)
     let mut incoming: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut ends: BTreeMap<u32, Vec<u32>> = BTreeMap::new();       // (the decks' own ends: edges with no strip, nosefill.rs)
+    let mut end_of: BTreeMap<u32, (i32, f64)> = BTreeMap::new();     // (a face at each: its feature and depth)
     for &(ti, fi, dep) in &kept {
         let tr = m.t[ti as usize];
         let i2 = |i: u32| { let q = m.v[i as usize]; [q[0], q[1]] };
@@ -537,24 +706,26 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             if a == b { continue; }
             if !ccw { std::mem::swap(&mut a, &mut b); }
             let e = ekey(a, b);
-            if uses.get(&e).copied().unwrap_or(0) != 1 || row_edges.contains(&e) { continue; }
+            if uses.get(&e).copied().unwrap_or(0) != 1 { continue; }
+            if row_edges.contains(&e) { ends.entry(a).or_default().push(b); end_of.entry(a).or_insert((fi, dep)); continue; }
             let (pa, pb) = (pv(a), pv(b));
             let Some(dir) = unit(sub(pb, pa)) else { continue };
             let out = [dir[1], -dir[0]];
             let mid = scale(add(pa, pb), 0.5);
             let zm = (m.v[a as usize][2] + m.v[b as usize][2]) as f64 / 2000.0;
             grid.heights(&m.v, &m.t, add(mid, scale(out, COVER_OUT_M)), &mut hs);
-            if hs.iter().any(|&(_t, z)| absf(z - zm) <= COVER_DZ_M) { continue; }
+            if hs.iter().any(|&(_t, z)| absf(z - zm) <= COVER_DZ_M) { ends.entry(a).or_default().push(b); end_of.entry(a).or_insert((fi, dep)); continue; }
             // (M5: a twin is a kept face across a gap of at most TWIN_M once both decks are widened to their map's
             // paved half widths (the strips below): two 14 m carriageways 12 m apart are twins, the gap filled, not
             // two parapets each 2.5 m into the other's mapped lanes)
-            let r_self = widen_out(&net, &sboxes, mid, out, si_of);
+            let r_self = widen_out(&net, &sboxes, &gore_cuts, mid, out, si_of);
             let mut gap = 0.0;
+            let mut top = f64::NEG_INFINITY;
             let mut dd = COVER_OUT_M + TWIN_STEP_M;
             while dd <= TWIN_M + r_self + WIDEN_MAX_M + 1e-9 {
                 kgrid.heights(&m.v, &m.t, add(mid, scale(out, dd)), &mut hs);
                 let q = add(mid, scale(out, dd));
-                let hit = hs.iter().any(|&(t, z)| {
+                let twin = |t: u32, z: f64| -> bool {
                     if absf(z - zm) > TWIN_DZ_M { return false; }
                     if dd <= TWIN_M + 1e-9 { return true; }
                     let tg2 = m.tag[t as usize];
@@ -565,9 +736,10 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
                     let st2 = &net.strokes[sj];
                     let (s2, _o) = st2.line.project(q, 0.0, st2.len());
                     absf(dot(dir, st2.line.at(s2).1)) >= TWIN_PAR_COS
-                        && dd <= TWIN_M + r_self + widen_out(&net, &sboxes, q, [-out[0], -out[1]], sj) + 1e-9
-                });
-                if hit { gap = dd; break; }
+                        && dd <= TWIN_M + r_self + widen_out(&net, &sboxes, &gore_cuts, q, [-out[0], -out[1]], sj) + 1e-9
+                };
+                for &(t, z) in &hs { if twin(t, z) { gap = dd; top = top.max(z); } }
+                if gap > 0.0 { break; }
                 dd += TWIN_STEP_M;
             }
             if dbg_free {
@@ -577,13 +749,15 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
                 while d2 <= 12.0 { grid.heights(&m.v, &m.t, add(mid, scale(out, d2)), &mut hs2); for &(t, z) in &hs2 { seen.push(format!("{:.2}:{}:{}:{:.2}", d2, m.tag[t as usize].sup, kept_ids.binary_search(&t).is_ok(), z - zm)); } d2 += 0.5; }
                 eprintln!("FREE {:.1} {:.1} zm {:.2} rself {:.2} gap {:.2} si {} seen {}", mid[0], mid[1], zm, r_self, gap, si_of, seen.join(" "));
             }
+            if gap > 0.0 && top < zm - LEDGE_M { ledges.insert((a, b)); }
             free.entry(a).or_default().push((b, fi, dep, gap, si_of));
             *incoming.entry(b).or_insert(0) += 1;
         }
     }
     for v in free.values_mut() { v.sort_by(|x, y| x.0.cmp(&y.0)); }
     // chains: open ones from their starts first, then the loops; per edge its twin gap (0: none)
-    let mut chains: Vec<(Vec<u32>, Vec<f64>, Vec<usize>, bool, i32, f64)> = Vec::new();
+    type Chain = (Vec<u32>, Vec<f64>, Vec<usize>, bool, Vec<(i32, f64)>);     // (.., per edge its face's feature and depth)
+    let mut chains: Vec<Chain> = Vec::new();
     let starts: Vec<u32> = free.keys().copied().filter(|v| incoming.get(v).copied().unwrap_or(0) == 0).collect();
     let take = |v: u32, free: &mut BTreeMap<u32, Vec<FreeE>>| -> Option<FreeE> {
         let list = free.get_mut(&v)?;
@@ -602,11 +776,10 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             let mut ch = vec![st];
             let mut gaps = Vec::new();
             let mut sis = Vec::new();
-            let (mut fi, mut dep) = (-1, 0.0f64);
+            let mut own: Vec<(i32, f64)> = Vec::new();
             let mut at = st;
             while let Some((b, f, dd, gp, sj)) = take(at, &mut free) {
-                if fi < 0 { fi = f; }
-                if dd > dep { dep = dd; }
+                own.push((f, dd));
                 ch.push(b);
                 gaps.push(gp);
                 sis.push(sj);
@@ -615,7 +788,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             }
             let closed = ch.len() > 2 && ch[0] == *ch.last().unwrap();
             if closed { ch.pop(); }
-            if ch.len() >= 2 { chains.push((ch, gaps, sis, closed, fi, dep)); }
+            if ch.len() >= 2 { chains.push((ch, gaps, sis, closed, own)); }
         }
     }
     // output: the kept faces (their vertices remapped), the strips and runs
@@ -639,7 +812,18 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     }
     let mut strip_tris = 0usize;
     let mut twin_m = 0.0f64;
-    for (ch, gaps, _sis, closed, fi, dep) in &chains {
+    // the pockets where two decks part, filled whole (nosefill.rs): their edges have no halves of their own
+    let ledge_of: Vec<Vec<bool>> = chains.iter().map(|c| (0..c.1.len()).map(|e| ledges.contains(&(c.0[e], c.0[(e + 1) % c.0.len()]))).collect()).collect();
+    let sides: Vec<nosefill::Side> = chains.iter().zip(&ledge_of).map(|(c, l)| nosefill::Side { v: &c.0, gap: &c.1, ledge: l, closed: c.3 }).collect();
+    let mut taken: Vec<Vec<bool>> = chains.iter().map(|c| vec![false; c.1.len()]).collect();
+    if dbg_free { for (i, c) in chains.iter().enumerate() { eprintln!("CHAIN {} closed {} :: {}", i, c.3, c.0.iter().enumerate().map(|(k, &v)| format!("{:.1},{:.1},{:.1}/{}{:.2}", pv(v)[0], pv(v)[1], m.v[v as usize][2] as f64 / 1000.0, if ledge_of[i].get(k).copied().unwrap_or(false) { "L" } else { "" }, c.1.get(k).copied().unwrap_or(-1.0))).collect::<Vec<_>>().join(" ")); }
+        for (a, l) in &ends { for b in l { eprintln!("END {:.1},{:.1} {:.1},{:.1} z {:.2}", pv(*a)[0], pv(*a)[1], pv(*b)[0], pv(*b)[1], m.v[*a as usize][2] as f64 / 1000.0); } } }
+    let tries = [nosefill::find(&sides, &ends, &pv, nosefill::FILL_M), nosefill::find(&sides, &ends, &pv, nosefill::FILL_LEDGE_M)];
+    let mut lines3: Vec<Edged> = Vec::with_capacity(chains.len());
+    for (ch, gaps, _sis, closed, own) in &chains {
+        // (each edge's strip is its own face's structure, #1749: a chain running on over several bridges took the first
+        // one's name and the thickest depth, a girder hung into the road under the next; none of its own: the chain's first)
+        let first = own.iter().map(|o| o.0).find(|&f| f >= 0).unwrap_or(-1);
         let k = ch.len();
         let p: Vec<P2> = ch.iter().map(|&i| pv(i)).collect();
         let nseg = if *closed { k } else { k - 1 };
@@ -651,7 +835,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
         // (a strip's width per edge: half the gap to a twin deck; else STRIP_W past the map's paved half width from its
         // line where the faces end short of it (a carriageway's lanes on its line, its shoulders apart): the slab and
         // parapet as wide as the map's road, as today's decks)
-        let reach = |i: usize, e: usize| -> f64 { widen_out(&net, &sboxes, p[i], rn[e], _sis[e]) };
+        let reach = |i: usize, e: usize| -> f64 { widen_out(&net, &sboxes, &gore_cuts, p[i], rn[e], _sis[e]) };
         // (M5: a widened strip stops short of any kept face it would reach (another deck at its height, a zone): one
         // owner per drivable point, never a strip lying on a neighbour's face)
         let clear = |e: usize, w: f64| -> f64 {
@@ -668,10 +852,31 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             }
             w
         };
-        let ew: Vec<f64> = (0..nseg).map(|e| if gaps[e] > 0.0 { gaps[e] * 0.5 } else {
+        let ledge: Vec<bool> = (0..nseg).map(|e| ledges.contains(&(ch[e], ch[(e + 1) % k]))).collect();
+        let mut ew: Vec<f64> = (0..nseg).map(|e| if ledge[e] { (gaps[e] * 0.5).max(STRIP_W) } else if gaps[e] > 0.0 { gaps[e] * 0.5 } else {
             let w = STRIP_W + reach(e, e).max(reach((e + 1) % k, e));
             if w > STRIP_W { clear(e, w) } else { w }
         }).collect();
+        // (a widened strip tapers off: the narrower edges beside it widened too, as far as nothing is in their way)
+        if ew.iter().any(|&w| w > STRIP_W) {
+            let el: Vec<f64> = (0..nseg).map(|e| norm(sub(p[(e + 1) % k], p[e]))).collect();
+            let most: Vec<f64> = (0..nseg).map(|e| STRIP_W + cut_room(&net, &sboxes, &gore_cuts, p[e], rn[e])
+                .min(cut_room(&net, &sboxes, &gore_cuts, p[(e + 1) % k], rn[e]))).collect();
+            let mut want = ew.clone();
+            let laps = if *closed { 2 } else { 1 };
+            let mut pass = |fwd: bool| {
+                let mut last: Option<usize> = None;
+                for i in 0..nseg * laps {
+                    let e = if fwd { i % nseg } else { nseg - 1 - i % nseg };
+                    if gaps[e] > 0.0 { last = None; continue; }     // (a twin's median: its width is the gap's)
+                    if let Some(q) = last { want[e] = want[e].max((want[q] - WIDEN_RATE * 0.5 * (el[q] + el[e])).min(most[e])); }
+                    last = Some(e);
+                }
+            };
+            pass(true);
+            pass(false);
+            for e in 0..nseg { if gaps[e] <= 0.0 && want[e] > ew[e] + 1e-9 { ew[e] = ew[e].max(clear(e, want[e])); } }
+        }
         let mut nrm: Vec<P2> = Vec::with_capacity(k);
         let mut wv: Vec<f64> = Vec::with_capacity(k);
         for i in 0..k {
@@ -715,7 +920,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
                 let mid = 0.5 * (lo + hi);
                 if hit(mid, &mut hs3) { hi = mid; } else { lo = mid; }
             }
-            wv[i] = wv[i].min(0.5 * (lo + hi) * 0.5);
+            let own = prev.map(|a| ledge[a]).unwrap_or(false) || next.map(|b| ledge[b]).unwrap_or(false);
+            wv[i] = wv[i].min((0.5 * (lo + hi) * 0.5).max(if own { STRIP_W } else { 0.0 }));     // (room for its parapet)
         }
         let inner: Vec<u32> = ch.iter().map(|&i| vid(i, &mut out)).collect();
         let mut outer: Vec<u32> = Vec::with_capacity(k);
@@ -728,27 +934,107 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             out.v.push([q[0], q[1], z]);
             pts3.push([q[0], q[1], z]);
         }
+        lines3.push(Edged { inner, outer, pts3, nrm, ledge, first });
+    }
+    let slits = nosefill::slits(&sides, &ends, &pv);
+    drop(sides);
+    let mut fill: Vec<([u32; 3], i32, f64)> = Vec::new();
+    let mut pockets: Vec<&nosefill::Pocket> = Vec::new();
+    let mut slits_n = 0usize;
+    let is_bare = |t: [[f64; 3]; 3], hs: &mut Vec<_>| nosefill::inside(t).iter().all(|c| {
+        kgrid.heights(&m.v, &m.t, [c[0], c[1]], hs);
+        !hs.iter().any(|&(_t, z): &(u32, f64)| absf(z - c[2]) <= TWIN_DZ_M)
+    });
+    for n in 0..tries[0].len() {
+        // (the whole of it, else its last metres: never over a face that lies in it, a third deck between the two)
+        for q in [&tries[0][n], &tries[1][n]] {
+            let (a, b) = (&lines3[q.x], &lines3[q.y]);
+            let nx = chains[q.x].1.len();
+            if (q.xi..nx).any(|e| taken[q.x][e]) || (0..q.yi).any(|e| taken[q.y][e]) { break; }
+            // along x to the road's end, across it, back along y, and over the two halves' outer line
+            let mut ids: Vec<u32> = a.inner[q.xi..nx].to_vec();
+            for &c in &q.end { ids.push(vid(c, &mut out)); }
+            if q.ring { ids.pop(); } else {
+                ids.extend_from_slice(&b.inner[1..=q.yi]);
+                ids.push(b.outer[q.yi]);
+                ids.push(a.outer[q.xi]);
+            }
+            let p: Vec<I2> = ids.iter().map(|&i| { let v = out.v[i as usize]; [mm(v[0]), mm(v[1])] }).collect();
+            let Some(tris) = nosefill::triangles(&p) else { continue };
+            if !tris.iter().all(|t| is_bare(t.map(|i| out.v[ids[i] as usize]), &mut hs)) { continue; }
+            let (f, d) = chains[q.x].4[nx - 1];
+            for t in tris { fill.push(([ids[t[0]], ids[t[1]], ids[t[2]]], if f >= 0 { f } else { a.first }, d)); }
+            for e in q.xi..nx { taken[q.x][e] = true; }
+            for e in 0..q.yi { taken[q.y][e] = true; }
+            pockets.push(q);
+            break;
+        }
+    }
+    for (v, on) in &slits {
+        if on.iter().any(|&(c, e)| taken[c][e]) { continue; }
+        let ids: Vec<u32> = v.iter().map(|&c| vid(c, &mut out)).collect();
+        let p: Vec<I2> = ids.iter().map(|&i| { let v = out.v[i as usize]; [mm(v[0]), mm(v[1])] }).collect();
+        let Some(tris) = nosefill::triangles(&p) else { continue };
+        if !tris.iter().all(|t| is_bare(t.map(|i| out.v[ids[i] as usize]), &mut hs)) { continue; }
+        let (f, d) = on.first().map(|&(c, e)| (chains[c].4[e].0.max(lines3[c].first), chains[c].4[e].1)).or_else(|| v.iter().find_map(|a| end_of.get(a).copied())).unwrap_or((-1, 0.0));
+        for t in tris { fill.push(([ids[t[0]], ids[t[1]], ids[t[2]]], f, d)); }
+        for &(c, e) in on { taken[c][e] = true; }
+        slits_n += 1;
+    }
+    for (ci, (ch, gaps, _sis, closed, own)) in chains.iter().enumerate() {
+        let Edged { inner, outer, pts3, nrm, ledge, first } = &lines3[ci];
+        let first = *first;
+        let k = ch.len();
+        let nseg = gaps.len();
+        let p: Vec<P2> = ch.iter().map(|&i| pv(i)).collect();
         for s in 0..nseg {
+            if taken[ci][s] { continue; }
             let (a, b) = (s, (s + 1) % k);
             for t in [[inner[a], outer[a], outer[b]], [inner[a], outer[b], inner[b]]] {
                 out.t.push(t);
                 out.kind.push(if gaps[s] > 0.0 { K_MEDIAN } else { K_STRIP });
-                out.feat.push(*fi);
-                out.depth.push(*dep);
+                let (f, d) = own[s];
+                out.feat.push(if f >= 0 { f } else { first });
+                out.depth.push(d);
                 strip_tris += 1;
             }
             if gaps[s] > 0.0 { twin_m += norm(sub(p[b], p[a])); }
         }
-        // the parapet runs: the chain's edges with no twin beside them
+        // the parapet runs: the chain's edges with no twin beside them at their height
         let mut s = 0;
         while s < nseg {
-            if gaps[s] > 0.0 { s += 1; continue; }
+            let bare = |s: usize| (gaps[s] > 0.0 && !ledge[s]) || taken[ci][s];
+            if bare(s) { s += 1; continue; }
             let s0 = s;
-            while s < nseg && gaps[s] == 0.0 { s += 1; }
+            while s < nseg && !bare(s) { s += 1; }
             let whole = *closed && s0 == 0 && s == nseg;
             let idx: Vec<usize> = if whole { (0..k).collect() } else { (s0..=s).map(|i| i % k).collect() };
-            out.runs.push(Run { p: idx.iter().map(|&i| pts3[i]).collect(), out: idx.iter().map(|&i| nrm[i]).collect(), closed: whole, feat: *fi });
+            out.runs.push(Run { p: idx.iter().map(|&i| pts3[i]).collect(), out: idx.iter().map(|&i| nrm[i]).collect(), closed: whole, feat: first });
         }
+    }
+    for (t, f, d) in &fill {
+        out.t.push(*t);
+        out.kind.push(K_MEDIAN);
+        out.feat.push(*f);
+        out.depth.push(*d);
+    }
+    for q in &pockets {
+        // (the gap goes on open past a pocket shut on both sides: the parapets of its two decks meet across it)
+        let (a, b) = (lines3[q.x].pts3[q.xi], lines3[q.y].pts3[q.yi]);
+        let Some(d) = unit([b[0] - a[0], b[1] - a[1]]) else { continue };
+        if q.shut {
+            out.runs.push(Run { p: vec![a, b], out: vec![[d[1], -d[0]]; 2], closed: false, feat: lines3[q.x].first });
+        }
+    }
+    if !fill.is_empty() {
+        // (the halves' outer vertices nothing uses any more)
+        let mut to = vec![u32::MAX; out.v.len()];
+        for t in &out.t { for &i in t { to[i as usize] = 0; } }
+        let mut n = 0u32;
+        for q in to.iter_mut() { if *q == 0 { *q = n; n += 1; } }
+        let mut i = 0;
+        out.v.retain(|_| { i += 1; to[i - 1] != u32::MAX });
+        for t in out.t.iter_mut() { for i in t.iter_mut() { *i = to[*i as usize]; } }
     }
     // markings on the kept faces
     let mut mremap: BTreeMap<u32, u32> = BTreeMap::new();
@@ -773,8 +1059,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     out.fallback = fallback.into_iter().collect();
     let t4 = crate::cpu_now();
     out.json = format!(
-        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
-        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, out.mt.len(),
+        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"gore_cuts\":{},\"mouth_rows\":{},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"pockets\":{},\"slits\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
+        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, gore_cuts.len(), mouth_rows, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, pockets.len(), slits_n, out.mt.len(),
         (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3, (t4 - t3) * 1e3, (t4 - t0) * 1e3);
     Ok(out)
 }
@@ -920,6 +1206,178 @@ mod tests {
         }
     }
 
+    /// (#1762) A ramp on a bridge up to its nose on a road that is on the ground: the deck ends at its own height there, not
+    /// at the road's in this read's solve (4 m lower here; the last row alone hung 1 to 5 m off the deck).
+    #[test]
+    fn a_ramp_deck_s_last_row_at_its_nose_is_level_with_the_deck() {
+        let line = [[-400.0, 70.0], [-160.0, 28.0], [-60.0, 7.0], [0.0, 0.0]];
+        let mut segs = vec![seg("a", &[[-600.0, 0.0], [0.0, 0.0]], &[("m", 1)], None), seg("b", &[[0.0, 0.0], [600.0, 0.0]], &[("m", 0)], None),
+                            seg("r", &line, &[("m", 3)], Some((0.3, 1.0)))];
+        for (s, lanes) in segs.iter_mut().zip([3i64, 4, 1]) {
+            s.cls_s = "motorway".into(); s.cls = 1; s.dir = 1; s.lanes = lanes; s.kmh = 100.0;
+            s.pave = 4.0 * lanes as f64 + 2.0; s.drive = 3.6 * lanes as f64;
+        }
+        segs[2].link = true;
+        let l = DeckLine { feat: "r".into(), p: line.iter().map(|q| [q[0], q[1], 14.0]).collect() };
+        let o = build(&Place { segs, ..Default::default() }, Q, &|p: &[P2]| vec![10.0; p.len()], &[l], Opts::default());
+        let z: Vec<f64> = o.t.iter().zip(o.kind.iter()).filter(|(_, &k)| k < K_STRIP).flat_map(|(t, _)| t.iter().map(|&i| o.v[i as usize][2])).collect();
+        assert!(z.len() > 30, "{}", o.json);
+        assert!(z.iter().all(|&z| absf(z - 14.0) < 0.3), "{:?}", z.iter().fold((99.0f64, 0.0f64), |m, &z| (m.0.min(z), m.1.max(z))));
+    }
+
+    /// (#514) Two bridges merge: the ramp's nose lies `before` m before the motorway's bridge begins (the ramp's began
+    /// earlier), and its deck 0.35 m over the motorway's. The ramp's lanes are drawn from its nose on, and at the ramp's height.
+    #[test]
+    fn a_bridge_joining_another_is_drawn_whole_and_at_its_own_height() {
+        let line = [[-400.0, 70.0], [-160.0, 28.0], [-60.0, 9.0], [0.0, 0.0]];
+        let made = |from: f64| -> (Vec<(f64, f64, f64)>, f64) {
+            let mut segs = vec![seg("a", &[[-600.0, 0.0], [0.0, 0.0]], &[("m", 1)], Some((1.0 + from / 600.0, 1.0))),
+                                seg("b", &[[0.0, 0.0], [600.0, 0.0]], &[("m", 0)], Some((0.0, 0.5))),
+                                seg("r", &line, &[("m", 3)], Some((0.6, 1.0)))];
+            for (s, lanes) in segs.iter_mut().zip([3i64, 4, 1]) {
+                s.cls_s = "motorway".into(); s.cls = 1; s.dir = 1; s.lanes = lanes; s.kmh = 100.0;
+                s.pave = 4.0 * lanes as f64 + 2.0; s.drive = 3.6 * lanes as f64;
+            }
+            segs[2].link = true;
+            let place = Place { segs, ..Default::default() };
+            let mut net = crate::net::build(&place, &[0, 1, 2]);
+            part::layout(&mut net);
+            let nose = net.strokes.iter().find_map(|s| s.snap0.or(s.snap1)).expect("the ramp has its nose on the motorway").s - 600.0;
+            let ls = [DeckLine { feat: "a".into(), p: vec![[from, 0.0, 14.0], [0.0, 0.0, 14.0]] },
+                      DeckLine { feat: "b".into(), p: vec![[0.0, 0.0, 14.0], [300.0, 0.0, 14.0]] },
+                      DeckLine { feat: "r".into(), p: line.iter().map(|q| [q[0], q[1], 14.35 - 0.35 * clampf(1.0 + q[0] / 60.0, 0.0, 1.0)]).collect() }];
+            let o = build(&place, Q, &|p: &[P2]| vec![10.0; p.len()], &ls, Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            // (the deck's height along the ramp's line, NaN where there is none)
+            let at = |q: P2| -> f64 {
+                o.t.iter().zip(&o.kind).filter(|(_, &k)| k < K_STRIP).find_map(|(t, _)| {
+                    let v = t.map(|i| o.v[i as usize]);
+                    let d = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
+                    let b = ((q[0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (q[1] - v[0][1])) / d;
+                    let c = ((v[1][0] - v[0][0]) * (q[1] - v[0][1]) - (q[0] - v[0][0]) * (v[1][1] - v[0][1])) / d;
+                    if b >= -1e-6 && c >= -1e-6 && b + c <= 1.0 + 1e-6 { Some(v[0][2] + b * (v[1][2] - v[0][2]) + c * (v[2][2] - v[0][2])) } else { None }
+                }).unwrap_or(f64::NAN)
+            };
+            let xs = (0..24).map(|i| nose - 10.0 + i as f64);
+            (xs.map(|x| (x, at([x, 9.0 - (x + 60.0) * 0.19]), at([x, 0.0]))).collect(), nose)
+        };
+        let (_, nose) = made(-300.0);
+        assert!(nose < -40.0 && nose > -140.0, "{}", nose);
+        let (z, moved) = made(nose + 2.0);
+        assert!(moved > nose + 2.0 && moved < nose + 3.0, "{} {}", nose, moved);
+        for &(x, ramp, main) in &z {
+            assert!(absf(ramp - 14.35) < 0.08, "the ramp at {}: {}", x, ramp);
+            if x > nose + 3.0 { assert!(absf(main - 14.0) < 0.05, "the motorway at {}: {}", x, main); }
+        }
+        // (with the motorway's bridge begun well before, the nose is where it was)
+        assert_eq!(made(nose - 20.0).1, nose);
+    }
+
+    /// (#1749) The map's paved width steps from 7 to 15 m at a joint on a bridge: the parapet tapers across it.
+    #[test]
+    fn a_wider_mapped_road_tapers_in_no_jog() {
+        let mut segs = vec![
+            seg("a", &[[-400.0, 0.0], [-100.0, 0.0]], &[("n1", 1)], None),
+            seg("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+            seg("c", &[[0.0, 0.0], [100.0, 0.0]], &[("n2", 0), ("n3", 1)], Some((0.0, 1.0))),
+            seg("d", &[[100.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+        ];
+        segs[2].pave = 15.0;
+        let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 16.0], [x1, 0.0, 16.0]] };
+        let o = build(&Place { segs, ..Default::default() }, Q, &g, &[ln("b", -100.0, 0.0), ln("c", 0.0, 100.0)], Opts::default());
+        assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+        assert_eq!(o.runs.len(), 2, "{}", o.json);
+        for r in &o.runs {
+            for w in r.p.windows(2) {
+                let (dx, dy) = (absf(w[1][0] - w[0][0]), absf(w[1][1] - w[0][1]));
+                assert!(dy <= 0.25 * dx + 0.02, "a jog: {:?} -> {:?}", w[0], w[1]);
+            }
+            let y = |x: f64| r.p.iter().filter(|q| absf(q[0] - x) < 3.0).map(|q| absf(q[1])).fold(0.0f64, f64::max);
+            assert!(y(50.0) > 7.4 && y(-60.0) < 5.5, "{} {}", y(50.0), y(-60.0));
+        }
+    }
+
+    /// (#1749) The edge strips of a deck over two bridges mapped end to end are each their own bridge's: name and depth.
+    #[test]
+    fn an_edge_strip_is_its_own_bridges() {
+        let mut segs = vec![
+            seg("a", &[[-400.0, 0.0], [-100.0, 0.0]], &[("n1", 1)], None),
+            seg("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+            seg("c", &[[0.0, 0.0], [100.0, 0.0]], &[("n2", 0), ("n3", 1)], Some((0.0, 1.0))),
+            seg("d", &[[100.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+        ];
+        segs[1].depth = 3.0;
+        segs[2].depth = 0.6;
+        let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 16.0], [x1, 0.0, 16.0]] };
+        let o = build(&Place { segs, ..Default::default() }, Q, &g, &[ln("b", -100.0, 0.0), ln("c", 0.0, 100.0)], Opts::default());
+        assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+        let mut seen = BTreeSet::new();
+        for (i, t) in o.t.iter().enumerate().filter(|(i, _)| o.kind[*i] == K_STRIP) {
+            let x = t.iter().map(|&v| o.v[v as usize][0]).sum::<f64>() / 3.0;
+            let want = if x < 0.0 { "b" } else { "c" };
+            assert_eq!(o.feats[o.feat[i] as usize], want, "at x = {x}");
+            seen.insert(want);
+        }
+        assert_eq!(seen.len(), 2);
+    }
+
+    /// (#1748) A ground road meets a road mapped as one bridge right across it: the deck goes on through the junction,
+    /// open to the side road. Where only one road comes in on a bridge, the junction stays the ground's past that
+    /// bridge's end; up to it, the ground there far under it, the bridge is drawn (#1785: a slot across the road).
+    #[test]
+    fn a_side_road_leaves_no_gap_in_a_bridge() {
+        let area = |both: bool| {
+            let segs = vec![
+                seg("a", &[[-400.0, 0.0], [-60.0, 0.0]], &[("n1", 1)], None),
+                seg("b", &[[-60.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+                seg("c", &[[0.0, 0.0], [60.0, 0.0]], &[("n2", 0), ("n3", 1)], if both { Some((0.0, 1.0)) } else { None }),
+                seg("d", &[[60.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+                seg("t", &[[0.0, 0.0], [0.0, 100.0]], &[("n2", 0)], None),
+            ];
+            let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 16.0], [x1, 0.0, 16.0]] };
+            let mut l = vec![ln("b", -60.0, 0.0)];
+            if both { l.push(ln("c", 0.0, 60.0)); }
+            let o = build(&Place { segs, ..Default::default() }, Q, &g, &l, Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            // no parapet across the side road
+            assert!(o.runs.iter().all(|r| r.p.windows(2).all(|w| !(w[0][1].min(w[1][1]) > 2.0 && w[0][0].min(w[1][0]) < -0.5 && w[0][0].max(w[1][0]) > 0.5))), "{both}");
+            if !both {
+                let x = o.t.iter().zip(&o.kind).filter(|(_, &k)| k < K_STRIP).flat_map(|(t, _)| t.map(|i| o.v[i as usize][0])).fold(f64::NEG_INFINITY, f64::max);
+                assert!(absf(x) < 0.01, "the deck ends at {x}, the bridge at 0");
+                assert!(o.t.iter().zip(&o.kind).filter(|(_, &k)| k < K_STRIP).all(|(t, _)| {
+                    let q = t.map(|i| o.v[i as usize]);
+                    (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]) > 0.0
+                }), "a face of the deck looks down");
+            }
+            // m2 of deck within 5 m of the node, on the road
+            o.t.iter().zip(&o.kind).filter(|(_, &k)| k < K_STRIP).map(|(t, _)| t.map(|i| o.v[i as usize]))
+                .filter(|t| absf((t[0][0] + t[1][0] + t[2][0]) / 3.0) < 5.0)
+                .map(|t| absf((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])) / 2.0).sum::<f64>()
+        };
+        assert!(area(true) > 55.0, "{}", area(true));
+        let one = area(false);
+        assert!(one > 30.0 && one < 0.6 * area(true), "{one}");
+    }
+
+    /// ... and with the ground there at the bridge's height the junction is the ground's from its mouth on, as before.
+    #[test]
+    fn a_junction_on_level_ground_takes_the_bridges_last_metres() {
+        let far = |lift: f64| {
+            let segs = vec![
+                seg("a", &[[-400.0, 0.0], [-60.0, 0.0]], &[("n1", 1)], None),
+                seg("b", &[[-60.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+                seg("c", &[[0.0, 0.0], [60.0, 0.0]], &[("n2", 0)], None),
+                seg("t", &[[0.0, 0.0], [0.0, 100.0]], &[("n2", 0)], None),
+            ];
+            let ln = DeckLine { feat: "b".into(), p: vec![[-60.0, 0.0, 16.0], [0.0, 0.0, 16.0]] };
+            let gr = move |q: &[P2]| -> Vec<f64> { q.iter().map(|p| if p[0] > -20.0 { 16.0 - lift } else { 10.0 }).collect() };
+            let o = build(&Place { segs, ..Default::default() }, Q, &gr, &[ln], Opts::default());
+            o.t.iter().zip(&o.kind).filter(|(_, &k)| k < K_STRIP).flat_map(|(t, _)| t.map(|i| o.v[i as usize][0])).fold(f64::NEG_INFINITY, f64::max)
+        };
+        assert!(far(0.05) < -2.0, "{}", far(0.05));
+        assert!(absf(far(4.0)) < 0.01, "{}", far(4.0));
+    }
+
     /// (627) A skewed end (the hand-over's decision at x = -40, its end line at 60 degrees): the deck's end edge runs
     /// along it, the top's corners at -40 -/+ (half width) * cot 60 deg; the square end stays square; the input file
     /// (RSDECK02) builds it again.
@@ -939,6 +1397,61 @@ mod tests {
         assert!(absf(xmax_at(yl) - xmax_at(yr)) < 0.02);
         let file = encode_input_skewed(&place(false), Q, (4000.0, 2000.0), &[], &lines(), false, &sk);
         assert_eq!(&file[..8], b"RSDECK02");
+    }
+
+    /// A one-lane ramp's deck (b, 8.3 m) 4 m over a two-lane road beside it, their lines 9 m apart: its shoulder on that
+    /// side is drawn in up to both its ends, its lane and its other edge stay; 8 m over it, or with that road 20 m off, nothing moves.
+    #[test]
+    fn a_ramps_shoulder_gives_way_over_the_road_beside_it() {
+        let run = |dy: f64, up: f64| {
+            let mut segs = place(false).segs;
+            segs.truncate(3);
+            for s in &mut segs { s.pave = 8.3; s.drive = 4.8; s.lanes = 1; s.dir = 1; s.cls_s = "motorway".into(); s.cls = 1; }
+            let mut y = seg("y", &[[-400.0, dy], [400.0, dy]], &[], None);
+            y.pave = 13.0; y.drive = 7.2; y.dir = 1; y.cls_s = "motorway".into(); y.cls = 1;
+            segs.push(y);
+            let ls = vec![DeckLine { feat: "b".into(), p: vec![[-40.0, 0.0, 10.0 + up], [40.0, 0.0, 10.0 + up]] }];
+            let o = build(&Place { segs, ..Default::default() }, Q, &g, &ls, Opts::default());
+            let top: Vec<[f64; 3]> = o.t.iter().zip(o.kind.iter()).filter(|(_, &k)| k <= K_STRIP)
+                .flat_map(|(t, _)| t.iter().map(|&i| o.v[i as usize])).collect();
+            let at = |x: f64| top.iter().filter(|p| absf(p[0] - x) < 1.0)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |m, p| (m.0.min(p[1]), m.1.max(p[1])));
+            (at(0.0), at(-39.5))
+        };
+        let (far, far_end) = run(20.0, 4.0);
+        let (cut, cut_end) = run(9.0, 4.0);
+        assert!(far.1 - cut.1 > 0.5, "{far:?} {cut:?}");
+        assert!(cut.1 > 1.5 && absf(cut.0 - far.0) < 0.05, "{far:?} {cut:?}");
+        assert!(far_end.1 - cut_end.1 > 0.5 && cut_end.1 > 1.5 && absf(cut_end.0 - far_end.0) < 0.05, "{far_end:?} {cut_end:?}");
+        assert!(absf(run(9.0, 8.0).0.1 - far.1) < 0.05);
+    }
+
+    /// (#1785) The drawn in shoulder stays so where the bridge goes on wider past it: the wider part's edge tapers off
+    /// only as far as the road beside leaves room.
+    #[test]
+    fn a_wider_bridge_does_not_taper_over_the_road_beside_it() {
+        let edge = |wide: f64| {
+            let mut segs = vec![
+                seg("a", &[[-400.0, 0.0], [-100.0, 0.0]], &[("n1", 1)], None),
+                seg("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+                seg("c", &[[0.0, 0.0], [100.0, 0.0]], &[("n2", 0), ("n3", 1)], Some((0.0, 1.0))),
+                seg("d", &[[100.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+            ];
+            for s in &mut segs { s.pave = 8.3; s.drive = 4.8; s.lanes = 1; s.dir = 1; s.cls_s = "motorway".into(); s.cls = 1; }
+            segs[2].pave = wide;
+            let mut y = seg("y", &[[-400.0, 9.0], [-4.0, 9.0]], &[], None);
+            y.pave = 13.0; y.drive = 7.2; y.dir = 1; y.cls_s = "motorway".into(); y.cls = 1;
+            segs.push(y);
+            let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 14.0], [x1, 0.0, 14.0]] };
+            let o = build(&Place { segs, ..Default::default() }, Q, &g, &[ln("b", -100.0, 0.0), ln("c", 0.0, 100.0)], Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            let out = |x: f64| o.runs.iter().flat_map(|r| r.p.windows(2)).filter(|w| (w[0][0] - x) * (w[1][0] - x) <= 0.0 && w[0][0] != w[1][0])
+                .map(|w| w[0][1] + (w[1][1] - w[0][1]) * (x - w[0][0]) / (w[1][0] - w[0][0])).fold(f64::NEG_INFINITY, f64::max);
+            (out(-20.0), out(50.0))
+        };
+        let ((narrow, _), (tapered, wide)) = (edge(8.3), edge(15.0));
+        assert!(wide > 7.0 && narrow < 4.0, "{narrow} {wide}");
+        assert!(tapered < narrow + 0.1, "{narrow} {tapered}");
     }
 
     #[test]
@@ -989,6 +1502,33 @@ mod tests {
         for r in &o.runs { assert!(r.p.iter().all(|q| absf(q[1]) > 5.0), "{:?}", &r.p[..2]); }
     }
 
+    /// (#1457) Two decks side by side, one 1.1 m lower: the median between them stays filled and the higher one keeps its
+    /// parapet along it (a car drove off Pittsburgh's upper deck onto the lower one); 0.2 m lower: none, as before.
+    #[test]
+    fn the_higher_of_two_decks_keeps_its_parapet() {
+        let inner = |low: f64| {
+            let mut segs = Vec::new();
+            for (f, y) in [("p", 4.2), ("q", -4.2)] {
+                let xs: [f64; 2] = if f == "p" { [-400.0, 400.0] } else { [400.0, -400.0] };
+                let mut sg = seg(f, &[[xs[0], y], [xs[1], y]], &[], Some((0.45, 0.55)));
+                sg.dir = 1;
+                segs.push(sg);
+            }
+            let pl = Place { segs, ..Default::default() };
+            let zq = 12.0 - low;
+            let ls = vec![DeckLine { feat: "p".into(), p: vec![[-40.0, 4.2, 12.0], [40.0, 4.2, 12.0]] },
+                          DeckLine { feat: "q".into(), p: vec![[40.0, -4.2, zq], [-40.0, -4.2, zq]] }];
+            let o = build(&pl, Q, &g, &ls, Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            o.runs.iter().filter(|r| r.p.iter().any(|q| absf(q[0]) < 20.0 && absf(q[1]) < 3.0))
+                .map(|r| r.p.iter().filter(|q| absf(q[0]) < 20.0).map(|q| q[2]).fold(f64::INFINITY, f64::min)).collect::<Vec<f64>>()
+        };
+        assert!(inner(0.2).is_empty(), "{:?}", inner(0.2));
+        let one = inner(1.1);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(one[0] > 11.9, "{one:?}");
+    }
+
     /// (M5) twins whose own faces are more than TWIN_M apart but whose mapped carriageways (14 m each, lines 12 m apart)
     /// meet: one filled median, no parapet in either's mapped lanes; mapped 7 m wide, the same lines keep their gap
     #[test]
@@ -1013,6 +1553,62 @@ mod tests {
         assert!(wide.runs.iter().all(|r| r.p.iter().all(|q| absf(q[1]) > 12.0)), "{}", wide.json);
         let narrow = build_pair(7.0);
         assert!(narrow.runs.iter().any(|r| r.p.iter().all(|q| absf(q[1]) < 3.0)), "{}", narrow.json);
+    }
+
+    /// A bridge of four lanes parting into two, as at the Fort Pitt Bridge: the gap between them is filled whole up to the
+    /// road's end across it, at one height and with one deck a ledge over the other (which keeps its parapet, and only
+    /// where the ledge is); past the fill, where both decks have their parapets, one closes the gap between them.
+    #[test]
+    fn the_gap_where_two_decks_part_has_no_hole() {
+        for low in [0.0, 0.9] {
+            let p = [[0.0, 0.0], [40.0, 3.0], [100.0, 14.0], [160.0, 30.0], [400.0, 100.0]];
+            let q = [[0.0, 0.0], [40.0, -3.0], [100.0, -12.0], [160.0, -26.0], [400.0, -90.0]];
+            let mut segs = vec![seg("a", &[[-400.0, 0.0], [0.0, 0.0]], &[("m", 1)], Some((0.0, 1.0))), seg("p", &p, &[("m", 0)], Some((0.0, 1.0))),
+                                seg("q", &q, &[("m", 0)], Some((0.0, 1.0)))];
+            for (s, lanes) in segs.iter_mut().zip([4i64, 2, 1]) {
+                s.cls_s = "motorway".into(); s.cls = 1; s.dir = 1; s.lanes = lanes; s.kmh = 80.0;
+                s.pave = 4.0 * lanes as f64 + 6.0; s.drive = 4.0 * lanes as f64;
+            }
+            // (the lower deck goes down over the 60 m before the gap opens)
+            let l = |f: &str, p: &[[f64; 2]], d: f64| DeckLine { feat: f.into(), p: p.iter().map(|q| [q[0], q[1], 20.0 - d * clampf(q[0] / 40.0, 0.0, 1.0)]).collect() };
+            let ls = [l("a", &[[-400.0, 0.0], [0.0, 0.0]], 0.0), l("p", &p, 0.0), l("q", &q, low)];
+            let o = build(&Place { segs, ..Default::default() }, Q, &|p: &[P2]| vec![0.0; p.len()], &ls, Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            // the faces on a grid of 0.1 m, and what of the rest no way leads out of
+            let (x0, y0, w, h) = (-20.0, -40.0, 1200usize, 800usize);
+            let mut full = vec![false; w * h];
+            for t in &o.t {
+                let v = t.map(|i| o.v[i as usize]);
+                let ix = |f: fn(f64, f64) -> f64, a: usize, o: f64, n: usize| clampf((f(f(v[0][a], v[1][a]), v[2][a]) - o) * 10.0, 0.0, n as f64 - 1.0) as usize;
+                let e = |a: [f64; 3], b: [f64; 3], q: P2| (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
+                for j in ix(f64::min, 1, y0, h)..=ix(f64::max, 1, y0, h) { for i in ix(f64::min, 0, x0, w)..=ix(f64::max, 0, x0, w) {
+                    let c = [x0 + i as f64 * 0.1, y0 + j as f64 * 0.1];
+                    if e(v[0], v[1], c) >= -1e-9 && e(v[1], v[2], c) >= -1e-9 && e(v[2], v[0], c) >= -1e-9 { full[j * w + i] = true; }
+                } }
+            }
+            let mut todo: Vec<usize> = (0..w * h).filter(|&k| !full[k] && (k < w || k >= w * (h - 1) || k % w == 0 || k % w == w - 1)).collect();
+            for &k in &todo { full[k] = true; }
+            while let Some(k) = todo.pop() {
+                for n in [k.wrapping_sub(1), k + 1, k.wrapping_sub(w), k + w] { if n < w * h && !full[n] { full[n] = true; todo.push(n); } }
+            }
+            let holes: Vec<P2> = (0..w * h).filter(|&k| !full[k]).map(|k| [x0 + (k % w) as f64 * 0.1, y0 + (k / w) as f64 * 0.1]).collect();
+            // (three cells of the partition's own, a sliver 2 cm wide)
+            assert!(holes.len() <= 5, "{low}: {} at {:?}", holes.len(), &holes);
+            assert!(o.json.contains("\"pockets\":1"), "{}", o.json);
+            assert!(o.t.iter().all(|t| t.iter().all(|&i| (i as usize) < o.v.len())));
+            // the outer edges have their parapets still
+            for (f, y) in [("left", 1.0), ("right", -1.0)] {
+                assert!(o.runs.iter().any(|r| r.p.iter().any(|q| absf(q[0] + 100.0) < 8.0 && q[1] * y > 7.0) && r.p.iter().any(|q| absf(q[0] - 100.0) < 8.0 && q[1] * y > 15.0)), "{f}");
+            }
+            // between them a parapet starts past the fill only: at one height the two decks' own, closed across the gap
+            let inner: Vec<&Run> = o.runs.iter().filter(|r| r.p.iter().any(|q| q[0] > 0.0 && q[0] < 120.0 && absf(q[1] - 0.01 * q[0]) < 6.0)).collect();
+            let from = inner.iter().flat_map(|r| &r.p).map(|q| q[0]).fold(f64::INFINITY, f64::min);
+            if low == 0.0 {
+                assert!(from > 60.0 && inner.len() == 3, "{from} {}", inner.len());
+                let shut = inner.iter().find(|r| r.p.len() == 2).unwrap();
+                for e in &shut.p { assert!(inner.iter().any(|r| r.p.len() > 2 && (r.p[0] == *e || r.p[r.p.len() - 1] == *e))); }
+            } else { assert!(from > 53.0 && from < 60.0 && inner.len() == 2, "{from} {}", inner.len()); }
+        }
     }
 
     #[test]

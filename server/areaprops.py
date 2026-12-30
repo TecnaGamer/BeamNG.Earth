@@ -867,6 +867,10 @@ BIKE_STANDS_MAX = 4             # ... at most this many side by side
 BIKE_STAND_LEN = 4.4
 HYDRANT_HIDDEN = {"underground", "pipe", "wall", "dry_barrel_underground"}
 INFERRED_DROP = {"hydrant": 60.0, "bench": 30.0, "bin": 30.0}   # m round a mapped one a guessed one gives way ...
+INFERRED_KIND = {"hydrant_nz": "hydrant"}       # (a guessed row's group -> the mapped kind it gives way to, where they differ)
+# New Zealand's hydrants are underground under a flat plate in the carriageway (furniture.G_HYDRANT_NZ): one for every mapped
+# hydrant but a wall-mounted or indoor one, a metre in from the kerb of the road beside it, turned to the road
+G_HYDRANT_NZ, NZ_PLATE_H, NZ_PLATE_IN_M, NZ_PLATE_MIN_HW = "hydrant_nz", 0.014, 1.0, 1.6
 INFERRED_TILE_MIN = 3           # ... and none at all in a tile with this many of its kind mapped
 
 
@@ -929,6 +933,47 @@ def _street_points(frame, md, keys, box):
     return out
 
 
+def nz_plate(tags):
+    """Does a mapped hydrant of New Zealand get a plate in the road: any but a wall-mounted or indoor one."""
+    return not (tags.get("location") in ("indoor", "roof") or tags.get("indoor") == "yes"
+                or tags.get("level", "0") not in ("0", "") or tags.get("fire_hydrant:position") == "wall"
+                or tags.get("fire_hydrant:type") == "wall")
+
+
+def plate_rows(plates, seg, frame, elev):
+    """Forest rows of New Zealand's hydrant plates for mapped hydrants (street points): each on the nearest carriageway
+    (seg: _segments), on its side, NZ_PLATE_IN_M in from the kerb, turned to the road; none where no carriageway wide
+    enough to hold one (NZ_PLATE_MIN_HW) is within STREET_REACH_M. Heights are the shape's own (scale 1)."""
+    if len(seg):
+        seg = seg[seg[:, 4] >= NZ_PLATE_MIN_HW]
+    if not plates or not len(seg):
+        return []
+    out = []
+    ax, ay, bx, by, hw = (seg[:, k] for k in range(5))
+    dx, dy = bx - ax, by - ay
+    ll = np.maximum(dx * dx + dy * dy, 1e-9)
+    for kind, _hidden, fid, x, y, _tags in plates:
+        t = np.clip(((x - ax) * dx + (y - ay) * dy) / ll, 0.0, 1.0)
+        cx, cy = ax + t * dx, ay + t * dy
+        d = dnp.hypot(x - cx, y - cy)
+        j = int(np.argmin(d - hw))              # (the nearest kerb, not the nearest centreline)
+        if d[j] - hw[j] > STREET_REACH_M:
+            continue
+        if d[j] > 1e-6:
+            sx, sy = (x - cx[j]) / d[j], (y - cy[j]) / d[j]
+        else:
+            n = math.hypot(dx[j], dy[j]) or 1.0
+            sx, sy = -dy[j] / n, dx[j] / n
+        r = float(hw[j]) - NZ_PLATE_IN_M
+        px, py = float(cx[j]) + sx * r, float(cy[j]) + sy * r
+        out.append((fid, px, py, math.degrees(dmath.atan2(dy[j], dx[j])) % 360.0))
+    if not out:
+        return []
+    z = _z(frame, elev, np.array([o[1] for o in out]), np.array([o[2] for o in out]))
+    return [[G_HYDRANT_NZ, round(px, 2), round(py, 2), round(float(zz), 2), round(yaw, 1), 1.0, NZ_PLATE_H, 0.0]
+            for (fid, px, py, yaw), zz in zip(out, z.tolist())]
+
+
 def street_rows(frame, box, md, elev, roads=(), country=None, keys=None, mapped_out=None):
     """Forest rows of the mapped street furniture in box. mapped_out: a dict filled with kind -> [(x, y)] of every
     mapped one (hidden ones too), for drop_inferred."""
@@ -942,13 +987,19 @@ def street_rows(frame, box, md, elev, roads=(), country=None, keys=None, mapped_
     if mapped_out is not None:
         for kind, hidden, fid, x, y, tags in pts:
             mapped_out.setdefault(kind, []).append((x, y))
+    nz = _country(frame, box, country) == "NZ"
+    seg = _segments(roads)
+    rows = []
+    if nz:
+        # (New Zealand: no standing hydrant, a plate in the road where one is mapped, underground or not)
+        plates = [p for p in pts if p[0] == "hydrant" and nz_plate(p[5])]
+        pts = [p for p in pts if p[0] != "hydrant"]
+        rows += plate_rows(plates, seg, frame, elev)
     shown = [p for p in pts if not p[1]]
     if not shown:
-        return []
+        return rows
     na = _country(frame, box, country) in NA
-    seg = _segments(roads)
     fast.require(NATIVE, "places.street_points")
-    rows = []
     for kind, (g_na, g_eu, h, pad, yaw_add) in STREET_MODELS.items():
         mine = [p for p in shown if p[0] == kind]
         if not mine:
@@ -995,12 +1046,13 @@ def drop_inferred(props, mapped):
         return props
     out = []
     for r in props:
-        pts = groups.get(r[0]) if isinstance(r, (list, tuple)) and r else None
+        kind = INFERRED_KIND.get(r[0], r[0]) if isinstance(r, (list, tuple)) and r else None
+        pts = groups.get(kind) if kind is not None else None
         if pts is not None and len(pts):
             if len(pts) >= INFERRED_TILE_MIN:
                 continue
             d2 = dnp.sq(pts[:, 0] - float(r[1])) + dnp.sq(pts[:, 1] - float(r[2]))
-            if float(d2.min()) < dnp.sq(INFERRED_DROP[r[0]]):
+            if float(d2.min()) < dnp.sq(INFERRED_DROP[kind]):
                 continue
         out.append(r)
     return out
@@ -1090,6 +1142,31 @@ def tunnel_fan_rows(chunks):
                 rows.append([G_ROTOR, round(px, 2), round(py, 2), round(ztop - FAN_H * FAN_SCALE / 2.0, 2),
                              round(yaw, 1), 1.0, round(ROTOR_H * FAN_SCALE, 3), 0.0])
     return rows
+
+
+TUBE_KEEP_OUT = (G_HOARD, "noisewall", G_TC)
+
+
+def clear_of_tubes(rows, chunks, box):
+    """rows (a road tile's Forest rows) without the fence panels, noise walls and tower cranes that stand in the lanes of
+    a tunnel. The passes that place them know the open roads only (roads_out), and a mapped tunnel whose roof the ground
+    does not show is drawn open: the ground there is its floor. A construction site mapped on the air rights over
+    I-395 in Washington (38.89629,-77.01407) had its hoarding across both tunnel carriageways. A panel on the ground
+    over a tunnel's roof stays (the heights decide: furniture.RoadClearance)."""
+    if not any(r[0] in TUBE_KEEP_OUT for r in rows):
+        return rows
+    lines = []
+    for ch in chunks or ():
+        if not (ch.get("tunnel") or ch.get("open_lane")):       # (open_lane: a mapped tunnel's part built in the open)
+            continue
+        pts = np.asarray(ch.get("n") if ch.get("n") is not None else (), np.float64)
+        if pts.ndim == 2 and len(pts) >= 2 and pts.shape[1] >= 3 and float(ch.get("w") or 0.0) > 0.0:
+            lines.append((float(ch["w"]) / 2.0, pts[:, :3]))
+    if not lines:
+        return rows
+    import furniture
+    tubes = furniture.RoadClearance(lines, bounds=box)
+    return [r for r in rows if r[0] not in TUBE_KEEP_OUT or tubes.clear(r, 0.0)]
 
 
 def _country(frame, box, country):

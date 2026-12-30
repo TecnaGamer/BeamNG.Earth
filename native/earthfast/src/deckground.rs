@@ -30,7 +30,12 @@ pub struct Line {
     pub p: Vec<[f64; 2]>,
     pub arc: Vec<f64>,
     pub half: f64,
+    boxes: Vec<[f64; 4]>,   // per BLOCK segments, their box (project, Mask::holds)
+    whole: [f64; 4],        // the line's box
 }
+
+/// Segments per box of a line (Line::project).
+const BLOCK: usize = 12;
 
 impl Line {
     pub fn new(p: Vec<[f64; 2]>, half: f64) -> Line {
@@ -42,7 +47,10 @@ impl Line {
             }
             arc.push(acc);
         }
-        Line { p, arc, half }
+        let ns = p.len().saturating_sub(1);
+        let boxes = (0..ns).step_by(BLOCK).map(|a| box_of(p[a..=(a + BLOCK).min(ns)].iter().copied())).collect();
+        let whole = box_of(p.iter().copied());
+        Line { p, arc, half, boxes, whole }
     }
 
     pub fn length(&self) -> f64 {
@@ -79,17 +87,50 @@ impl Line {
 
     /// (arc s, signed distance d: + left) of point q against the nearest segment; past the ends along the end
     /// segments' lines (s < 0, s > length).
+    ///
+    /// A long line's blocks of segments whose box is further off than some segment already measured are passed over (a
+    /// viaduct's 600 segments were all measured at every point under it); the
+    /// rest are measured in their order, so the first of equally near segments is still the one taken.
     pub fn project(&self, q: [f64; 2]) -> (f64, f64, f64) {
+        let ns = self.p.len() - 1;
+        let mut got = (f64::INFINITY, 0.0, 0.0);
+        if ns <= 2 * BLOCK {
+            self.nearest(q, 0, ns, &mut got);
+        } else {
+            let gap = |b: &[f64; 4]| {
+                let (x, y) = ((b[0] - q[0]).max(q[0] - b[2]).max(0.0), (b[1] - q[1]).max(q[1] - b[3]).max(0.0));
+                x * x + y * y
+            };
+            let (mut k0, mut g0) = (0, f64::INFINITY);
+            for (k, b) in self.boxes.iter().enumerate() {
+                let g = gap(b);
+                if g < g0 {
+                    (k0, g0) = (k, g);
+                }
+            }
+            let mut first = got;
+            self.nearest(q, k0 * BLOCK, ((k0 + 1) * BLOCK).min(ns), &mut first);
+            let lim = first.0 * (1.0 + 1e-6) + 1e-6;    // (past any rounding of the two squares)
+            for (k, b) in self.boxes.iter().enumerate() {
+                if !(gap(b) > lim) {
+                    self.nearest(q, k * BLOCK, ((k + 1) * BLOCK).min(ns), &mut got);
+                }
+            }
+        }
+        (got.1, got.2, got.0.sqrt())
+    }
+
+    /// project's measuring of segments from..to: got (distance squared, arc, signed distance) replaced by each nearer one.
+    fn nearest(&self, q: [f64; 2], from: usize, to: usize, got: &mut (f64, f64, f64)) {
         let n = self.p.len();
-        let (mut best, mut bs, mut bd) = (f64::INFINITY, 0.0, 0.0);
-        for j in 0..n - 1 {
+        let (mut best, mut bs, mut bd) = *got;
+        for j in from..to {
             let (a, b) = (self.p[j], self.p[j + 1]);
             let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
             let l2 = vx * vx + vy * vy;
             if l2 < 1e-18 {
                 continue;
             }
-            let l = l2.sqrt();
             let (wx, wy) = (q[0] - a[0], q[1] - a[1]);
             let tr = (wx * vx + wy * vy) / l2;
             let t = tr.max(0.0).min(1.0);
@@ -97,23 +138,17 @@ impl Line {
             let dist2 = cx * cx + cy * cy;
             if dist2 < best {
                 best = dist2;
+                let l = l2.sqrt();
                 let tt = if (j == 0 && tr < 0.0) || (j == n - 2 && tr > 1.0) { tr } else { t };
                 bs = self.arc[j] + tt * l;
                 bd = (vx * wy - vy * wx) / l;
             }
         }
-        (bs, bd, best.sqrt())
+        *got = (best, bs, bd);
     }
 
     fn bbox(&self) -> [f64; 4] {
-        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-        for q in &self.p {
-            b[0] = b[0].min(q[0]);
-            b[1] = b[1].min(q[1]);
-            b[2] = b[2].max(q[0]);
-            b[3] = b[3].max(q[1]);
-        }
-        b
+        self.whole
     }
 }
 
@@ -190,20 +225,61 @@ pub struct Fit {
     pub mask_m: f64,
 }
 
-fn masked(q: [f64; 2], masks: &[&Line], margin: f64) -> bool {
-    for m in masks {
-        let lim = m.half + margin;
-        let b = m.bbox();
-        if q[0] < b[0] - lim || q[0] > b[2] + lim || q[1] < b[1] - lim || q[1] > b[3] + lim {
-            continue;
-        }
-        let (_s, _d, dist) = m.project(q);
-        // (project measures past the ends along the end segments: the distance to the segments themselves)
-        if dist < lim {
-            return true;
-        }
+/// Another deck a sample may lie in: its line, how near counts (its half width and the margin) and its box out to that.
+struct Mask<'a> {
+    line: &'a Line,
+    lim: f64,
+    b: [f64; 4],
+}
+
+impl<'a> Mask<'a> {
+    fn new(line: &'a Line, margin: f64) -> Mask<'a> {
+        let (lim, b) = (line.half + margin, line.bbox());
+        Mask { line, lim, b: [b[0] - lim, b[1] - lim, b[2] + lim, b[3] + lim] }
     }
-    false
+
+    /// Whether q lies nearer than lim to one of the line's segments: Line::project's distance, without the segments
+    /// whose box is further off than that (SLACK: past any rounding of the distance), whole blocks of them at a time.
+    fn holds(&self, q: [f64; 2]) -> bool {
+        const SLACK: f64 = 1e-3;
+        let r = self.lim + SLACK;
+        let ns = self.line.p.len().saturating_sub(1);
+        let near = |k: usize| {
+            let b = &self.line.boxes[k];
+            !(q[0] < b[0] - r || q[0] > b[2] + r || q[1] < b[1] - r || q[1] > b[3] + r)
+        };
+        let blocks = (0..self.line.boxes.len()).filter(|&k| near(k));
+        blocks.flat_map(|k| k * BLOCK..((k + 1) * BLOCK).min(ns)).any(|j| {
+            let (a, b) = (self.line.p[j], self.line.p[j + 1]);
+            if q[0] < a[0].min(b[0]) - r || q[0] > a[0].max(b[0]) + r || q[1] < a[1].min(b[1]) - r
+                || q[1] > a[1].max(b[1]) + r {
+                return false;
+            }
+            let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = vx * vx + vy * vy;
+            if l2 < 1e-18 {
+                return false;
+            }
+            let t = (((q[0] - a[0]) * vx + (q[1] - a[1]) * vy) / l2).max(0.0).min(1.0);
+            let (cx, cy) = (a[0] + t * vx - q[0], a[1] + t * vy - q[1]);
+            (cx * cx + cy * cy).sqrt() < self.lim
+        })
+    }
+}
+
+/// The least and greatest coordinates of points (e, n): [min e, min n, max e, max n]; a NaN counts for nothing.
+fn box_of(pts: impl Iterator<Item = [f64; 2]>) -> [f64; 4] {
+    pts.fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+             |b, q| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])])
+}
+
+fn boxes_meet(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3])
+}
+
+/// Whether q lies inside one of the masks. (The boxes are made once per deck fitted, not at every sample.)
+fn masked(q: [f64; 2], masks: &[&Mask]) -> bool {
+    masks.iter().any(|m| !(q[0] < m.b[0] || q[0] > m.b[2] || q[1] < m.b[1] || q[1] > m.b[3]) && m.holds(q))
 }
 
 /// The correction of one deck from its stations' samples z (Probe::points' order, per station), the other decks
@@ -223,11 +299,16 @@ pub fn fit_deck(line: &Line, probe: &Probe, fit: &Fit, z: &[f64], masks: &[&Line
     let mut foot = vec![[usize::MAX; 2]; ns];
     let mut valid: Vec<Vec<bool>> = Vec::with_capacity(ns);
     // (a mask's own copy of this deck: the same line; never counted, a sample past its edge is not inside it anyway)
-    let others: Vec<&Line> = masks.iter().copied().filter(|m| !(m.p == line.p)).collect();
+    let others: Vec<Mask> = masks.iter().filter(|m| !(m.p == line.p)).map(|m| Mask::new(m, fit.mask_m)).collect();
+    let mut near: Vec<&Mask> = Vec::new();
     for (i, &s) in st.iter().enumerate() {
         pts.clear();
         probe.points(line, s, &mut pts);
         let zs = &z[i * per..(i + 1) * per];
+        // (the masks one of this station's points may lie in: the others asked about none of them)
+        let sb = box_of(pts.iter().copied());
+        near.clear();
+        near.extend(others.iter().filter(|m| boxes_meet(&sb, &m.b)));
         let ok: Vec<bool> = (0..per).map(|j| {
             if j == 0 {
                 return zs[0].is_finite();
@@ -239,7 +320,7 @@ pub fn fit_deck(line: &Line, probe: &Probe, fit: &Fit, z: &[f64], masks: &[&Line
             if line.half + o > probe.reach {
                 return false;
             }
-            !masked(pts[j], &others, fit.mask_m)
+            !masked(pts[j], &near)
         }).collect();
         let zc = zs[0];
         if ok[0] {
@@ -392,6 +473,86 @@ pub fn lowering(q: [f64; 2], base: f64, lines: &[&Line], patches: &[&Patch], box
     best
 }
 
+/// The box past which patch p of line changes nothing: the line's from the station before the first with a weight to the
+/// one after the last (a viaduct corrected over one stretch was projected on at every point under all of it), out to the feet, the blend and the end. A point nearest to a bend of turn t lies up to
+/// 1 / cos t times as far off as its signed distance (Line::project) says: the feet are taken that much further out, and a
+/// line with a bend of 60 degrees or more keeps its whole box.
+pub fn reach_box(line: &Line, p: &Patch, blend: f64, end: f64) -> [f64; 4] {
+    let b = line.bbox();
+    let o = p.ol.iter().chain(p.or.iter()).fold(0.0f64, |a, &v| a.max(v)) + blend;
+    let whole = [b[0] - (o + end), b[1] - (o + end), b[2] + (o + end), b[3] + (o + end)];
+    let (n, m) = (p.s.len(), line.p.len());
+    if n < 2 || m < 2 {
+        return whole;
+    }
+    let (first, last) = match (p.w.iter().position(|&w| w > 0.0), p.w.iter().rposition(|&w| w > 0.0)) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+    };
+    let (mut c, mut before) = (1.0f64, None::<[f64; 2]>);
+    for w in line.p.windows(2) {
+        let v = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+        if !(v[0] * v[0] + v[1] * v[1] > 1e-12) {
+            return whole;       // (a repeated point: at an end, project takes no point as past that end)
+        }
+        let u = unit(v);
+        if let Some(q) = before {
+            c = c.min(q[0] * u[0] + q[1] * u[1]);
+        }
+        before = Some(u);
+    }
+    if !(c > 0.5) {
+        return whole;
+    }
+    // (the first and last stations' own weights hold on to the line's ends)
+    let s0 = if first > 0 { p.s[first - 1] - 0.01 } else { 0.0 };
+    let s1 = if last + 1 < n { p.s[last + 1] + 0.01 } else { line.length() };
+    let ends = [line.at(s0).0, line.at(s1).0];
+    let inner = (0..m).filter(|&i| line.arc[i] >= s0 && line.arc[i] <= s1).map(|i| line.p[i]);
+    let q = box_of(ends.into_iter().chain(inner));
+    let r = o / c + end + 1e-3;
+    [whole[0].max(q[0] - r), whole[1].max(q[1] - r), whole[2].min(q[2] + r), whole[3].min(q[3] + r)]
+}
+
+/// lowering at every point (e, n) of a finite base, set(point, lowering) where there is one. The points come in runs (a
+/// road's line, a raster's row): the decks whose box a run of them meets are found once for the run, and only those are
+/// asked about its points (every point asked every deck of a city's cell).
+#[allow(clippy::too_many_arguments)]
+pub fn lowerings(e: &[f64], n: &[f64], base: &[f64], lines: &[Line], patches: &[Patch], boxes: &[[f64; 4]], blend: f64,
+                 end: f64, mut set: impl FnMut(usize, f64)) {
+    const RUN: usize = 32;
+    let (mut lr, mut pr, mut br): (Vec<&Line>, Vec<&Patch>, Vec<[f64; 4]>) = (vec![], vec![], vec![]);
+    for a in (0..e.len()).step_by(RUN) {
+        let b = (a + RUN).min(e.len());
+        let rb = if (a..b).any(|i| e[i].is_nan() || n[i].is_nan()) {
+            [f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY]    // (inside every box, as it was)
+        } else {
+            box_of((a..b).map(|i| [e[i], n[i]]))
+        };
+        lr.clear();
+        pr.clear();
+        br.clear();
+        for ((l, p), bx) in lines.iter().zip(patches.iter()).zip(boxes.iter()) {
+            if boxes_meet(&rb, bx) {
+                lr.push(l);
+                pr.push(p);
+                br.push(*bx);
+            }
+        }
+        if lr.is_empty() {
+            continue;
+        }
+        for i in a..b {
+            if base[i].is_finite() {
+                let low = lowering([e[i], n[i]], base[i], &lr, &pr, &br, blend, end);
+                if low > 0.0 {
+                    set(i, low);
+                }
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------------------------------------- Python glue
 
 fn lines_of(off: &[i64], xy: &numpy::ndarray::ArrayView2<f64>, half: &[f64]) -> PyResult<Vec<Line>> {
@@ -522,23 +683,11 @@ pub fn deck_ground_apply<'py>(py: Python<'py>, e: PyReadonlyArray1<'py, f64>, n:
         p
     }).collect();
     let out: Option<Vec<f64>> = py.detach(|| {
-        let boxes: Vec<[f64; 4]> = lines.iter().zip(patches.iter()).map(|(l, p)| {
-            let b = l.bbox();
-            let o = p.ol.iter().chain(p.or.iter()).fold(0.0f64, |a, &v| a.max(v)) + blend + end;
-            [b[0] - o, b[1] - o, b[2] + o, b[3] + o]
-        }).collect();
-        let lr: Vec<&Line> = lines.iter().collect();
-        let pr: Vec<&Patch> = patches.iter().collect();
+        let boxes: Vec<[f64; 4]> = lines.iter().zip(patches.iter()).map(|(l, p)| reach_box(l, p, blend, end)).collect();
         let mut out: Option<Vec<f64>> = None;
-        for i in 0..e.len() {
-            if !base[i].is_finite() {
-                continue;
-            }
-            let low = lowering([e[i], nn[i]], base[i], &lr, &pr, &boxes, blend, end);
-            if low > 0.0 {
-                out.get_or_insert_with(|| base.to_vec())[i] = base[i] - low;
-            }
-        }
+        lowerings(e, nn, base, &lines, &patches, &boxes, blend, end, |i, low| {
+            out.get_or_insert_with(|| base.to_vec())[i] = base[i] - low;
+        });
         out
     });
     Ok(out.map(|v| v.into_pyarray(py)))
@@ -570,6 +719,162 @@ mod tests {
             pr.points(line, s, &mut pts);
         }
         pts.iter().map(|q| ground(q[0], q[1])).collect()
+    }
+
+    /// masked as it was: every mask's box and every segment of it, at every sample.
+    fn masked_all(q: [f64; 2], masks: &[&Line], margin: f64) -> bool {
+        masks.iter().any(|m| {
+            let (lim, b) = (m.half + margin, m.bbox());
+            !(q[0] < b[0] - lim || q[0] > b[2] + lim || q[1] < b[1] - lim || q[1] > b[3] + lim) && m.project(q).2 < lim
+        })
+    }
+
+    #[test]
+    fn masks_near_a_sample_answer_as_all_of_them() {
+        let mut seed = 7u64;
+        let mut r = |a: f64, b: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            a + (b - a) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
+        };
+        let lines: Vec<Line> = (0..30).map(|i| {
+            let mut q = [r(0.0, 400.0), r(0.0, 400.0)];
+            let p = (0..2 + i % 9).map(|k| {
+                if k % 4 != 3 {     // (a repeated point: a segment without a length)
+                    q = [q[0] + r(-30.0, 30.0), q[1] + r(-30.0, 30.0)];
+                }
+                q
+            }).collect();
+            Line::new(p, r(1.0, 9.0))
+        }).collect();
+        let refs: Vec<&Line> = lines.iter().collect();
+        let mut inside = 0;
+        for k in 0..6000 {
+            let ms = &refs[k % 20..k % 20 + 1 + k % 10];
+            let made: Vec<Mask> = ms.iter().map(|m| Mask::new(m, 1.5)).collect();
+            let mut q = [r(-30.0, 430.0), r(-30.0, 430.0)];
+            if k % 3 == 0 {         // (at the very edge of a segment's reach)
+                let l = ms[0];
+                q = [l.p[0][0] + (l.half + 1.5) * if k % 2 == 0 { 1.0 } else { -1.0 }, l.p[0][1]];
+            }
+            let near: Vec<&Mask> = made.iter().filter(|m| boxes_meet(&[q[0] - 9.0, q[1] - 2.0, q[0], q[1] + 40.0], &m.b))
+                .collect();
+            assert_eq!(masked(q, &near), masked_all(q, ms, 1.5), "{q:?}");
+            inside += masked(q, &near) as usize;
+        }
+        assert!(inside > 100 && inside < 5900, "{inside}");
+    }
+
+    #[test]
+    fn a_long_line_s_projection_is_every_segment_s() {
+        let mut seed = 5u64;
+        let mut r = |a: f64, b: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            a + (b - a) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
+        };
+        for k in 0..40 {
+            let (mut q, mut u) = ([r(-9e4, 9e4), r(-9e4, 9e4)], r(0.0, 6.0));
+            let p: Vec<[f64; 2]> = (0..20 + k * 17).map(|i| {
+                u += r(-0.3, 0.3);
+                if i % 11 != 10 {           // (now and then a repeated point)
+                    q = [q[0] + 4.0 * u.dcos(), q[1] + 4.0 * u.dsin()];
+                }
+                if k % 5 == 0 { [(i % 40) as f64 * 4.0, (i / 40) as f64 * 8.0] } else { q }    // (a grid: equal distances)
+            }).collect();
+            let l = Line::new(p, 5.0);
+            for i in 0..400 {
+                let c = l.p[(i * 7) % l.p.len()];
+                let w = [2.0, 40.0, 900.0][i % 3];
+                let at = if k % 5 == 0 { [c[0] + 2.0, c[1] + 4.0] } else { [c[0] + r(-w, w), c[1] + r(-w, w)] };
+                let mut all = (f64::INFINITY, 0.0, 0.0);
+                l.nearest(at, 0, l.p.len() - 1, &mut all);
+                let g = l.project(at);
+                assert_eq!((g.0.to_bits(), g.1.to_bits(), g.2.to_bits()),
+                           (all.1.to_bits(), all.2.to_bits(), all.0.sqrt().to_bits()), "{k} {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_lowered_past_a_patch_s_reach() {
+        let mut seed = 3u64;
+        let mut r = |a: f64, b: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            a + (b - a) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
+        };
+        let (mut some, mut spared) = (0, 0);
+        for k in 0..300 {
+            let (mut q, mut u) = ([r(-9e3, 9e3), r(-9e3, 9e3)], r(0.0, 6.0));
+            let turn = [0.05, 0.6, 1.0, 2.5][k % 4];        // (the last two: bends that keep the whole box)
+            let p: Vec<[f64; 2]> = (0..2 + k % 30).map(|i| {
+                u += r(-turn, turn);
+                if i % 7 != 6 || k % 3 != 0 {   // (now and then a repeated point: the whole box)
+                    let l = r(1.0, 40.0);
+                    q = [q[0] + l * u.dcos(), q[1] + l * u.dsin()];
+                }
+                q
+            }).collect();
+            let l = Line::new(p, 5.0);
+            let n = 1 + k % 12;
+            let (a, b) = (k % 5, k % 5 + 1 + k % 3);
+            let pt = Patch {
+                s: (0..n).map(|i| if n == 1 { 0.0 } else { l.length() * i as f64 / (n - 1) as f64 }).collect(),
+                zl: vec![1.0; n], zr: vec![2.0; n], ol: (0..n).map(|_| r(5.0, 30.0)).collect(),
+                or: (0..n).map(|_| r(5.0, 30.0)).collect(),
+                w: (0..n).map(|i| if i >= a && i < b { r(0.1, 1.0) } else { 0.0 }).collect(),
+            };
+            let bx = l.bbox();
+            let o = pt.ol.iter().chain(pt.or.iter()).fold(0.0f64, |a, &v| a.max(v)) + 7.0;
+            let whole = [bx[0] - o, bx[1] - o, bx[2] + o, bx[3] + o];
+            let reach = reach_box(&l, &pt, 4.0, 3.0);
+            for _ in 0..400 {
+                let at = [r(whole[0], whole[2]), r(whole[1], whole[3])];
+                let was = lowering(at, 50.0, &[&l], &[&pt], &[whole], 4.0, 3.0);
+                let now = lowering(at, 50.0, &[&l], &[&pt], &[reach], 4.0, 3.0);
+                assert_eq!(was.to_bits(), now.to_bits(), "{k} {at:?}");
+                some += (was > 0.0) as usize;
+                spared += !boxes_meet(&[at[0], at[1], at[0], at[1]], &reach) as usize;
+            }
+        }
+        assert!(some > 1000 && spared > 5000, "{some} {spared}");
+    }
+
+    #[test]
+    fn runs_of_points_are_lowered_as_each_alone() {
+        let mut seed = 11u64;
+        let mut r = |a: f64, b: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            a + (b - a) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
+        };
+        let lines: Vec<Line> = (0..60).map(|_| {
+            let q = [r(0.0, 900.0), r(0.0, 900.0)];
+            Line::new(vec![q, [q[0] + r(-90.0, 90.0), q[1] + r(-90.0, 90.0)], [q[0] + r(90.0, 150.0), q[1]]], 5.0)
+        }).collect();
+        let patches: Vec<Patch> = lines.iter().map(|l| Patch {
+            s: vec![0.0, l.length() / 2.0, l.length()], zl: vec![r(0.0, 5.0), 3.0, 2.0], zr: vec![1.0, r(0.0, 5.0), 2.0],
+            ol: vec![9.0, 14.0, r(6.0, 40.0)], or: vec![9.0, 20.0, 9.0], w: vec![1.0, 0.5, r(0.0, 1.0)],
+        }).collect();
+        let boxes: Vec<[f64; 4]> = lines.iter().zip(patches.iter()).map(|(l, p)| {
+            let (b, o) = (l.bbox(), p.ol.iter().chain(p.or.iter()).fold(0.0f64, |a, &v| a.max(v)) + 7.0);
+            [b[0] - o, b[1] - o, b[2] + o, b[3] + o]
+        }).collect();
+        let (mut e, mut n, mut base) = (vec![], vec![], vec![]);
+        for i in 0..5000 {
+            let k = i % 700;
+            e.push(if k < 600 { k as f64 * 1.5 } else { r(-50.0, 950.0) });
+            n.push(if k < 600 { (i / 700) as f64 * 120.0 } else { r(-50.0, 950.0) });
+            base.push(if i % 97 == 0 { f64::NAN } else { r(0.0, 20.0) });
+        }
+        e[40] = f64::NAN;
+        let mut got = vec![0.0; e.len()];
+        lowerings(&e, &n, &base, &lines, &patches, &boxes, 4.0, 3.0, |i, low| got[i] = low);
+        let (lr, pr): (Vec<&Line>, Vec<&Patch>) = (lines.iter().collect(), patches.iter().collect());
+        let mut some = 0;
+        for i in 0..e.len() {
+            let want = if base[i].is_finite() { lowering([e[i], n[i]], base[i], &lr, &pr, &boxes, 4.0, 3.0) } else { 0.0 };
+            assert_eq!(got[i].to_bits(), want.to_bits(), "{i}");
+            some += (want > 0.0) as usize;
+        }
+        assert!(some > 300, "{some}");
     }
 
     fn deck() -> Line {

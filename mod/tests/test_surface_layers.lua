@@ -87,13 +87,21 @@ do
   end
   local nBush = 0
   for _, d in ipairs(gc.DEFS) do if d.layer == gc.BUSH then nBush = nBush + 1 end end
-  local BUSH_BLOCK = { { 'bngEarthGroundGrass', 'GRASS' }, { gc.BUSH, 'DIRT' } }
+  -- (blocks listing every layer of the generic profile: an object is only made once a block lists its layer)
+  local ALL, BUSH_BLOCK, had = {}, {}, {}
+  for _, d in ipairs(gc.DEFS) do
+    if not had[d.layer] then
+      had[d.layer] = true
+      if d.layer ~= gc.BUSH then ALL[#ALL + 1] = { d.layer, 'GRASS' } end
+      BUSH_BLOCK[#BUSH_BLOCK + 1] = { d.layer, 'GRASS' }
+    end
+  end
   -- a block without the bush layer: its files are not read; the first block with it adds the bush floor
   do
     local read, matLoads, realLoad, realReadAll = {}, {}, _G.loadJsonMaterialsFile, _G.readFile
     _G.readFile = function(p) read[#read + 1] = p; return realReadAll(p) end
     _G.loadJsonMaterialsFile = function(p) matLoads[#matLoads + 1] = p end
-    T.check(gc.ensure({ { 'bngEarthGroundGrass', 'GRASS' } }) == true and gc.status().objects == #gc.DEFS - nBush,
+    T.check(gc.ensure(ALL) == true and gc.status().objects == #gc.DEFS - nBush,
       'no bush layer: no bush objects')
     local jri = false
     for _, p in ipairs(read) do jri = jri or p == gc.SOURCES.jri.items or p == gc.SOURCES.hirochi_floor.items end
@@ -101,7 +109,7 @@ do
     T.check(not jri, 'no bush layer: the bush files not read')
     T.check(gc.ensure(BUSH_BLOCK) == true and gc.status().objects == #gc.DEFS, 'a later bush block adds the bush floor')
     -- a teleport to a block without the bush layer: the rebuild leaves the bush floor out (Codex r1 on #1574)
-    T.check(gc.ensure({ { 'bngEarthGroundGrass', 'GRASS' } }) == true, 'a block without bush after one with it')
+    T.check(gc.ensure(ALL) == true, 'a block without bush after one with it')
     T.check(gc.rebuild() == true and gc.status().objects == #gc.DEFS - nBush,
       'the rebuild after leaving the bush: no bush objects (' .. gc.status().objects .. ')')
     -- a block with no layers at all (--surface off): the block last loaded decides too (Codex r1 P2 on #1574)
@@ -127,7 +135,7 @@ do
     end
     local lost = 0
     for _, d in ipairs(gc.DEFS) do if d.source == source then lost = lost + 1 end end
-    T.check(gc.ensure({ { 'bngEarthGroundGrass', 'GRASS' } }) == true, source .. ' unreadable: the grass made')
+    T.check(gc.ensure(ALL) == true, source .. ' unreadable: the grass made')
     T.check(gc.ensure(BUSH_BLOCK) == true and gc.status().objects == #gc.DEFS - lost,
       source .. ' unreadable: the grass and the other bush definitions stay')
     T.check(gc.status().error ~= nil, source .. ' unreadable: said in the status')
@@ -172,6 +180,24 @@ do
   T.check(after ~= nil and after ~= before and gc.status().objects == #gc.DEFS, 'rebuild: new objects, one per definition')
   -- the settings page: density remakes the objects with the factor; off / on act at once
   local n1 = tonumber(scenetree.findObject(gc.PREFIX .. gc.DEFS[1].src).fields.maxElements)
+  local function elements(src) return tonumber(scenetree.findObject(gc.PREFIX .. src).fields.maxElements) end
+  local season = require('beamngEarth/seasonlook')
+  local dry, shrubs = elements('grass_dry_1'), elements('shrubs_near')
+  season.setMode('auto', '01-15')
+  season.update(true, 40, 14)
+  local green = elements('small_grass_close')
+  T.check(green < n1 and elements('grass_dry_1') > dry and elements('shrubs_near') == shrubs,
+    'winter on grassland: fewer green blades, more dry ones, other layers untouched')
+  fl = flushes
+  gc.setDormancy(0.98)
+  T.check(flushes == fl, 'same dormancy step: no rebuild')
+  gc.setSnow(0.5)
+  T.check(elements('small_grass_close') == green / 2, 'snow thins the seasonal mix')
+  gc.setSnow(1)
+  season.setMode('auto', '07-01')
+  season.update(true, 40, 14)
+  T.check(elements('small_grass_close') == n1 and elements('grass_dry_1') == dry, 'summer restores the original mix')
+  season.setMode(nil)
   T.check(gc.setDensity('low') == true and gc.status().density == 0.5, 'density low')
   local n2 = tonumber(scenetree.findObject(gc.PREFIX .. gc.DEFS[1].src).fields.maxElements)
   T.check(math.abs(n2 - n1 / 2) <= 1, 'density low: half the elements (' .. tostring(n1) .. ' -> ' .. tostring(n2) .. ')')

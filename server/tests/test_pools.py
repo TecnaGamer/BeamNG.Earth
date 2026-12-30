@@ -1721,6 +1721,136 @@ class HungDumpTest(unittest.TestCase):
         self.assertIn("None", r.stdout)                 # (and the job ran to its end: not stopped)
 
 
+    def run_code(self, code):
+        import subprocess, textwrap
+        code = "import sys, os\nsys.path.insert(0, %r)\n" % os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                         "..") + textwrap.dedent(code)
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+
+    def test_threads_running_python_meanwhile(self):
+        """Hundreds of dumps while 20 threads call and return: faulthandler's own timer, which reads their frames as
+        they run, ended the process with a segmentation fault here."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.002"
+            import pools, threading, time
+            src = "def f(a):\\n return [g(a) for _ in range(3)]\\ndef g(a): return a\\nf(1)"
+            def rec(k):
+                return 0 if k == 0 else 1 + rec(k - 1)
+            def work():
+                while True:
+                    exec(compile(src, "<x>", "exec"), {})
+                    rec(12)
+                    time.sleep(0)
+            for _ in range(20):
+                threading.Thread(target=work, daemon=True).start()
+            for _ in range(200):
+                pools._call(time.sleep, (0.04,), {})
+            print("alive", flush=True)
+            os._exit(0)
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "alive"), r.stderr[-2000:])
+        # (that dumps were written at all; how many of the 200 depends on the machine: 102 to 144 when it was idle)
+        self.assertGreater(r.stderr.count("Timeout ("), 20)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "a libc call that keeps the GIL")
+    def test_a_process_whose_gil_is_held(self):
+        """No Python timer runs there: faulthandler's own one tells where it hangs."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.2"
+            import ctypes, pools
+            pools.HUNG_DUMP_STUCK_S = 0.3
+            usleep = ctypes.PyDLL(None).usleep
+            pools._call(usleep, (900000,), {})
+            print("alive")
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "alive"), r.stderr[-2000:])
+        self.assertIn("Timeout (0:00:00.500000)!", r.stderr)
+        self.assertIn("pools.py", r.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "resource limits")
+    def test_without_a_temporary_file(self):
+        """No descriptor left (a worker that leaks them), or the disk full: the stacks all the same."""
+        for limit in ("RLIMIT_NOFILE, (3, 3)", "RLIMIT_FSIZE, (0, 0)"):
+            r = self.run_code("""
+                os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+                import faulthandler, pools, resource, signal, tempfile, time
+                tempfile.gettempdir()
+                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                resource.setrlimit(resource.%s)
+                print(pools._call(time.sleep, (1.0,), {}))
+            """ % limit)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "None"), r.stderr)
+            self.assertIn("Timeout (", r.stderr, limit)
+            self.assertIn("Thread", r.stderr, limit)
+
+    def test_a_short_job_leaves_nothing_armed(self):
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+            import pools, threading, time
+            pools.HUNG_DUMP_STUCK_S = 0.1
+            for _ in range(50):
+                n = pools._call(abs, (-3,), {})
+            print(n)
+            time.sleep(0.8)
+            print(threading.active_count(), pools._dumper.jobs)
+        """)
+        # (2: the process's one dump thread, kept, not one a job)
+        self.assertEqual((r.returncode, r.stdout.split(), r.stderr), (0, ["3", "2", "[]"], ""))
+
+    def test_a_dump_that_could_not_be_armed_leaves_nothing_behind(self):
+        """faulthandler's own timer refused (no thread to be had) after ours was set: the job runs without a dump, and
+        none is written long after it ended."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+            import faulthandler, pools, time
+            def refused(*a, **k):
+                raise RuntimeError("unable to start watchdog thread")
+            faulthandler.dump_traceback_later = refused
+            print(pools._call(abs, (-3,), {}))
+            time.sleep(0.8)
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "3", ""))
+
+    def test_jobs_after_a_pause_and_two_at_once_are_told(self):
+        """One thread for every job: it slept past its first job with nothing to wait for, then two jobs at once run
+        long: each one's stacks; a short one between them is not told."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.4"
+            import pools, threading, time
+            pools._call(abs, (-3,), {})
+            time.sleep(0.8)
+            two = [threading.Thread(target=pools._call, args=(time.sleep, (t,), {})) for t in (0.9, 0.9)]
+            two[0].start()
+            time.sleep(0.1)
+            two[1].start()
+            for t in two:
+                t.join()
+            pools._call(abs, (-3,), {})
+            time.sleep(0.6)
+            print(threading.active_count())
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "2"), r.stderr)
+        self.assertEqual(r.stderr.count("Timeout ("), 2, r.stderr)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "fork")
+    def test_a_forked_child_has_a_dump_thread_of_its_own(self):
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+            import pools, time
+            pools._call(abs, (-3,), {})
+            time.sleep(0.6)     # (the parent's thread asleep in the lock's queue: the child gets a copy of that)
+            pid = os.fork()
+            if not pid:
+                pools._call(abs, (-3,), {})
+                time.sleep(0.6)         # (its thread asleep with no job: the next one has to wake it, not the parent's)
+                pools._call(time.sleep, (0.8,), {})
+                os._exit(0)
+            print(os.waitpid(pid, 0)[1])
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "0"), r.stderr)
+        self.assertEqual(r.stderr.count("Timeout ("), 1, r.stderr)
+
+
 class RecycleFutTest(unittest.TestCase):
     def test_recycle_on_a_job_is_refused_once_it_is_done(self):
         """recycle(fut=) (the watchdog's, earthd's hung-tile callers): the processes are killed only while the job the
@@ -2080,7 +2210,7 @@ class OverLimitTest(unittest.TestCase):
             before = src[:m.start()]
             gated.add(re.findall(r"(far_kw = dict\(|\"[a-z ]+\", )", before)[-1])
         self.assertEqual(gated, {"far_kw = dict(", '"far building", '})
-        late = src.index('poolsmod.RespawningPool(\n            "late"')
+        late = src.index('poolsmod.RespawningPool(\n                "late"')
         self.assertNotIn("over_limit_gate", src[late:src.index(")", src.index("initargs=", late))])
         # (the late pool still carries work the player can wait on: if either route goes, this test's reason does)
         self.assertIn("return self.late_pool", src)
@@ -2616,6 +2746,64 @@ class TasksPerChildTest(unittest.TestCase):
         finally:
             p.shutdown(wait=True)
 
+    def test_a_small_process_goes_on(self):
+        """tasks_keep_mb: past its jobs a process goes on while it is small, looked at after each further one; one that
+        has grown, one whose size cannot be read, and any while the server is over its memory limit is replaced."""
+        import budget
+        self.assertEqual(pools.tasks_per_child_kw(40, 800.0), {"tasks_per_child": 40, "tasks_keep_mb": 800.0})
+        self.assertEqual(pools.tasks_per_child_kw(40, 0), {"tasks_per_child": 40})
+        self.assertEqual(pools.tasks_per_child_kw(0, 800.0), {})
+        size, asked = [100.0], []
+
+        def process_mb(pid):
+            asked.append(pid)
+            if isinstance(size[0], Exception):
+                raise size[0]
+            return size[0]
+        p = pools.RespawningPool("test", 1, mp_context=SPAWN, **pools.tasks_per_child_kw(2, 800.0))
+
+        def run(n):
+            return [p.submit(os.getpid).result(timeout=120) for _ in range(n)]
+        try:
+            with unittest.mock.patch.object(budget, "process_mb", process_mb), \
+                    unittest.mock.patch.object(budget, "OVER_LIMIT", False):
+                first = run(1)
+                self.assertEqual(asked, [], "not looked at before it has had its jobs")
+                first += run(5)
+                self.assertEqual((len(set(first)), p.rotations), (1, 0), first)
+                self.assertEqual(set(asked), set(first))
+                for why, value in (("grown", 800.0), ("size unknown", None), ("size not read", OSError("gone"))):
+                    before = run(1)
+                    n = p.rotations
+                    size[0] = value
+                    run(1)                              # (the job after which it is looked at)
+                    after = run(1)
+                    self.assertNotEqual(before, after, why)
+                    self.assertEqual(p.rotations, n + 1, why)
+                    size[0] = 100.0
+                before = run(3)
+                self.assertEqual(len(set(before)), 1, before)
+                budget.OVER_LIMIT = True
+                run(1)
+                self.assertNotEqual(run(1), before[-1:], "over the memory limit: replaced after its jobs, as before")
+        finally:
+            p.shutdown(wait=True)
+
+    def test_a_small_process_goes_on_with_its_queue(self):
+        """The same with the jobs waiting in the pool, two processes and a job's own error among them."""
+        import budget
+        p = pools.RespawningPool("test", 2, mp_context=SPAWN, **pools.tasks_per_child_kw(2, 800.0))
+        try:
+            with unittest.mock.patch.object(budget, "process_mb", lambda pid: 100.0):
+                bad = p.submit(int, "x")
+                pids = [f.result(timeout=120) for f in [p.submit(os.getpid) for _ in range(20)]]
+                with self.assertRaises(ValueError):
+                    bad.result(timeout=120)
+                self.assertLessEqual(len(set(pids)), 2, pids)
+                self.assertEqual(p.rotations, 0)
+        finally:
+            p.shutdown(wait=True)
+
     def test_two_processes_errors_and_cancels(self):
         import time
         p = pools.RespawningPool("test", 2, mp_context=SPAWN, **pools.tasks_per_child_kw(2))
@@ -2728,6 +2916,10 @@ class TasksPerChildTest(unittest.TestCase):
             self.assertEqual(budget.tasks_per_child(), 0)
         with unittest.mock.patch.dict(os.environ, {"BNGE_TASKS_PER_CHILD": "7"}):
             self.assertEqual(budget.tasks_per_child(), 7)
+        with unittest.mock.patch.object(budget, "SHED_MB", 1400):
+            self.assertAlmostEqual(budget.tasks_keep_mb(), 1000.0)
+        with unittest.mock.patch.object(budget, "SHED_MB", 0):
+            self.assertEqual(budget.tasks_keep_mb(), 0.0, "no ceiling: by its jobs alone")
 
 
 _TOKENS = itertools.count()
@@ -3117,6 +3309,17 @@ class TransitionTableTest(unittest.TestCase):
         self.assertEqual((len(p._gen), p._gen_active, p._gen_jobs, p.rotations), (0, 0, 2, 0))
         return p
 
+    def s_tpc_kept(self, w):            # (a generation past its jobs, its processes small: it goes on)
+        with unittest.mock.patch.object(pools.RespawningPool, "_small", lambda self, cell: True):
+            p = w.top(pools.RespawningPool("t", 1, tasks_per_child=2, tasks_keep_mb=800.0))
+            w.jobs(p, 4)
+            for _ in range(2):
+                w.pump()
+                w.run_one()
+            w.pump()
+        self.assertEqual((len(p._gen), p._gen_active, p._gen_jobs, p.rotations), (1, 1, 3, 0))
+        return p
+
     def s_tpc_broken(self, w):
         p = self.s_tpc_queue(w)
         p._pool.die()
@@ -3405,7 +3608,7 @@ class TransitionTableTest(unittest.TestCase):
 
     def test_every_event_in_every_state(self):
         states, events = self._names("s_"), self._names("e_")
-        self.assertEqual((len(states), len(events)), (21, 29))
+        self.assertEqual((len(states), len(events)), (22, 29))
         played = 0
         for state in states:
             for event in events:

@@ -7,6 +7,7 @@ import threading
 import unittest
 import numpy as np
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import netfetch  # noqa: E402
@@ -145,6 +146,26 @@ class RoutingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             routing.parse({"code": "NoRoute", "routes": []})
 
+    def test_a_coarser_line_says_how_far_off_its_road_it_may_be(self):
+        # a zigzag of 10 m: more than MAX_POINTS vertices at the usual 4 m, none of them at 16 m
+        zig = [[i * 0.0002, (i % 2) * 0.00009] for i in range(routing.MAX_POINTS + 2)]
+        answer = lambda c: {"code": "Ok", "routes": [{"distance": 1.0, "duration": 1.0, "geometry": {"coordinates": c}}]}
+        r = routing.parse(answer(zig))
+        self.assertLessEqual(len(r["points"]), routing.MAX_POINTS)
+        self.assertGreater(r["slack"], routing.SIMPLIFY_M)
+        self.assertNotIn("slack", routing.parse(answer(zig[:100])), "an ordinary route: the answer as it was")
+        asked, simplify = [], routing.simplify
+
+        def spy(points, tol_m=routing.SIMPLIFY_M):
+            asked.append((points, simplify(points, tol_m)))
+            return asked[-1][1]
+        longer = [[i * 0.0002, (i % 2) * 0.00009] for i in range(routing.MAX_POINTS * 2)]   # (several coarser tries)
+        with mock.patch.object(routing, "simplify", spy):
+            routing.parse(answer(longer))
+        self.assertGreater(len(asked), 2)
+        for points, _ in asked[1:]:
+            self.assertEqual(points, asked[0][1], "each coarser line from the first: the tolerances do not add up")
+
     def test_resample_even_steps(self):
         line = [(39.0, -76.0), (39.0, -75.9)]              # ~8.6 km east, one straight segment
         r = routing.resample(line, max_points=20)
@@ -153,6 +174,14 @@ class RoutingTest(unittest.TestCase):
         self.assertAlmostEqual(r[-1][1], line[-1][1], places=6)
         for a, b in zip(r, r[1:]):
             self.assertGreater(b[2], a[2])
+
+    def test_thinning_keeps_point_objects_and_repeated_endpoints(self):
+        points = [[0., 179.], [0., 179.], [0., -180.], [0., -179.]]
+        first, last = routing.simplify(points)
+        self.assertIs(first, points[0])
+        self.assertIs(last, points[-1])
+        samples = routing.resample(points, max_points=5)
+        self.assertEqual([abs(lon) for _, lon, _ in samples], [179., 179.5, 180., 179.5, 179.])
 
     def test_resample_short_line_one_point(self):
         self.assertEqual(routing.resample([(39.0, -76.0)]), [(39.0, -76.0, 0.0)])
@@ -219,7 +248,7 @@ class RoutingTest(unittest.TestCase):
                     "maneuver": {"type": kind, "location": [lon, 64.1], **maneuver}}
         depart = step("depart", 900, -21.9, bearing_after=90)
         turn = step("roundabout", 100, -21.89, modifier="right", exit=3, bearing_before=90, bearing_after=180)
-        turn.update(ref="1", driving_side="right", intersections=[
+        turn.update(ref="1", driving_side="right", exits="12A;12B", mode="ferry", intersections=[
             {"lanes": [{"indications": ["straight", "right"], "valid": True},
                        {"indications": ["left"], "valid": False}]},
             {"lanes": [{"indications": ["left"], "valid": True}]}])
@@ -236,6 +265,8 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual([s["offset"] for s in got["steps"]], [0, 900, 1000, 1000, 1500])
         s = got["steps"][1]
         self.assertEqual((s["name"], s["ref"], s["modifier"], s["exit"]), ("Laugavegur", "1", "right", 3))
+        self.assertEqual((s["exits"], s["mode"]), ("12A;12B", "ferry"), "the exit's number; a ferry is said")
+        self.assertNotIn("mode", got["steps"][0], "(driving is not)")
         self.assertEqual((s["distance"], s["duration"], s["bearingBefore"], s["bearingAfter"]), (100, 10, 90, 180))
         self.assertEqual(s["location"], {"lat": 64.1, "lon": -21.89})
         self.assertEqual(s["lanes"], turn["intersections"][0]["lanes"], "only the maneuver's lanes")
@@ -254,6 +285,24 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(got["steps"][0]["type"], "future maneuver")
         self.assertEqual(got["steps"][0]["offset"], 30)
         self.assertEqual(len(got["points"]), 2)
+
+
+class RouteInstructionTest(unittest.TestCase):
+    def test_skipped_steps_still_count_and_leg_totals_override(self):
+        turn = {"type": "turn", "exit": True, "location": ["-70", "42"], "bearing_after": 360}
+        valid = {"maneuver": turn, "distance": 4, "intersections": [{}, {"lanes": []}]}
+        steps = routing._steps([None, {"steps": [{"distance": 1.25}, valid], "distance": 6.75},
+                                {"steps": [valid]}])
+        self.assertEqual([(s["leg"], s["offset"]) for s in steps], [(2, 1.2), (3, 6.8)])
+        self.assertEqual(steps[0]["location"], {"lat": 42.0, "lon": -70.0})
+        for key in ("exit", "lanes", "bearingAfter"):
+            self.assertNotIn(key, steps[0])
+
+    def test_valhalla_skipped_index_and_exit(self):
+        steps = routing.valhalla_steps([{"begin_shape_index": True, "length": 0.002},
+                                       {"begin_shape_index": 0, "type": 26, "roundabout_exit_count": 3}],
+                                      [(12.0, 34.0)])
+        self.assertEqual([(s["type"], s["offset"], s["exit"]) for s in steps], [("roundabout", 2.0, 3)])
 
 
 if __name__ == "__main__":

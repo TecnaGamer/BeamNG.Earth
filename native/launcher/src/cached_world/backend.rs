@@ -204,7 +204,12 @@ impl Backend for Cached {
                         Ok(None) => {}
                     }
                 }
-                self.pool.cancel(r.id);
+                // After a refusal the game stays where it is and asks again.
+                if r.is_teleport(&self.info) {
+                    self.pool.cancel(r.id);
+                } else {
+                    self.pool.supersede(r.id);
+                }
                 if let Some(seq) = r.client.preparations.begin() {
                     r.client.preparations.end(seq, false);
                 }

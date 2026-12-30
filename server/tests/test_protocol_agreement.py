@@ -147,9 +147,11 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "catchup",                                    # the catch-up boost: a driving player behind (test_catchup)
                        "where_result",                               # the status bar: asked by the mod while driving
                        "map_labels_result",                          # the 3D map's labels: asked in map mode
+                       "map_extras_result",                          # the 2D map's places and city border (test_mapextras)
                        "places_result",                              # the modding API's places (test_places_api)
                        "towns_result",                               # the modding API's towns (test_places_api)
                        "place_details_result",                       # the modding API's place details (test_place_details)
+                       "place_photos_result",                        # the modding API's place photos (test_place_photos)
                        "ground_result",                              # the modding API's ground heights (test_places_api)
                        "globe",                                      # the 3D map's globe: needs EOX tiles
                        "random_place_result", "place_previews_ready",  # the level select: map data / imagery
@@ -175,6 +177,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "addon_apply", "addon_added",                 # test_addons, test_addons.lua)
                        "geocode_result", "route_result",             # only when the map / GPS asks
                        "stations_result",                            # only when the station finder asks
+                       "bus_lines_result",                           # only when the bus lines window asks
                        "cache_map_result",                           # only when the map's cache view asks
                        "area_plan_result", "areas",                  # saved areas: a Server with a Cache (test_areas)
                        "route_download",                             # only when the GPS plans a route (routeahead.py)
@@ -326,10 +329,11 @@ class AgreementTableTest(unittest.TestCase):
         self.assertTrue({"pose.cam", "weather.cover", "weather.wind", "weather.aloft"} <= set(NESTED))
 
     def test_profile_mismatch_fields(self):
-        # Native sessions leave settings untouched. The existing server sends just the two paths.
+        # The two paths always. The Python server adds kept (it saved the game's folder or not), the native one saved.
         fields = SERVER_TO_MOD["user_dir_mismatch"]
         self.assertEqual(fields["game"], F(str))
         self.assertEqual(fields["server"], F(str))
+        self.assertEqual(fields["kept"], F(bool, OPT))
         self.assertEqual(fields["saved"], F(bool, OPT))
         self.assertNotIn("relaunch", fields)
         core = code_only((LUA / "core.lua").read_text(encoding="utf-8"), "--")
@@ -342,7 +346,7 @@ class AgreementTableTest(unittest.TestCase):
         spec = TABLE["server_to_mod"]["hello"]["fields"]["apiCaps"]
         self.assertEqual(spec["type"], "list")
         self.assertTrue(spec.get("optional"))
-        self.assertEqual(list(earthd.API_CAPS), ["placeDetails"])
+        self.assertEqual(list(earthd.API_CAPS), ["placeDetails", "placePhotos"])
         self.assertEqual(earthd.PROTOCOL, 4)
         api = (LUA / "api.lua").read_text(encoding="utf-8")
         self.assertIn("apiCaps", api)
@@ -382,7 +386,7 @@ class SessionsAgreementTest(test_server.ServerHarness):
                      "sessions": [old, self.server.sid]})
         m, _ = self.c.until(lambda m: m["type"] == "hello", 10)
         self.assertNotIn("sessions", m, "the server's hello is unchanged")
-        self.assertEqual(m.get("apiCaps"), ["placeDetails"], "the modding API calls this server answers")
+        self.assertEqual(m.get("apiCaps"), ["placeDetails", "placePhotos", "placePhotosToken"], "the modding API calls this server answers")
         self.assertEqual(self.conn().sessions, {old})
         self.c.send({"type": "pose", "anchorId": 99, "x": 0, "y": 0, "z": 0, "vx": 0, "vy": 0, "lat": test_server.LAT,
                      "lon": test_server.LON, "speed": 0, "held": [], "sessions": [old]})
@@ -1004,6 +1008,28 @@ class ColormatchHelloTest(test_server.ServerHarness):
         self.assertEqual(m["colormatch"], "s2")
         self.assertIn("colormatch", SERVER_TO_MOD["hello"])
         self.assertIn(m["colormatch"], colormatchmod.MODES)
+
+
+class SnowPacksHelloTest(test_server.ServerHarness):
+    """hello.snowPacks / wet_packs.snow: absent with Winter off (the default hello is unchanged); on, true only once
+    the snow look's packs are verified (terrainprefill; tq 799)."""
+
+    def hello(self):
+        self.c.send({"type": "hello", "protocol": 4, "format": self.MOD_FORMAT, "modVersion": "0.4.0"})
+        return self.c.until(lambda m: m["type"] == "hello", 10)[0]
+
+    def test_hello_snow_packs(self):
+        import snowcover
+        from unittest import mock
+        self.assertNotIn("snowPacks", self.hello())
+        with mock.patch.object(snowcover, "ON", True):
+            self.assertIs(self.hello()["snowPacks"], False)
+            self.server.snow_packs_ready(True)
+            m = self.server.wet_packs_msg()[1]
+            self.assertIs(m["snow"], True)
+            self.assertLessEqual(set(m) - {"type"}, set(SERVER_TO_MOD["wet_packs"]))
+            self.assertIs(self.hello()["snowPacks"], True)
+        self.assertIn("snowPacks", SERVER_TO_MOD["hello"])
 
 
 class MapPortHelloTest(test_server.ServerHarness):

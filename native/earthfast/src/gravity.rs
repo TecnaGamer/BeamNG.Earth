@@ -7,6 +7,12 @@ use crate::dm::Dm;
 use numpy::{IntoPyArray, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
+pub(super) mod field;
+pub(super) mod radial;
+mod normal;
+pub(super) mod normal_binding;
+mod wgs84;
+
 #[allow(clippy::too_many_arguments)]
 fn row_sums<C: Copy + Into<f64>>(t: f64, u: f64, lam: f64, ra: &[f64], rb: &[f64], coef: &[C], ncol: usize,
                                  off: &[i64], sect_next: &[f64], log_sect0: &[f64], every: usize, rescale: f64,

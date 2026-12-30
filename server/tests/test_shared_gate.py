@@ -198,7 +198,9 @@ class SharedGateTest(unittest.TestCase):
         self.assertIsNotNone(nf.shared_gate(HOST, nf.POLICIES[HOST]))
         self.assertTrue(nf.POLICIES["apps.geo.fpac.usda.gov"].shared)
         self.assertTrue(nf.POLICIES["imagery.nationalmap.gov"].shared)
-        regional = [p for p in nf.POLICIES.values() if p.optional and p.max_conc == 1 and p.binary and p.rate == 1.0]
+        # (not the weekly route archives: our own hosts, fetched by the server's main process alone, routerelations.py)
+        regional = [p for h, p in nf.POLICIES.items() if p.optional and p.max_conc == 1 and p.binary and p.rate == 1.0
+                    and not h.endswith("#" + nf.ROUTE_MEMBERSHIP_LANE)]
         self.assertTrue(regional and all(p.shared for p in regional), "the regional exports")
 
 

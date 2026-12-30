@@ -93,9 +93,12 @@ TLM_CELLS = "tlm1"          # the "tlm" source's cell folder and the tag of the 
 # the "hk" source's cell folder (<source> above) and the tag of the plans made with it (hk_tags): changed with its
 # heights, so that cells and plans kept under the old one are not read (hk / hk1: a deck the median of 15 DSM reads
 # across it; hk2: the one surface deck_lidar finds in the DSM pixels round its line; hk3: the lines asked for to
-# HK_LINE_TOL_DEG and their vertices roadzhk.VERTEX_MIN_M apart or more, a cell before held up to a million). Not
-# VERSION: every source's cells
-HK_CELLS = "hk3"
+# HK_LINE_TOL_DEG and their vertices roadzhk.VERTEX_MIN_M apart or more, a cell before held up to a million; hk4: the
+# untagged stretches of an elevated structure and the approaches down from its ends, _hk_gaps, _hk_approaches, and the
+# bridge parts measured on their own lines beside the government's, OWN_ROWS, each read off the DSM pixels that are
+# no other deck's and only where that is the surface across the part, roadzhk.hidden_pixels, across). Not VERSION:
+# every source's cells
+HK_CELLS = "hk4"
 LIDAR_INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "usgs3dep_index.json.gz")
 PROVIDER = None             # the server's RoadZ (MapData makes it): BridgeProfiles / Grader ask it
 
@@ -159,6 +162,16 @@ DATUM_NEAR_M = 300.0        # m round a part's ends its source's ground roads gi
 DATUM_NEAR_MIN = 5
 DEM_ZOOM = 15
 MEM_CELLS = 96
+# A bridge measured under an elevated railway (RoadZ._rail_topped, earthfast raildeck.rs): the survey sees the tracks. Its
+# measured line is left out where a railway above the ground lies within RAIL_TOP_REACH_M of RAIL_TOP_SHARE of it and it
+# ends RAIL_TOP_STEP_M or more over the ground 10 to 30 m past a free end (no other bridge's end within RAIL_TOP_JOINT_M).
+# Chicago's Lake Street under the "L" stood 6 m over its own street (GitHub #1785). A bridge the trains share with the
+# cars (Manhattan's) comes down to its streets, so its heights are kept.
+RAIL_TOP_REACH_M = 6.0
+RAIL_TOP_SHARE = 0.5
+RAIL_TOP_STEP_M = 4.0
+RAIL_TOP_JOINT_M = 2.5
+RAIL_TOP_CLASSES = ("standard_gauge", "narrow_gauge", "light_rail", "subway", "tram", "monorail")
 # The elevated ground stretches (roads.lidar_gap_candidates / _lidar_gaps): measured in the decks' own lidar read, a
 # stretch is elevated from the deck's end while its surface stays LIDAR_GAP_RISE_M or more over our DTM (the first
 # station within LIDAR_GAP_END_TOL_M of the deck's measured end), LIDAR_GAP_MISS stations without passed over; kept when
@@ -168,6 +181,23 @@ LIDAR_GAP_RISE_M = 3.0
 LIDAR_GAP_END_TOL_M = 1.5
 LIDAR_GAP_MISS = 1
 LIDAR_GAP_MIN_M = 8.0
+HK_GAP_ROUNDS = 4           # times Hong Kong asks the pieces going on from the stretches found (_hk_gaps)
+# Hong Kong's stretch goes on down to this far over the DTM, not LIDAR_GAP_RISE_M: a flyover's ramp there stands on
+# walls with a road at grade either side, and the planner draws the ground piece going on from the stretch on fill:
+# the roads beside a piece 3 m up were raised with it (share_corridors: 1.6 m at 22.37046 N 114.13449 E and at
+# 22.24973 N 114.16882 E, lab 2026-11-15). A deck raises nothing beside it.
+HK_GAP_RISE_M = 1.0
+# The LiDAR index's answers for a box (hklidar.Sheets.index: the sheets meeting it) are asked this much wider and the
+# last HK_INDEX_KEPT of a layer kept for the process (_hk_sheets_in): a cell's reads ask the same sheets again, its
+# lines', its decks', each round of its stretches' and its approaches', 10-14 requests a cell of a host limited to
+# 2 a second where the lines alone made 2. The index is the 2020 survey's: it does not change.
+HK_INDEX_PAD_M = 500.0
+# A bridge part whose own row stands HK_GAP_RISE_M over the DTM at under this share of its measured stations is no
+# structure in the survey (built after the 2020 flight, or held as ground by the DTM): it has no row, and is left to
+# the government's line and the inference as before. A deck was drawn along the floor of a 2020 building site, 22 m
+# under the decks it meets: Hong Kong (22.30192 N 114.23322 E, lab 2026-11-16).
+HK_DECK_MIN_SHARE = 0.25
+HK_INDEX_KEPT = 8
 LIDAR_GAPS_WAIT_S = float(os.environ.get("BNE_LIDAR_GAPS_WAIT", "8"))
 # the sources a road build waits that long at most for a cell of, the inference for the rest of the run meanwhile
 # (gap_answers). Hong Kong's read goes on where the lidar's stops (_read): its heights apply only once each sheet of the
@@ -261,6 +291,34 @@ def prefetched():
 APPROACH_END_TOL_M = 1.0
 APPROACH_REJOIN_M = 0.3
 APPROACH_MIN_DEV_M = 0.5
+APPROACH_SOURCES = ("lidar", "hk")      # (Hong Kong's on its DSM and DTM: RoadZ._hk_approaches)
+APPROACH_BESIDE = ("hk",)               # (kept beside the source's own ground lines; on coarse terrain too)
+# the least share of an approach's stations (to where it is back on the DTM) the DSM reader finds a surface at: the
+# lidar's road points lie all along an embankment, the reader's surface does not. A road given a row of 4 measured
+# stations in 20 is planned as a measured approach all the same, and was pinned to its deck's end 4 m over the deck
+# with a 20 % ramp down, where the planner before left it on the ground: Hong Kong (22.24755 N 114.15572 E)
+HK_APPROACH_MIN_SHARE = 0.5
+# Hong Kong's approach is given only where our terrain (the game's) is the survey's at the approach's ground end, within
+# this: the row's last height after the datum offset against our DEM there. Over reclaimed land our terrain is 0.0 and
+# the survey's ground 3-4 m up: an approach that ended "on the ground" 16 m from the deck's end at 4.9 m left the
+# planner no lift to ramp, and the road fell to 0 at 18 %, Hong Kong (22.31204 N 113.95722 E). Not given, the
+# planner ramps the road down itself
+HK_APPROACH_TERRAIN_M = 1.0
+# Sources whose ground line gives a ground part no height where a line of another tier lies OTHER_TIER_NEARER_M or more
+# nearer the station and its height is nearer our terrain under the station than the ground line's by over
+# APPROACH_END_TOL_M: that one is the road's own (the government holds as a deck a road the map draws on the ground),
+# the ground line a carriageway's beside it at another height. A street took the one 6-10 m beside it, 2.6 m over its
+# own ground, and the ramp of the bridge after it was filled up to that, 6.9 m over the road beside: Hong Kong
+# (22.27946 N 114.16113 E). (A ground line under or beside a deck's, the terrain's own height: kept.)
+OTHER_TIER_NEARER = ("hk",)
+OTHER_TIER_NEARER_M = 3.0
+# The sources whose bridge parts have deck lines measured on the map's own lines too (Lines.own, as the lidar's
+# decks are: RoadZ._decks): a part takes its own row alone (OWN_REACH_M off its line at most: another part's is
+# another deck's, a viaduct's row 5 to 7 m beside a road 12 m under it was taken for the road's, Hong Kong
+# (22.33168 N 114.14187 E)), joined with the government's deck lines into one surface (observed,
+# roadzhk.one_surface): the government's heights where it has them, as before, the own row's where it has none.
+OWN_ROWS = ("hk",)
+OWN_REACH_M = 1.5
 SESSION_ENV = xproc.RUN_ENV
 
 class GapAnswers(dict):
@@ -319,35 +377,49 @@ def _await_part(lock, pp, wait_s=None):
     end = time.monotonic() + (PART_WAIT_S if wait_s is None else wait_s)
     seen = token = None
     pid, recheck = None, 0.0
-    while True:
-        if os.path.exists(pp):
-            return pp, False
-        if xproc.take(lock):
-            if os.path.exists(pp):              # (written just before its holder let go)
-                xproc.release(lock)
+    try:
+        while True:
+            if os.path.exists(pp):
                 return pp, False
-            return None, True
-        try:
-            st = os.stat(xproc.where(lock))     # (in the local folder with xproc.local_locks on)
-            now = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            now = None
-        if now is not None and now[1] > 0 and now != seen:     # (a new holder: its pid read once, as xproc.once)
-            seen = now
-            h = xproc._holder(lock)
-            token = xproc._token(lock)
-            pid, recheck = (h[2] if h is not None else None), time.monotonic() + xproc.ALIVE_RECHECK_S
-            if h is not None and not xproc.alive(h[2]) and xproc.break_dead(lock, token):
-                seen = None                         # (that holder's lock only; not broken now: the deadline below)
-                continue
-        elif seen is not None and now == seen and pid is not None and time.monotonic() >= recheck:
-            recheck = time.monotonic() + xproc.ALIVE_RECHECK_S       # (one that died since: xproc.once's)
-            if not xproc.alive(pid) and xproc.break_dead(lock, token):
-                seen = None
-                continue
-        if time.monotonic() > end:
-            return None, False
-        time.sleep(xproc.POLL_S)
+            if xproc.take(lock):
+                xproc._wait_clear()
+                if os.path.exists(pp):              # (written just before its holder let go)
+                    xproc.release(lock)
+                    return pp, False
+                return None, True
+            loc = xproc.where(lock)                 # (in the local folder with xproc.local_locks on)
+            try:
+                st = os.stat(loc)
+                now = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                now = None
+            if now is None:
+                xproc._wait_clear()
+            elif now[1] > 0 and now != seen:     # (a new holder: its pid read once, as xproc.once)
+                seen = now
+                h = xproc._holder(lock)
+                token = xproc._token(lock)
+                pid, recheck = (h[2] if h is not None else None), time.monotonic() + xproc.ALIVE_RECHECK_S
+                if h is not None and not xproc.alive(h[2]) and xproc.break_dead(lock, token):
+                    seen = None                         # (that holder's lock only; not broken now: the deadline below)
+                    xproc._wait_clear()
+                    continue
+                if pid is not None:
+                    xproc._wait_set(pid, loc)
+                else:
+                    xproc._wait_clear()
+            elif seen is not None and now == seen and pid is not None and time.monotonic() >= recheck:
+                recheck = time.monotonic() + xproc.ALIVE_RECHECK_S       # (one that died since: xproc.once's)
+                if not xproc.alive(pid):
+                    xproc._wait_clear()
+                    if xproc.break_dead(lock, token):
+                        seen = None
+                        continue
+            if time.monotonic() > end:
+                return None, False
+            time.sleep(xproc.POLL_S)
+    finally:
+        xproc._wait_clear()
 
 
 _TOKEN = re.compile(r"[a-z0-9]+")
@@ -423,6 +495,13 @@ def hk_cell(key):
     return bool(hk_tags(key))
 
 
+def hk_folder():
+    """The folder of this server's Hong Kong cells: HK_CELLS, "-nogaps" when they are built without the ground
+    stretches (roads.LIDAR_GAPS_ON off), as the lidar's "lidar-nogaps" (RoadZ._path)."""
+    import roads
+    return HK_CELLS + ("" if roads.LIDAR_GAPS_ON else "-nogaps")
+
+
 _HK_LINES = {}          # path -> (mtime, has lines) of the Hong Kong cells hk_credited_near looked at
 
 
@@ -434,7 +513,7 @@ def hk_credited_near(cache_dir, lat, lon, near_m):
     d = near_m / 111320.0
     k = max(0.05, dmath.cos(math.radians(lat)))
     for key in mapcells.cells_for_bbox(lat - d, lon - d / k, lat + d, lon + d / k):
-        p = os.path.join(cache_dir, "roadz", f"v{VERSION}", HK_CELLS, str(key) + ".npz")
+        p = os.path.join(cache_dir, "roadz", f"v{VERSION}", hk_folder(), str(key) + ".npz")
         try:
             mt = os.stat(p).st_mtime
             got = _HK_LINES.get(p)
@@ -446,6 +525,171 @@ def hk_credited_near(cache_dir, lat, lon, near_m):
         if got[1]:
             return True
     return False
+
+
+def _box_candidates(feats, key):
+    """roads.lidar_gap_candidates of roads layer feats whose deck end (the line's first point) lies in cell key's box:
+    the cell's own (RoadZ._gap_candidates)."""
+    import roads
+    lon0, lat0, lon1, lat1 = key.bounds()
+    return [c for c in roads.lidar_gap_candidates(feats)
+            if lon0 <= c[1][0, 0] < lon1 and lat0 <= c[1][0, 1] < lat1]
+
+
+def _covered(feats):
+    """The ids of the roads layer feats' roads the map has covered anywhere (is_covered: the DSM there is the cover, a
+    noise enclosure's roof)."""
+    t = feats.rules.get("flags")
+    if t is None or not len(t.feature):
+        return set()
+    return {str(feats.ids[f]) for f, v in zip(t.feature.tolist(), t.value) if "is_covered" in str(v)}
+
+
+_HK_MEMO_LOCK = threading.Lock()
+# hk_chain_owners' cells and each neighbour's reach, by the cell (_bnge_cell: the cell, the layer, the map data's
+# versions) beyond the layer object, as roads._FACTS_MEM: the map data's memory cache reloads the layers, and each
+# reloaded copy made them again, 407 times for the 69 cells of a cold first visit at Kwun Tong, ~10 s each
+# (2026-12-01). Not roads._cell_memo: that shares nothing of a layer on the lidar rule, and these do not read the lidar.
+_HK_MEMO = OrderedDict()
+HK_MEMO_KEPT = 1024         # entries (a few road ids or cell names each)
+HK_CHAIN_FORMAT = 1         # hk_chain_owners' cells on disk (roads._facts_store): bump when what they are made of changes
+
+
+def _hk_kept(feats, name, make, store=None):
+    """make() of roads layer feats, kept on it and in _HK_MEMO by its cell (a stand-in's not: _bnge_fallback), and
+    handed to store. make returns (value, whole): one made short (not whole, or this thread faulted while it ran) is
+    kept nowhere."""
+    st = feats.__dict__
+    got = st.get(name)
+    if got is not None:
+        return got
+    cid = st.get("_bnge_cell") if "_bnge_fallback" not in st else None
+    mk = (cid, name) if cid is not None else None
+    if mk is not None:
+        with _HK_MEMO_LOCK:
+            got = _HK_MEMO.get(mk)
+            if got is not None:
+                _HK_MEMO.move_to_end(mk)
+        if got is not None:
+            st[name] = got
+            return got
+    import revisit
+    f0 = revisit.thread_faults()
+    got, whole = make()
+    if whole and revisit.thread_faults() == f0:
+        st[name] = got
+        if mk is not None:
+            with _HK_MEMO_LOCK:
+                _HK_MEMO[mk] = got
+                while len(_HK_MEMO) > HK_MEMO_KEPT:
+                    _HK_MEMO.popitem(last=False)
+            if store is not None:
+                store(got)
+    return got
+
+
+def _hk_reach(feats, key):
+    """The ids of the roads cell key's Hong Kong rounds may find a stretch on (feats: its roads layer, with every road
+    touching it): every round's candidates (_hk_rounds) from its own first ones on (_box_candidates), each one's whole
+    line taken for a stretch (a real one ends there or before it). Pure in feats: kept by its cell (_hk_kept)."""
+    def make():
+        def whole(new):
+            return [(c[0], tuple(float(v) for v in c[1][0]), tuple(float(v) for v in c[1][-1])) for c in new]
+        asked, _got = _hk_rounds(feats, _box_candidates(feats, key), _covered(feats), whole)
+        return frozenset(c[0] for a in asked[:-1] for c in a), True     # (asked[-1]: the approaches')
+    return _hk_kept(feats, "_hk_reach", make)
+
+
+def hk_chain_owners(feats):
+    """The cells round roads layer feats' cell (mapdata's _bnge_neighbours) whose Hong Kong rounds may find a stretch
+    on a road whose level ranges are made in feats' cell (its home cell, roads.HOME_RANGES_ON; every road of feats
+    without): a stretch going on from a deck there over pieces in a row (_hk_rounds) may end on a piece at home here,
+    where no bridge and no candidate leads to that cell (review of PR 1449). By _hk_reach, from the layers at hand (a
+    cell without one has no roads to reach); every one when they could not be read (not kept, nor any made with a
+    stand-in's). Kept by the cell (_hk_kept) and on disk with its facts (roads._facts_store, HK_CHAIN_FORMAT): the
+    next visit's process has them without making its neighbours' reach (12 to 48 thread-s of each first warm plan of
+    four places, 2026-12-02)."""
+    import roads
+    me = feats.__dict__.get("_bnge_cell")
+    hook = feats.__dict__.get("_bnge_neighbours")
+    if me is None or hook is None or not len(feats):
+        return set()
+    try:
+        key = mapcells.CellKey(*(int(v) for v in str(me[0]).split("/")))
+    except (TypeError, ValueError):     # (not a z/x/y cell: a test's name)
+        return set()
+
+    loaded = []
+
+    def make():
+        kept = roads._facts_load(feats, "hkchain", HK_CHAIN_FORMAT)
+        try:
+            if isinstance(kept, list):
+                got = frozenset(mapcells.CellKey(*(int(v) for v in str(n).split("/"))) for n in kept)
+                loaded.append(True)
+                return got, True
+        except (TypeError, ValueError):
+            pass
+        ids = feats.ids.tolist()
+        mine = ({fid for fid, home in zip(ids, roads._home_cells(feats)) if home == me[0]} if roads.HOME_RANGES_ON
+                else set(ids))
+        want = {str(k): k for k in key.neighbours() if "hk" in sources_at(*k.center(), True)}
+        if not mine or not want:
+            return frozenset(), True
+        try:
+            layers = roads._near_layers(hook, set(want))
+        except Exception as e:          # (asked: gap_answers' rule and fault while one is not in)
+            log.debug("hk chain owners of %s: %s: %s", me[0], type(e).__name__, e)
+            return frozenset(want.values()), False
+        out, whole = set(), True
+        for f in layers:
+            name = (f.__dict__.get("_bnge_cell") or (None,))[0] if f is not None else None
+            if name in want:
+                whole = whole and "_bnge_fallback" not in f.__dict__
+                if _hk_reach(f, want[name]) & mine:
+                    out.add(want[name])
+        return frozenset(out), whole
+
+    def store(got):
+        if not loaded:
+            roads._facts_store(feats, "hkchain", HK_CHAIN_FORMAT, sorted(str(k) for k in got))
+    return _hk_kept(feats, "_hk_chain_owners", make, store)
+
+
+def _hk_rounds(feats, cands, covered, answer):
+    """(asked, got) of a Hong Kong cell's rounds (RoadZ._hk_gaps): the candidates asked in each round, from cands
+    (the cell's first) on, and the stretches answer(those candidates) gave in it [(fid, lon / lat from, lon / lat to,
+    ...)], HK_GAP_ROUNDS rounds at most, each of the pieces going on from the stretches found (roads.
+    lidar_gap_candidates of feats, the roads layer); after them in asked the candidates going on from them all (the
+    approaches'). One that found nothing is asked again (a stretch found since may end at its start, at its height);
+    none of covered (fids: the DSM there is the cover)."""
+    import roads
+    asked, got, found, seen = [], [], {}, set()
+    for turn in range(HK_GAP_ROUNDS):
+        new = [c for c in cands if c[0] not in covered and (c[0], float(c[1][0, 0]), float(c[1][0, 1])) not in seen]
+        res = answer(new)
+        asked.append(new)
+        got.append(res)
+        for fid, a, b, *_ in res:
+            seen.add((fid, a[0], a[1]))
+            found.setdefault(fid, []).append((a, b))
+        if not res:
+            break
+        cands = roads.lidar_gap_candidates(feats, found)
+        if turn == HK_GAP_ROUNDS - 1:
+            break
+    asked.append([c for c in cands if c[0] not in covered])
+    return asked, got
+
+
+def _hk_identity(key, parts, asked, got):
+    """A Hong Kong cell's identity "BNHK1 <digest> <stretches per round>": the digest lidarz.inputs_digest of what its
+    measuring took from the map, cell key's bridge parts (_bridge_parts, their levels as names) and every round's
+    candidates (asked: _hk_rounds, each round's count as a name); the stretches per round (got) replay its rounds on
+    a map later (RoadZ._hk_kept_ok)."""
+    names = [f"level {lv!r}" for _r, _h, lv in parts] + [f"round {len(a)}" for a in asked]
+    d = lidarz.inputs_digest(key, [(r, h) for r, h, _lv in parts], [c for a in asked for c in a], names)
+    return f"BNHK1 {d.hex()} {','.join(str(len(g)) for g in got)}"
 
 
 def _norm(text):
@@ -592,8 +836,9 @@ class Lines:
 
     def save(self, path):
         """The lines to path (one file, replaced whole). A cell the CDN's product gave carries its identity inside
-        it (array "lidarz": lidarz.identity_bytes), so no eviction can part the heights from what they must be checked
-        against (Codex review of 866ebb97: a file of its own beside them could be evicted alone)."""
+        it (array "lidarz": lidarz.identity_bytes), a Hong Kong cell its own (array "hkid": RoadZ._hk_kept_ok), so no
+        eviction can part the heights from what they must be checked against (Codex review of 866ebb97: a file of its
+        own beside them could be evicted alone)."""
         import staging
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = staging.tmp_for(path)
@@ -601,6 +846,13 @@ class Lines:
         ident = getattr(self, "lidarz", None)
         if ident is not None:
             extra["lidarz"] = np.frombuffer(lidarz.identity_bytes(ident), np.uint8)
+        hkid = getattr(self, "hkid", None)
+        if hkid is not None:            # (a Hong Kong cell's: RoadZ._hk_kept_ok)
+            extra["hkid"] = np.frombuffer(hkid.encode("ascii"), np.uint8)
+        for attr, pre in (("approaches", "appr"), ("own", "own")):
+            ln = getattr(self, attr, None)
+            if ln is not None and len(ln):      # (Hong Kong's approaches, own rows: inside the file, as the identity)
+                extra.update({pre + "_lonlat": ln.lonlat, pre + "_z": ln.z, pre + "_off": ln.off})
         with open(tmp, "wb") as fh:
             np.savez_compressed(fh, lonlat=self.lonlat, z=self.z, off=self.off, level=self.level, ref=self.ref,
                                 name=self.name, corrected=np.array(self.corrected), **extra)
@@ -612,6 +864,13 @@ class Lines:
             got = cls(d["lonlat"], d["z"], d["off"], d["level"], d["ref"], d["name"], bool(d["corrected"]))
             if "lidarz" in d.files:     # (a CDN cell: its identity, lidarz.kept_ok)
                 got.lidarz = lidarz.identity_of(d["lidarz"].tobytes())
+            if "hkid" in d.files:       # (a Hong Kong cell: its identity, RoadZ._hk_kept_ok)
+                got.hkid = d["hkid"].tobytes().decode("ascii", "replace")
+            for attr, pre, level in (("approaches", "appr", 0), ("own", "own", 1)):
+                if pre + "_off" in d.files:
+                    n = len(d[pre + "_off"]) - 1
+                    setattr(got, attr, cls(d[pre + "_lonlat"], d[pre + "_z"], d[pre + "_off"],
+                                           np.full(n, level, np.int8), [""] * n, [""] * n))
         return got
 
 
@@ -844,6 +1103,40 @@ class Ept:
         return LIDAR_MAX_DEPTH
 
 
+_ASK = object()          # (an argument not given)
+
+# What a cell's heights are measured along (RoadZ._measured: its bridge parts and gap candidates on the measuring
+# layer) is kept on disk with the cells' facts, by the cell, the map data's versions and the rules it is made by: a kept
+# file is checked against it in every process (lidarz.kept_ok, _hk_kept_ok), and each decoded the measuring layer of the
+# cell and of those round it for that. MEASURED_FORMAT: bump when _bridge_parts or _box_candidates make other values.
+MEASURED_FORMAT = 1
+# A kept Hong Kong cell's yes (RoadZ._hk_kept_ok), kept beside it: bump when _hk_rounds, _hk_identity or _covered give
+# other values.
+HK_KEPT_FORMAT = 1
+MEASURED_KEPT = 128         # cells' kept in memory too (a few KB each)
+
+
+def _measured_pack(parts, cands):
+    """The blobs of _measured_unpack."""
+    rings = [np.asarray(r, np.float64)[:, :2] for r, _h, _l in parts] + [np.asarray(c[1], np.float64)[:, :2] for c in cands]
+    head = {"n": [len(r) for r in rings], "parts": [[float(h), float(v)] for _r, h, v in parts],
+            "cands": [[str(c[0]), float(c[2])] for c in cands]}
+    return {"measured.json": json.dumps(head).encode("utf-8"),
+            "lonlat.f8": (np.concatenate(rings) if rings else np.zeros((0, 2))).astype("<f8").tobytes()}
+
+
+def _measured_unpack(blobs):
+    """(parts, cands) of _measured_pack's blobs, bit for bit (json gives a float64 back as it was). Raises on others."""
+    head = json.loads(blobs["measured.json"])
+    n, parts, cands = head["n"], head["parts"], head["cands"]
+    pts = np.frombuffer(blobs["lonlat.f8"], "<f8").reshape(-1, 2).astype(np.float64)
+    if len(n) != len(parts) + len(cands) or sum(n) != len(pts):
+        raise ValueError("measured inputs: lengths")
+    rings = [r.copy() for r in np.split(pts, np.cumsum(n)[:-1])] if n else []
+    return ([(r, h, v) for r, (h, v) in zip(rings, parts)],
+            [(f, r, h) for r, (f, h) in zip(rings[len(parts):], cands)])
+
+
 class RoadZ:
     """The heights the sources know, per cell (see the module docstring). md: the server's MapData (its fetcher, its
     road cells and its DEM)."""
@@ -853,8 +1146,10 @@ class RoadZ:
         self.fetcher = fetcher
         self.md = md
         self._mem = OrderedDict()           # (source, cell) -> Lines
+        self._measured_mem = OrderedDict()  # _measured's key -> (parts, cands)
         self._enu = OrderedDict()           # (frame, source, cell) -> segment arrays
         self._off = {}                      # (source, cell) -> the cell's datum offset (None: none)
+        self.lidar_in = None                # cell -> None: told of each cell the prefetch has read (latework)
         self._dropped = set()               # cells this run goes without the lidar of: their reads stop (_read)
         self._names = {}                    # (source, cell, map name) -> name_ok per line
         self._ept = {}                      # dataset name -> Ept
@@ -862,6 +1157,7 @@ class RoadZ:
         self._cell_locks = {}
         self.sheets = hklidar.at(cache_dir, fetcher)     # (Hong Kong's LiDAR sheets: the terrain reads them too)
         dedom.configure(cache_dir, fetcher)             # (Germany's deck shards: their manifest pinned in the cache)
+        self._hk_index = {}     # layer -> [(box, the index's rows)] the last asked (_hk_sheets_in)
         self.stats = {"cells": 0, "requests": 0, "bytes": 0, "seconds": 0.0}     # (built here, not read from disk)
         self._raw = OrderedDict()           # (dataset, node) -> its .laz bytes (_node_bytes; RAW_NODES_MB kept)
         self._raw_bytes = 0
@@ -954,7 +1250,7 @@ class RoadZ:
         if src == "lidar" and not roads.LIDAR_GAPS_ON:
             src = "lidar-nogaps"            # (built without the ground stretches: not the cells with them)
         if src == "hk":
-            src = HK_CELLS
+            src = hk_folder()               # (built without the ground stretches: not the cells with them)
         elif src == "tlm":
             if TLM_DIR:
                 return None                 # (BNE_ROADZ_TLM_DIR: read from that folder every run, never kept here,
@@ -965,7 +1261,7 @@ class RoadZ:
     def lines(self, src, key, cdn_only=False):
         """The cell's Lines of source src (fetched and kept on disk the first time), or None when it could not be
         had (offline, a failed fetch: asked again next time). cdn_only: the lidar's from disk or the CDN's product
-        only (lidarz.py), None (no fault) when it would have to be read."""
+        only (lidarz.py), Hong Kong's from disk only, None (no fault) when it would have to be read."""
         key = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
         mk = (src, str(key))
         with self._lock:
@@ -985,31 +1281,38 @@ class RoadZ:
             if p and (os.path.exists(p) or self._cip_fill(src, key, p)):
                 try:
                     got = Lines.load(p)
-                    if src == "lidar":      # (its elevated ground stretches: written before the lines)
+                    if src in ("lidar", "hk"):      # (its elevated ground stretches: written before the lines)
                         with open(p + ".gaps.json", encoding="utf-8") as fh:
                             got.gaps = [(str(f), tuple(a), tuple(b)) for f, a, b in json.load(fh)]
                         # (a cell the CDN's product gave (its identity inside the file, Lines.load): taken again
                         # only while this server's map, DEM and lkey still make the builder's measurement, else made
-                        # anew; Codex reviews of 206afb6f and 866ebb97)
+                        # anew; Codex reviews of 206afb6f and 866ebb97. Hong Kong's the same way, on the inputs its
+                        # measuring took from the map, _hk_kept_ok; review of PR 1449)
+                        stale = None
                         if getattr(got, "lidarz", None) is not None and not lidarz.kept_ok(self, key, got):
+                            stale = "a CDN cell no longer this server's measurement"
+                        elif src == "hk" and not self._hk_kept_ok(key, got):
+                            stale = "a Hong Kong cell measured on other inputs than this server's map gives"
+                        if stale:
                             for q in (p + ".gaps.json", p):
                                 try:
                                     os.remove(q)
                                 except OSError:
                                     pass
                             if prefetched() and not getattr(_tl, "prefetch", False):
-                                # (a planning process of a server run reads no point clouds, gap_answers: the CDN,
-                                # else None and the rule, the server's prefetch measuring it meanwhile)
+                                # (a planning process of a server run reads no point clouds and measures no Hong
+                                # Kong cell, gap_answers: the CDN, else None and the rule, the server's prefetch
+                                # measuring it meanwhile)
                                 cdn_only = True
                                 self._want(src, key)
-                            raise ValueError("a CDN cell no longer this server's measurement")
+                            raise ValueError(stale)
                     # (used: the download cache's eviction takes a file's mtime for its last use when this server's
                     # own process did not read it, and these are read in the workers; a cell read on every visit was
                     # as old as its download, among the first evicted when the disk ran short of its reserve, and
                     # the next visit read its ~5 MB again and planned on the rule meanwhile: Windows PC, 2026-11-14)
                     import cache as cachemod
                     cachemod.touch_once(p)
-                    if src == "lidar":
+                    if src in ("lidar", "hk"):  # (Hong Kong's too: read back with the lines above, or made again)
                         cachemod.touch_once(p + ".gaps.json")
                 except Exception as e:
                     log.debug("roadz read %s: %s", p, e)
@@ -1031,6 +1334,8 @@ class RoadZ:
                     try:
                         if src == "lidar":
                             got = self._lidar(key, cdn_only=True) if cdn_only else self._lidar(key)
+                        elif src == "hk" and cdn_only:
+                            raise _NoProduct(str(key))      # (from disk only: measured by the server's prefetch)
                         else:
                             got = {"ign": self._ign, "nvdb": self._nvdb, "tlm": self._tlm, "hk": self._hk}[src](key)
                     except _CellBuilt:      # (another process's: read as any cell on disk, not written again)
@@ -1068,7 +1373,7 @@ class RoadZ:
                     p = None
                 if p:
                     try:
-                        if src == "lidar":
+                        if src in ("lidar", "hk"):
                             import staging
                             os.makedirs(os.path.dirname(p), exist_ok=True)
                             tmp = staging.tmp_for(p + ".gaps.json")
@@ -1348,6 +1653,11 @@ class RoadZ:
                             del st["wanted"][k]     # (a 404, or tried enough: the want ends)
                     st["failed"][k] = st["last"]
                     st["queue"].setdefault(k, st["seq"])    # (again once PREFETCH_RETRY_S is past)
+            if ok and self.lidar_in is not None:
+                try:
+                    self.lidar_in(k)        # (latework.LateWork.lidar_in: what was built without it starts over)
+                except Exception as e:
+                    log.debug("roadz prefetch %s: its late work: %s: %s", k, type(e).__name__, e)
 
     def _pf_read(self, k):
         """The prefetch's read of cell k's sources: (ok, missing: a 404, the want ends)."""
@@ -1460,7 +1770,278 @@ class RoadZ:
             return ((ll[:, 0] >= lon0 - plon) & (ll[:, 0] <= lon1 + plon)
                     & (ll[:, 1] >= lat0 - plat) & (ll[:, 1] <= lat1 + plat))
         runs = roadzhk.stations(lines, inside)
-        return Lines.build(roadzhk.rows(lines, runs, self._hk_reader("dtm"), self._hk_reader("dsm")))
+        more, gaps, appr, decks, hkid = self._hk_gaps(key)
+        got = Lines.build(roadzhk.rows(lines, runs, self._hk_reader("dtm"), self._hk_reader("dsm")))
+        got.gaps, got.hkid = gaps, hkid
+        got.approaches = Lines.build(appr)
+        got.own = Lines.build(decks + more)     # (the map's own lines: the bridge parts', the stretches')
+        return got
+
+    def _hk_gaps(self, key):
+        """(rows, gaps, approaches, decks, identity): the cell's elevated ground stretches [(fid, lon / lat from, lon /
+        lat to)], their measured lines (Lines.build rows, decks), the measured approaches going on from the decks' and
+        stretches' ends (Lines.build rows, ground: _hk_approaches), the bridge parts' measured lines (rows, decks:
+        _hk_own_rows) and the identity of what the measuring took from the map (_hk_identity), as the lidar's
+        (_stretches, _approaches, _decks): a drawn road's
+        ground piece going on from a deck's end (_gap_candidates) is elevated from that end while the DSM's surface
+        along it (roadzhk._deck_heights, the decks' own read) goes on from the deck's measured end HK_GAP_RISE_M or
+        more over the DTM, by the lidar's kernel and its other limits. A piece shorter than LIDAR_GAP_MIN_M counts
+        when all of it is. The pieces going on from a stretch's end are asked the same way, HK_GAP_ROUNDS times at
+        most (an elevated junction is untagged pieces in a row; a stretch longer than the reach: _hk_rounds). None on
+        a road the map has covered anywhere (is_covered: the DSM there is its cover, a noise enclosure's roof)."""
+        dtm, dsm = self._hk_reader("dtm"), self._hk_reader("dsm")
+        parts, cands, feats, covered = self._hk_map(key)
+        decks = self._hk_decks(parts, dsm, dtm)
+        if not cands:
+            return [], [], [], self._hk_own_rows(decks), _hk_identity(key, parts, [], [])
+        fast.require(GAP_NATIVE, "roadz hk gaps")
+        ends = self._hk_deck_ends(decks, cands)
+        bridges = [(d[1], d[6]) for d in decks]
+        rows = []
+
+        def answer(new):
+            got = self._hk_stretches(new, ends, bridges, dtm, dsm)
+            rows.extend(g[4] for g in got)
+            ends.extend(g[3] for g in got)
+            return got
+        asked, got = _hk_rounds(feats, cands, covered, answer)
+        gaps = [(fid, a, b) for res in got for fid, a, b, _end, _row in res]
+        # (asked[-1]: the ground pieces going on from every deck's and stretch's end, the last round's too)
+        return rows, gaps, self._hk_approaches(asked[-1], ends, bridges, dtm, dsm), self._hk_own_rows(decks), \
+            _hk_identity(key, parts, asked, got)
+
+    def _hk_map(self, key):
+        """(parts, cands, feats, covered): what cell key's Hong Kong measuring takes from the map (_hk_gaps), its
+        bridge parts (_bridge_parts), first candidates (_gap_candidates), roads layer and the ids of the roads it has
+        covered anywhere (is_covered); none of them without a map, no layer without candidates."""
+        if not hasattr(self.md, "cell"):
+            return [], [], None, set()
+        parts, cands = self._bridge_parts(key), self._gap_candidates(key)
+        if not cands:
+            return parts, cands, None, set()
+        feats = self._measured_roads(key)
+        return parts, cands, feats, _covered(feats)
+
+    def _hk_kept_ok(self, key, lines):
+        """May Hong Kong cell key kept on disk (lines as loaded, its stretches .gaps and identity .hkid) stand now? Its
+        rounds replayed on this server's map with the stretches kept (_hk_rounds) give its identity: the bridge parts
+        and every round's candidates its measuring took are still the map's, as lidarz.kept_ok's inputs digest. Never
+        raises."""
+        if getattr(lines, "hkid", None) is None:
+            return False
+        try:
+            magic, _digest, counts = lines.hkid.split(" ")
+            if magic != "BNHK1":
+                return False
+            rounds, at = [], 0
+            for n in (int(v) for v in counts.split(",") if v):
+                rounds.append(lines.gaps[at:at + n])
+                at += n
+            if at != len(lines.gaps):
+                return False
+            # (the rounds go through the measuring layer itself: a yes is kept as _measured's answer is, for this
+            # identity and these stretches)
+            import revisit
+            import roads
+            mine = self._measured_key(key)
+            vk = revisit.format_key("cellfacts", roads.FACTS_FORMAT, "hkkept", HK_KEPT_FORMAT, HK_GAP_ROUNDS, mine[1], lines.hkid,
+                                    repr(lines.gaps)) if mine is not None else None
+            if vk is not None and revisit.load(revisit.CACHE_DIR, "cellfacts", vk) is not None:
+                return True
+            faults = (revisit.thread_faults(), revisit.thread_lidar_faults())
+            parts, cands, feats, covered = self._hk_map(key)
+            asked, got = [], []
+            if cands:
+                kept = iter(rounds)
+                asked, got = _hk_rounds(feats, cands, covered, lambda new: next(kept, []))
+            ok = _hk_identity(key, parts, asked, got) == lines.hkid
+            if ok and vk is not None and feats is not None and roads.measured_final(feats, mine[0]) \
+                    and faults == (revisit.thread_faults(), revisit.thread_lidar_faults()) and self._measured_key(key) == mine:
+                revisit.store(revisit.CACHE_DIR, "cellfacts", vk, {"kept.json": b"true"})
+            return ok
+        except Exception as e:
+            log.info("roadz: kept Hong Kong cell %s: %s: %s", key, type(e).__name__, e)
+            return False
+
+    def _hk_decks(self, parts, dsm, dtm):
+        """[(lon / lat ring, its HK1980 Grid xy, stations (n, 2), their s, the DSM's surface z along them
+        (roadzhk._deck_heights), the map's level, half width)] of the cell's bridge parts (parts: _bridge_parts), each
+        measured along its own line as the lidar's decks are (_decks), on the DSM pixels that are not a bridge's that
+        may stand over the part (roadzhk.hidden_pixels; a join is the ends within 2 LIDAR_STEP_M). No height where
+        such a bridge's line runs over the part's (roadzhk.stacked), none where the surface found is not the one across
+        the part's width (roadzhk.across, OWN_TOL_M: the ground at the edge of a hole in the survey, a barrier beside
+        the road), and none at all for a part that is no structure in the survey (HK_DECK_MIN_SHARE). One read of the
+        DTM, two of the DSM for them all."""
+        runs, halves = [], []
+        for ring, half, level in parts:
+            x, y = hkdtm.grid(ring[:, 1], ring[:, 0])
+            xy = np.stack([x, y], 1)
+            pts, s = resample_line(xy, LIDAR_STEP_M)
+            if len(pts) >= 2:
+                runs.append((ring, xy, pts, s, level))
+                halves.append(half)
+        if not runs:
+            return []
+        allp = np.vstack([r[2] for r in runs])
+        ground = np.split(np.asarray(dtm(np.ascontiguousarray(allp[:, 0]), np.ascontiguousarray(allp[:, 1])), np.float64),
+                          np.cumsum([len(r[2]) for r in runs])[:-1])
+        parts, lines = [(xy, pts, level) for _ring, xy, pts, _s, level in runs], [r[2] for r in runs]
+        under = roadzhk.stacked(parts, 2.0 * LIDAR_STEP_M)
+        theirs = roadzhk.hidden_pixels(parts, halves, 2.0 * LIDAR_STEP_M)
+        out = []
+        for (ring, xy, pts, s, level), half, z, mid, hide, g in zip(runs, halves,
+                                                                    roadzhk._deck_heights(lines, dsm, theirs),
+                                                                    roadzhk.across(lines, halves, dsm, theirs), under,
+                                                                    ground):
+            z = np.where(hide | ~(np.abs(z - mid) <= roadzhk.OWN_TOL_M), np.nan, z)
+            known = np.isfinite(z) & np.isfinite(g)
+            if known.any() and float((z[known] - g[known] >= HK_GAP_RISE_M).mean()) < HK_DECK_MIN_SHARE:
+                z = np.full(len(z), np.nan)
+            out.append((ring, xy, pts, s, z, level, half))
+        return out
+
+    def _hk_own_rows(self, decks):
+        """Lines.build rows (level 1) of the bridge parts measured on their own lines (_hk_decks)."""
+        rows = []
+        for ring, xy, _pts, s, z, _level, _half in decks:
+            arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+            rows.append((np.stack([dnp.interp(s, arc, ring[:, 0]), dnp.interp(s, arc, ring[:, 1])], 1), z, 1, "", ""))
+        return rows
+
+    def _hk_deck_ends(self, decks, cands):
+        """[(x, y, z)] (HK1980 Grid, the DSM's datum): the measured ends of the cell's bridge parts (_hk_decks) that end
+        within 2 LIDAR_STEP_M of a candidate's start, as the lidar's (_decks)."""
+        clon, clat = np.array([c[1][0, 0] for c in cands]), np.array([c[1][0, 1] for c in cands])
+        cx, cy = hkdtm.grid(clat, clon)
+        ends = []
+        for _ring, _xy, pts, s, z, _level, _half in decks:
+            if min(dnp.hypot(cx - pts[0, 0], cy - pts[0, 1]).min(),
+                   dnp.hypot(cx - pts[-1, 0], cy - pts[-1, 1]).min()) > 2.0 * LIDAR_STEP_M:
+                continue
+            ok = np.flatnonzero(np.isfinite(z))
+            if not len(ok):
+                continue
+            for at, far in ((ok[0], s[ok[0]]), (ok[-1], s[-1] - s[ok[-1]])):
+                if far <= LIDAR_STEP_M:             # (measured right at its end: where a stretch must go on from)
+                    ends.append((float(pts[at, 0]), float(pts[at, 1]), float(z[at])))
+        return ends
+
+    def _hk_profiles(self, cands, ends, bridges, dtm, dsm):
+        """[(fid, lon / lat line, its HK1980 Grid xy, stations (n, 2), their s, the DSM's surface z along them
+        (roadzhk._deck_heights), the DTM g under them, the heights of the measured ends within 2 LIDAR_STEP_M of its
+        start)] of the candidates cands that start at a measured end (ends [(x, y, z)]), read as the bridge parts'
+        own rows are (_hk_decks): not on the pixels of a bridge of bridges [(HK1980 Grid xy, half width)] it is not
+        joined with (roadzhk.hidden_by_bridges: a road under a viaduct, a service road 4 m from a ramp, read the
+        deck's surface: a 3 m wide road on open ground held 3 m up for 55 m, Hong Kong (22.27508 N 114.17521 E); a
+        72 m stretch at a viaduct's height over the road under it, Hong Kong (22.33451 N 114.10796 E)), and no
+        height where it stands over the surface across the candidate's own width (roadzhk.across, OWN_TOL_M: a
+        ramp beside a narrow road), not where it stands under it: a median 6 to 9 m over a deck's own surface at two
+        stations lost a 75 m ramp's stretch, Hong Kong (22.24685 N 114.15551 E). One read of each surface for them
+        all."""
+        de = np.asarray(ends, np.float64).reshape(-1, 3)
+        runs, halves = [], []
+        for fid, ring, half in cands:
+            ring = np.asarray(ring, np.float64)[:, :2]
+            x, y = hkdtm.grid(ring[:, 1], ring[:, 0])
+            xy = np.stack([x, y], 1)
+            near = de[dnp.hypot(de[:, 0] - xy[0, 0], de[:, 1] - xy[0, 1]) <= 2.0 * LIDAR_STEP_M, 2]
+            pts, s = resample_line(xy, LIDAR_STEP_M)
+            if len(near) and len(pts) >= 2:
+                runs.append((fid, ring, xy, pts, s, near))
+                halves.append(half)
+        if not runs:
+            return []
+        allp = np.vstack([r[3] for r in runs])
+        ground = np.split(np.asarray(dtm(allp[:, 0], allp[:, 1]), np.float64),
+                          np.cumsum([len(r[3]) for r in runs])[:-1])
+        lines = [r[3] for r in runs]
+        theirs = roadzhk.hidden_by_bridges(lines, bridges, 2.0 * LIDAR_STEP_M)
+        return [(fid, ring, xy, pts, s, np.where(z - mid <= roadzhk.OWN_TOL_M, z, np.nan), g, near)
+                for (fid, ring, xy, pts, s, near), z, mid, g
+                in zip(runs, roadzhk._deck_heights(lines, dsm, theirs), roadzhk.across(lines, halves, dsm, theirs),
+                       ground)]
+
+    def _hk_stretches(self, cands, ends, bridges, dtm, dsm):
+        """[(fid, lon / lat from, lon / lat to, (x, y, z) of its last station, its Lines.build row: a deck's)] of the
+        candidates cands that go on elevated from a measured deck end (ends: of those within 2 LIDAR_STEP_M of the
+        candidate's start, the one nearest its first height; a junction on a structure has several)."""
+        out = []
+        for fid, ring, xy, pts, s, z, g, near in self._hk_profiles(cands, ends, bridges, dtm, dsm):
+            first = np.flatnonzero(np.isfinite(z[:2]))
+            if not len(first):
+                continue
+            z_end = float(near[np.argmin(np.abs(near - z[first[0]]))])
+            m = float(fast._ef.lidar_gap_stretch(np.ascontiguousarray(s), np.ascontiguousarray(z),
+                                                 np.ascontiguousarray(g), z_end,
+                                                 HK_GAP_RISE_M, LIDAR_GAP_END_TOL_M, LIDAR_GAP_MISS))
+            if m < min(LIDAR_GAP_MIN_M, s[-1] - 1e-6):
+                continue
+            arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+            k = int(np.argmin(np.abs(s - m)))
+            keep = s <= m + 1e-6
+            lonlat = np.stack([dnp.interp(s[keep], arc, ring[:, 0]), dnp.interp(s[keep], arc, ring[:, 1])], 1)
+            out.append((str(fid), (float(ring[0, 0]), float(ring[0, 1])),
+                        (float(dnp.interp(m, arc, ring[:, 0])), float(dnp.interp(m, arc, ring[:, 1]))),
+                        (float(pts[k, 0]), float(pts[k, 1]), float(z[k])), (lonlat, z[keep], 1, "", "")))
+        return out
+
+    def _hk_approaches(self, cands, ends, bridges, dtm, dsm):
+        """Lines.build rows (ground) of the approaches, as the lidar's (_approaches, APPROACH_*), on the DSM and the
+        DTM: each candidate of cands (a ground piece going on from a deck's or a stretch's end) measured from that
+        end, while its surface starts within APPROACH_END_TOL_M of the end's height, up to where it is back on the DTM
+        (APPROACH_REJOIN_M, two stations running); none where it never stands APPROACH_MIN_DEV_M off it. A stretch
+        ends where the structure stands under HK_GAP_RISE_M over the DTM: the road is that high there still. A DSM has
+        a height everywhere, the lidar's road points do not: where the decks' reader finds no surface, the DSM at the
+        station says whether the road is back on the DTM (a road down a hillside from a deck's end read no surface for
+        40 m and then a structure beside it, and was drawn 4.4 m up: 22.41404 N 114.21331 E, lab 2026-11-16); and an
+        approach the reader finds a surface on at under HK_APPROACH_MIN_SHARE of its stations is none."""
+        profs = self._hk_profiles(cands, ends, bridges, dtm, dsm)
+        if not profs:
+            return []
+        allp = np.vstack([p[3] for p in profs])
+        tops = np.split(np.asarray(dsm(np.ascontiguousarray(allp[:, 0]), np.ascontiguousarray(allp[:, 1])), np.float64),
+                        np.cumsum([len(p[3]) for p in profs])[:-1])
+        rows = []
+        for (_fid, ring, xy, _pts, s, z, g, near), top in zip(profs, tops):
+            ok = np.flatnonzero(np.isfinite(z))
+            if not len(ok) or s[ok[0]] > 2.0 * LIDAR_STEP_M:
+                continue
+            if np.abs(near - z[ok[0]]).min() > APPROACH_END_TOL_M:
+                continue
+            dev = np.abs(z - g)
+            back = np.abs(np.where(np.isfinite(z), z, top) - g)
+            on = np.isfinite(back) & (back < APPROACH_REJOIN_M)
+            stop = len(s)
+            for k in range(int(ok[0]) + 1, len(s) - 1):
+                if on[k] and on[k + 1]:
+                    stop = k + 2
+                    break
+            if not (np.isfinite(dev[:stop]) & (dev[:stop] >= APPROACH_MIN_DEV_M)).any():
+                continue
+            if np.isfinite(z[:stop]).mean() < HK_APPROACH_MIN_SHARE:
+                continue
+            arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+            keep = np.arange(len(s)) < stop
+            rows.append((np.stack([dnp.interp(s[keep], arc, ring[:, 0]), dnp.interp(s[keep], arc, ring[:, 1])], 1),
+                         z[keep], 0, "", ""))
+        return rows
+
+    def _hk_sheets_in(self, layer, box):
+        """hklidar.Sheets.index's rows of the layer's sheets meeting box (HK1980 Grid), or those of a wider box asked
+        before that holds it (HK_INDEX_PAD_M, HK_INDEX_KEPT: by name as the index gives them, so a point takes the
+        same sheet either way). A failed request keeps nothing."""
+        box = tuple(float(v) for v in box)
+        with self._lock:
+            for b, rows in self._hk_index.get(layer, ()):
+                if b[0] <= box[0] and b[1] <= box[1] and b[2] >= box[2] and b[3] >= box[3]:
+                    return rows
+        wide = (box[0] - HK_INDEX_PAD_M, box[1] - HK_INDEX_PAD_M, box[2] + HK_INDEX_PAD_M, box[3] + HK_INDEX_PAD_M)
+        rows = self.sheets.index(layer, wide)
+        with self._lock:
+            kept = self._hk_index.setdefault(layer, [])
+            kept.append((wide, rows))
+            del kept[:-HK_INDEX_KEPT]
+        return rows
 
     def _hk_reader(self, layer):
         """(x, y) -> the LiDAR layer's ("dtm" / "dsm") heights at those HK1980 Grid points, NaN where it has none: the
@@ -1470,8 +2051,8 @@ class RoadZ:
             if not len(x):
                 return out
             todo, taken = [], np.zeros(len(x), bool)
-            for name, url, (x0, y0, x1, y1) in self.sheets.index(layer, (x.min() - 1, y.min() - 1, x.max() + 1,
-                                                                          y.max() + 1)):
+            for name, url, (x0, y0, x1, y1) in self._hk_sheets_in(layer, (x.min() - 1, y.min() - 1, x.max() + 1,
+                                                                           y.max() + 1)):
                 m = (x >= x0) & (x < x1) & (y >= y0) & (y < y1) & ~taken
                 if m.any():
                     taken |= m
@@ -1516,10 +2097,75 @@ class RoadZ:
             staging.replace_cached(tmp, p)
         return d
 
+    def _measured_roads(self, key):
+        """The cell's roads layer everything measured is measured along: decoded by the measuring rules
+        (MapData.measuring, roads.MEASURING_LANES_2026_12_28), never the layer the world is drawn from. (A map data without measuring rules, a test's or a tool's: its roads.)"""
+        view = getattr(self.md, "measuring", None)
+        return (view() if view is not None else self.md).cell(key, layers=("roads",), kind="demand").layers.get("roads")
+
+    def _measured_key(self, key):
+        """The key _measured's answer for cell key is kept under now, or None (nothing kept: a stand-in for the map
+        data). The cell and its map data's versions are the facts' own key (roads._facts_key), without a decode."""
+        view = getattr(self.md, "measuring", None)
+        import revisit
+        if view is None or not revisit.ON or revisit.CACHE_DIR is None:
+            return None
+        import roads
+        cid = (str(key), "roads", json.dumps(view().versions(), sort_keys=True))
+        return cid, revisit.format_key(
+            "cellfacts", roads.FACTS_FORMAT, "measured", MEASURED_FORMAT, cid, bool(roads.LIDAR_GAPS_ON),
+            bool(roads.MAPPED_RANGES()), CLIP_PAD_M, roads.MIN_PART, roads.LIDAR_GAP_TOUCH_M, roads.LIDAR_GAP_REACH_M)
+
+    def _measured(self, key):
+        """(parts, cands): _bridge_parts and _gap_candidates of cell key on the measuring layer (_measured_roads), from
+        memory or disk where they were made before (MEASURED_FORMAT). One made short of anything (a stand-in layer, a
+        fault, versions that moved meanwhile) is kept nowhere."""
+        import revisit
+        import roads
+        key = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
+        got = self._measured_key(key)
+        if got is not None:
+            cid, k = got
+            with self._lock:
+                have = self._measured_mem.get(k)
+                if have is not None:
+                    self._measured_mem.move_to_end(k)
+                    return have
+            kept = revisit.load(revisit.CACHE_DIR, "cellfacts", k)
+            if kept is not None:
+                try:
+                    return self._measured_keep(k, _measured_unpack(kept[0]))
+                except (KeyError, ValueError, TypeError):
+                    pass                            # (unreadable: made again)
+        faults = (revisit.thread_faults(), revisit.thread_lidar_faults())
+        feats = self._measured_roads(key)
+        if feats is None or not len(feats):
+            return [], []
+        out = (self._bridge_parts(key, feats), _box_candidates(feats, key) if roads.LIDAR_GAPS_ON else [])
+        if got is not None and roads.measured_final(feats, cid) \
+                and faults == (revisit.thread_faults(), revisit.thread_lidar_faults()) and self._measured_key(key) == got:
+            revisit.store(revisit.CACHE_DIR, "cellfacts", k, _measured_pack(*out))
+            self._measured_keep(k, out)
+        return out
+
+    def _measured_keep(self, k, out):
+        with self._lock:
+            self._measured_mem[k] = out
+            while len(self._measured_mem) > MEASURED_KEPT:
+                self._measured_mem.popitem(last=False)
+        return out
+
     def _bridges(self, key):
         """[(lonlat (k, 2), half width)] of the cell's road bridge parts within CLIP_PAD_M of its box."""
+        return [(ring, half) for ring, half, _level in self._bridge_parts(key)]
+
+    def _bridge_parts(self, key, feats=_ASK):
+        """[(lonlat (k, 2), half width, the map's level)] of _bridges' parts. The level (roads._bridge_level_spans: the
+        map's level rule, 1 for a bridge without one) as roads.bridge_levels has it; 1 where a part's pieces do not
+        line up with the spans. feats: the roads layer (default the measuring one, _measured)."""
         import roads
-        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads") if self.md else None
+        if feats is _ASK:
+            return list(self._measured(key)[0]) if self.md else []
         if feats is None or not len(feats):
             return []
         lon0, lat0, lon1, lat1 = key.bounds()
@@ -1533,12 +2179,16 @@ class RoadZ:
             w = roads._structure_width(feats, i)
             if w is None:
                 continue
-            for ring in roads._parts_by_level_new(feats, i, "bridge", rr):
+            rings = roads._parts_by_level_new(feats, i, "bridge", rr)
+            spans = [v for _, _, v in roads._bridge_level_spans(feats, i, rr)]
+            same = bool(spans) and len(rings) % len(spans) == 0
+            levels = spans * (len(rings) // len(spans)) if same else [1.0] * len(rings)
+            for ring, level in zip(rings, levels):
                 ring = np.asarray(ring, np.float64)[:, :2]
                 inside = ((ring[:, 0] >= lon0 - pad_lon) & (ring[:, 0] <= lon1 + pad_lon)
                           & (ring[:, 1] >= lat0 - pad_lat) & (ring[:, 1] <= lat1 + pad_lat))
                 if len(ring) >= 2 and inside.any():
-                    out.append((ring, max(2.5, w / 2)))
+                    out.append((ring, max(2.5, w / 2), float(level)))
         return out
 
     def _gap_candidates(self, key):
@@ -1547,12 +2197,7 @@ class RoadZ:
         import roads
         if not roads.LIDAR_GAPS_ON or not self.md:
             return []
-        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
-        if feats is None or not len(feats):
-            return []
-        lon0, lat0, lon1, lat1 = key.bounds()
-        return [c for c in roads.lidar_gap_candidates(feats)
-                if lon0 <= c[1][0, 0] < lon1 and lat0 <= c[1][0, 1] < lat1]
+        return list(self._measured(key)[1])
 
     def lidar_inputs(self, key):
         """(parts, cands, names) of what cell key's lidar read measures along: its bridge parts [(lonlat, half
@@ -2039,6 +2684,32 @@ class RoadZ:
         except (KeyError, TypeError, ValueError):
             return gaps
 
+    def forget_rules(self, every=False):
+        """The cells left to the rule for this run are asked again when next needed (blockworker.late_refresh): the
+        decisions of those whose source is on disk now, or of all (every: a late process's, its next try reads them
+        itself). This process's memory of them all goes: one still without data takes the run's decision again."""
+        with self._lock:
+            for mk in [m for m, v in self._off.items() if m[0] == "gapans" and v is None]:
+                del self._off[mk]
+                self._dropped.discard(mk[2])
+        d = self._session_dir()
+        try:
+            names = os.listdir(d) if d else ()
+        except OSError:
+            return
+        for name in names:
+            p = os.path.join(d, name)
+            try:
+                src, z, x, y = name.split(".", 1)[0].split("_")
+                key = mapcells.CellKey(int(z), int(x), int(y))
+                if p != self._decision(src, key) or self._committed(src, key) is not None:
+                    continue
+                f = None if every else self._path(src, key, network=False)
+                if every or (f and os.path.isfile(f)):
+                    os.remove(p)
+            except (OSError, ValueError):
+                continue
+
     def _committed(self, src, key):
         """The decision a process committed for cell key's source src (gaps or None: the rule), read only; ... when
         there is none (or it cannot be read)."""
@@ -2276,6 +2947,53 @@ class RoadZ:
             self._off[mk] = off
         return off
 
+    def _rail_topped(self, key, ln):
+        """(L,) bool: the measured lines of cell key that are an elevated railway's tracks over a street's bridge, not the
+        bridge (RAIL_TOP_*), or None for none. Kept on ln (the same map and DEM as its heights)."""
+        got = ln.__dict__.get("_rail_topped", False)
+        if got is not False:
+            return got
+        import revisit
+        f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
+        out = None
+        if self.md is not None and hasattr(fast._ef, "rail_deck_ends") and (ln.level > 0).any():
+            import geodesy
+            import roads
+            feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+            rails = []
+            sub, cls = (None, None) if feats is None else (feats.attrs.get("subtype"), feats.attrs.get("class"))
+            if sub is not None and cls is not None:
+                # (by the map's class: a metro line is not among railways.drawn's)
+                on = (np.asarray(sub).astype(str) == "rail") & np.isin(np.asarray(cls).astype(str), RAIL_TOP_CLASSES)
+                for i in np.flatnonzero(on).tolist():
+                    rails += roads._parts_by_level_new(feats, i, "bridge", rngs=roads.tag_level_ranges(feats, i))
+            if rails:
+                lon0, lat0, lon1, lat1 = key.bounds()
+                frame = geodesy.EnuFrame((lat0 + lat1) / 2, (lon0 + lon1) / 2)
+
+                def xy(ll):
+                    ll = np.asarray(ll, np.float64)
+                    e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+                    return np.ascontiguousarray(np.stack([e, n], 1), np.float64)
+                # (the drawn layer's bridge ends, not the measuring one's: this is asked of kept heights too, which must
+                # not decode the cell again; an end moved by its road's lanes stays within RAIL_TOP_JOINT_M)
+                tips = [p for ring, _h, _l in self._bridge_parts(key, feats) for p in (ring[0], ring[-1])]
+                line, z, past = fast._ef.rail_deck_ends(
+                    xy(ln.lonlat), np.ascontiguousarray(ln.z), ln.off,
+                    [xy(r) for r in rails], xy(tips) if tips else np.zeros((0, 2)), RAIL_TOP_REACH_M, RAIL_TOP_SHARE,
+                    RAIL_TOP_JOINT_M)
+                if len(line):
+                    la, lo, _ = frame.enu_to_geodetic(past[:, 0], past[:, 1], 0.0)
+                    g = np.asarray(self._dem_raw(la, lo), np.float64).reshape(len(line), -1)
+                    bad = line[np.asarray(z) - g.max(axis=1) >= RAIL_TOP_STEP_M]     # (NaN ground: kept)
+                    if len(bad):
+                        out = np.zeros(len(ln), bool)
+                        out[bad] = True
+        if getattr(ln, "short", False) or (revisit.thread_faults(), revisit.thread_lidar_faults()) != f0:
+            return out      # (read on short heights or a short ground: this call's alone, as _cell_offset's)
+        ln.__dict__["_rail_topped"] = out
+        return out
+
     def _segments(self, frame, src, key, ln):
         """(seg (m, 4), segz (m, 2), line of each segment (m,), vertex xy (n, 2)) of Lines ln in frame, made once."""
         fk = (round(frame.lat0, 9), round(frame.lon0, 9), src, str(key))
@@ -2299,6 +3017,12 @@ class RoadZ:
                 self._enu.popitem(last=False)
         return got
 
+    def approaches_on_coarse(self, lat, lon):
+        """Does a source at (lat, lon) measure approaches where the grading's elevation is coarse (APPROACH_BESIDE:
+        Hong Kong's, Grader._obs)? No network."""
+        return bool(self.enabled and self.fetcher is not None
+                    and any(s in APPROACH_BESIDE for s in sources_at(lat, lon, self.lidar)))
+
     def observed(self, frame, xy, half, level, name="", info=None, lidar_ground=False):
         """Heights (m, geodetic like dem.sample: on our DEM's datum) at the points xy (k, 2) of a map road part in the
         anchor frame, its carriageway half width `half`, level > 0 a bridge, 0 ground, < 0 a tunnel, `name` its map
@@ -2315,9 +3039,7 @@ class RoadZ:
         # (the lidar's ground lines are the approaches alone: asked for those (lidar_ground), any share of the part;
         # lidar_ground alone asks no vector source either)
         srcs = [s for s in sources_at(float(la[mid]), float(lo[mid]), self.lidar)
-                if (s == "lidar") == bool(lidar_ground) or (s == "lidar" and level > 0)]
-        if lidar_ground:
-            srcs = [s for s in srcs if s == "lidar"]
+                if (s in APPROACH_SOURCES if lidar_ground else (s != "lidar" or level > 0))]
         if not srcs:
             return None
         pad = (half + MATCH_REACH_M) / 111320.0
@@ -2327,34 +3049,60 @@ class RoadZ:
         d = np.gradient(xy, axis=0)
         qdir = np.ascontiguousarray(d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None])
         for src in srcs:
-            segs, segz, oks, lvs, cells = [], [], [], [], []
             if src in DEFERRED and self._lidar_skipped(keys, src):
                 return None                 # (this run goes without a cell's lidar: the inference, every process)
+            # (Hong Kong's approaches are kept beside its lines, whose ground lines are the government's on the DTM)
+            beside = lidar_ground and src in APPROACH_BESIDE
+            # (and its own rows, the bridge parts' measured lines, beside them: one surface with the government's)
+            rows = level > 0 and not lidar_ground and src in OWN_ROWS
+            # (the lines matched: the cell's own, or those kept beside them; _segments keeps each under its tag)
+            kinds = ("approaches",) if beside else ("own", "") if rows else ("",)
+            sets, cells, ground_ends = {kind: ([], [], [], []) for kind in kinds}, [], []
             missing = False
             for k in keys:
-                ln = self.lines(src, k)
-                if ln is None:
+                whole = self.lines(src, k)
+                if whole is None:
                     if src == "tlm":        # (Switzerland's cells not to be had now: the next source, BD TOPO at
                         missing = True      # the French border, else the inference)
                         break
                     return None             # (incomplete: the inference rather than half a source)
-                if not len(ln):
-                    continue
-                seg, sz, line_of, vxy = self._segments(frame, src, k, ln)
-                lv = ln.level[line_of]
-                if level > 0 and src in LOOSE_BRIDGES:
-                    want = lv >= 0          # (its own heights on a bridge whatever its flag: not a tunnel's)
-                else:
-                    want = (lv > 0) if level > 0 else ((lv < 0) if level < 0 else (lv == 0))
-                nm_ok = self._names_ok(src, k, ln, name)
-                segs.append(seg)
-                segz.append(sz)
-                oks.append((want & nm_ok[line_of]).astype(np.uint8))
-                lvs.append(lv)
-                cells.append((k, ln, vxy))
+                for kind in kinds:
+                    ln = getattr(whole, kind, None) if kind else whole
+                    if ln is None or not len(ln):
+                        continue
+                    tag = src + "+" + kind if kind else src
+                    seg, sz, line_of, vxy = self._segments(frame, tag, k, ln)
+                    ln_d, at = ln, vxy
+                    if kind == "approaches":    # (the datum from the cell's own ground lines: _local_offset)
+                        ln_d, vxy = whole, self._segments(frame, src, k, whole)[3]
+                    lv = ln.level[line_of]
+                    if level > 0 and src in LOOSE_BRIDGES:
+                        want = lv >= 0      # (its own heights on a bridge whatever its flag: not a tunnel's)
+                    else:
+                        want = (lv > 0) if level > 0 else ((lv < 0) if level < 0 else (lv == 0))
+                    nm_ok = self._names_ok(tag, k, ln, name)
+                    if src == "lidar" and level >= 0:
+                        top = self._rail_topped(k, ln)
+                        if top is not None:
+                            nm_ok = nm_ok & ~top
+                    if kind == "approaches":
+                        # (the approach going on from this part's own end alone: another road's, beside or over it,
+                        # is at another height: a service road under a ramp took the ramp's, 4.4 m up, lab 2026-11-15)
+                        ends = at[ln.off[:-1]]
+                        nm_ok = nm_ok & (np.minimum(dnp.hypot(*(ends - xy[0]).T), dnp.hypot(*(ends - xy[-1]).T))
+                                         <= 2.0 * LIDAR_STEP_M)
+                        for j in np.flatnonzero(nm_ok).tolist():
+                            v = ln.off[j] + np.flatnonzero(np.isfinite(ln.z[ln.off[j]:ln.off[j + 1]]))
+                            if len(v):
+                                ground_ends.append((at[v[-1]], ln.lonlat[v[-1]], ln.z[v[-1]]))
+                    for got, v in zip(sets[kind], (seg, sz, (want & nm_ok[line_of]).astype(np.uint8), lv)):
+                        got.append(v)
+                    if kind != "own":
+                        cells.append((k, ln_d, vxy))
+            segs, segz, oks, lvs = sets["approaches" if beside else ""]
             if missing or not segs:
                 continue
-            reach = half + (LIDAR_REACH_M if src == "lidar" else MATCH_REACH_M)
+            reach = half + (LIDAR_REACH_M if src == "lidar" or beside else MATCH_REACH_M)
             q, seg, ok = np.ascontiguousarray(xy), np.ascontiguousarray(np.vstack(segs)), np.concatenate(oks)
             z, dist = fast._ef.roadz_match(q, qdir, seg, np.ascontiguousarray(np.vstack(segz)), ok, float(reach),
                                            MATCH_COS)
@@ -2368,6 +3116,14 @@ class RoadZ:
                 fast.require(TIER_NATIVE, "roadz tier crossings")
                 z = np.where(fast._ef.tier_crossing_runs(s, np.ascontiguousarray(tier, np.float64),
                                                          TIER_CROSS_M), np.nan, z)
+            taken = np.zeros(len(z), bool)
+            if rows and sets["own"][0]:
+                zo, _ = fast._ef.roadz_match(q, qdir, np.ascontiguousarray(np.vstack(sets["own"][0])),
+                                             np.ascontiguousarray(np.vstack(sets["own"][1])),
+                                             np.concatenate(sets["own"][2]), OWN_REACH_M, MATCH_COS)
+                z, zo = roadzhk.one_surface(s, z, dist, zo)
+                taken = np.isfinite(zo)
+                z = np.where(taken, zo, z)
             if not np.isfinite(z).any():
                 continue
             off = 0.0
@@ -2375,15 +3131,40 @@ class RoadZ:
                 off = self._local_offset(src, cells, xy, frame)
                 if off is None:
                     continue
+            if self._approach_off_terrain(ground_ends, xy, reach, off):
+                continue                    # (HK_APPROACH_TERRAIN_M)
+            if level == 0 and not lidar_ground and src in OTHER_TIER_NEARER:
+                other = (np.concatenate(lvs) != 0).astype(np.uint8)
+                if other.any():     # (the road's own line of another tier: OTHER_TIER_NEARER)
+                    zown, own = fast._ef.roadz_match(q, qdir, seg, np.ascontiguousarray(np.vstack(segz)), other,
+                                                     float(reach), MATCH_COS)
+                    far = np.isfinite(z) & (np.asarray(dist) >= np.asarray(own) + OTHER_TIER_NEARER_M)
+                    if far.any():
+                        g = np.asarray(self._dem_raw(la, lo), np.float64) + off
+                        with np.errstate(invalid="ignore"):
+                            z = np.where(far & (np.abs(z - g) > np.abs(np.asarray(zown) - g) + APPROACH_END_TOL_M),
+                                         np.nan, z)
             zc = np.asarray(fast._ef.profile_clean(s, np.ascontiguousarray(z - off), CLEAN_GRADE, CLEAN_SPIKE_M,
                                                    CLEAN_WIN_M, CLEAN_GAP_M, CLEAN_SIGMA_M), np.float64)
             cover = float(np.isfinite(zc).mean())
             if info is not None:
                 info.update(source=src, cover=cover, offset=off, matched=float(np.isfinite(z).mean()))
+                if rows:
+                    info["own"] = float(taken.mean())
             if cover < (0.0 if (lidar_ground and level == 0) else MIN_COVER) or not np.isfinite(zc).any():
                 return None
             return zc
         return None
+
+    def _approach_off_terrain(self, ground_ends, xy, reach, off):
+        """Does an approach row's ground end in ground_ends [(anchor frame xy, lon / lat, z)] that lies within reach of
+        the part xy stand over HK_APPROACH_TERRAIN_M off our terrain there, after the datum offset off?"""
+        for at, ll, z in ground_ends:
+            if float(dnp.hypot(*(xy - at).T).min()) <= reach:
+                g = float(self._dem_raw(np.array([ll[1]]), np.array([ll[0]]))[0])
+                if abs(z - off - g) > HK_APPROACH_TERRAIN_M:
+                    return True
+        return False
 
     def _names_ok(self, src, key, ln, name):
         """Per line of ln: may it be the map road called name (name_ok)? Kept per (source, cell, name)."""

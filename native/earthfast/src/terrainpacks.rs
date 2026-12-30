@@ -25,6 +25,8 @@
 //! is_ours rejects it (Python measured and read the link's target, then unlinked the link). The folder itself may be
 //! a link (the game follows it too). Sizes and times are integers throughout; no hash-map order reaches any output.
 
+mod prefill;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -202,15 +204,23 @@ fn pack_size(path: &Path) -> Option<u64> {
     }
 }
 
-/// path deleted (a link itself, never what it points at: remove_file does not follow); false for one gone already,
-/// other errors noted.
-fn remove(path: &Path, notes: &mut Vec<String>) -> bool {
+#[derive(PartialEq)]
+enum Removed {
+    Yes,
+    /// Gone already.
+    Gone,
+    /// Still there (Windows: a file the game or a virus scanner holds), the error noted.
+    Failed,
+}
+
+/// path deleted (a link itself, never what it points at: remove_file does not follow).
+fn remove(path: &Path, notes: &mut Vec<String>) -> Removed {
     match fs::remove_file(path) {
-        Ok(()) => true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Ok(()) => Removed::Yes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Removed::Gone,
         Err(e) => {
             notes.push(format!("terrain pack {}: {e}", path.display()));
-            false
+            Removed::Failed
         }
     }
 }
@@ -236,7 +246,9 @@ struct Outcome {
     notes: Vec<String>,
 }
 
-/// Every recorded pack of a session not in `live` deleted, its line dropped; lines of packs gone dropped too.
+/// Every recorded pack of a session not in `live` deleted, its line dropped; lines of packs gone dropped too. A pack
+/// that could not be deleted keeps its line, so the next start tries it again (PR 1394: the line went with the first
+/// failed try, and nothing knew the pack any more).
 fn prune(ledger: &Path, pdir: &Path, live: &BTreeSet<String>) -> Result<Outcome, String> {
     let entries = read_entries(ledger);
     let mut keep = Vec::with_capacity(entries.len());
@@ -247,9 +259,13 @@ fn prune(ledger: &Path, pdir: &Path, live: &BTreeSet<String>) -> Result<Outcome,
         if live.contains(&e.sid) {
             keep.push(e.clone());
         } else if let Some(size) = size {
-            if remove(&path, &mut o.notes) {
-                o.n += 1;
-                o.freed += size;
+            match remove(&path, &mut o.notes) {
+                Removed::Yes => {
+                    o.n += 1;
+                    o.freed += size;
+                }
+                Removed::Gone => {}
+                Removed::Failed => keep.push(e.clone()),
             }
         }
     }
@@ -279,7 +295,7 @@ fn cap(ledger: &Path, pdir: &Path, max_bytes: i64, protect: &BTreeSet<String>) -
         if protect.contains(&key) {
             continue;
         }
-        if remove(&pack_path(pdir, &key), &mut o.notes) {
+        if remove(&pack_path(pdir, &key), &mut o.notes) == Removed::Yes {
             total -= size as i128;
             o.n += 1;
             o.freed += size;
@@ -294,48 +310,24 @@ fn cap(ledger: &Path, pdir: &Path, max_bytes: i64, protect: &BTreeSet<String>) -
     Ok(o)
 }
 
-/// The file size of our pack of a px x px photo: the header and every mip's BC7 blocks (px >= 1).
-pub fn ours_size(px: u64) -> u64 {
-    let (mut total, mut w) = (0u64, px);
-    loop {
-        let n = w.div_ceil(4).max(1); // (BC7 blocks per side)
-        total += n * n * 16;
-        if w <= 1 {
-            break;
-        }
-        w /= 2;
-    }
-    HEADER_LEN as u64 + total
+// Use the same checked mip-chain size for the prefill and the photo ledger.
+fn checked_size(px: u64) -> Option<u64> {
+    crate::terrainfresh::expected_size(u32::try_from(px).ok()?)
+}
+
+#[cfg(test)]
+fn ours_size(px: u64) -> u64 {
+    checked_size(px).expect("valid fixture size")
 }
 
 fn ours_px(size: u64) -> Option<u64> {
-    OURS_PX.iter().copied().find(|&px| ours_size(px) == size)
+    OURS_PX.iter().copied().find(|&px| checked_size(px) == Some(size))
 }
 
 /// bc7.header(px, px, px.bit_length()): our writer's 148 bytes (DX10, BC7 sRGB, the full mip chain).
 fn header(px: u64) -> Vec<u8> {
-    let w = px as u32;
-    let levels = 64 - px.leading_zeros();
-    let mut o = Vec::with_capacity(HEADER_LEN);
-    let mut u = |v: u32| o.extend_from_slice(&v.to_le_bytes());
-    let blocks = w.div_ceil(4).max(1);
-    let (dds, dx10) = (u32::from_le_bytes(*b"DDS "), u32::from_le_bytes(*b"DX10"));
-    for v in [dds, 124, 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000, w, w, blocks * blocks * 16, 1, levels] {
-        u(v);
-    }
-    for _ in 0..11 {
-        u(0); // reserved (44 bytes)
-    }
-    for v in [32, 0x4, dx10, 0, 0, 0, 0, 0] {
-        u(v); // pixel format: FOURCC DX10
-    }
-    for v in [0x401008, 0, 0, 0, 0] {
-        u(v); // caps: COMPLEX TEXTURE MIPMAP; reserved2
-    }
-    for v in [DXGI_BC7_UNORM_SRGB, 3, 0, 1, 0] {
-        u(v); // format, TEXTURE2D, -, 1, -
-    }
-    o
+    crate::bc7::header(px as u32, px as u32, 64 - px.leading_zeros(), DXGI_BC7_UNORM_SRGB)
+        .expect("known pack dimensions").to_vec()
 }
 
 /// The blocks sampled of n: SAMPLE_BLOCKS spread from the first to the last (numpy's linspace(0, n - 1, 256) cut to
@@ -461,7 +453,7 @@ fn wipe_v2(pdir: &Path, keep: &BTreeSet<String>, mark: &Path) -> Result<Wipe, St
             continue;
         }
         let size = pack_size(&path).unwrap_or(0);
-        if remove(&path, &mut o.notes) {
+        if remove(&path, &mut o.notes) == Removed::Yes {
             o.n += 1;
             o.freed += size;
         }
@@ -543,10 +535,8 @@ fn tpacks_cap(
 
 #[pyfunction]
 fn tpacks_ours_size(px: i64) -> PyResult<u64> {
-    if px < 1 {
-        return Err(PyValueError::new_err(format!("terrainpacks.ours_size: {px} px")));
-    }
-    Ok(ours_size(px as u64))
+    u64::try_from(px).ok().and_then(checked_size)
+        .ok_or_else(|| PyValueError::new_err(format!("terrainpacks.ours_size: {px} px")))
 }
 
 #[pyfunction]
@@ -573,6 +563,7 @@ fn tpacks_wipe_v2(py: Python<'_>, pdir: PathBuf, keep: Vec<String>, mark: PathBu
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    prefill::register(m)?;
     m.add_function(wrap_pyfunction!(tpacks_record, m)?)?;
     m.add_function(wrap_pyfunction!(tpacks_entries, m)?)?;
     m.add_function(wrap_pyfunction!(tpacks_keys_of, m)?)?;
@@ -783,6 +774,34 @@ mod tests {
     }
 
     /// Guard: a link at a pack's name is never followed (no size through it, not deleted, nor what it points at).
+    /// A pack that cannot be deleted now (here: its folder is read-only) keeps its ledger line, and goes at a later
+    /// prune.
+    #[cfg(unix)]
+    #[test]
+    fn prune_retries_a_locked_pack() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = Tmp::new("locked");
+        let (led, pdir) = (t.ledger(), t.pdir());
+        record(&led, A, "gone", 1);
+        record(&led, B, "gone", 2);
+        let a = write(&pack_path(&pdir, A), &[b'x'; 10]);
+        let mode = |m: u32| fs::set_permissions(&pdir, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        if fs::write(pdir.join("probe"), b"").is_ok() {
+            mode(0o755);
+            return; // (root: nothing is locked)
+        }
+        for _ in 0..2 {
+            let o = prune(&led, &pdir, &set(&[])).unwrap();
+            assert_eq!((o.n, o.freed, o.notes.len()), (0, 0, 1));
+            assert_eq!(key_list(&led), [A], "the locked pack's line stays, the line of the pack gone goes");
+        }
+        mode(0o755);
+        let o = prune(&led, &pdir, &set(&[])).unwrap();
+        assert_eq!((o.n, o.freed, a.exists()), (1, 10, false));
+        assert!(key_list(&led).is_empty());
+    }
+
     #[cfg(unix)]
     #[test]
     fn prune_and_cap_never_follow_links() {

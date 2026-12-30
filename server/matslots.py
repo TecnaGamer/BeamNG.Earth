@@ -27,9 +27,8 @@ spare or a doomed object before loading it again (farfield.lua freeSlot).
 """
 
 import fast
-import staging
 
-_native = fast.native(557, "pooled materials and shape paths")
+_native = fast.native(714, "pooled materials and shape paths")
 MatSlots = _native.MatSlots
 TARGET = _native.SLOT_TARGET
 restamp = _native.slot_restamp
@@ -38,11 +37,4 @@ finish_renewal = _native.finish_renewal
 rebuild_renewal = _native.rebuild_renewal
 write_renewal = _native.write_renewal
 reslot_sync = _native.reslot_sync
-
-
-def place(src, dst):
-    """dst becomes a file with src's content, atomically (a hard link; a copy where links fail): a game loading
-    dst sees either the old file or the new one, never a partial one."""
-    tmp = staging.tmp_for(dst)
-    _native.staging_link(src, tmp)
-    staging.replace(tmp, dst)
+place = _native.slot_place         # (a hard link, a copy where links fail, renamed onto dst: the game sees the old file or the new)
