@@ -1535,6 +1535,29 @@ def make_models_ahead(server):
     return threedmr.Ahead(server.root, on=lambda: models_asked(server))
 
 
+def _provisional_native(what):
+    fast.require(578, what)
+    if getattr(fast._ef, "PROVISIONAL_ABI", None) != 1:
+        raise fast.NativeMissing(f"{what} needs PROVISIONAL_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+# The pools, futures and private revision are host resources. A worker can
+# be waiting for another thread at shutdown, even in submit() or done().
+def _provisional_pool(s):
+    return s.photo_pool or (s.block_pools[LANE_PREFETCH][0] if s.block_pools else None)
+
+
+def _provisional_heights(pool, s, anchor, cx, cy, q, names, **options):
+    return pool.submit(blockworker.build, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
+                       s.layout.block, s.out_dir, names[0], names[1], provisional=True, **options).result()
+
+
+def _provisional_log(message, key, dt, info):
+    stages = " ".join(f"{k!s} {v:.2f}" for k, v in info.get("stages", {}).items())
+    log.info(message, key, dt, stages)
+
+
 class Server:
     FAR_LEASE_ABI = fast.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
@@ -5860,16 +5883,59 @@ class Server:
         """A provisional block built again (Connection.prov_refresh: its road cells came after it): blockworker.build
         provisional in the photo process (the lane make_provisional uses), no photo of its own (the one shown stays);
         its info. Without block processes, here."""
-        fast.require(578, "provisional terrain repaint")
-        return fast._ef.provisional_rebuild(self, anchor, (cx, cy), LANE_PREFETCH, blockworker.build, log)
+        _provisional_native("provisional terrain repaint")
+        cx, cy = float(cx), float(cy)
+        key = (anchor.id, cx, cy)
+        t0 = time.perf_counter()
+        pool = _provisional_pool(self)
+        if pool is None:
+            info = self._make_heightmap_here(anchor, cx, cy, None, t0, self.anchor_q(anchor), None, provisional=True)
+        else:
+            with self.writing_block(key) as names:
+                info = _provisional_heights(pool, self, anchor, cx, cy, self.anchor_q(anchor), names)
+            info.pop("started", None)
+            info.pop("finished", None)
+        info.pop("base", None)
+        dt = time.perf_counter() - t0
+        info["seconds"] = dt
+        info["zoom"] = anchor.hm_zoom
+        _provisional_log("provisional block %s built again with its roads in %.2f s (%s)", key, dt, info)
+        return info
 
     def make_provisional_follow(self, anchor, cx, cy):
         """A follow block's provisional stand-in (Connection.provisional_follow) in a worker process (blockworker.build
         provisional: the DEM's ground, no road plans, sea floor or tunnels, the cached roads painted), its stand-in
         photo started beside it (at most STANDIN_WAIT_S; else none, the photo later). Built here (make_provisional) it
         took 11-33 s of a first visit beside the rest of this process's work (nyc_speed.py --cold, 2026-11-02)."""
-        fast.require(578, "provisional block worker")
-        return fast._ef.provisional_build(self, anchor, (cx, cy), LANE_PREFETCH, blockworker.build, STANDIN_WAIT_S, log)
+        native = _provisional_native("provisional block worker")
+        cx, cy = float(cx), float(cy)
+        pool = _provisional_pool(self)
+        if pool is None:
+            return self.make_provisional(anchor, cx, cy, None)
+        t0 = time.perf_counter()
+        key = (anchor.id, cx, cy)
+        # Start the photo before acquiring the revision so both lanes can run.
+        early = None
+        detail = self.near_visual == "detail"
+        if native.provisional_photo(detail, detail and self.imagery is not None, None):
+            early = self.quick_early.submit(self._stand_in, anchor, cx, cy)
+        with self.writing_block(key) as names:
+            info = _provisional_heights(pool, self, anchor, cx, cy, self.anchor_q(anchor), names)
+            info.pop("started", None)
+            info.pop("finished", None)
+            if early is not None:
+                try:
+                    base = early.result(timeout=STANDIN_WAIT_S)
+                except Exception:
+                    base = None
+                info["base"] = base
+                if not base:
+                    self.quick_pool.submit(self._quick_later, anchor, cx, cy)
+            dt = time.perf_counter() - t0
+            info["seconds"] = dt
+            info["zoom"] = anchor.hm_zoom
+            _provisional_log("provisional block %s in %.2f s in a worker (%s)", key, dt, info)
+            return info
 
     def make_provisional(self, anchor, cx, cy, progress, ground_at=(0.0, 0.0)):
         """Worker thread: a teleport's first block before its road plans (the user, 2026-10-22: "place the car as
@@ -5878,23 +5944,44 @@ class Server:
         cached land cover and the photo. The graded block replaces it when it is built (Connection.refine_first:
         terrain_refresh). Not kept in hm (the graded one is the block of its key), nor in anchor.chunks. ground_at: the
         point its groundZ is for (the car's spot)."""
-        fast.require(578, "first provisional block")
+        native = _provisional_native("first provisional block")
+
         def urgent():
             lane = getattr(self.dem, "urgent", None)
             return lane() if lane is not None else contextlib.nullcontext()
 
-        def quantum():
+        t0 = time.perf_counter()
+        with urgent():
+            q = self.anchor_q(anchor)
+        x, y = float(cx), float(cy)
+        base = None
+        detail = self.near_visual == "detail"
+        if native.provisional_photo(detail, detail and self.imagery is not None, None):
+            base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
+            anchor.first_base = ((x, y), base)
+        pool = _provisional_pool(self)
+        key = (anchor.id, x, y)
+        if pool is None or not PROVISIONAL_ELSEWHERE:
             with urgent():
-                return self.anchor_q(anchor)
-
-        def local(t0, q, base):
-            with urgent():
-                return self._make_heightmap_here(anchor, cx, cy, progress, t0, q, base, provisional=True,
+                info = self._make_heightmap_here(anchor, cx, cy, progress, t0, q, base, provisional=True,
                                                  ground_at=ground_at, ground=True)
-
-        return fast._ef.provisional_first(
-            self, anchor, (cx, cy), ground_at, quantum, local, lambda: self.write_quick_base(anchor, cx, cy),
-            blockworker.build, LANE_PREFETCH, (PROVISIONAL_ELSEWHERE, QUICK_SYNC_MAX_V, PROVISIONAL_BASE_WAIT_S), log)
+            _provisional_log("provisional block %s in %.2f s (%s)", key, time.perf_counter() - t0, info)
+            return info
+        if base is not None and native.provisional_photo(True, True, (getattr(self, "speed", 0.), QUICK_SYNC_MAX_V)):
+            self.quick_futs[key] = self.quick_early.submit(
+                self._quick_once, anchor, x, y, lambda: self.write_quick_base(anchor, cx, cy))
+        sent = time.time()
+        with self.writing_block(key) as names:
+            info = _provisional_heights(pool, self, anchor, x, y, q, names, ground_at=tuple(ground_at))
+            started, finished = info.pop("started", None), info.pop("finished", None)
+            if started is not None and finished is not None:
+                stages = info.setdefault("stages", {})
+                stages["queue"], stages["work"], stages["back"] = native.provisional_stages(
+                    sent, started, finished, time.time())
+            info = self._finish_heightmap(anchor, x, y, info, t0, base, urgent=True,
+                                          base_wait=PROVISIONAL_BASE_WAIT_S, ground=True)
+            _provisional_log("provisional block %s in %.2f s in a worker (%s)", key, time.perf_counter() - t0, info)
+            return info
 
     def _make_heightmap_here(self, anchor, cx, cy, progress, t0, q, base=None, provisional=False, ground_at=(0.0, 0.0),
                              ground=False):
@@ -7034,8 +7121,42 @@ class Server:
         waits for it (QUICK_SHARE_WAIT_S at most), one after takes the file made. The early stand-in, the provisional
         block's, the finished block's and _quick_later each made their own: up to 5 of one block, two at once, ~100
         stand-ins at 2-9 s for 26 blocks of a 6 min drive (nyc_speed.py --cold, 2026-11-02)."""
-        fast.require(578, "shared stand-in photo")
-        return fast._ef.standin_once(self, (anchor.id, cx, cy), make, QUICK_SHARE_WAIT_S, QUICK_MADE_KEPT)
+        native = _provisional_native("shared stand-in photo")
+        key = (anchor.id, cx, cy)
+        lock, running, made = self.quick_lock, self.quick_running, self.quick_made
+        with lock:
+            name = made.get(key)
+            if name and os.path.exists(os.path.join(self.out_dir, name)):
+                return name
+            future = running.get(key)
+            owner = future is None
+            if owner:
+                running[key] = future = concurrent.futures.Future()
+        if not owner:
+            try:
+                return future.result(QUICK_SHARE_WAIT_S)
+            except Exception:
+                return None
+        # Completing the future can run callbacks. Keep that outside the
+        # lock, and retire the owner even when a callback raises.
+        try:
+            try:
+                name = make()
+            except BaseException as exc:
+                future.set_exception(exc)
+                raise
+            future.set_result(name)
+            return name
+        finally:
+            with lock:
+                running.pop(key, None)
+                if future.done() and not future.exception():
+                    name = future.result()
+                    remember, clear = native.provisional_cache(bool(name), len(made), QUICK_MADE_KEPT)
+                    if clear:
+                        made.clear()
+                    if remember:
+                        made[key] = name
 
     def _quick_elsewhere(self, anchor, cx, cy, lane, pool=None):
         """write_quick_base in the block's own lane process (idle once its heights are built: blockworker.base_photo
@@ -13044,8 +13165,15 @@ class Connection:
         provisional blocks are off), else the provisional block's info, the graded one sent as terrain_refresh when
         built (refine_follow). One provisional build per block (Server.prov_info)."""
         s = self.s
-        fast.require(578, "provisional follow")
-        if not fast._ef.provisional_eligible(self, anchor, PROVISIONAL_FOLLOW_S, PROVISIONAL_FIRST):
+        # A request can outlive its active anchor. In that case only the
+        # graded job can answer it, with its own result or error.
+        active = getattr(self, "active", None)
+        if active is None:
+            return None
+        native = _provisional_native("provisional follow")
+        if not native.provisional_eligible(PROVISIONAL_FOLLOW_S, PROVISIONAL_FIRST, bool(s.grading),
+                                           anchor.id == active,
+                                           bool(getattr(anchor, "stale", None) or getattr(anchor, "stale_why", None))):
             return None
         key = (anchor.id, cx, cy)
         info = s.prov_info.get(key)     # (asked again: its provisional block at once)
@@ -13063,7 +13191,16 @@ class Connection:
             done, _ = await asyncio.wait({job, pf}, timeout=PROVISIONAL_FOLLOW_S, return_when=asyncio.FIRST_COMPLETED)
             if job in done:
                 return None
-            planned, wait = fast._ef.provisional_wait(pf, pf in done, PROVISIONAL_FOLLOW_S, time.perf_counter() - t_check)
+            elapsed = time.perf_counter() - t_check
+            planned = True
+            if pf in done:
+                try:
+                    answer = pf.result()
+                except Exception:
+                    pass  # A failed check gets the same grace period as a slow one.
+                else:
+                    planned = bool(answer)
+            wait = native.provisional_wait(planned, PROVISIONAL_FOLLOW_S, elapsed)
             if pf not in done:
                 def slow_check(f, key=key, t=t_check):
                     log.info("block %s: its plan check took %.1f s (a planner busy)", key, time.perf_counter() - t)
@@ -13071,7 +13208,9 @@ class Connection:
         done, _ = await asyncio.wait({job}, timeout=wait)
         if done:
             return None
-        left = fast._ef.provisional_running(s, key, info, planned, PROVISIONAL_RUNNING_S, time.perf_counter() - t_check)
+        elapsed = time.perf_counter() - t_check
+        proc = s.hm_proc.get(key) if info is None and planned else None
+        left = native.provisional_wait(proc is not None and bool(proc.running()), PROVISIONAL_RUNNING_S, elapsed)
         if left > 0:
             # (planned and building already: a provisional block beside it took the CPU it needed, finished after it,
             # 150 mph down Midtown on a warm cache 2026-11-02; only if it runs long, a first visit's map data)
@@ -14011,14 +14150,23 @@ class Connection:
     def note_provisional(self, anchor, key, info):
         """A provisional block sent (the first after a teleport, or a follow block): kept for prov_refresh when it was
         built before its road or land cover cells were on disk."""
-        fast.require(578, "provisional terrain sent")
-        fast._ef.provisional_sent(self, key, info, L0_REFRESH, block_files, log)
+        native = _provisional_native("provisional terrain sent")
+        if not L0_REFRESH or self.s.mapdata is None or not info:
+            return
+        roads, surface = info.get("roadsComplete"), info.get("surfaceComplete")
+        if native.provisional_sent(roads is False, surface is False):
+            entry = self.prov_live.setdefault(key, {"files": set(), "since": time.monotonic()})
+            entry["files"].update(block_files(info))
+            self.prov_last = key
+            log.info("provisional block %s sent before its map cells (roads %s, surface %s): built again when they come",
+                     key, roads, surface)
 
     def graded_sent(self, key):
         """The graded block went for key: no provisional refresh after it (one being built is dropped); the files
         its provisional builds wrote, for deletion after the game has had time to switch."""
-        fast.require(578, "graded terrain sent")
-        return fast._ef.provisional_graded(self, key)
+        native = _provisional_native("graded terrain sent")
+        entry = self.prov_live.pop(key, None)
+        return [] if entry is None else native.provisional_obsolete(list(entry["files"]), [])
 
     def prov_refresh(self, aid, now=None):
         """A provisional block sent before its road / land cover cells were on disk (note_provisional), the graded
@@ -14026,8 +14174,28 @@ class Connection:
         l0roads.py), once those cells are here, and sent as terrain_refresh (the mod swaps it in while that block is
         its own or pending). Once per block, one at a time; a cold teleport's first block had bare ground under its
         roads until the graded block 60-120 s later (Pittsburgh, 2026-11-11)."""
-        fast.require(578, "provisional refresh readiness")
-        fast._ef.provisional_refresh(self, aid, now, L0_REFRESH_MAX_S, block_files, provisional_cells_ready)
+        native = _provisional_native("provisional refresh readiness")
+        s = self.s
+        if self.prov_busy or not self.prov_live or s.mapdata is None:
+            return
+        now = time.monotonic() if now is None else now
+        for key, entry in list(self.prov_live.items()):
+            if native.provisional_retire(key[0] != aid, now - entry["since"], L0_REFRESH_MAX_S):
+                self.prov_live.pop(key, None)
+                cached = block_files(s.prov_info.get(key) or {})
+                s.retire_terrain(native.provisional_obsolete(list(entry["files"]), cached))
+                continue
+            current = bool(s.hm_committed) and s.hm_committed[-1] == key
+            if not native.provisional_candidate(bool(entry.get("refreshed")), current, key == self.prov_last):
+                continue
+            anchor = s.anchors.get(aid)
+            if anchor is None:
+                return
+            if provisional_cells_ready(s, anchor, key):
+                self.prov_busy = True
+                entry["refreshed"] = True
+                self.spawn(self._prov_refresh_run(anchor, key, entry))
+                return
 
     async def _prov_refresh_run(self, anchor, key, e):
         s = self.s
@@ -14071,8 +14239,21 @@ class Connection:
             log.info("provisional block %s built again but not sent (%s)", key,
                      "no longer current" if self.prov_live.get(key) is not e else "its photo is gone")
             return
-        fast.require(578, "provisional refresh delivery")
-        fast._ef.provisional_publish(self, key, e, info, base, block_files, log)
+        native = _provisional_native("provisional refresh delivery")
+        if base:
+            info["base"] = base
+        files = e["files"]
+        s.retire_terrain(native.provisional_obsolete(list(files), []))
+        files.clear()
+        files.update(block_files(info))
+        if key in s.prov_info:
+            s.prov_info[key] = info
+        age = time.monotonic() - e["since"]
+        stages = info.get("stages", {})
+        log.info("provisional block %s sent again with its roads, %.1f s after it was first sent "
+                 "(L0 roads: %s samples in %.0f ms)", key, age, int(stages.get("l0Samples", 0)),
+                 1000. * stages.get("l0roads", 0.))
+        self.send({"type": "terrain_refresh", "anchorId": key[0], **self.terrain_msg(key, info)})
 
     def pads_refresh(self, aid, now=None):
         """The block in use built again (terrain_refresh, as refine_first) when gas station pads came in after it was
