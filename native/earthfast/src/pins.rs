@@ -197,8 +197,23 @@ fn pin_start_session<'py>(ctx: &Obj<'py>, cache_dir: &Obj<'py>) -> PyResult<Obj<
 
     let pid = os.call_method0(intern!(py, "getpid"))?.str()?;
     let stamp = clock.call_method0(intern!(py, "time_ns"))?.str()?;
-    let dir = path.call_method1(intern!(py, "join"), (root, format!("{pid}_{stamp}")))?;
-    mkdir(&os, &dir)?;
+    // A coarse clock can return the same timestamp twice. Reusing even an
+    // empty folder also reuses its cached decisions in _PROC and _PINNED.
+    mkdir(&os, &root)?;
+    let base = format!("{pid}_{stamp}");
+    let mut name = base.clone();
+    let mut attempt = 0_u64;
+    let dir = loop {
+        let candidate = path.call_method1(intern!(py, "join"), (&root, &name))?;
+        match os.call_method1(intern!(py, "mkdir"), (&candidate,)) {
+            Ok(_) => break candidate,
+            Err(e) if e.is_instance_of::<PyFileExistsError>(py) => {
+                attempt += 1;
+                name = format!("{base}_{attempt}");
+            }
+            Err(e) => return Err(e),
+        }
+    };
     os.getattr(intern!(py, "environ"))?
         .set_item(ctx.getattr(intern!(py, "SESSION_ENV"))?, &dir)?;
     // Preserve the shared owner list across session changes.

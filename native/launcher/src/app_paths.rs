@@ -2,6 +2,8 @@
 //! File-chooser discovery never starts a program or reads an environment here.
 use std::path::{Path, PathBuf};
 
+pub mod confirmation;
+
 fn space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
@@ -93,6 +95,8 @@ pub fn tools_in_order(
         _ => own.iter().map(|&name| name.to_string()).collect(),
     }
 }
+
+pub mod linux_question;
 
 pub struct Command {
     pub argv: Vec<String>,

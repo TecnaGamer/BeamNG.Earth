@@ -5,6 +5,19 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
 use std::path::PathBuf;
 
+/// What a permission window's exit code and output mean: "yes", "no", "timeout", or None (not an answer: the caller
+/// tries the next tool). Python runs the window: it waits for the player.
+#[pyfunction]
+fn app_confirm_answer(
+    tool: &str,
+    code: i64,
+    stdout: &[u8],
+    stderr: &[u8],
+    allow: &str,
+) -> Option<&'static str> {
+    core::confirmation::answer(tool, code, stdout, stderr, allow)
+}
+
 #[pyfunction]
 fn app_path_typed<'py>(path: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyAny>> {
     if let Ok(text) = path.to_str() {
@@ -74,6 +87,53 @@ fn app_steam_library(path: PathBuf) -> bool {
 #[pyfunction]
 fn app_launch_mode(raw: &str) -> Option<&'static str> {
     core::launch_mode(raw)
+}
+
+// Titles pass through unchanged. Linux filenames in the message can contain
+// surrogate-escaped bytes, so preserve those code points in both directions.
+#[pyfunction]
+fn app_linux_question<'py>(
+    py: Python<'py>,
+    title: &Bound<'py, PyAny>,
+    text: &Bound<'py, PyString>,
+    limit: &str,
+    which: &Bound<'py, PyAny>,
+    tools: &Bound<'py, PyAny>,
+) -> PyResult<Vec<(String, Vec<Bound<'py, PyAny>>, Bound<'py, PyDict>)>> {
+    use core::linux_question::{self, Arg};
+    use pyo3::types::PyBytes;
+    let points: Vec<u32> = if let Ok(s) = text.to_str() {
+        s.chars().map(u32::from).collect()
+    } else {
+        let raw = text.call_method1("encode", ("utf-32-le", "surrogatepass"))?;
+        raw.cast::<PyBytes>()?
+            .as_bytes()
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect()
+    };
+    let body = linux_question::message(&points);
+    let timeout = which.call1(("timeout",))?.is_truthy()?;
+    let [first, second] = linux_question::ORDER;
+    let names: Vec<String> = tools.call1(((first, second),))?.extract()?;
+    let mut commands = Vec::new();
+    for name in names {
+        let parts = linux_question::command(&name, timeout, limit, &body)
+            .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(name.clone()))?;
+        let mut argv = Vec::with_capacity(parts.len());
+        for arg in parts {
+            argv.push(match arg {
+                Arg::Title => title.clone(),
+                Arg::Literal(s) => PyString::new(py, s).into_any(),
+                Arg::Text(chars) => {
+                    let raw: Vec<u8> = chars.into_iter().flat_map(u32::to_le_bytes).collect();
+                    PyBytes::new(py, &raw).call_method1("decode", ("utf-32-le", "surrogatepass"))?
+                }
+            });
+        }
+        commands.push((name, argv, PyDict::new(py)));
+    }
+    Ok(commands)
 }
 
 #[pyfunction]
@@ -193,11 +253,15 @@ fn app_path_prompt<'py>(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("APP_PATHS_ABI", 1)?;
     m.add_function(wrap_pyfunction!(app_path_typed, m)?)?;
+    m.add("APP_CONFIRM_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(app_confirm_answer, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_reset, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_problem, m)?)?;
     m.add_function(wrap_pyfunction!(app_game_folder, m)?)?;
     m.add_function(wrap_pyfunction!(app_steam_library, m)?)?;
     m.add_function(wrap_pyfunction!(app_launch_mode, m)?)?;
+    m.add("APP_LINUX_QUESTION_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(app_linux_question, m)?)?;
     m.add_function(wrap_pyfunction!(app_dialog_tools, m)?)?;
     m.add_function(wrap_pyfunction!(app_dialog_command, m)?)?;
     m.add_function(wrap_pyfunction!(app_dialog_result, m)?)?;

@@ -29,6 +29,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Test the standalone launcher policies
+        run: cargo test --locked --manifest-path native/launcher/Cargo.toml
       - name: Test the Rust kernels
         # The shipped extension resolves Python symbols in its host. A standalone test binary needs libpython.
         # (--features radio: Earth Radio's native/radio linked in, feature db; it adds no kernel and no test until S10,

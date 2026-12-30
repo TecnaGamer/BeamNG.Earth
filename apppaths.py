@@ -20,7 +20,6 @@ import re
 import shutil
 import subprocess
 import sys
-import textwrap
 import threading
 import time
 
@@ -445,11 +444,6 @@ SURE = "I asked for this myself"        # the box to tick before Allow (Windows)
 ALLOW_WORD = "allow"                    # the word to type for a Yes (Linux): the driving keys do not spell it
 TYPE_IT = f"To allow it, type the word {ALLOW_WORD} below and press Enter. Anything else, or nothing, means no."
 
-# a dialog program that did not start (the loader's or the toolkit's own messages): not an answer
-DIALOG_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup error|version `[^']*' not found|"
-                           r"(?:cannot|failed to) open display|could not connect to display", re.I)
-
-
 def _confirm_commands(title, text, yes, no):
     """[(tool, argv, extra environment)] that ask it here, in the order to try; each opens with No as its answer."""
     if IS_WIN:
@@ -464,13 +458,8 @@ def _confirm_commands(title, text, yes, no):
     # (an empty text box, not buttons or a list: there arrows, Space and Enter could choose Allow. Both programs read \n
     # and \\ in their text. zenity's entry takes it as plain text, no markup, with _ marking a shortcut key; kdialog's
     # takes & as that mark and a text with a tag as rich text)
-    lines = "\n".join(textwrap.fill(line, 90) for line in f"{text}\n\n{TYPE_IT}".split("\n")).replace("\\", "\\\\")
-    limit = ["timeout", str(CONFIRM_S)] if shutil.which("timeout") else []      # (kdialog has no time limit of its own)
-    argv = {"zenity": ["zenity", "--entry", "--title", title, "--text", lines.replace("_", "__"), "--timeout",
-                       str(CONFIRM_S)],
-            "kdialog": limit + ["kdialog", "--title", title, "--inputbox",
-                                lines.replace("&", "&&").replace("<", "\u2039"), ""]}
-    return [(tool, argv[tool], {}) for tool in _linux_tools(("zenity", "kdialog"))]
+    return launcher_kernel("APP_LINUX_QUESTION_ABI", "Linux permission prompt").app_linux_question(
+        title, f"{text}\n\n{TYPE_IT}", str(CONFIRM_S), shutil.which, _linux_tools)
 
 
 def confirm(title, text, yes, no, run=None):
@@ -478,6 +467,7 @@ def confirm(title, text, yes, no, run=None):
     "none" (no such window here). yes, no: the buttons' texts on Windows; on Linux only ALLOW_WORD typed gives "yes"."""
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
+    kernel = launcher_kernel("APP_CONFIRM_ABI", "permission dialog")
     for tool, argv, extra in _confirm_commands(title, text, yes, no):
         try:
             r = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -486,14 +476,7 @@ def confirm(title, text, yes, no, run=None):
             return "timeout"
         except (OSError, subprocess.SubprocessError):
             continue
-        out = (r.stdout or b"").decode("utf-8", "replace").strip()
-        if DIALOG_BROKEN.search((r.stderr or b"").decode("utf-8", "replace")):
-            continue
-        if tool == "powershell":
-            got = {"Yes": "yes", "No": "no", "Timeout": "timeout"}.get(out) if r.returncode == 0 else None
-        else:                           # (zenity's own time limit: 5; the timeout program's, for kdialog: 124)
-            got = {0: "yes" if out.lower() == ALLOW_WORD else "no", 1: "no",
-                   5 if tool == "zenity" else 124: "timeout"}.get(r.returncode)
+        got = kernel.app_confirm_answer(tool, r.returncode, r.stdout or b"", r.stderr or b"", ALLOW_WORD)
         if got:
             return got
     return "none"
