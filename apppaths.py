@@ -69,6 +69,30 @@ def launcher_kernel(abi, what, version=1):
     return _native_kernel(what, abi, version=version)
 
 
+def lifetime_kernel():
+    return launcher_kernel("LIFETIME_ABI", "launcher process lifetime", version=2)
+
+
+def taskkill_tree(pid, timeout, spawn):
+    """Shared Windows host for launcher and BeamMP. Only a timely first wait counts."""
+    native = lifetime_kernel()
+    try:
+        args, cleanup = native.life_taskkill_tree(str(pid))
+        child = spawn(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError):
+        return None
+    try:
+        return child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        child.kill()
+        child.wait(timeout=cleanup)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 def windows_helper(name):
     """The full path of one of our small Windows programs (native/picker, native/consent, native/gamequery), or None: a
     source checkout has them only after tools/build_native.py --windows-helpers, and PowerShell does the same work
