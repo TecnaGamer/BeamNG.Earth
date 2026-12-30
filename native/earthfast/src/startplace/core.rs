@@ -1,10 +1,10 @@
 //! Resolve the level's destination in the same order as core.lua. The game's
 //! files may be missing or still being written. Nothing here updates them.
 use serde_json::value::RawValue;
-use std::{borrow::Cow, collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{borrow::Cow, collections::BTreeMap};
 
 type Object<'a> = BTreeMap<String, &'a RawValue>;
-type Start = (f64, f64, &'static str);
+pub type Start = (f64, f64, &'static str);
 
 // Python's JSON reader accepts three extra numeric constants. They cannot
 // be coordinates, place IDs, or spawn names, but an unrelated nonfinite
@@ -38,33 +38,6 @@ fn mask_nonfinite(data: &mut [u8]) {
     }
 }
 
-fn read(dir: &Path, name: &str, limit: u64) -> Option<String> {
-    // Only retry a case variant on an I/O error. A readable but incomplete
-    // file must not reveal an older, differently cased copy.
-    let lower = name.to_ascii_lowercase();
-    for file in std::iter::once(name).chain((lower != name).then_some(lower.as_str())) {
-        let Ok(f) = File::open(dir.join(file)) else {
-            continue;
-        };
-        if f.metadata().is_ok_and(|m| m.len() > limit) {
-            return None;
-        }
-        let mut data = Vec::new();
-        if f.take(limit.saturating_add(1))
-            .read_to_end(&mut data)
-            .is_err()
-        {
-            continue;
-        }
-        if data.len() as u64 > limit {
-            return None;
-        }
-        mask_nonfinite(&mut data);
-        return String::from_utf8(data).ok();
-    }
-    None
-}
-
 fn object(text: &str) -> Option<Object<'_>> {
     serde_json::from_str(text).ok()
 }
@@ -73,9 +46,8 @@ fn entries<'a>(obj: &Object<'a>, key: &str) -> Option<Vec<&'a RawValue>> {
     serde_json::from_str(obj.get(key)?.get()).ok()
 }
 
-fn spawn(dir: &Path, limit: u64) -> Option<String> {
-    let data = read(&dir.join("cloud"), "game-state.json", limit)?;
-    let game = object(&data)?;
+fn spawn(data: &str) -> Option<String> {
+    let game = object(data)?;
     let levels = object(game.get("levels")?.get())?;
     let level = object(levels.get("beamng_earth")?.get())?;
     serde_json::from_str(level.get("defaultSpawnPointName")?.get()).ok()
@@ -174,27 +146,85 @@ fn selected(data: &str, suffix: &str) -> Option<Start> {
     None
 }
 
-pub fn start_point(root: &Path, limit: u64) -> Option<Start> {
-    let dir = root.join("settings");
-    let name = spawn(&dir, limit);
-    if name.as_deref() == Some("bne_random") {
-        return None;
+// Keep the common path borrowed. Only bare, nonstandard JSON numbers
+// require rewriting. No input buffer is kept between file reads.
+fn text(data: &[u8]) -> Option<Cow<'_, str>> {
+    let src = std::str::from_utf8(data).ok()?;
+    if (data.contains(&b'N') && src.contains("NaN"))
+        || (data.contains(&b'I') && src.contains("Infinity"))
+    {
+        let mut buf = data.to_vec();
+        mask_nonfinite(&mut buf);
+        String::from_utf8(buf).ok().map(Cow::Owned)
+    } else {
+        Some(Cow::Borrowed(src))
     }
-    // Normal starts with a last position don't need the potentially large
-    // saved-places file. If requested, read it just once for both lookups.
-    let places = std::cell::LazyCell::new(|| read(&dir, "beamngEarth_places.json", limit));
-    if let Some(suffix) = name.as_deref().and_then(|s| s.strip_prefix("bne_place_")) {
-        if let Some(place) = places.as_deref().and_then(|s| selected(s, suffix)) {
-            return Some(place);
+}
+
+fn recent(data: &str) -> Option<Start> {
+    let rows = entries(&object(data)?, "recent")?;
+    point(&object(rows.first()?.get())?, "the newest recent place")
+}
+
+// A random start must remain distinct from an empty profile. Keep that
+// decision even if the level select changes while another file is read.
+#[derive(Debug)]
+pub enum Plan {
+    Random,
+    Pick(String),
+    Last,
+    LastOrRecent(Option<Start>),
+    Recent,
+    Done(Option<Start>),
+}
+
+impl Plan {
+    pub fn new(game: &[u8]) -> Self {
+        let name = text(game).and_then(|s| spawn(&s));
+        const PREFIX: &str = "bne_place_";
+        match name.as_deref() {
+            Some("bne_random") => Self::Random,
+            Some(s) if s.starts_with(PREFIX) => Self::Pick(s[PREFIX.len()..].into()),
+            _ => Self::Last,
         }
     }
-    if let Some(last) = read(&dir, "beamngEarth_lastpos.json", limit) {
-        if let Some(p) = object(&last).and_then(|d| point(&d, "where the car was last")) {
-            return Some(p);
+
+    pub fn input(&self) -> Option<&'static str> {
+        match self {
+            Self::Pick(_) | Self::Recent => Some("places"),
+            Self::Last | Self::LastOrRecent(_) => Some("last"),
+            Self::Random | Self::Done(_) => None,
         }
     }
-    let recent = entries(&object(places.as_deref()?)?, "recent")?;
-    point(&object(recent.first()?.get())?, "the newest recent place")
+
+    pub fn accept(&mut self, data: &[u8]) {
+        let data = text(data);
+        let src = data.as_deref().unwrap_or("");
+        *self = match self {
+            Self::Pick(id) => match selected(src, id) {
+                Some(p) => Self::Done(Some(p)),
+                None => Self::LastOrRecent(recent(src)),
+            },
+            Self::Last | Self::LastOrRecent(_) => {
+                let last = object(src).and_then(|d| point(&d, "where the car was last"));
+                match (last, &*self) {
+                    (Some(p), _) => Self::Done(Some(p)),
+                    (None, Self::LastOrRecent(p)) => Self::Done(*p),
+                    _ => Self::Recent,
+                }
+            }
+            Self::Recent => Self::Done(recent(src)),
+            Self::Random | Self::Done(_) => return,
+        }
+    }
+
+    pub fn result(&self, default: Option<(f64, f64)>) -> Option<Start> {
+        match self {
+            Self::Done(None) => default.map(|(lat, lon)| (lat, lon, "the mod's default start")),
+            Self::Done(p) => *p,
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
