@@ -1,7 +1,7 @@
 //! Read only the selected offline pack namespace. Never guess a pin by
 //! enumerating release folders or substitute tiles from another filter.
 use super::invalid;
-use earth_world_host::elevation::mirror::Roots;
+use earth_world_host::elevation::{canada::covers, mirror::Roots};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -95,10 +95,38 @@ pub(super) struct Layout {
     classified: bool,
 }
 
+/// The release of the tile packs, pinned or from the cached switch file.
+pub(super) fn release(cache: &Path, env: impl Fn(&str) -> Option<OsString>) -> io::Result<String> {
+    let pin = env("BNGE_DEM_CDN").map(OsString::into_string).transpose();
+    // The offline switch can be stale. An explicit setting, even
+    // 'off', overrides the cached switch just as in server startup.
+    let release = pin
+        .map_err(|_| invalid("BNGE_DEM_CDN"))?
+        .or_else(|| switch_release(&cache.join("cdn/cdn.json")))
+        .ok_or_else(|| invalid("no cached pack release, set BNGE_DEM_CDN or BNGE_PINNED_DEM"))?;
+    let release = release.trim();
+    if !release_ok(release) {
+        return Err(invalid(
+            "offline terrain requires a valid pinned pack release",
+        ));
+    }
+    Ok(release.to_owned())
+}
+
 impl Layout {
+    #[cfg(any(test, feature = "bundled-mod"))]
     pub(super) fn resolve(
         cache: &Path,
         env: impl Fn(&str) -> Option<OsString>,
+    ) -> io::Result<Self> {
+        Self::resolve_with(cache, env, false)
+    }
+
+    /// With `fetch` the survey need not be there yet.
+    pub(super) fn resolve_with(
+        cache: &Path,
+        env: impl Fn(&str) -> Option<OsString>,
+        fetch: bool,
     ) -> io::Result<Self> {
         let text = |key: &str| {
             env(key)
@@ -133,19 +161,7 @@ impl Layout {
                     "offline terrain requires the compressed elevation mirror",
                 ));
             }
-            // The offline switch can be stale. An explicit setting, even
-            // 'off', overrides the cached switch just as in server startup.
-            let release = text("BNGE_DEM_CDN")?
-                .or_else(|| switch_release(&cache.join("cdn/cdn.json")))
-                .ok_or_else(|| {
-                    invalid("no cached pack release, set BNGE_DEM_CDN or BNGE_PINNED_DEM")
-                })?;
-            let release = release.trim();
-            if !release_ok(release) {
-                return Err(invalid(
-                    "offline terrain requires a valid pinned pack release",
-                ));
-            }
+            let release = release(cache, &env)?;
             let hr = text("BNE_HRDEM")?.as_deref() != Some("0");
             let mut suffix = String::new();
             if hr && text("BNE_LIDARBC")?.as_deref() == Some("1") {
@@ -156,13 +172,13 @@ impl Layout {
             }
             let dir = std::path::absolute(cache)?
                 .join("dem/decoded/v5m3")
-                .join(namespace(release));
+                .join(namespace(&release));
             Self {
                 base: dir.join(format!("g1{suffix}")),
                 original: Some(
                     std::path::absolute(cache)?
                         .join("dem/mapterhorn")
-                        .join(release_dir(release)),
+                        .join(release_dir(&release)),
                 ),
                 canada_bias: hr,
                 canada_fine: !suffix.is_empty(),
@@ -172,7 +188,8 @@ impl Layout {
             }
         };
         if !layout.base.is_absolute()
-            || !(layout.base.join("10").is_dir()
+            || !(fetch
+                || layout.base.join("10").is_dir()
                 || layout
                     .original
                     .as_ref()
@@ -225,25 +242,24 @@ impl Roots for Layout {
 
     fn raw_directory(&self, z: u32, x: i64, y: i64) -> Option<&Path> {
         let raw = self.original.as_deref()?;
-        if z == 10 {
+        // Canada's data start at zoom 12, Hong Kong's at zoom 15.
+        if z < 12 {
             return Some(raw);
         }
         if !(12..=16).contains(&z) || self.directory(z, x, y) != self.base {
             return None;
         }
-        // Conservative coverage enclosing Canadian HRDEM and BC lidar.
         // Do not publish raw elevations where regional bias or a fine
         // correction could be needed, even when those files are absent.
+        // The bias has the outline of Canadian HRDEM. The fine options also
+        // ask for BC lidar, beyond the outline too: a box encloses both.
         let n = 1_i64 << z;
-        let canada =
-            (x + 1) * 10 > n && x * 100 < 36 * n && y * 100 < 39 * n && (y + 1) * 100 > 24 * n;
-        if canada
-            && (if z < 15 {
-                self.canada_bias
-            } else {
-                self.canada_fine
-            })
-        {
+        let canada = if self.canada_fine {
+            (x + 1) * 10 > n && x * 100 < 36 * n && y * 100 < 39 * n && (y + 1) * 100 > 24 * n
+        } else {
+            self.canada_bias && z < 15 && covers(z, x, y)
+        };
+        if canada {
             return None;
         }
         Some(raw)
@@ -327,6 +343,76 @@ mod tests {
             roots.raw_directory(16, 32768, 32768),
             Some(Path::new("raw"))
         );
+    }
+
+    #[test]
+    fn only_the_fine_options_keep_the_box_around_canada() {
+        let raw = |canada_bias, canada_fine, z, x, y| {
+            let roots = Layout {
+                base: "normal".into(),
+                hk: None,
+                original: Some("raw".into()),
+                canada_bias,
+                canada_fine,
+                classified: true,
+            };
+            roots.raw_directory(z, x, y).is_some()
+        };
+        // Tiles of zoom 12: Boston, Seattle, Toronto, the last one that the
+        // outline has near Burlington, and the next one south of it.
+        for (x, y, outside) in [
+            (1239, 1514, true),
+            (656, 1430, true),
+            (1144, 1494, false),
+            (1215, 1475, false),
+            (1215, 1476, true),
+        ] {
+            for z in 12..=16 {
+                let (x, y) = (x << (z - 12), y << (z - 12));
+                assert_eq!(raw(true, false, z, x, y), outside || z > 14, "{z} {x} {y}");
+                assert!(raw(false, false, z, x, y));
+                assert!(!raw(true, true, z, x, y));
+            }
+        }
+        // At zoom 13 the tile itself counts, not the one of zoom 12 above it.
+        assert!(!raw(true, false, 12, 1275, 1474));
+        assert!(!raw(true, false, 13, 2550, 2948));
+        assert!(raw(true, false, 13, 2550, 2949));
+        // The edges of the box: 144 W, 50.4 W, 67.4 N and 36.9 N.
+        for z in 12..=16 {
+            let n = 1_i64 << z;
+            let (w, e, t, b) = (n / 10, (36 * n - 1) / 100, 24 * n / 100, (39 * n - 1) / 100);
+            for (x, y, inside) in [
+                (w, t, true),
+                (e, b, true),
+                (w - 1, t, false),
+                (w, t - 1, false),
+                (e + 1, b, false),
+                (e, b + 1, false),
+            ] {
+                assert_eq!(raw(true, true, z, x, y), !inside, "{z} {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn coarse_tiles_have_originals_everywhere() {
+        let roots = Layout {
+            base: "normal".into(),
+            hk: Some("regional".into()),
+            original: Some("raw".into()),
+            canada_bias: true,
+            canada_fine: true,
+            classified: true,
+        };
+        // Toronto and Hong Kong.
+        for (x, y) in [(1144, 1496), (3346, 1786)] {
+            for z in 0..12 {
+                let raw = roots.raw_directory(z, x >> (12 - z), y >> (12 - z));
+                assert_eq!(raw, Some(Path::new("raw")), "zoom {z}");
+            }
+        }
+        assert!(roots.raw_directory(12, 1144, 1496).is_none());
     }
 
     #[test]

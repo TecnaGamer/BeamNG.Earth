@@ -5,7 +5,7 @@ use std::path::Path;
 
 const M: usize = 96;
 const WIDTH: usize = SIDE + 2 * M;
-const NEAR: [(i64, i64); 8] = [
+pub(super) const NEAR: [(i64, i64); 8] = [
     (-1, -1),
     (0, -1),
     (1, -1),

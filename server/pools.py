@@ -75,7 +75,7 @@ HUNG_CEILING_X = 3.0
 
 def _kernel():
     import fast
-    fast.require(735, "worker pool scheduling")   # (and POOL_WATCH_ABI below: newer than 735)
+    fast.require(737, "worker pool scheduling")   # (and POOL_WATCH_ABI below)
     if getattr(fast._ef, "POOL_WATCH_ABI", None) != 2:
         raise fast.NativeMissing(f"worker pool scheduling needs POOL_WATCH_ABI 2: {fast.REBUILD}")
     return fast._ef

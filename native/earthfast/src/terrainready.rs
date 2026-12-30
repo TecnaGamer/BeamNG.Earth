@@ -207,7 +207,12 @@ fn terrain_failed(
         "terrain_wait",
         c.getattr("terrain_wait")?.extract::<i64>()? - 1,
     )?;
-    logger.call_method1("exception", ("terrain request %s failed", req))?;
+    // (pools.Abandoned: a teleport left its place, or the car passed it. No fault)
+    if err.get_type().name()? == "Abandoned" {
+        logger.call_method1("info", ("terrain request %s dropped: its place was left", req))?;
+    } else {
+        logger.call_method1("exception", ("terrain request %s failed", req))?;
+    }
     let m = PyDict::new(py);
     m.set_item("type", "terrain_error")?;
     m.set_item("requestId", req)?;

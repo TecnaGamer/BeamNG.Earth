@@ -57,7 +57,7 @@ VALID = (SIZE - 1) * SQUARE         # 1023 m: collidable extent from the SW corn
 GRID_BY_M = {1024.0: 128.0, 2048.0: 256.0}  # the centre grid (m) by the block's width (m)
 GRID = GRID_BY_M[SIZE * SQUARE]     # block centres are multiples of this
 CHUNK = int(128 / SQUARE)           # samples: ChunkCache's chunk, 128 m (the block's follow grid)
-fast.require(735, "terrain chunk cache")
+fast.require(737, "terrain chunk cache")
 if getattr(fast._ef, "CHUNK_CACHE_ABI", None) != 2:
     raise fast.NativeMissing(f"terrain cache needs CHUNK_CACHE_ABI 2: {fast.REBUILD}")
 CHUNK_CACHE = fast._ef.CHUNK_CACHE

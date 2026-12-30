@@ -1,8 +1,19 @@
 //! Check whether the game may own the profile settings. Only a completed
-//! negative query permits clearing the game's post-update setting.
+//! negative query permits clearing the game's post-update setting or
+//! releasing the terrain of a game that left.
 
 #[cfg(any(windows, target_os = "linux"))]
 const WINDOWS_GAME: &str = "BeamNG.drive.x64.exe";
+
+/// Release a game's terrain only if this is true. As in the Python server, a
+/// process that merely names the Windows game counts as the game on Linux.
+pub(super) fn closed() -> bool {
+    #[cfg(target_os = "linux")]
+    if linux::named(std::path::Path::new("/proc")) {
+        return false;
+    }
+    running() == Some(false)
+}
 
 #[cfg(target_os = "linux")]
 pub(super) fn running() -> Option<bool> {
@@ -77,6 +88,38 @@ mod linux {
             }
         }
         result
+    }
+
+    /// Proton and its wrappers can start the game by another spelling.
+    pub(super) fn named(root: &Path) -> bool {
+        let name = WINDOWS_GAME.to_ascii_lowercase();
+        fs::read_dir(root).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                fs::read(entry.path().join("cmdline")).is_ok_and(|cmd| {
+                    cmd.to_ascii_lowercase()
+                        .windows(name.len())
+                        .any(|part| part == name.as_bytes())
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn any_command_that_names_the_windows_game_keeps_its_terrain() {
+        let root = std::env::temp_dir().join(format!("earth-named-{}", std::process::id()));
+        assert!(!named(&root));
+        fs::create_dir_all(root.join("7")).unwrap();
+        for (cmd, found) in [
+            (
+                "/usr/bin/python3\0proton\0run\0Z:\\Bin64\\beamng.DRIVE.x64.exe\0-nosteam",
+                true,
+            ),
+            ("/bin/earth-launcher\0--server\0/games/BeamNG.drive", false),
+        ] {
+            fs::write(root.join("7/cmdline"), cmd).unwrap();
+            assert_eq!(named(&root), found);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
