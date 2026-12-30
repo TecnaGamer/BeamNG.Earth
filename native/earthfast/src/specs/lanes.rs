@@ -72,7 +72,7 @@ fn key(q: [f64; 2], deg: f64) -> Key {
     ((q[0] / deg).round_ties_even() as i64, (q[1] / deg).round_ties_even() as i64)
 }
 
-/// roads._lane_count of the roads idx. flow() gives the lane flow of a road by its index; it is asked for once, and only
+/// The lane counts of the roads idx. flow() gives the lane flow of a road by its index; it is asked for once, and only
 /// when a road without a count needs it: any but a highway, and a highway at a ramp's junction.
 pub fn lane_counts<E, F: Fn(usize) -> Option<i64>>(roads: &[Road], idx: &[usize],
                                                    ends: impl Fn(usize) -> Option<[[f64; 2]; 2]>, deg: f64,
