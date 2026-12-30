@@ -136,15 +136,24 @@ impl WireCore {
 
     /// Queues a frame (its bytes copied); ignored once closing, aborted or lost (as Connection.send checks first).
     pub fn write(&self, data: &[u8]) {
-        if data.is_empty() {
+        self.enqueue(data.len(), || data.to_vec());
+    }
+
+    /// Transfer an encoded frame directly to the writer queue.
+    pub fn write_owned(&self, data: Vec<u8>) {
+        self.enqueue(data.len(), || data);
+    }
+
+    fn enqueue(&self, len: usize, make: impl FnOnce() -> Vec<u8>) {
+        if len == 0 {
             return;
         }
         let mut o = self.out();
         if o.closing || o.aborted || o.lost.is_some() {
             return;
         }
-        o.q.push_back(data.to_vec());
-        o.pending += data.len();
+        o.q.push_back(make());
+        o.pending += len;
         drop(o);
         self.shared.count_out(1, 0);
         self.out_cv.notify_one();
@@ -201,6 +210,9 @@ impl WireCore {
             o.q.clear();
             o.pending = 0;
             o.paused = false;
+            // (before the lock goes: a reader paused for room reads on once is_closing() tells it, and on Windows a
+            // read that starts before the shutdown stays blocked)
+            self.cut();
             std::mem::take(&mut o.want_drain)
         };
         if wake {
@@ -208,7 +220,15 @@ impl WireCore {
         }
         self.out_cv.notify_one();
         self.read_cv.notify_all();
+    }
+
+    /// Shuts the socket down and wakes this side's own reader and writer when they are blocked in it.
+    fn cut(&self) {
         let _ = self.sock.shutdown(Shutdown::Both);
+        // (Linux wakes them itself. Windows leaves them blocked until the peer closes too, or for 120 s. A call that
+        // starts after the shutdown fails at once, so cancelling after it misses none.)
+        #[cfg(all(windows, feature = "cancel-blocked"))]
+        cancel_blocked(&self.sock);
     }
 
     /// The writer thread's body.
@@ -236,7 +256,7 @@ impl WireCore {
                         o.gone = true;
                         drop(o);
                         // (flushed: the socket goes; the reader sees its end)
-                        let _ = self.sock.shutdown(Shutdown::Both);
+                        self.cut();
                         return;
                     }
                     o = self.out_cv.wait(o).unwrap_or_else(|p| p.into_inner());
@@ -286,7 +306,7 @@ impl WireCore {
     /// The socket failed under a write: the queue goes, a waiting drain wakes (and raises), the reader ends with it.
     fn fail(&self, e: &std::io::Error) {
         self.mark_lost(os_error(e));
-        let _ = self.sock.shutdown(Shutdown::Both);
+        self.cut();
     }
 
     /// The connection failed (a write or a read): nothing more is sent, a waiting drain wakes and raises.
@@ -356,7 +376,7 @@ impl WireCore {
         if let Some(e) = &end {
             if !e.protocol {
                 self.mark_lost((e.errno, e.text.clone()));
-                let _ = self.sock.shutdown(Shutdown::Both);
+                self.cut();
             }
         }
         self.shared.push(Ev::End(self.id, end));
@@ -365,6 +385,19 @@ impl WireCore {
             self.close();
         }
     }
+}
+
+/// Ends the calls that any thread of this process is blocked in on this socket (its clones included).
+#[cfg(all(windows, feature = "cancel-blocked"))]
+fn cancel_blocked(sock: &TcpStream) {
+    use std::os::windows::io::{AsRawSocket, RawHandle};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CancelIoEx(file: RawHandle, overlapped: *mut std::ffi::c_void) -> i32;
+    }
+    // SAFETY: the borrowed socket stays open during the call; a null pointer stands for all its requests.
+    // (it reports failure when nothing was blocked)
+    unsafe { CancelIoEx(sock.as_raw_socket() as RawHandle, std::ptr::null_mut()) };
 }
 
 /// How a connection's reading ended, for Python: protocol.ProtocolError(text), or OSError(errno, text)
@@ -396,6 +429,35 @@ impl End {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever hears of an abort finds the socket shut down: a paused reader reads on then, and must not block.
+    #[test]
+    fn an_abort_is_known_only_once_the_socket_is_shut_down() {
+        let early = (0..300).filter(|_| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let host = crate::Host::start(listener, crate::Options::default()).unwrap();
+            let client = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
+            let Some(Ev::Connect(wire)) = host.wait(std::time::Duration::from_secs(5)).pop() else { panic!() };
+            let sock = wire.sock.try_clone().unwrap();
+            let ready = Arc::new(std::sync::Barrier::new(2));
+            let watcher = std::thread::spawn({
+                let (wire, ready) = (wire.clone(), ready.clone());
+                move || {
+                    ready.wait();
+                    while !wire.is_closing() {}
+                    sock.set_nonblocking(true).unwrap(); // (only now: the host's reader shares it)
+                    matches!(sock.peek(&mut [0]), Err(e) if e.kind() == ErrorKind::WouldBlock)
+                }
+            });
+            ready.wait();
+            wire.abort();
+            let blocks = watcher.join().unwrap();
+            drop(client); // (the host's own reader was in its read before the abort: on Windows only this ends it)
+            host.shutdown();
+            blocks
+        }).count();
+        assert_eq!(early, 0, "a read after the news would have blocked");
+    }
 
     #[test]
     fn os_errors_as_python_prints_them() {

@@ -5,7 +5,7 @@
 //! through the decks below. And how deep a deck truss may hang under its bridge (bridgetypes.truss_members): a span's
 //! eighth whatever lay under it put its lower chord on the motorway below, eight metres down (GitHub #1744).
 
-use numpy::{PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 use crate::dm::Dm;
@@ -120,6 +120,52 @@ pub fn clear_sites(deck: &Deck, foot: &Foot, obstacles: &[Obstacle], n: usize, r
     }).collect()
 }
 
+/// Where a road the map has in a tunnel lies open to the sky: the runs (first, last point) of its line pts whose ground z
+/// (NaN: not asked) is less than `roof` over the road, no room for a tunnel's roof. The road's height: straight between
+/// the ground at its two mouths; from one mouth (the other NaN) that height, at most `near` m from it. I-395 under E
+/// Street in Washington: a mapped tunnel in an open cut, two bridge piers in its lanes.
+pub fn open_runs(pts: &[P2], z: &[f64], mouths: P2, roof: f64, near: f64) -> Vec<(usize, usize)> {
+    let mut s = vec![0.0; pts.len()];
+    for i in 1..pts.len() {
+        s[i] = s[i - 1] + (pts[i][0] - pts[i - 1][0]).dhypot(pts[i][1] - pts[i - 1][1]);
+    }
+    let len = s.last().copied().unwrap_or(0.0);
+    let open = |i: usize| {
+        let road = match (mouths[0].is_finite(), mouths[1].is_finite()) {
+            (true, true) if len > 0.0 => mouths[0] + s[i] / len * (mouths[1] - mouths[0]),
+            (true, _) if s[i] <= near => mouths[0],
+            (_, true) if len - s[i] <= near => mouths[1],
+            _ => return false,
+        };
+        z[i] < road + roof
+    };
+    let (mut out, mut from) = (vec![], None);
+    for i in 0..=pts.len() {
+        match (i < pts.len() && open(i), from) {
+            (true, None) => from = Some(i),
+            (false, Some(a)) => {
+                if i - 1 > a {
+                    out.push((a, i - 1));
+                }
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// open_runs for Python: a line's points with the ground over them, the ground at its mouths (NaN: none).
+#[pyfunction]
+pub fn open_road(pts: PyReadonlyArray2<'_, f64>, z: PyReadonlyArray1<'_, f64>, mouth0: f64, mouth1: f64, roof: f64,
+                 near: f64) -> PyResult<Vec<(usize, usize)>> {
+    let (p, z) = (rows(&pts)?, col(&z));
+    if p.len() != z.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("open_road: mismatched lengths"));
+    }
+    Ok(open_runs(&p, &z, [mouth0, mouth1], roof, near))
+}
+
 /// A deck truss's stations: across it from l to r, its top chord at `top`, the ground under it at `ground`.
 pub struct Station {
     pub l: P2,
@@ -179,6 +225,98 @@ pub fn deck_truss_depths<'py>(left: PyReadonlyArray2<'py, f64>, right: PyReadonl
     let under = obstacles(&a, &b, &half, &za, &zb)?;
     let st: Vec<Station> = (0..l.len()).map(|i| Station { l: l[i], r: r[i], top: tv[i], ground: gv[i] }).collect();
     Ok(truss_depths(&st, &under, depth, &Room { headroom, over_ground, along, slope, least }))
+}
+
+/// bridgetypes.SUPPORTS_ABI: lines_near_box, clear_of_lines and pier_obstacles as the server calls them.
+pub const SUPPORTS_ABI: u32 = 1;
+
+/// The segments of the lines (points xy, line k's from off[k] to off[k + 1]) whose boxes meet the box lo-hi: (the index
+/// of each one's first point, its line), in order.
+pub fn segments_in_box(xy: &[P2], off: &[usize], lo: P2, hi: P2) -> (Vec<usize>, Vec<usize>) {
+    let (mut first, mut line) = (Vec::new(), Vec::new());
+    for (k, w) in off.windows(2).enumerate() {
+        for i in w[0]..w[1].saturating_sub(1) {
+            let (a, b) = (xy[i], xy[i + 1]);
+            if (0..2).all(|c| !(a[c].max(b[c]) < lo[c] || a[c].min(b[c]) > hi[c])) {
+                first.push(i);
+                line.push(k);
+            }
+        }
+    }
+    (first, line)
+}
+
+/// segments_in_box for Python: (first points, lines, the points any of them has, once each, in order).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn lines_near_box<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: Vec<usize>, lo: P2, hi: P2)
+    -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>)> {
+    let xyv = rows(&xy)?;
+    if off.last().is_none_or(|&n| n != xyv.len()) || off.windows(2).any(|w| w[0] > w[1]) {
+        return Err(pyo3::exceptions::PyValueError::new_err("lines_near_box: offsets do not match the points"));
+    }
+    let (first, line) = segments_in_box(&xyv, &off, lo, hi);
+    let mut used: Vec<i64> = first.iter().flat_map(|&i| [i as i64, i as i64 + 1]).collect();
+    used.dedup();           // (the segments come in the points' order)
+    let ints = |v: Vec<usize>| v.into_iter().map(|i| i as i64).collect::<Vec<i64>>();
+    Ok((ints(first).into_pyarray(py), ints(line).into_pyarray(py), used.into_pyarray(py)))
+}
+
+/// bridge_pier_arcs' obstacles (a, b, clear, za, zb) of the lines (points (k, 2 or more), clear distance, tops (k,) or
+/// None: on the ground) under a deck: their segments, in order, that come within `reach` and their clear distance of
+/// the deck's box lo-hi. What lies farther changes no site.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn pier_obstacles<'py>(py: Python<'py>,
+                           lines: Vec<(PyReadonlyArray2<'py, f64>, f64, Option<PyReadonlyArray1<'py, f64>>)>,
+                           lo: P2, hi: P2, reach: f64)
+    -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>,
+                 Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let bad = |what: &str| pyo3::exceptions::PyValueError::new_err(format!("pier_obstacles: {what}"));
+    let (mut a, mut b): (Vec<P2>, Vec<P2>) = (Vec::new(), Vec::new());
+    let (mut clear, mut za, mut zb) = (Vec::new(), Vec::new(), Vec::new());
+    for (xy, c, z) in &lines {
+        let v = xy.as_array();
+        if v.nrows() < 2 { continue; }
+        if v.ncols() < 2 { return Err(bad("points need two columns")); }
+        let z = z.as_ref().map(col);
+        if z.as_ref().is_some_and(|z| z.len() != v.nrows()) { return Err(bad("a top for every point")); }
+        let pad = reach + c;
+        let at = |i: usize| [v[[i, 0]], v[[i, 1]]];
+        for i in 0..v.nrows() - 1 {
+            let (p, q) = (at(i), at(i + 1));
+            if (0..2).any(|k| p[k].max(q[k]) < lo[k] - pad || p[k].min(q[k]) > hi[k] + pad) { continue; }
+            a.push(p);
+            b.push(q);
+            clear.push(*c);
+            za.push(z.as_ref().map_or(f64::NAN, |z| z[i]));
+            zb.push(z.as_ref().map_or(f64::NAN, |z| z[i + 1]));
+        }
+    }
+    let points = |v: Vec<P2>| numpy::ndarray::Array2::from_shape_fn((v.len(), 2), |(i, k)| v[i][k]).into_pyarray(py);
+    Ok((points(a), points(b), clear.into_pyarray(py), za.into_pyarray(py), zb.into_pyarray(py)))
+}
+
+/// Whether no line comes within gap of any of the points foot: each line's own half width added.
+#[pyfunction]
+pub fn clear_of_lines<'py>(foot: PyReadonlyArray2<'py, f64>, lines: Vec<(PyReadonlyArray2<'py, f64>, f64)>, gap: f64)
+    -> PyResult<bool> {
+    let foot = rows(&foot)?;
+    for (ln, half) in &lines {
+        let ln = rows(ln)?;
+        if ln.windows(2).any(|w| foot.iter().any(|&q| foot_dist(q, w[0], w[1]) < gap + half)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The distance of q from segment a-b, as bridgetypes._seg_dist has it (its least length and its order of operations:
+/// the same bits).
+fn foot_dist(q: P2, a: P2, b: P2) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let t = (((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-9)).clamp(0.0, 1.0);
+    (a[0] + t * d[0] - q[0]).dhypot(a[1] + t * d[1] - q[1])
 }
 
 fn rows(v: &PyReadonlyArray2<'_, f64>) -> PyResult<Vec<P2>> {
@@ -304,5 +442,20 @@ mod tests {
         assert_eq!(truss(&[road(49.0, 4.0, Some([14.0, 14.0]))])[3..5], [0.0, 0.0]);
         // a deck over the truss is not under it
         assert_eq!(truss(&[road(42.0, 4.0, Some([25.0, 25.0]))]), vec![12.0; 7]);
+    }
+
+    #[test]
+    fn a_mapped_tunnel_is_open_where_its_road_has_no_room_for_a_roof() {
+        let pts: Vec<P2> = (0..=20).map(|i| [0.0, 10.0 * i as f64]).collect();
+        // the road falls from 5 to 1 m; the ground over it lies on it up to 60 m, then 8 m over it
+        let z: Vec<f64> = (0..=20).map(|i| 5.0 - 0.2 * i as f64 + if i <= 6 { -0.5 } else { 8.0 }).collect();
+        assert_eq!(open_runs(&pts, &z, [5.0, 1.0], 3.0, 100.0), [(0, 6)]);
+        // one mouth: only near it; none: nothing known, nothing open; ground not asked: not open
+        let low = vec![1.0; 21];
+        assert_eq!(open_runs(&pts, &low, [5.0, f64::NAN], 3.0, 100.0), [(0, 10)]);
+        assert_eq!(open_runs(&pts, &low, [f64::NAN, 5.0], 3.0, 100.0), [(10, 20)]);
+        assert!(open_runs(&pts, &low, [f64::NAN; 2], 3.0, 100.0).is_empty());
+        assert!(open_runs(&pts, &[f64::NAN; 21], [5.0, 1.0], 3.0, 100.0).is_empty());
+        assert!(open_runs(&[], &[], [5.0, 1.0], 3.0, 100.0).is_empty());
     }
 }

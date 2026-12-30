@@ -112,6 +112,26 @@ pub struct History {
     pub total: usize,
 }
 
+impl History {
+    /// The host has rechecked the permission after acquiring its window.
+    /// A missing decision means it may proceed to the revocation check.
+    pub fn decision(&self) -> Option<&'static str> {
+        if self.allowed {
+            Some("yes")
+        } else if self.refused {
+            Some("no")
+        } else if self.attempts >= TIMEOUTS || self.total >= MAX_REFUSALS {
+            Some("limit")
+        } else {
+            None
+        }
+    }
+}
+
+pub fn timeout_limit(previous: usize) -> bool {
+    previous >= TIMEOUTS - 1
+}
+
 pub trait Question {
     type Error;
     fn allowed(&self) -> Result<bool, Self::Error>;
@@ -135,15 +155,10 @@ pub fn ask<Q: Question>(q: &Q, keep: bool) -> Result<String, Q::Error> {
         return Ok("busy".into());
     };
     // Recheck after acquiring the window: the launcher may have allowed it.
-    let h = q.history()?;
-    if keep && h.allowed {
-        return Ok("yes".into());
-    }
-    if h.refused {
-        return Ok("no".into());
-    }
-    if h.attempts >= TIMEOUTS || h.total >= MAX_REFUSALS {
-        return Ok("limit".into());
+    let mut h = q.history()?;
+    h.allowed &= keep;
+    if let Some(answer) = h.decision() {
+        return Ok(answer.into());
     }
     if keep && q.removed()? {
         return Ok("removed".into());
@@ -157,7 +172,7 @@ pub fn ask<Q: Question>(q: &Q, keep: bool) -> Result<String, Q::Error> {
         },
         "no" | "timeout" => {
             q.refuse(&answer)?;
-            if answer == "timeout" && h.attempts + 1 >= TIMEOUTS {
+            if answer == "timeout" && timeout_limit(h.attempts) {
                 return Ok("limit".into());
             }
         }

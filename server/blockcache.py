@@ -178,6 +178,7 @@ _ENV_IGNORED = frozenset({
     # builds a block reads are in the keys by name, MapData.versions, but for what _own_run and those after it name,
     # whose blocks stay their run's; the graphics card makes no part of a block)
     "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
+    "BNGE_SHADER_STAMP",    # (the launcher's only: whether the native game gets -noLoadShaderCache)
     # (tq408's opt-in short-retry climb, roads.SHORT_CLIMB: when a short road tile is built again, never what; through
     # BNGE_SERVER_ENV too, env_key)
     "BNGE_SHORT_CLIMB",
