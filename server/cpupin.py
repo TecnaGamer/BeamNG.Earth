@@ -343,31 +343,36 @@ def win_cpu_capacities(records):
     return _detector().windows(records, SLOW_WORTH)
 
 
+@cache
+def _windows_cpu():
+    import fast
+    fast.require(728, "Windows CPU discovery")
+    fast.require_abi("WINDOWS_CPU_ABI", 1, "Windows CPU discovery")
+    return fast._ef.WindowsCpu
+
+
 def _masks_whole(ptr, ncpu):
-    """Does a KAFFINITY of ptr bytes hold all ncpu CPUs? (32-bit Python under WOW64 gets masks folded to 32 bits.)"""
-    return ncpu <= ptr * 8
+    return _windows_cpu().whole(ptr, ncpu)
 
 
 def _win_core_classes():
-    """GetLogicalProcessorInformationEx(RelationProcessorCore) as parse_core_classes' records; None on any failure (a
-    failed call, a size out of range, masks too narrow for every CPU, a malformed buffer: unreadable, not one class)."""
+    """Expose physical core records only after an exact two-call Ex read."""
     import ctypes
+    api = _windows_cpu()
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     f = k.GetLogicalProcessorInformationEx
     f.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
     f.restype = ctypes.c_int
-    n = ctypes.c_ulong(0)
-    # (the sizing call must fail with ERROR_INSUFFICIENT_BUFFER and the fill write exactly that size: any other
-    # status, or a shorter fill that could end on a record boundary and drop cores, is unreadable; round 5 P3)
-    if f(0, None, ctypes.byref(n)) or ctypes.get_last_error() != 122:
-        return None
-    if not 0 < n.value < (1 << 22) or not _masks_whole(ctypes.sizeof(ctypes.c_void_p), os.cpu_count() or 0):
-        return None
-    size = n.value
-    buf = ctypes.create_string_buffer(size)
-    if not f(0, buf, ctypes.byref(n)) or n.value != size:
-        return None
-    return parse_core_classes(buf.raw[:size], ctypes.sizeof(ctypes.c_void_p)) or None
+
+    def query(size=None):
+        n = ctypes.c_ulong(size or 0)
+        if size is None:
+            sized = f(0, None, ctypes.byref(n))
+            return n.value, None if sized else ctypes.get_last_error()
+        buf = ctypes.create_string_buffer(size)
+        return (n.value, buf.raw) if f(0, buf, ctypes.byref(n)) else None
+
+    return api.classes(ctypes.sizeof(ctypes.c_void_p), query, os.cpu_count)
 
 
 Detected = namedtuple("Detected", "per_cpu source ok cores labels", defaults=(None, None))
@@ -925,7 +930,7 @@ def _mask(cpus):
 
 
 def _bits(m):
-    return [c for c in range(64) if m >> c & 1]
+    return _windows_cpu().bits(m)
 
 
 def cores_from_masks(masks, usable):
@@ -933,60 +938,44 @@ def cores_from_masks(masks, usable):
     return _detector().masks(masks, usable)
 
 
-def _win_core_masks(verdict=None):
-    """The physical cores' processor masks (GetLogicalProcessorInformation, RelationProcessorCore), read as dev read
-    them ([] when the query fails). verdict (a dict; the start's snapshot, round 6 Codex r259e #5): its "ok" is set
-    False unless the sizing call failed with ERROR_INSUFFICIENT_BUFFER and the fill succeeded with exactly that many
-    bytes, a whole number of records; such a read is no ground for a class plan (decide), while the masks returned
-    stay the positional split's, as dev's."""
+def _legacy_core_query():
     import ctypes
 
     class SLPI(ctypes.Structure):
         _fields_ = [("ProcessorMask", ctypes.c_size_t), ("Relationship", ctypes.c_int),
                     ("Reserved", ctypes.c_ulonglong * 2)]
-    v = verdict if verdict is not None else {}
-    v["ok"] = False
+
     k = _k32()
     n = ctypes.c_ulong(0)
     sized = k.GetLogicalProcessorInformation(None, ctypes.byref(n))
-    strict = not sized and ctypes.get_last_error() == 122 and n.value and not n.value % ctypes.sizeof(SLPI)
-    if not n.value:
-        return []
-    want = n.value
-    buf = (SLPI * (n.value // ctypes.sizeof(SLPI) + 1))()
-    if not k.GetLogicalProcessorInformation(buf, ctypes.byref(n)):
-        return []
-    v["ok"] = bool(strict and n.value == want)
-    return [buf[i].ProcessorMask for i in range(n.value // ctypes.sizeof(SLPI)) if buf[i].Relationship == 0]
+    error = None if sized else ctypes.get_last_error()
+
+    def fill(count):
+        buf = (SLPI * count)()
+        return (n.value, bytes(buf)) if k.GetLogicalProcessorInformation(buf, ctypes.byref(n)) else None
+
+    return ctypes.sizeof(ctypes.c_size_t), ctypes.sizeof(SLPI), n.value, error, fill
+
+
+def _win_core_masks(verdict=None):
+    """Keep positional masks even when the response cannot support class-aware placement."""
+    return _windows_cpu().masks(_legacy_core_query, verdict)
+
+
+def _process_mask():
+    import ctypes
+    k = _k32()
+    pm, sm = ctypes.c_size_t(0), ctypes.c_size_t(0)
+    return pm.value if k.GetProcessAffinityMask(k.GetCurrentProcess(), ctypes.byref(pm), ctypes.byref(sm)) else None
 
 
 def _win_cores(usable=None):
-    try:
-        if usable is None:
-            import ctypes
-            k = _k32()
-            pm, sm = ctypes.c_size_t(0), ctypes.c_size_t(0)
-            if k.GetProcessAffinityMask(k.GetCurrentProcess(), ctypes.byref(pm), ctypes.byref(sm)):
-                usable = _bits(pm.value)
-        return cores_from_masks(_win_core_masks(), usable)
-    except Exception:
-        return []
+    return _windows_cpu().cores(usable, _process_mask, _win_core_masks)
 
 
 def _win_own_mask():
-    """This process's affinity mask as a CPU set; None when it cannot be told whole (a failing call, a process over
-    several processor groups, whose masks read 0, or a KAFFINITY too narrow for every CPU: 32-bit Python under WOW64)."""
     import ctypes
-    try:
-        k = _k32()
-        pm, sm = ctypes.c_size_t(0), ctypes.c_size_t(0)
-        if not k.GetProcessAffinityMask(k.GetCurrentProcess(), ctypes.byref(pm), ctypes.byref(sm)):
-            return None
-        if not pm.value or not _masks_whole(ctypes.sizeof(ctypes.c_void_p), os.cpu_count() or 0):
-            return None
-        return frozenset(_bits(pm.value))
-    except Exception:
-        return None
+    return _windows_cpu().own(ctypes.sizeof(ctypes.c_void_p), _process_mask, os.cpu_count)
 
 
 def _win_cpu_sets_clear(pid):
