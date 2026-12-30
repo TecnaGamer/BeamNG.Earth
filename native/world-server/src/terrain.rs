@@ -18,6 +18,8 @@ pub mod lattice;
 #[path = "../../earthfast/src/tilevotes/core.rs"]
 pub mod tilevotes;
 pub mod read;
+#[path = "../../earthfast/src/rockmask/core.rs"]
+pub mod rockmask;
 #[path = "../../earthfast/src/relief/core.rs"]
 pub mod relief;
 #[path = "../../earthfast/src/host/farstate/jobs.rs"]
