@@ -142,6 +142,7 @@ mod underpass;
 mod riverflow;
 mod coarseease;
 mod junctionsnap;
+mod vegvines;
 mod landings;
 mod embank;
 mod openclear;
@@ -6707,6 +6708,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(coarseease::ease_coarse, m)?)?;
     m.add_function(wrap_pyfunction!(junctionsnap::snap_junctions, m)?)?;
     m.add_function(wrap_pyfunction!(junctionsnap::hold_junction_corridors, m)?)?;
+    vegvines::register(m)?;
     m.add_function(wrap_pyfunction!(bc7_encode_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
