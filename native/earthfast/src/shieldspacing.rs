@@ -53,6 +53,7 @@ fn select(rows: &[Station], separation: f64) -> Result<Selection, f64> {
             let mut visit = |slot: usize| {
                 let (j, present) = &kept[slot];
                 let ((_, q, other), _, tangent) = &rows[*j];
+                // dnp.dot's result (dmmatmul.rs, k <= 8): each product rounded, never fused.
                 if axis.0 * tangent.0 + axis.1 * tangent.1 < 0.8 {
                     return;
                 }
