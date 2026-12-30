@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import zipfile
+import zlib
 
 from apppaths import _native_kernel, native_missing
 import modtextures
@@ -215,6 +216,9 @@ def _prepare(game_dir, user_dir, enabled, native, diagnostic, kind):
             else:
                 _maps(target, ef, encoder, open_archive, kind == "ground")
         return target
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, modtextures.TexturesError, native_missing()) as error:
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
+            modtextures.TexturesError, native_missing()) as error:
+        # (a damaged or cut compressed member: zlib.error, EOFError; an encrypted one or an unknown compression:
+        # RuntimeError)
         diagnostic(f"Dynamic cliffs: {label} unavailable: {error}")
         return None
