@@ -58,7 +58,13 @@ impl PartialOrd for Item {
 }
 
 /// Shortest distances along the edges from the seeds, only those up to limit (the rest stay infinite).
-fn dijkstra(adj: &[Vec<(usize, f64)>], seeds: &[(usize, f64)], limit: f64, d: &mut [f64], touched: &mut Vec<usize>) {
+pub(crate) fn dijkstra(adj: &[Vec<(usize, f64)>], seeds: &[(usize, f64)], limit: f64, d: &mut [f64], touched: &mut Vec<usize>) {
+    dijkstra_by(adj, seeds, limit, d, touched, |dd, _, _, w, _| dd + w)
+}
+
+/// The same queue with a caller-supplied step. Bridge chains may have single-precision edge lengths.
+pub(crate) fn dijkstra_by<W: Copy>(adj: &[Vec<(usize, W)>], seeds: &[(usize, f64)], limit: f64, d: &mut [f64],
+    touched: &mut Vec<usize>, mut step: impl FnMut(f64, usize, usize, W, f64) -> f64) {
     let mut q = BinaryHeap::new();
     for &(n, d0) in seeds {
         if d0 <= limit && d0 < d[n] {
@@ -74,7 +80,7 @@ fn dijkstra(adj: &[Vec<(usize, f64)>], seeds: &[(usize, f64)], limit: f64, d: &m
             continue;
         }
         for &(v, w) in &adj[u] {
-            let nd = dd + w;
+            let nd = step(dd, u, v, w, d[v]);
             if nd <= limit && nd < d[v] {
                 if d[v].is_infinite() {
                     touched.push(v);

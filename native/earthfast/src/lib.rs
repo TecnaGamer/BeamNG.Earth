@@ -26,6 +26,7 @@ mod cliffselect;
 mod clifflod;
 mod cliffdetail;
 mod cliffstream;
+mod deckfit;
 mod deckpieces;
 mod cliffstrips;
 mod clifftransition;
@@ -34,8 +35,10 @@ mod companion;
 mod dm;
 mod roadsysbind;
 mod roadareas;
+mod roadneeds;
 mod unalign;
 mod island_kerb;
+mod deckstacks;
 mod deckreach;
 mod demsample;
 mod demtiles;
@@ -116,9 +119,11 @@ mod dsm;
 mod vegmask;
 mod roadgeom;
 mod roadsmooth;
+mod roadlayout;
 mod roadshape;
 mod shore;
 mod shorepoints;
+mod lowroads;
 mod photofill;
 mod pitches;
 mod ambience;
@@ -153,11 +158,14 @@ mod decktube;
 mod tunnelwhole;
 mod tunnelrec;
 mod portal;
+mod portalclear;
 mod gradesep;
 mod lamps;
 mod decks;
+mod deckcurve;
 mod deckjoints;
 mod deckmerge;
+mod bridgechain;
 mod levels;
 mod levelrules;
 mod launchconsole;
@@ -182,6 +190,7 @@ mod terrainkey;
 mod areacover;
 mod geo_frame;
 mod geotiles;
+mod deckpath;
 mod chaingraph;
 mod geocontent;
 mod farcontent;
@@ -256,6 +265,7 @@ mod localization;
 mod reportpack;
 mod farrestore;
 mod roadlanes;
+mod roadlayer;
 mod laneclear;
 mod propassembly;
 mod waytags;
@@ -264,6 +274,7 @@ mod airtraffic;
 mod gamelifecycle;
 mod radio;
 mod underdeck;
+mod deckbranches;
 mod deckcover;
 mod deckground;
 mod launchchoice;
@@ -6722,6 +6733,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::lines_covered, m)?)?;
     shorepoints::register(m)?;
+    lowroads::register(m)?;
     m.add_function(wrap_pyfunction!(shore::shore_steps, m)?)?;
     m.add_function(wrap_pyfunction!(shore::carve_segments, m)?)?;
     m.add_function(wrap_pyfunction!(vegmask::mask_polys, m)?)?;
@@ -6733,6 +6745,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     turbines::register(m)?;
     m.add_function(wrap_pyfunction!(power::power_line_layout, m)?)?;
     m.add_function(wrap_pyfunction!(lamps::lamp_stations, m)?)?;
+    deckcurve::register(m)?;
     m.add_function(wrap_pyfunction!(decks::deck_beside, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_end_joins, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::road_tapers, m)?)?;
@@ -6742,6 +6755,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadlanes::lane_flow_cells, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::lane_shifts, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_gaps, m)?)?;
+    decks::easing::register(m)?;
     m.add_function(wrap_pyfunction!(decks::deck_tents, m)?)?;
     m.add_function(wrap_pyfunction!(levels::tag_level_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_gather, m)?)?;
@@ -6751,6 +6765,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decks::deck_end_on, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_follow_held, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_pad, m)?)?;
+    deckstacks::register(m)?;
     m.add_function(wrap_pyfunction!(decks::deck_pad_rim, m)?)?;
     m.add_function(wrap_pyfunction!(islands::road_cycles, m)?)?;
     m.add_function(wrap_pyfunction!(ribbons::ribbon_edges, m)?)?;
@@ -6784,6 +6799,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (500: enu_rings / enu_bounds, mapgeom's many-ring conversions)
     m.add_function(wrap_pyfunction!(subpoly::sub_polyline, m)?)?;
     m.add_function(wrap_pyfunction!(subpoly::sub_polylines, m)?)?;
+    subpoly::ranges::register(m)?;
     // 695 (tq259, Codex r259-roadfix #1): pool_stations (subpoly::pool_station, where a mapped range fraction lies on a
     // projected line, the pool's metric: roadsys._run_lines' stops; RoadsysSegments(ll=) remaps its ranges by it)
     m.add_function(wrap_pyfunction!(subpoly::pool_stations, m)?)?;
@@ -6826,8 +6842,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(oriented_box_core, m)?)?;
     m.add_function(wrap_pyfunction!(hash01_test, m)?)?;
     m.add_function(wrap_pyfunction!(hash01, m)?)?;
+    deckpath::register(m)?;
     m.add_function(wrap_pyfunction!(chaingraph::chain_graph, m)?)?;
     m.add_function(wrap_pyfunction!(chaingraph::deck_paths, m)?)?;
+    deckbranches::register(m)?;
     m.add_function(wrap_pyfunction!(chaingraph::deck_constraints, m)?)?;
     m.add_function(wrap_pyfunction!(building_walls, m)?)?;
     m.add_function(wrap_pyfunction!(float_predictor_f32, m)?)?;
@@ -7009,6 +7027,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(streetlabels::polyline_label_points, m)?)?;
     launchchoice::register(m)?;
     m.add_function(wrap_pyfunction!(levels::bridge_level_spans, m)?)?;
+    subpoly::intervals::register(m)?;
     m.add_class::<classgrid::ClassGridCache>()?;
     m.add_class::<classgrid::ClassGridPlan>()?;
     m.add_function(wrap_pyfunction!(classgrid::class_grid_bounds, m)?)?;
@@ -7032,8 +7051,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (PR #861, zolaski333: power-line tower avoidance in one native call per tower)
     m.add_function(wrap_pyfunction!(power::power_off_roads, m)?)?;
     // (bridge chain solving: _merge_overlaps' pair pulls, _ground_pins)
+    deckmerge::overlap::register(m)?;
     m.add_function(wrap_pyfunction!(deckmerge::deck_merge_round, m)?)?;
     m.add_function(wrap_pyfunction!(deckmerge::deck_ground_pins, m)?)?;
+    bridgechain::register(m)?;
     m.add_function(wrap_pyfunction!(waytags::way_tag_rows, m)?)?;
     m.add_function(wrap_pyfunction!(waytags::lane_parts, m)?)?;
     m.add_function(wrap_pyfunction!(underdeck::deck_capped, m)?)?;
@@ -7265,6 +7286,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 238: gradesep_underpasses' prm[7] (a junction over a tunnel: its arms' crossings by the node count); deck_weld
     // (one height at each joint of a deck chain's per-part profile)
     m.add_function(wrap_pyfunction!(decks::deck_weld, m)?)?;
+    deckfit::register(m)?;
     // 240: the road tiles' kernels (tilecuts: build_tile's cut lists as masks of the tile's roads packed once,
     // road_cut_boxes / inside_road_cuts; retaining_walls' deck_floor; offset_polyline; railways' PointMemo; doors'
     // nearest_segments), building_walls_np (Mesh's numpy blocks), segment_crossings_lists (roads._crossings)
@@ -7338,6 +7360,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(portal::portal_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::tunnel_cover_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::portal_style, m)?)?;
+    portalclear::register(m)?;
     // 261: pmtiles.rs puts a cut line's rule ranges (bridges, tunnels, levels, ...) on the line we have, by its
     // connectors (a 19 km rail line cut to 14 km had every bridge 880 m off; BNE_PMT_ANCHOR=off: as before), and reads
     // the max_height_m rule (access restrictions for vehicles over a height) (from Robitnik's PR #1193); roadz's
@@ -7643,6 +7666,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // leading onto a bridge (gradebins Pt.arank: the Stonehouse Bridge's deck end stepped 1.6 m into the gyratory it
     // runs into, GitHub #1374)
     m.add_function(wrap_pyfunction!(roadnet::copies::joint_desc, m)?)?;
+    roadlayout::register(m)?;
     // 378: the road revamp's R2a (roadnet: the spec inputs' Python glue ported byte for byte): roadnet::copies::joint_desc
     // (roads.joint_desc: each joint from the copy in its own cell, keys by Python's round(x, 6))
     m.add_function(wrap_pyfunction!(roadnet::columns::cycle_streets, m)?)?;
@@ -7653,6 +7677,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 379: R2a's spec input columns (roadnet::columns: cycle_streets, rule_cols, osm_values, layer_lengths,
     // spec_columns: roads._spec_inputs' class codes, eligibility, rings, smoothness, name codes, sidewalks, connectors)
     m.add_function(wrap_pyfunction!(roadnet::cachecols::road_cache_items, m)?)?;
+    roadlayer::register(m)?;
     m.add_function(wrap_pyfunction!(roadnet::columns::rule_row_index, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_todo, m)?)?;
@@ -8067,6 +8092,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // generated surface against them in every product built with areas; BNE_ROADSYS_AREAS=on: the carriageway edges'
     // soft targets), roadsys_areas_audit (tools/widecorpus/checks.py: today's road surface against them)
     roadareas::register(m)?;
+    roadneeds::register(m)?;
     // 614: quality (the per-cell data-quality record, the adaptive plan's J2: quality_counts, quality_record,
     // quality_meta, quality_fields; server/quality.py, tools/build_cip.py's "q" section)
     quality::register(m)?;
@@ -8293,6 +8319,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 735: the lanes through roads (PR #2373): underpass_offsets' hold, pins and eighth setting, width_rejected's ramps, and
     // other heights of gradebins and approach_add (UNDERPASS_ABI 2, WIDTH_REJECTED_ABI 2); with tq 781, the launcher's shader
     // store stamp (SHADER_STAMP_ABI 3).
+    // PR #2128 (Rust wave 7, numbered at its rebuild): road tile requests, road layer and layout caches, level ranges, tunnel
+    // portals, bridge chains and curves, the sea tiles' low roads, listed in server/fast.py; each has its own ABI constant.
     m.add("VERSION", 735)?;  // (735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }
