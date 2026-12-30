@@ -37,11 +37,14 @@ class DesktopTest(unittest.TestCase):
             self.assertIsNone(launcher.update_popup("Update?", windows=True))
 
     def test_title_and_literal_update_question(self):
-        desktop = mock.Mock()
-        with mock.patch.object(launcher, "_desktop_kernel", return_value=desktop), \
+        import ctypes
+        user32 = mock.Mock()
+        user32.MessageBoxW.return_value = 7                 # IDNO
+        with mock.patch.object(ctypes, "windll", mock.Mock(user32=user32), create=True), \
                 mock.patch.object(launcher, "localized_prompt", return_value="更新"):
             self.assertIsNone(launcher.update_popup("?!", windows=True))
-            desktop.desktop_update.assert_not_called()
-            desktop.desktop_update.return_value = False
+            user32.MessageBoxW.assert_not_called()
             self.assertIs(launcher.update_popup("Install <2.0>?", windows=True), False)
-            desktop.desktop_update.assert_called_once_with("Install <2.0>?", "更新")
+            user32.MessageBoxW.assert_called_once_with(None, "Install <2.0>?", "更新", 0x50024)
+            user32.MessageBoxW.return_value = 6             # IDYES
+            self.assertIs(launcher.update_popup("Install <2.0>?", windows=True), True)

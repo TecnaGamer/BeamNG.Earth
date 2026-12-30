@@ -50,17 +50,6 @@ fn desktop_visible(py: Python<'_>, pids: &Bound<'_, PyAny>) -> PyResult<Option<b
 }
 
 #[pyfunction]
-fn desktop_update(py: Python<'_>, text: &str, title: &str) -> Option<bool> {
-    #[cfg(windows)]
-    return Some(py.detach(|| desktop::update_question(text, title)));
-    #[cfg(not(windows))]
-    {
-        let _ = (py, text, title);
-        None
-    }
-}
-
-#[pyfunction]
 fn launch_console_open(
     env: &Bound<'_, PyAny>,
     executable: OsString,
@@ -180,7 +169,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(desktop_console_count, m)?)?;
     m.add_function(wrap_pyfunction!(desktop_wine, m)?)?;
     m.add_function(wrap_pyfunction!(desktop_visible, m)?)?;
-    m.add_function(wrap_pyfunction!(desktop_update, m)?)?;
     m.add_class::<LauncherTee>()?;
     Ok(())
 }

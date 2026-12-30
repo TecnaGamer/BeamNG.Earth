@@ -2367,9 +2367,10 @@ def update_popup(text, run=None, which=None, windows=None):
     title = localized_prompt("launcher.title.update") or "BeamNG.Earth update"
     windows = IS_WIN if windows is None else windows
     if windows:
-        desktop = _desktop_kernel()
         try:
-            return desktop.desktop_update(text, title)
+            import ctypes
+            # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST; IDYES = 6
+            return ctypes.windll.user32.MessageBoxW(None, text, title, 0x4 | 0x20 | 0x10000 | 0x40000) == 6
         except Exception:
             return None
     which, run = which or shutil.which, run or subprocess.run
