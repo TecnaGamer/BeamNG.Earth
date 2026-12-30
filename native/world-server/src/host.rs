@@ -9,5 +9,7 @@ pub mod pruning;
 pub mod queue;
 pub mod requests;
 pub mod stream;
+#[path = "../../earthfast/src/host/pose_policy.rs"]
+pub mod pose_policy;
 pub mod sweep;
 pub mod worldhello;

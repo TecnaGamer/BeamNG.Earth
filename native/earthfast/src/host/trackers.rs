@@ -8,7 +8,6 @@ use pyo3::types::{PyDict, PySet};
 
 use crate::geotiles::{quad, quad_dist, Frame};
 
-pub(super) mod pose;
 mod roads;
 mod scenery;
 mod signs;
@@ -488,8 +487,6 @@ fn tracker_progress(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(pose::tracker_pose, m)?)?;
-    m.add_function(wrap_pyfunction!(pose::traffic_pose, m)?)?;
     m.add_function(wrap_pyfunction!(tracker_progress, m)?)?;
     m.add_function(wrap_pyfunction!(scenery::scenery_result, m)?)?;
     m.add_function(wrap_pyfunction!(scenery::road_eta_rank, m)?)?;

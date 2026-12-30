@@ -15,6 +15,7 @@
 mod matslots;
 mod leases;
 mod blockfiles;
+mod pose_policy;
 mod credits;
 mod shapes;
 mod staging;
@@ -342,7 +343,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(shapes::prepare_shape_files, m)?)?;
     staging::register(m)?;
     restore::register(m)?;
-    m.add_function(wrap_pyfunction!(pose::connection_pose, m)?)?;
+    pose::register(m)?;
     m.add_function(wrap_pyfunction!(pose_view::pose_camera, m)?)?;
     m.add_function(wrap_pyfunction!(pose_view::pose_eye, m)?)?;
     m.add_function(wrap_pyfunction!(pose_view::pose_foci, m)?)?;

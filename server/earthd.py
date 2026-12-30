@@ -108,6 +108,7 @@ import parking as parkingmod  # noqa: E402
 import gasstations as gasstationsmod  # noqa: E402
 import genground  # noqa: E402
 import roads as roadsmod  # noqa: E402
+import posehost  # noqa: E402
 import roadsurf as roadsurfmod  # noqa: E402
 import reach as reachmod  # noqa: E402
 import privacyregion as privacyregionmod
@@ -13227,84 +13228,79 @@ class Connection:
         self.s.evict_heightmaps()
 
     def behind(self):
-        """Is the world behind the driving player? The next block asked CATCHUP_AFTER_S ago and not answered yet (still
-        building here), or the road tiles round the car not all built. A block answered but not committed is not:
-        the mod commits it when the player reaches its commit distance (and its far tiles are live), which more cores
-        here do not hasten. Counting it lent half the game's cores to the server again and again in town: blocks
-        answered 0-4 s after their request, the boost on 13-22 s after it, at 20-60 mph (Fells Point, 2026-11-07)."""
-        if self.pending_block is not None and self.pending_block != self.block and self.pending_at is not None \
-                and not getattr(self, "pending_answered", False) \
-                and time.monotonic() - self.pending_at > CATCHUP_AFTER_S:
-            return True
-        if self.s.mapdata is not None:
-            try:
-                done, want = self.roads.progress(near_m=CATCHUP_ROADS_M)
-            except TypeError:           # (a tracker without the radius)
-                done, want = self.roads.progress()
-            return done < want
-        return False
+        """An answered block waits for the player's commit distance. Check only outstanding work."""
+        age = None
+        if (self.pending_block is not None and self.pending_block != self.block and self.pending_at is not None
+                and not getattr(self, "pending_answered", False)):
+            age = time.monotonic() - self.pending_at
+        ef = fast._ef
+        behind = ef.pose_behind(age, CATCHUP_AFTER_S, self.s.mapdata is not None)
+        if behind is not None:
+            return behind
+        try:
+            done, want = self.roads.progress(near_m=CATCHUP_ROADS_M)
+        except TypeError:  # tracker without radius support
+            done, want = self.roads.progress()
+        return not ef.pose_ready((done, want), False)
 
     def hold_boost(self, holding):
-        """While the edge guard holds the car for its ground (pose.guardHold), the server on every core and the game on
-        its few (Server.split_boost, the full priority split): the game is paused then, and the block it waits for
-        came 36 s after a first visit's start at 100 mph with the server's own cores, ~8 s with every core
-        (nyc_speed.py --cold 2026-11-02). Back as before HOLD_BOOST_CALM_S after the hold ends."""
+        """Keep affinity changes outside the pose kernel, including retries on a failed split."""
         now = time.monotonic()
+        action = fast._ef.pose_hold(bool(holding), bool(getattr(self, "hold_split", False)),
+                                    now - getattr(self, "hold_seen", 0.), HOLD_BOOST_CALM_S)
         if holding:
             self.hold_seen = now
-            if not getattr(self, "hold_split", False):
-                self.hold_split = self.s.split_boost(True, "edge hold")
-        elif getattr(self, "hold_split", False) and now - getattr(self, "hold_seen", 0.0) > HOLD_BOOST_CALM_S:
+        if action is True:
+            self.hold_split = self.s.split_boost(True, "edge hold")
+        elif action is False:
             self.s.split_boost(False, "hold over")
             self.hold_split = False
 
     def catch_up(self, speed):
-        """The loading boost (Server.load_boost: half of the game's cores lent) while the world is behind a driving
-        player, off CATCHUP_CALM_S after it caught up. Not over a teleport's own boost."""
-        if CATCHUP_LEND_SHARE <= 0:         # (BNGE_CATCHUP_LEND=0: none)
-            return
-        if not getattr(self.s, "below_game", BELOW_GAME) and not CATCHUP_LEND_AT_NORMAL:
-            # (the server at the game's own priority, "World server priority: normal": its workers on lent game cores
-            # took the game's own time; a 6-core player's logs, 1% lows 30-38 fps, 37-44 with "low", Discord
-            # 2026-11-06; the user, 2026-11-11: consistency over speed)
-            return
-        if self.catchup and not self.s.boost_on:
-            self.catchup = False            # (ended elsewhere: free to start again)
+        """Lend cores while driving behind schedule. Another boost can end or supersede this one."""
+        ef = fast._ef
+        s = self.s
+        while True:
+            check = ef.pose_check(CATCHUP_LEND_SHARE, bool(getattr(s, "below_game", BELOW_GAME)),
+                                  CATCHUP_LEND_AT_NORMAL, bool(s.boost_on), bool(self.catchup), speed, CATCHUP_MIN_MS)
+            if check != "restart":
+                break
+            self.catchup = False
             _catchup_note(self, False)
-        if self.s.boost_on and not self.catchup:
+        if check == "skip":
             return
-        behind = speed > CATCHUP_MIN_MS and self.behind()
+        behind = check == "sample" and self.behind()
         now = time.monotonic()
+        state = (bool(self.catchup), getattr(self, "catchup_since", now), bool(getattr(self, "catchup_more", False)),
+                 getattr(self, "caught_up_at", None))
+        action = ef.pose_priority(state, bool(behind), now, CATCHUP_MORE_S, CATCHUP_CALM_S)
         if behind:
             self.caught_up_at = None
-            if not self.catchup:
-                self.s.load_boost(True, "catching up", half_only=True)
-                self.catchup = self.s.boost_on
-                self.catchup_since, self.catchup_more = now, False
-                if self.catchup:
-                    _catchup_note(self, True)
-                    log.info("catch-up boost on (%.0f mph; next block asked %.1f s ago)", speed * 2.237,
-                             now - self.pending_at if self.pending_at else -1)
-            elif not getattr(self, "catchup_more", False) and now - getattr(self, "catchup_since", now) > CATCHUP_MORE_S \
-                    and self.s.boost_cpus and not getattr(self.s, "split_on", False):
-                # (behind all along: the larger lend, cpupin.boosted's half. A first visit at 100 mph on one core more:
-                # the road tiles were never ahead of the car, 216 of 232 polls, nyc_speed.py 2026-11-02)
-                try:
-                    cpupin.pin_tree(self.s.boost_cpus)
-                    self.catchup_more = True
-                    log.info("catch-up boost: more cores (behind for %.0f s): CPUs %s", now - self.catchup_since,
-                             ",".join(map(str, sorted(self.s.boost_cpus))))
-                except OSError as e:
-                    log.warning("catch-up boost: %s", e)
-                    self.catchup_more = True
-        elif self.catchup:
-            if self.caught_up_at is None:
-                self.caught_up_at = now
-            elif now - self.caught_up_at > CATCHUP_CALM_S:
-                self.s.load_boost(False, "caught up")
-                self.catchup, self.catchup_more = False, False
-                _catchup_note(self, False)
-                log.info("catch-up boost off (caught up)")
+        if action == "start":
+            s.load_boost(True, "catching up", half_only=True)
+            self.catchup = s.boost_on
+            self.catchup_since, self.catchup_more = now, False
+            if self.catchup:
+                _catchup_note(self, True)
+                log.info("catch-up boost on (%.0f mph; next block asked %.1f s ago)", speed * 2.237,
+                         now - self.pending_at if self.pending_at else -1)
+        elif action == "extend" and s.boost_cpus and not getattr(s, "split_on", False):
+            try:
+                cpupin.pin_tree(s.boost_cpus)
+                self.catchup_more = True
+                log.info("catch-up boost: more cores (behind for %.0f s): CPUs %s", now - self.catchup_since,
+                         ",".join(map(str, sorted(s.boost_cpus))))
+            except OSError as e:
+                log.warning("catch-up boost: %s", e)
+                self.catchup_more = True
+        elif action == "mark":
+            self.caught_up_at = now
+        elif action == "stop":
+            s.load_boost(False, "caught up")
+            self.catchup, self.catchup_more = False, False
+            _catchup_note(self, False)
+            log.info("catch-up boost off (caught up)")
+
 
     def release_legacy_terrain(self, current=None):
         lease = getattr(self, "lease", None)
@@ -13352,8 +13348,8 @@ class Connection:
         return self.clouds_on
 
     def on_pose(self, msg):
-        fast.require(557, "connection_pose")
-        fast._ef.connection_pose(self, msg, globals())
+        fast.require(738, "pose flow")
+        posehost.apply(self, msg, sys.modules[__name__])
 
     def wet_packs_due(self):
         """(event loop) The wet packs' readiness to this connection when it changed since what it was sent (hello,
@@ -14175,7 +14171,7 @@ class Connection:
     def bridge_lane(self, aid, tree):
         """The bridge-ahead lane (deckspans.lane_pick, tq304): a bridge's road tile on the car's predicted path within
         deckspans.LANE_S, not yet sent, named in this pose's deckWait when the mod's guard waits on nothing, so the road
-        tracker (tracker_pose, right after this in the same pose: host/pose.rs connection_pose) starts it before older
+        tracker (posehost._trackers, right after this in the same pose) starts it before older
         queued tiles (its deck_first rank); returns the map cells of the first LANE_MAX such tiles for warm_roads'
         order, or None. Called from _pose_refresh, after the reach tree is grown (_pose_blocks). The route it picks from
         is this pose's own: roads.geo_wanted on the frame, focus, velocity and tree road_geo gets right after (the tree
@@ -15799,6 +15795,7 @@ def run(ap, args):
         fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
         fast.slot_api()
         fast.rockface_api()
+        posehost.require()
         fast.far_owner_api()
         import bridgetypes
         bridgetypes.supports_api("the world server")    # (without it every bridge stood without its piers)
