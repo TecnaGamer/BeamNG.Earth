@@ -5,12 +5,15 @@ target following the game's frame time. The 2026-11-22 teleport (Bonneville -> F
 heightmap workers 137-262 s, the new place's first graded block waited 61 s for one) as a test: TeleportWhileBusyTest."""
 import asyncio
 import concurrent.futures
+import gc
 import multiprocessing
 import os
+import subprocess
 import sys
 import threading
 import time
 import unittest
+import weakref
 from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
@@ -209,6 +212,103 @@ class CompletedTimeoutTest(unittest.TestCase):
                 slot.recycle.assert_not_called()
                 self.assertEqual(where, [])
                 pool._give.assert_called_once_with(0)
+
+
+class HostTest(unittest.TestCase):
+    """The host's own part of the scheduler (its futures, waits and end), with the native queue faked: no kernel."""
+
+    def sched(self):
+        s = v2host.Sched.__new__(v2host.Sched)
+        s._core = mock.Mock()
+        s._core.block.return_value = True
+        s._core.wait_status.return_value = (False, False)
+        s._workers = mock.Mock(gate=threading.RLock(), abandoned=pools.Abandoned)
+        s._workers.stopped.is_set.return_value = True       # (nothing for its __del__)
+        return s
+
+    def test_wait_returns_the_jobs_own_timeout_at_once(self):
+        """A job that raised a TimeoutError looked like the 0.1 s poll running out: the wait went round without a pause
+        until its own limit (120 s for a plan made elsewhere)."""
+        s = self.sched()
+        s._core.wait_status.side_effect = AssertionError("polled a completed job again")
+        job = concurrent.futures.Future()
+        failure = concurrent.futures.TimeoutError("the job's own")
+        job.set_exception(failure)
+        with self.assertRaises(concurrent.futures.TimeoutError) as cm:
+            s.wait(job, 120)
+        self.assertIs(cm.exception, failure)
+        s._core.unblock.assert_called_once_with()
+
+    def test_wait_takes_a_result_that_comes_as_the_poll_runs_out(self):
+        class Late(concurrent.futures.Future):
+            def result(self, timeout=None):
+                if not self.done():
+                    self.set_result("made")
+                    raise concurrent.futures.TimeoutError()
+                return super().result(timeout)
+        s = self.sched()
+        s._core.wait_status.return_value = (False, True)
+        self.assertEqual(s.wait(Late(), 0.1), "made")
+
+    def test_wait_still_ends_at_its_limit_and_for_a_place_left(self):
+        for status, error in (((False, True), concurrent.futures.TimeoutError), ((True, False), pools.Abandoned)):
+            with self.subTest(status=status):
+                s = self.sched()
+                s._core.wait_status.return_value = status
+                with self.assertRaises(error):
+                    s.wait(concurrent.futures.Future(), 0.1)
+                s._core.unblock.assert_called_once_with()
+
+    def test_a_failed_job_keeps_no_arguments(self):
+        class Big:
+            pass
+
+        def fail(_arg):
+            raise ValueError("no")
+        big, future = Big(), concurrent.futures.Future()
+        seen = weakref.ref(big)
+        was = gc.isenabled()
+        gc.disable()
+        try:
+            self.assertFalse(v2host._run(future, fail, (big,)))
+            self.assertIsInstance(future.exception(), ValueError)
+            del big, future
+            self.assertIsNone(seen(), "freed with its future, without the garbage collector")
+        finally:
+            if was:
+                gc.enable()
+
+    def test_the_process_ends_while_a_worker_holds_the_gate(self):
+        """A worker (a daemon thread) stopped at the interpreter's end never gives the gate back: the scheduler's
+        __del__, run while the modules are cleared, must not wait for it."""
+        code = ("import sys, threading, types\n"
+                f"sys.path.insert(0, {str(Path(v2host.__file__).parent)!r})\n"
+                "import v2host\n"
+                "workers = types.SimpleNamespace(gate=threading.RLock(), stopped=threading.Event())\n"
+                "def shutdown(cancel_futures, gate=workers.gate):\n"
+                "    with gate:\n"
+                "        pass\n"
+                "workers.shutdown = shutdown\n"
+                "held = threading.Event()\n"
+                "def work(gate=workers.gate, held=held, ever=threading.Event()):\n"
+                "    with gate:\n"
+                "        held.set()\n"
+                "        ever.wait()\n"
+                "threading.Thread(target=work, daemon=True).start()\n"
+                "held.wait()\n"
+                "v2host._sched = v2host.Sched.__new__(v2host.Sched)\n"
+                "v2host._sched._workers = workers\n"
+                "print('end', flush=True)\n")
+        got = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=20)
+        self.assertEqual((got.returncode, got.stdout.strip()), (0, "end"), got.stderr)
+
+    def test_a_scheduler_dropped_while_the_program_runs_still_stops(self):
+        s = self.sched()
+        workers = s._workers
+        workers.stopped.is_set.return_value = False
+        s.__del__()
+        workers.shutdown.assert_called_once_with(False)
+        workers.stopped.is_set.return_value = True
 
 
 @unittest.skipUnless(HAVE, "earthfast with the v2 scheduler")

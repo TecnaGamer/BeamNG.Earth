@@ -1,19 +1,20 @@
 """Architecture v2, phase V1 (~/bnge-tests/archv2/DESIGN.md 3.2, 3.3, 6.2): BNE_V2_HOST=on runs the server's jobs on
-the Rust deadline scheduler (earthfast.Sched, native/earthfast/src/host/sched.rs): classes P0 (collision) to P5 (late),
-earliest deadline first, cancel by place (a teleport drops the old place's queued work at once, flags its running work
+the deadline scheduler (Sched below: its threads, futures and waits are Python's, its policy is Rust's
+earthfast.SchedCore, native/earthfast/src/host/sched.rs and sched/core.rs): classes P0 (collision) to P5 (late), earliest
+deadline first, cancel by place (a teleport drops the old place's queued work at once, flags its running work
 and preempts what still runs in a worker process after its grace: pools.SlotPool), no slot held while a job waits for
 another (block / wait), and the CPU target following the game's frame time (the pose's frameMs / frameMaxMs).
 
-Off (the default) nothing here is used: today's executors and worker pools, byte for byte. Thin glue: the policy is
-in the Rust.
+Off (the default) nothing here is used: today's executors and worker pools, byte for byte. The policy is in the Rust.
 """
 import contextlib
 import os
+import sys
 
 ON = os.environ.get("BNE_V2_HOST", "").strip().lower() in ("on", "1", "true")
 
 P0, P1, P2, P3, P4, P5 = range(6)       # safety, drivable, visible, far, speculative, late (sched.rs DUE_S)
-SCHED_VERSION = 605                     # earthfast.Sched / Lane / sched_cancelled / sched_classify
+SCHED_VERSION = 605                     # earthfast.sched_cancelled / sched_classify (SchedCore: SCHED_ABI, _scheduler)
 
 _sched = None
 
@@ -155,6 +156,9 @@ def _run(future, fn, args):
         value = fn(*args)
     except BaseException as exc:
         future.set_exception(exc)
+        # The exception's traceback holds this frame: without this, future, exception and frame are a cycle that keeps
+        # the job's arguments until the garbage collector runs.
+        future = fn = args = None
         return False
     future.set_result(value)
     return True
@@ -165,7 +169,6 @@ class _Workers:
 
     def __init__(self, name, abandoned, lo, hi):
         import threading
-        import sys
         native = _scheduler()
         self.core = native.SchedCore(lo, hi)
         self.idle_s = native.SCHED_IDLE_S
@@ -334,6 +337,8 @@ class Sched:
                 try:
                     return fut.result(0.1)
                 except concurrent.futures.TimeoutError:
+                    if fut.done():      # (the job's own TimeoutError, or done just as the poll ran out)
+                        return fut.result()
                     left, expired = self._core.wait_status(blocked, time.monotonic() - start, timeout)
                     if left:
                         raise self._workers.abandoned() from None
@@ -374,7 +379,11 @@ class Sched:
     def shutdown(self, wait=True, cancel_futures=False):
         self._workers.shutdown(cancel_futures)
 
-    def __del__(self):
+    def __del__(self, _ending=sys.is_finalizing):
+        # Never at the interpreter's end: a worker stopped there may hold the gate for good. (Bound as a default: the
+        # module's names may be gone by then.)
+        if _ending():
+            return
         workers = getattr(self, "_workers", None)
         if workers is not None and not workers.stopped.is_set():
             workers.shutdown(False)

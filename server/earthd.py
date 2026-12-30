@@ -7141,8 +7141,8 @@ class Server:
                 return future.result(QUICK_SHARE_WAIT_S)
             except Exception:
                 return None
-        # Completing the future can run callbacks. Keep that outside the
-        # lock, and retire the owner even when a callback raises.
+        # The photo is made and its future completed outside the lock (that
+        # wakes the waiters); the key is retired even when make() raises.
         try:
             try:
                 name = make()
