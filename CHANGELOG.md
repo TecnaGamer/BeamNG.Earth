@@ -144,6 +144,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - Respawned traffic cars should come back at speed on far more roads: the look ahead before a launch took nearly every road for a dead end at its next node, so most cars started from a standstill (thanks yungdmize, #2470). Driven by the author on 1.11.6-beta, together with other traffic changes.
+- Cars should no longer hit invisible steps of up to 0.6 m on a flat road, a hundred metres before the edge of the loaded ground: the coarse collision ground meant for cars beyond that ground also lay over its outer 128 m. Driven in a game on 1.11.6-beta with traffic; not yet on this version.
 - The Windows app and the AppImage now carry the licence texts CREDITS.md names (Clarabel's and the Unicode tables' among them); the zip had only some of them.
 - Squares and parks over something underground should look right: no asphalt, stall lines or parked cars over an underground car park, no ballast or path drawn across the ground over a tunnel, and lawns mapped inside a paved square stay green. A low water tank mapped as a building should no longer get a lattice water tower on top. Not yet checked in a game.
 - A driveway or small road that goes straight on through a junction with a road lowered under a bridge should now come down to it. It stayed at its own height and lay as a bank up to 1.8 m high across the lowered lanes (Hospental, Switzerland; cars flipped on it). Streets that end on a lowered road should come down to it too. Not yet checked in a game.
