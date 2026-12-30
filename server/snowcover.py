@@ -622,8 +622,8 @@ WATER_PAD = 1 + 1 + 64
 LAKE_RELIEF_M = 300
 LAKE_PAD_DEG = 0.02
 LAKES_KEEP = 20000
-_lakes = {}     # box -> snow_lakes_in's (any, wide) of the last spec made for it with all of the pack's part (look_changes: on the
-                # event loop, no pack is read there)
+_lakes = {}     # box -> snow_lakes_in's (any, wide) of the last spec made for it, if all of the pack's part was had
+                # (look_changes: on the event loop, no pack is read there)
 
 
 def spec_for_box(south, west, north, east, roads=True, water=True, level_m=None):
@@ -649,8 +649,10 @@ def spec_for_box(south, west, north, east, roads=True, water=True, level_m=None)
                  wsh is not None)).encode()
     fast.require(LOOK_NATIVE, "snow_lakes_in")
     small, wide, narrow, broad = fast._ef.snow_lakes_in(wsh, (south, west, north, _past(west, east)), RENDER_REACH)
-    if short:       # (what could not be read says nothing of the lakes there: as the box's last whole spec had them, or any)
-        small, wide = _lakes.get(box, (True, True))
+    if short:       # (what could not be read says nothing of the lakes there, and water beside it can count as wide by it: any
+        # lake, for this texture, which is not kept, and for look_changes until the box's next whole spec)
+        small = wide = True
+        _lakes.pop(box, None)
     else:
         if len(_lakes) >= LAKES_KEEP:
             _lakes.clear()      # (not known: look_changes counts all the ice until the box's next spec)

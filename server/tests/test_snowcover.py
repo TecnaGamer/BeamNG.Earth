@@ -1463,7 +1463,7 @@ class DateLineTest(unittest.TestCase):
 
     def test_what_was_not_read_is_not_known(self):
         """Round 7's review: a window whose shards failed said "no wide lake here", for the box's last whole window too, and the
-        next frost repainted nothing. A part that failed leaves what is known of a box as it was, or not known."""
+        next frost repainted nothing. With a part that failed the box's lakes are not known: any change of the ice counts."""
         P = lambda ice, wide=0: tuple((h, 8, 3, 8, 3, 0, ice, wide) for h in (0, 150, 300))
         cells = lambda sc, ice, wide=0: {(i, j): sc.Table(P(ice, wide), sc.NO_ROAD, wide) for i in range(795, 806) for j in range(115, 126)}
         sq = (geodesy.EnuFrame(60.0, 20.0), -3000.0, -3000.0, 6000.0)
@@ -1490,15 +1490,56 @@ class DateLineTest(unittest.TestCase):
                         now, frost = (sc.Field(0.25, cells=cells(sc, *((n, 0) if ponds else (0, n)))) for n in (0, 8))
                         sc.set_provider(lambda *_: now)
                         box = sc.box_of(*sq)
-                        whole = sc.spec_for_square(*sq, water=False) if before else None
-                        known = sc._lakes.get(box)
+                        if before:
+                            sc.spec_for_square(*sq, water=False)
                         failed.append(1)
                         sp = sc.spec_for_square(*sq, water=False)
                         self.assertTrue(sp.short)
-                        self.assertEqual(sc._lakes.get(box), known)
+                        self.assertNotIn(box, sc._lakes)
                         self.assertTrue(sc.look_changes(now, frost, box, False, water=False))
-                        if before:
-                            self.assertEqual(sp.sig == whole.sig, sp.wsh is not None)
+
+    def test_a_failed_part_beside_a_lake_thaws_nothing(self):
+        """Its review again: with a shard next to the texture's failed, the water in the texture counts as wide by the missing
+        part; the box's last whole spec knew no wide lake, and the lake was drawn open. Its thaw must repaint it as well."""
+        ice = lambda sc, n: {(i, j): sc.Table(tuple((h, 8, 3, 8, 3, 0, n, n) for h in (0, 150, 300)), sc.NO_ROAD, n)
+                             for i in range(714, 727) for j in range(118, 131)}
+        sq = (geodesy.EnuFrame(59.0, -0.004), -128.0, -128.0, 256.0)
+        for before in (True, False):
+            with self.subTest(before=before), winter("real") as sc:
+                packs, failed = LookTest.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 180)), []
+                read = packs.water_grid
+
+                def grid(*box):
+                    g = read(*box)
+                    if not failed:
+                        return g
+                    v = g.values.copy()
+                    lon = g.west + (np.arange(v.shape[1]) + 0.5) * g.res
+                    v[:, lon > 0.0] = 255
+                    return g._replace(values=v, short=True)
+                packs.water_grid = grid
+                sc.set_packs(packs)
+                self.addCleanup(sc.set_packs, None)
+                now, frost = sc.Field(0.25, cells=ice(sc, 0)), sc.Field(0.25, cells=ice(sc, 8))
+                sc.set_provider(lambda *_: now)
+                if before:
+                    sc.spec_for_square(*sq)
+                    self.assertEqual(sc._lakes[sc.box_of(*sq)][1], False)
+                sc.set_provider(lambda *_: frost)
+
+                def centre():
+                    sp = sc.spec_for_square(*sq)
+                    rgb = np.full((64, 64, 3), (36, 42, 52), np.uint8)
+                    out = sc.apply(sp, rgb, *sq, np.full((17, 17), 300.0), -128.0, -128.0, 16.0)
+                    return sp, int((rgb if out is None else np.asarray(out))[32, 32].min())
+                whole, white = centre()
+                failed.append(1)
+                sp, red = centre()
+                self.assertTrue(sp.short and not whole.short)
+                self.assertGreater(white, 200)
+                self.assertGreater(red, 200)
+                for roads in (True, False):
+                    self.assertTrue(sc.look_changes(frost, now, sc.box_of(*sq), roads, water=False))
 
     def test_no_heights_south_of_the_pack(self):
         """Round 7's review: a frozen field and a texture just south of the equator, or one with nothing but the sea: no frozen
