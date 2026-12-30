@@ -190,6 +190,7 @@ mod deautobahn;
 mod navprofile;
 mod speedsigns;
 mod roadsigns;
+mod signpavement;
 mod townsigns_de;
 mod cacheindex;
 mod dirsigns;
@@ -7922,6 +7923,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<railindex::RailIndex>()?;
     m.add_function(wrap_pyfunction!(railindex::rail_parts_select, m)?)?;
     m.add_class::<railunder::UnderpassIndex>()?;
+    signpavement::register(m)?;
     shellbottom::register(m)?;
     parkclear::register(m)?;
     vegseat::register(m)?;
