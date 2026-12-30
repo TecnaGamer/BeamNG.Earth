@@ -80,6 +80,18 @@ class PartKeysTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not enough values"):
             roads.ground_ranges([(.1, .2)])
 
+    def test_a_bridge_too_short_to_build_leaves_no_hole(self):
+        """A bridge of up to MIN_PART of its segment (8 m of 10 km) is not built: the road goes on there on the ground."""
+        short = (.5, .5008, "bridge")
+        self.assertEqual(roads.ground_ranges([short]), [(0., 1.)])
+        self.assertEqual(roads.ground_ranges([short, (.7, .8, "bridge")]), [(0., .7), (.8, 1.)])
+        f = features([[(0., 0.), (10000., 0.)]], ["motorway"])
+        with mock.patch.object(roads, "level_ranges", lambda feats, i, _home=True: [short]):
+            self.assertEqual(roads._parts_by_level_new(f, 0, "bridge"), [])
+            ground, = roads._parts_by_level_new(f, 0, "ground")
+            self.assertEqual(len(roads._part_keys_new(f, 0, "ground")), 1)
+        self.assertEqual((tuple(ground[0]), tuple(ground[-1])), (tuple(f.parts(0)[0][0][0]), tuple(f.parts(0)[0][0][-1])))
+
 
 if __name__ == "__main__":
     unittest.main()

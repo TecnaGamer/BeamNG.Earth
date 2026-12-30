@@ -2784,13 +2784,20 @@ def _parts_by_level(feats, i, want):
     return list(got)
 
 
+def _built_ranges(rngs):
+    """The level ranges rngs without those no bridge or tunnel is built for (up to MIN_PART: an 8 m bridge of a 10 km
+    segment): the road goes on over them on the ground. Cut out of it as well, they were holes in the road, of up to
+    10 m on such a segment."""
+    return [(a, b, kind) for a, b, kind in rngs if b - a > MIN_PART]
+
+
 def ground_ranges(rngs):
     """The on-ground (start, end) fractions of a feature with level_ranges rngs."""
-    return _interval_kernel().road_ground_ranges(rngs, MIN_PART)
+    return _interval_kernel().road_ground_ranges(_built_ranges(rngs), MIN_PART)
 
 
 def _parts_by_level_new(feats, i, want, rngs=None):
-    rngs = level_ranges(feats, i) if rngs is None else rngs
+    rngs = _built_ranges(level_ranges(feats, i) if rngs is None else rngs)
     return _interval_kernel().road_level_parts(feats, i, want, rngs, MIN_PART)
 
 
@@ -2804,7 +2811,7 @@ def _part_keys_new(feats, i, want, rngs=None):
     one A11 deck 15-44 m in eight copies, PR #1013), so a copy's longer deck and a shorter one share the key and the
     stores keep one. A piece over no such range (the lidar's elevated stretch) keys by its own start. rngs: the level
     ranges to take (level_ranges' by default), as _parts_by_level_new's."""
-    rngs = level_ranges(feats, i) if rngs is None else rngs
+    rngs = _built_ranges(level_ranges(feats, i) if rngs is None else rngs)
     keys = (raw_level_ranges(feats, i), PART_KEY_OWN, PART_KEY_SUB, PART_KEY_RING)
     return _interval_kernel().road_level_parts(feats, i, want, rngs, MIN_PART, keys)
 
