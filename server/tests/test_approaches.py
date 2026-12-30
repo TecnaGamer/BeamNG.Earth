@@ -269,6 +269,27 @@ class OverpassIntegrationTest(unittest.TestCase):
         self.assertLess(np.abs(z - FLAT).max(), 0.05, "the motorway's approaches stay on the ground")
 
 
+class DrivewayBesideRampTest(unittest.TestCase):
+    def test_a_driveway_does_not_hold_the_bridge_down(self):
+        """An overpass over a motorway with a yard's driveway 15 m beside the ramp at each end: walled there, not a 1:2
+        fill that leaves the ramp a metre or two of the seven the deck needs."""
+        f = features([[(-400, 0), (-35, 0)], [(-35, 0), (35, 0)], [(35, 0), (400, 0)], [(0, -500), (0, 500)],
+                      [(-45, 15), (-120, 15)], [(45, 15), (120, 15)]],
+                     ["secondary"] * 3 + ["motorway"] + ["service"] * 2, flags=[(1, "is_bridge", 0.0, 1.0)],
+                     ids=["west", "deck", "east", "under", "yard1", "yard2"])
+        g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+
+        def ground(la, lo):
+            return g.apply(la, lo, flat_elev(la, lo), grading.ROAD_LIFT)
+        (_fid, _spec, xy, z, _lon), = roads.BridgeProfiles(FRAME, lambda key: f, ground).parts([f], (-100, -100, 100, 100))
+        xy = np.asarray(xy)[:, :2]
+        over = float(z[np.argmin(np.hypot(*xy.T))]) - FLAT
+        depth = roads.deck_depth(roads.geom_span([xy]))
+        self.assertGreater(over - depth, 4.5, "a truck's height under the girders (it was 1.8 m)")
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([-60.0, -100.0, 60.0]), np.full(3, 15.0), 0.0)
+        self.assertLess(np.abs(ground(la, lo) - FLAT).max(), 0.2, "the driveways stay on their ground")
+
+
 class RisingTwinTest(unittest.TestCase):
     def test_a_road_that_rises_with_the_twin_does_not_cap_the_ramp(self):
         """GitHub #2156: a busway between a street's two carriageways, all onto new bridges. The street that crosses the three
