@@ -12,14 +12,16 @@ crate-type = ["cdylib"]
 [workspace]
 members = ["transport"]
 default-members = [".", "transport"]
-exclude = ["vendor"]
+# (the new server's crates have their own lock files)
+exclude = ["vendor", "float-cache", "ground-query", "world-host"]
 
 [dependencies]
 earth-transport = { path = "transport" }
 # The road surface + bridge rewrite (BNE_ROADSYS): the lane graph, profiles, partition, product and M0 audit kernels, a
 # crate of this repo (no dependencies of its own)
 roadsys = { path = "../roadsys" }
-earth-launcher = { path = "../launcher" }
+# Without its default features: app_paths and steam only, no dependencies. The rest is the native launcher's.
+earth-launcher = { path = "../launcher", default-features = false }
 # Earth Radio's station DB, propagation and tuner (native/radio, feature `db`: serde / serde_json, already in this lock),
 # included in every version 668 module.
 radio = { path = "../radio", default-features = false, features = ["db"] }

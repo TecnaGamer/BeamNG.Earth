@@ -81,9 +81,10 @@ To see, check and compare what a server change does to a place without the game:
 
 **What CI runs** is defined in `.github/workflows/quality.yml`, the source of truth; every job in it must pass. Its
 `regression` job (Linux and Windows) checks the checked-in Rust module, rebuilds it, then runs `tools/quality_gate.py`
-(the selected server modules, the Lua tests, some `.mjs` tests, one Rust crate's tests and a package build); other
-jobs test Rust crates with their own feature flags. To run the gate locally, build the Rust module (below), then run
-it with the environment quality.yml gives that step and the whole workflow (today these two; check the file):
+(the selected server modules, the Lua tests, `tools/native_server_gate.py`, some `.mjs` tests, one more Rust crate's
+tests and a package build); other jobs test Rust crates with their own feature flags. To run the gate locally, build the
+Rust module (below), then run it with the environment quality.yml gives that step and the whole workflow (today these
+two; check the file):
 
 ```sh
 BNE_TELEMETRY=off BNE_REQUIRE_SNOWPACK=1 .venv/bin/python tools/quality_gate.py
