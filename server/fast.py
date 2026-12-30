@@ -224,6 +224,26 @@ def require_abi(name, want, what):
                             f"{'none' if have is None else have}: {REBUILD}{_loaded()}")
 
 
+def dem_sample(lat, lon, zoom, tile, from_lat, max_tiles, sparse_min, sparse_ratio, sparse_group, fetch, polar):
+    """Service Rust's elevation requests with no native frame across a fetch or iterator."""
+    require(484, "dem_sample")
+    require_abi("DEM_SAMPLE_ABI", 1, "dem_sample")
+    state, (kind, data) = _ef.dem_begin(lat, lon, zoom, tile, from_lat, max_tiles, sparse_min,
+                                        sparse_ratio, sparse_group)
+    while kind != "done":
+        if kind == "polar":
+            kind, data = state.polar(polar(*data), lat, lon)
+        else:
+            # A generator may resize previously yielded tiles. Finish it before borrowing any array.
+            kind, data = state.tiles([item for item in fetch(data)])
+    return data
+
+
+# Direct users of fast._ef.dem_sample share the same host and version checks.
+if _ef is not None:
+    _ef.dem_sample = dem_sample
+
+
 def _process_module():
     require(726, "process readings")
     require_abi("PROCESS_READINGS_ABI", 1, "process readings")
