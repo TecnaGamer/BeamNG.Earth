@@ -11,13 +11,11 @@ they run in a worker thread.
 """
 import json
 import logging
-import math
 import os
 import sys
 
 import numpy as np
-import dmath
-import dnp
+import fast
 
 import mapcells
 import roads as roadsmod
@@ -32,7 +30,6 @@ OFFSET_M = 4000.0           # a random start is up to this far from its town's c
 SEARCH_M = 1500.0           # ... on the nearest road within this
 END_CLEAR_M = 25.0          # m from a road piece's ends (its junctions) where a start is not put, when it is that long
 TRIES = 10                  # towns tried before giving up (no road near: a remote point, the sea)
-M_LAT = 111320.0
 
 _towns = None
 
@@ -52,24 +49,18 @@ def towns():
     return _towns
 
 
-def _seg_nearest(xy, p):
-    """(distance, index of the segment, t along it) of the point p nearest on polyline xy (k, 2)."""
-    a, b = xy[:-1], xy[1:]
-    ab = b - a
-    L2 = np.maximum((ab * ab).sum(1), 1e-12)
-    t = np.clip(((p - a) * ab).sum(1) / L2, 0.0, 1.0)
-    d = dnp.hypot(*(a + t[:, None] * ab - p).T)
-    k = int(d.argmin())
-    return float(d[k]), k, float(t[k])
+def _native():
+    fast.require(735, "random road starts")
+    fast.require_abi("RANDOM_ROAD_ABI", 1, "random road starts")
+    return fast._ef
 
 
 def road_spot(md, lat, lon, radius_m=SEARCH_M, classes=ROAD_CLASSES):
     """(lat, lon, class) of the nearest point within radius_m on a public road on the ground, kept END_CLEAR_M off the
     ends of its piece (a junction's middle is no place to start), or None."""
-    k = dmath.cos(math.radians(lat))
-    dlat, dlon = radius_m / M_LAT, radius_m / (M_LAT * max(k, 0.05))
+    search = _native().RandomRoadSearch(lat, lon, radius_m, END_CLEAR_M)
     best = None
-    for key in mapcells.cells_for_bbox(lat - dlat, lon - dlon, lat + dlat, lon + dlon):
+    for key in mapcells.cells_for_bbox(*search.bounds()):
         f = md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
         if f is None or not len(f):
             continue
@@ -79,20 +70,10 @@ def road_spot(md, lat, lon, radius_m=SEARCH_M, classes=ROAD_CLASSES):
             if c not in classes:
                 continue
             for ring in roadsmod.ground_parts(f, i):
-                ring = np.asarray(ring, np.float64)
-                if len(ring) < 2:
-                    continue
-                xy = np.stack([(ring[:, 0] - lon) * M_LAT * k, (ring[:, 1] - lat) * M_LAT], axis=1)
-                s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-                d, j, t = _seg_nearest(xy, np.zeros(2))
-                if d > radius_m or (best is not None and d >= best[0]):
-                    continue
-                at = s[j] + t * (s[j + 1] - s[j])
-                if s[-1] > 2 * END_CLEAR_M:
-                    at = min(max(at, END_CLEAR_M), s[-1] - END_CLEAR_M)
-                q = np.array([dnp.interp(at, s, xy[:, 0]), dnp.interp(at, s, xy[:, 1])])
-                best = (d, float(lat + q[1] / M_LAT), float(lon + q[0] / (M_LAT * k)), c)
-    return best[1:] if best else None
+                spot = search.consider(np.asarray(ring, np.float64))
+                if spot is not None:
+                    best = (*spot, c)
+    return best
 
 
 def pick(md, rng=None):
@@ -103,10 +84,8 @@ def pick(md, rng=None):
         return None
     for _ in range(TRIES):
         lat, lon, name = ts[int(rng.integers(len(ts)))]
-        r = OFFSET_M * math.sqrt(float(rng.random()))           # (uniform over the disc)
-        a = 2 * math.pi * float(rng.random())
-        la = lat + r * dmath.sin(a) / M_LAT
-        lo = lon + r * dmath.cos(a) / (M_LAT * max(dmath.cos(math.radians(lat)), 0.05))
+        radius_draw, bearing_draw = float(rng.random()), float(rng.random())
+        la, lo = _native().random_town_offset(lat, lon, OFFSET_M, radius_draw, bearing_draw)
         try:
             spot = road_spot(md, la, lo)
         except Exception as e:          # a cell that will not load (offline): another town

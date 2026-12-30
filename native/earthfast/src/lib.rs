@@ -262,6 +262,7 @@ mod apppaths;
 mod delineators;
 mod stationgeom;
 mod busground;
+mod randomplace;
 mod startplace;
 mod busstation;
 mod bridgepiers;
@@ -8190,6 +8191,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 545: bus station feature extraction, layout, render and collision meshes (Codex GPT-6.2-Astra port).
     busstation::register(m)?;
     busground::register(m)?;
+    randomplace::register(m)?;
     startplace::register(m)?;
     // 548: try598 with 547 and 545 (busstation) merged
     m.add_function(wrap_pyfunction!(railcrossings::rail_crossing_roads, m)?)?;
