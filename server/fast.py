@@ -102,6 +102,12 @@ MIN_VERSION = 735 # (735: the lanes through roads (PR #2373): underpass_offsets'
 # the queue and calls preload_far / preload_same), PR #2133 (host streams, world dispatch and hello, session sweep, terrain
 # file leases, profiler, road settings; its traffic_visuals is not used) and PR #2135 (folder lookup, server profile, source
 # start, add-on registry, radio, live graphics).
+# PR #2128 (Rust wave 7; its number is chosen when the module is rebuilt, 703 and 716 on its branch say nothing here): the
+# road tiles' map requests (ROAD_NEEDS_ABI), the road layer and layout caches (ROAD_LAYER_IO_ABI, ROAD_LAYOUT_ABI), the level
+# ranges between cells and their parts (ROAD_MAP_RANGES_ABI, ROAD_INTERVALS_ABI), tunnel portals clear of the roads over them
+# (PORTAL_CLEAR_ABI), the bridge chains, fit, overlaps, stacks, paths, branches, curves and easing (BRIDGE_CHAIN_ABI,
+# DECK_FIT_ABI, DECK_OVERLAP_ABI, DECK_STACKS_ABI, DECK_PATH_ABI, DECK_BRANCHES_ABI, DECK_CURVE_ABI, DECK_EASING_ABI) and the
+# sea tiles' low roads (LOW_ROADS_ABI): the same results, their Python is gone, each checked by name at its first use.
 if os.environ.get("BNE_BATTER", "off") == "vanilla":
     # ... with the vanilla slopes on (grading.BATTER_ON: batter_apply_vw, 503) too: never below the default (it was
     # set to 503 outright, which let a 505 binary start in that mode and fail at the first sidewalk, Codex r2a18)

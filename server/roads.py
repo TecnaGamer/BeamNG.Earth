@@ -5838,7 +5838,7 @@ def _tie_beside(lines, zs, specs, measured=None, levelled=None):
 
 TIE_TOUCH_M = 1.0           # m: ends this near are one joint (_tie_beside's fixed) ...
 TIE_MEET_M = 0.3            # ... if their heights were this near before the tie
-TIE_STEP_M = 0.15           # m: a smaller step between them is left (_follow_held)
+TIE_STEP_M = 0.15           # m: a smaller step between them is left (decks.rs follow_held)
 
 
 def _joined_lines(lines, joins):
