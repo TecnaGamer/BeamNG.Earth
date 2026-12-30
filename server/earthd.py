@@ -8138,34 +8138,29 @@ class Server:
         tiles, several times that while the server's threads competed for the interpreter)."""
         if not self.pvs_on or not self.pvs_fields or not tiles:
             return list(fulls)
-        n = len(tiles)
         ups = self.up_px_many(anchor, tiles, fulls)
-        glob = [isinstance(t, farfield.GTile) for t in tiles]
-        best, done = [None] * n, [None] * n
+        votes = fast._ef.TileVotes(fulls, ups, [isinstance(t, farfield.GTile) for t in tiles])
         for c in self.connections:
             if c.active is None:
                 continue
             desired = c.desired
-            idx = [q for q in range(n) if done[q] is None and (glob[q] or c.active == anchor.id)
-                   and tiles[q].key in desired]
+            idx = [q for q in votes.pending(c.active == anchor.id) if tiles[q].key in desired]
             if not idx:
-                continue                    # (not this connection's: no say)
+                continue
             s = getattr(c, "pvs", None)
             if s is None or s.aid != c.active:
-                for q in idx:
-                    done[q] = fulls[q]
+                votes.observe(idx, None)
                 continue
+            # Each connection has its own geometry and visibility cache.
             rows = []
             for q in idx:
                 key = tiles[q].key
                 t = desired[key]
                 node = t.base if isinstance(t, farfield.Piece) else t
                 rows.append((key, node.bbox, t.level, node.size, fulls[q], ups[q]))
-            for q, px in zip(idx, s.tex_px_many(rows)):
-                best[q] = px if best[q] is None else max(best[q], px)
-                if best[q] >= ups[q]:
-                    done[q] = ups[q]
-        return [done[q] if done[q] is not None else fulls[q] if best[q] is None else best[q] for q in range(n)]
+            sizes = s.tex_px_many(rows)
+            votes.observe(idx, sizes)
+        return votes.widths()
 
     def up_px(self, anchor, tile, full):
         """The most texture px far tile `tile` may get where the screen resolves more of it than its level's `full`
@@ -16015,10 +16010,19 @@ def _local_locks(ap, cache_dir):
                  "keeps them there; %s=off on every server of the cache keeps them in the cache)", d, xproc.SWITCH_ENV)
         threading.Thread(target=xproc.prune_local, name="xproc-prune", daemon=True).start()
 
+def require_tile_votes():
+    fast.require(739, "far texture votes")
+    fast.require_abi("TILE_VOTES_ABI", 1, "far texture votes")
+    cls = getattr(fast._ef, "TileVotes", None)
+    if not callable(cls) or not all(callable(getattr(cls, name, None)) for name in ("pending", "observe", "widths")):
+        raise fast.NativeMissing(f"Missing far texture votes kernel. {fast.REBUILD}")
+
+
 def run(ap, args):
     try:            # first, before any startup work (the CDN lookups below fetch): a mixed install never serves
         imagerymod.require_photo_budget()
         from roadappearance import active as active_road_tint
+        require_tile_votes()
         if active_road_tint() is not None and not getattr(getattr(fast._ef, "PaintStyle", None), "SUPPORTS_ROAD_TINT", False):
             raise fast.NativeMissing("Road appearance requires a rebuilt earthfast module.")
         fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)

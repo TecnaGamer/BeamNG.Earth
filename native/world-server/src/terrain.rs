@@ -9,6 +9,8 @@ pub mod cover;
 pub mod far_overlap;
 pub mod fold;
 pub mod lattice;
+#[path = "../../earthfast/src/tilevotes/core.rs"]
+pub mod tilevotes;
 pub mod read;
 #[path = "../../earthfast/src/relief/core.rs"]
 pub mod relief;
