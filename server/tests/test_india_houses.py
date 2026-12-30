@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import pickle
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -974,6 +975,164 @@ class ReviewRound2Test(unittest.TestCase):
             self.assertEqual(ih.ring_margin(frame, box, 2.), 2.)
         with patch.object(ih, "ON", False):
             self.assertEqual(ih.ring_margin(frame, box, 2.), 2.)
+
+
+class ReviewRound3Test(unittest.TestCase):
+    """The review of PR #1841 and the merge of dev (2026-12-30)."""
+    ROAD = (np.array([[-100., 4.5, 100., 4.5]]), np.array([1.5]))       # (through a 12 x 9 m house's middle)
+    PASS = unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 243, "earthfast 243")
+
+    def plan(self, ring=None, **attrs):
+        return b.plan(rect() if ring is None else ring, {"class": "house", "seed_id": "r3", **attrs}, 0,
+                      DELHI[0], DELHI[1])
+
+    def passage(self, spec):
+        """road_clearance's split of spec round the road through it: the items it gives."""
+        items, drop = [(spec, 0., 0.)], set()
+        frame = geodesy.EnuFrame(*DELHI)
+        extra = b._split_passages(items, [(0, spec.ring, False)], np.ascontiguousarray(self.ROAD[0]), self.ROAD[1],
+                                  frame, 0., 0., lambda la, lo: np.zeros(np.shape(la)), lambda s, what: None, drop)
+        return items + extra
+
+    @PASS
+    def test_split_french_house_builds(self):
+        with patch.object(fr_tests.fr, "ON", True), patch.object(fr_tests.fr, "INFER", True):
+            french = b.plan(rect(), {"class": "house", "num_floors": 3, "seed_id": "r3"}, lat=48.77, lon=7.85)
+        self.assertTrue(french.fr_house)
+        items = self.passage(french)
+        self.assertGreater(len(items), 1)
+        self.assertTrue(b.build_parts(items))           # (the passage part over the road: a prepared French house)
+        for item in items:
+            self.assertIsNone(item[0].in_house)
+
+    @PASS
+    def test_split_indian_house_gets_stock_looks(self):
+        s = self.plan(num_floors=3)
+        self.assertTrue(s.in_house)
+        items = self.passage(s)
+        self.assertGreater(len(items), 1)
+        for spec, _g0, _g1 in items:
+            self.assertIsNone(spec.in_house)
+            for look in (spec.wall, spec.facade, spec.roof_mat):
+                self.assertNotIn("bne_in_house_", str(look))
+        self.assertTrue(b.build_parts(items))
+
+    def test_ml_height_of_a_large_apartment_block_is_kept(self):
+        big = rect(w=25, d=20)          # 500 m2
+        s = self.plan(big, **{"class": "apartments", "height": 45., "height_src": "Microsoft ML Buildings"})
+        self.assertIsNone(s.in_house)
+        self.assertAlmostEqual(s.height, 45.)
+        low = self.plan(big, **{"class": "apartments", "height": 12., "height_src": "Microsoft ML Buildings"})
+        self.assertAlmostEqual(low.height, 12., delta=1.)
+        small = self.plan(**{"height": 25., "height_src": "Google Open Buildings"})
+        self.assertTrue(small.in_house)
+        self.assertLess(small.height, 13.)
+
+    def test_ml_height_is_kept_where_the_indian_model_cannot_take_the_footprint(self):
+        for attrs in ({"_holes": [rect(4, 3, 3, 3)]}, {"roof_shape": "gabled"}, {"facade_material": "glass"}):
+            with self.subTest(attrs=list(attrs)):
+                attrs = dict(attrs, height=14., height_src="Google Open Buildings")
+                new = self.plan(**attrs)
+                with patch.object(ih, "ON", False):
+                    old = self.plan(**attrs)
+                self.assertIsNone(new.in_house)
+                self.assertAlmostEqual(new.height, old.height)
+                self.assertEqual(new.floors, old.floors)
+
+    def test_retail_front_keeps_the_storefront_building(self):
+        self.assertIsNone(self.plan(**{"class": "retail", "_retail_front": True, "num_floors": 1}).in_house)
+
+    def yard_obstacles(self, near):
+        return ih.Obstacles([rect()], None, near)
+
+    def test_a_cut_or_recornered_copy_of_an_own_building_is_counted_once(self):
+        ell = np.array([[0., 0.], [12., 0.], [12., 3.], [3., 3.], [3., 9.], [0., 9.]])
+        for own, mapped in ((rect(0, 4, 12, 5), rect()),                                        # cut back from a road
+                            (rect(), np.array([[0., 0.], [3., 0.], [6., 0.], [12., 0.], [12., 9.], [0., 9.]])),
+                            (rect(0, 0, 12, 2), rect()),                                        # 4/5 of it cut away
+                            (ell, ell + .1), (rect(-.4, -.4, 12.8, 9.8), ell)):                 # an ML outline boxed
+            with self.subTest(own=own.tolist()):
+                o = ih.Obstacles([own], None, [mapped, rect(20, 0)])
+                self.assertEqual(len(o.rings), 2)
+                self.assertEqual(o.count_near(own.mean(0), ih.DENSE_RADIUS_M), 1)       # (never itself)
+        # (two pieces of one split house: its mapped outline is theirs)
+        o = ih.Obstacles([rect(0, 0, 4, 9), rect(8, 0, 4, 9)], None, [rect()])
+        self.assertEqual(len(o.rings), 2)
+
+    def test_neighbours_and_an_enclosing_compound_are_no_copies(self):
+        o = self.yard_obstacles([rect(12, 0), rect(-12, 0), rect(0, 9), rect(-30, -30, 80, 80)])
+        self.assertEqual(len(o.rings), 5)
+
+    def test_a_house_is_not_blocked_by_its_own_mapped_outline(self):
+        own = rect(0, 6, 12, 5)                         # cut back 6 m: the mapped outline covers its front yard
+        o = ih.Obstacles([own], None, [rect(0, 0, 12, 11)])
+        self.assertTrue(o.free((6., 3.), .4, own.mean(0)))
+
+    def test_free_all_is_free_of_every_point(self):
+        rings = [rect(), rect(14, 2, 6, 7), np.array([[0., 12.], [9., 12.], [9., 15.], [4., 15.], [4., 20.], [0., 20.]])]
+
+        def gap(p):
+            return p[:, 1] + 6.
+
+        def one(o, p, clear, own):
+            if gap(p[None])[0] < max(clear, .5):
+                return False
+            for r in o.rings:
+                if own is not None and np.hypot(*(r.mean(0) - own)) < 1.:
+                    continue
+                e = np.roll(r, -1, 0) - r
+                t = np.clip(((p - r) * e).sum(1) / (e * e).sum(1), 0., 1.)
+                if b._inside(r, tuple(p)) or np.hypot(*(r + t[:, None] * e - p).T).min() < clear:
+                    return False
+            return True
+        o = ih.Obstacles(rings, gap)
+        rng = np.random.default_rng(3)
+        seen = set()
+        for _ in range(600):
+            pts = rng.uniform(-8, 26, 2) + rng.uniform(-1.5, 1.5, (5, 2))
+            clear = float(rng.choice((.4, 1.5)))
+            own = rings[0].mean(0) if rng.random() < .5 else None
+            expected = all(one(o, p, clear, own) for p in pts)
+            self.assertEqual(o.free_all(pts, clear, own), expected)
+            self.assertEqual(o.free(pts[0], clear, own), one(o, pts[0], clear, own))
+            seen.add(expected)
+        self.assertEqual(seen, {True, False})
+
+    def test_ring_margin_of_a_tile_on_the_border(self):
+        frame = geodesy.EnuFrame(*DELHI)
+
+        class East:             # (India east of the frame's origin only)
+            def at(self, lat, lon):
+                return "IN" if lon > DELHI[1] + 1e-4 else "PK"
+        with patch.object(countrybounds, "bundled", lambda: East()):
+            self.assertEqual(ih.ring_margin(frame, (-200., -100., 100., 100.), 2.), ih.DENSE_RADIUS_M + 2.)
+
+    def test_build_switch_moves_the_cache_keys(self):
+        codes = {subprocess.check_output([sys.executable, "-c", "import revisit;print(revisit.code_key())"],
+                                         cwd=ROOT / "server", env=dict(os.environ, BNE_IN_HOUSES=v), text=True).strip()
+                 for v in ("on", "off")}
+        self.assertEqual(len(codes), 2)
+
+    def test_doors_keeps_the_neighbours_after_a_brick_stoop(self):
+        """dev's stoop rule had a local named like doors()'s `near`: the Indian houses after it met an index array."""
+        brick = b.plan(rect(-30., 9., 6., 8.), {"class": "house", "num_floors": 2, "seed_id": "brick"}, 0, 40., -75.)
+        brick.band, brick.roof, brick.shop, brick.plain, brick.wall = b.BAND_BRICK, "flat", False, False, None
+        brick.floors, brick.windows = 2, True
+        house = self.plan(rect(0., 4.), num_floors=2)
+        road = np.array([[-100., 0.], [100., 0.]])
+        with patch.object(b, "STOOP_SHARE", 1.1):
+            b.doors([(brick, 0., 0.), (house, 0., 0.)], [(road, 3.5, "residential", True)], 0., 0.,
+                    near=[rect(20, 4), rect(40, 4)])
+        self.assertTrue(brick.stoop)
+        self.assertIsNotNone(house.door)
+
+    def test_an_indian_house_gets_no_inferred_driveway(self):
+        house = self.plan(rect(0., 10.), num_floors=2)
+        road = np.array([[-100., 0.], [100., 0.]])
+        drives = []
+        with patch.dict(os.environ, {"BNE_STANDALONE_PATHS": "on"}):
+            b.doors([(house, 0., 0.)], [(road, 3.5, "residential", False)], 0., 0., drives=drives)
+        self.assertEqual(drives, [])
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ import dmath
 import dnp
 
 ON = os.environ.get("BNE_IN_HOUSES", "on").lower() not in {"off", "false", "0"}
-VERSION = "in-houses-v7"
+VERSION = "in-houses-v8"
 # (lat_min, lon_min, lat_max, lon_max): a quick reject before the border lookup (India with some margin)
 BOX = (6.0, 68.0, 37.5, 97.5)
 MATERIALS = tuple("bne_in_house_" + k for k in
@@ -71,6 +71,7 @@ MAIN_ROADS = {"primary", "secondary", "tertiary"}               # (and their _li
 MINOR_ROADS = {"unclassified", "residential", "living_street"}  # (a dense colony's lanes: some shops among the houses)
 SHOP_NEAR_M = 25.           # the front wall's middle this close to the road's centreline
 YARD_MIN_M = 6.             # the front wall this far from the road's edge: a yard
+SAME_SHARE = 6.             # _not_drawn: a mapped outline this many times its drawn parts' area is still the same building
 YARD_T0_M, YARD_CELL_M, YARD_CELLS_MAX = .35, 2., 6     # yard_ground: the lawn starts this far from the wall, its cells
 TREE_ROAD_M = 3.            # a yard tree's trunk this far from the road's edge at least (a compound wall, a footway)
 DENSE_RADIUS_M, DENSE_MAIN, DENSE_MINOR = 35., 6, 8     # buildings within the radius that make a place built-up
@@ -147,12 +148,17 @@ def in_india(lat, lon):
 
 
 def ring_margin(frame, box, margin):
-    """near_rings' margin for the tile box: in India at least DENSE_RADIUS_M + 2, so the shop and yard density counts
-    every building of that radius whichever path built the tile (blockworker, earthd). Elsewhere margin unchanged."""
+    """near_rings' margin for the tile box: where its centre or a corner lies in India at least DENSE_RADIUS_M + 2, so
+    the shop and yard density counts every building of that radius whichever path built the tile (blockworker, earthd,
+    whose own margins are smaller). Elsewhere margin unchanged."""
     if not ON:
         return margin
-    lat, lon, _ = frame.enu_to_geodetic((box[0] + box[2]) / 2, (box[1] + box[3]) / 2, 0.)
-    return max(margin, DENSE_RADIUS_M + 2.) if in_india(lat, lon) else margin
+    x0, y0, x1, y1 = box[:4]
+    for x, y in (((x0 + x1) / 2, (y0 + y1) / 2), (x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+        lat, lon, _ = frame.enu_to_geodetic(x, y, 0.)
+        if in_india(lat, lon):
+            return max(margin, DENSE_RADIUS_M + 2.)
+    return margin
 
 
 def touched_edges(ring, others, tol=.6):
@@ -233,11 +239,12 @@ def recut(spec, old_ring):
     spec.in_house = st
 
 
-def mapped_height(attrs):
+def mapped_height(attrs, area=0.):
     """The footprint's height only when a person mapped it (OSM's height tag): a machine-learned footprint's height
-    (Microsoft, Google: a footprint average, 25 m on a 6 m wide town house) is not one, and is read as no height."""
+    (Microsoft, Google: a footprint average, 25 m on a 6 m wide town house) is not one, and is read as no height,
+    except on a large apartment block (keeps_height, area in m2)."""
     from buildings import ML_HEIGHT_SOURCES
-    if str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES:
+    if str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES and not keeps_height(attrs, area):
         return None
     return _number(attrs.get("height"))
 
@@ -261,41 +268,51 @@ def named_nonhouse(attrs):
 
 
 def house_candidate(attrs, area):
-    """The cheap class, area and name test eligible() starts with: the footprints the house generator may take (the
-    height rules for them apply to no other building)."""
+    """The cheap class, area and name test takes() starts with."""
     cls = str(attrs.get("class") or "").lower()
     if cls not in HOUSE_CLASSES | UNTYPED | SHOP_CLASSES or named_nonhouse(attrs):
         return False
     return AREA_MIN <= area <= (UNTYPED_AREA_MAX if cls in UNTYPED else AREA_MAX)
 
 
-def eligible(spec, attrs):
-    """A house-shaped footprint the Indian model may replace (cheap tests only; the border test comes after)."""
+def takes(ring, attrs, area):
+    """The footprints the Indian model can take, told before the Spec is made: house_candidate and the attribute and
+    shape tests of eligible(). The India height rules (buildings.plan) apply to these only."""
     import buildings as b
     cls = str(attrs.get("class") or "").lower()
-    if cls not in HOUSE_CLASSES | UNTYPED | SHOP_CLASSES or attrs.get("_in_part") or attrs.get("building_height"):
+    if not house_candidate(attrs, area) or attrs.get("_in_part") or attrs.get("building_height"):
         return False
     if attrs.get("_retail_front"):
         return False                    # (the Storefronts setting's one-floor shop front: buildings._retail_frontages)
     if attrs.get("_holes"):
         return False                    # (a courtyard: the flat roof is drawn solid)
-    if named_nonhouse(attrs):
-        return False
-    if spec.steeple or spec.deck or (attrs.get("min_height") or 0) > .5 or spec.cls == "toll_booth":
+    if (_number(attrs.get("min_height")) or 0) > .5:
         return False
     if str(attrs.get("roof_shape") or "").lower() not in {"", "flat"}:
         return False
     if str(attrs.get("facade_material") or "").lower() in {"glass", "metal", "steel", "aluminium", "copper"}:
         return False
-    area = abs(b._area2(spec.ring)) / 2
-    if not AREA_MIN <= area <= (UNTYPED_AREA_MAX if cls in UNTYPED else AREA_MAX):
+    floors = _number(attrs.get("num_floors"))
+    if floors is not None and not 1 <= floors <= MAX_FLOORS + .5:
         return False
-    floors, height = _number(attrs.get("num_floors")), mapped_height(attrs)
-    if (floors is not None and not 1 <= floors <= MAX_FLOORS + .5) or \
-            (height is not None and not 3.2 <= height <= MAX_HEIGHT):
-        return False
-    _, _, hl, hw = b.oriented_box(spec.ring)
+    _, _, hl, hw = b.oriented_box(ring)
     return hw >= 1.8 and hl <= 40 and area / (4 * hl * hw) >= .72
+
+
+def keeps_height(attrs, area):
+    """An apartment block larger than a town house plot (UNTYPED_AREA_MAX, the size up to which an untagged footprint is
+    taken for a house): its machine-learned height is kept, a tower of 45 m stays one (stock, over MAX_HEIGHT)."""
+    return str(attrs.get("class") or "").lower() == "apartments" and area > UNTYPED_AREA_MAX
+
+
+def eligible(spec, attrs):
+    """A house-shaped footprint the Indian model may replace (cheap tests only; the border test comes after)."""
+    import buildings as b
+    area = abs(b._area2(spec.ring)) / 2
+    if not takes(spec.ring, attrs, area) or spec.steeple or spec.deck or spec.cls == "toll_booth":
+        return False
+    height = mapped_height(attrs, area)
+    return height is None or 3.2 <= height <= MAX_HEIGHT
 
 
 def _weighted(value, table):
@@ -380,7 +397,7 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     prof = REGIONS[region]
     tier = tier_of(lat, lon, prof)
     area = abs(b._area2(spec.ring)) / 2
-    mapped_floors, height = _number(attrs.get("num_floors")), mapped_height(attrs)
+    mapped_floors, height = _number(attrs.get("num_floors")), mapped_height(attrs, area)
     parapet, plinth = PARAPET_M, PLINTH_M
     if height is not None:
         # (the mapped height wins: the roof slab at height - parapet, floors fitted into it, 2.6 to 3.6 m each)
@@ -491,6 +508,19 @@ def adapt(spec, attrs, lat, lon, neighbours=0):
     return spec
 
 
+def stock_looks(spec):
+    """The walls and roof of an Indian house handed back to the stock builder (a passage over a road: the Indian model
+    has no raised body): the stock plaster, brick or concrete and flat roof in the house's own colours. {} for any other
+    Spec."""
+    if not spec.in_house:
+        return {}
+    import buildings as b
+    colour = lambda name: tuple(float(v) for v in name.split("|c_", 1)[1].split("_"))
+    st = spec.in_house
+    wall = b.custom_look({"brick": b.BRICK_WALL, "cement": b.CONCRETE}.get(st["kind"], b.STUCCO), colour(st["wall"]))
+    return dict(wall=wall, facade=wall, roof_mat=b.custom_look(b.ROOF_FLAT, colour(st["terrace"])))
+
+
 def make_shop(spec, edge=None):
     """Turn an Indian house into a shop house: shutter bays, fascia colour, a 3.3 to 3.6 m ground floor (unless the
     height is mapped), no roof stubs. edge: the wall facing the street."""
@@ -533,19 +563,67 @@ def wants_shop(spec, road_cls, urban, dist, density):
     return False
 
 
+def _inner_point(r):
+    """A point inside the ring r (k, 2): its area centroid, or (an L or U shape whose centroid lies outside) the middle
+    of the widest stretch of the ring at the centroid's height."""
+    import buildings as b
+    o = r[0]
+    x, y = r[:, 0] - o[0], r[:, 1] - o[1]
+    x1, y1 = np.roll(x, -1), np.roll(y, -1)
+    w = x * y1 - x1 * y
+    a = float(w.sum())
+    if abs(a) < 1e-9:
+        return r.mean(0)
+    c = o + np.array([float(((x + x1) * w).sum()), float(((y + y1) * w).sum())]) / (3. * a)
+    if b._inside(r, (float(c[0]), float(c[1]))):
+        return c
+    h = float(c[1] - o[1])
+    cross = (y <= h) != (y1 <= h)
+    xs = np.sort(x[cross] + (h - y[cross]) / (y1[cross] - y[cross]) * (x1[cross] - x[cross]))
+    if len(xs) < 2:
+        return r.mean(0)
+    k = int(np.argmax(xs[1::2] - xs[0:len(xs) // 2 * 2:2]))
+    return np.array([o[0] + (xs[2 * k] + xs[2 * k + 1]) / 2., c[1]])
+
+
+def _not_drawn(own, near):
+    """The rings of `near` that are no second copy of a ring of `own`. near_rings gives every footprint of the map round
+    the tile, the tile's own included, as mapped; the tile draws its own cut back from a road, boxed, re-cornered or in
+    pieces. A near ring is such a copy when the own rings that hold its inner point, or whose inner point it holds,
+    have at least 1 / SAME_SHARE of its area (a shed or a house mapped inside a large compound's outline is no copy of
+    the compound)."""
+    import buildings as b
+    if not own or not near:
+        return near
+    box = np.array([[r[:, 0].min(), r[:, 1].min(), r[:, 0].max(), r[:, 1].max()] for r in own])
+    inner = np.array([_inner_point(r) for r in own])
+    area = [abs(b._area2(r)) / 2 for r in own]
+    out = []
+    for n in near:
+        p = _inner_point(n)
+        lo, hi = n.min(0), n.max(0)
+        close = np.nonzero((box[:, 0] <= hi[0]) & (box[:, 2] >= lo[0]) & (box[:, 1] <= hi[1]) & (box[:, 3] >= lo[1]))[0]
+        covered = sum(area[k] for k in close
+                      if b._inside(n, (float(inner[k, 0]), float(inner[k, 1]))) or b._inside(own[k], (float(p[0]), float(p[1]))))
+        if covered * SAME_SHARE < abs(b._area2(n)) / 2 or covered == 0:
+            out.append(n)
+    return out
+
+
 class Obstacles:
     """The buildings and roads round a house (rings and the road gap function in the anchor frame): what a yard must
-    stay clear of, and the count of neighbours for the density test. rings: every building of the tile and its margin
-    (the tile's own and near_rings'), duplicates welcome."""
+    stay clear of, and the count of neighbours for the density test. rings: the tile's own buildings, as drawn; near:
+    every building of the map round the tile (buildings.near_rings), of which the copies of an own one are left out
+    (_not_drawn). road_gap(points (n, 2)) -> each point's distance from the nearest road edge."""
 
-    def __init__(self, rings, road_gap=None):
-        self.rings = [np.asarray(r, np.float64)[:, :2] for r in rings if len(r) >= 3]
+    def __init__(self, rings, road_gap=None, near=()):
+        arrays = lambda rs: [np.asarray(r, np.float64)[:, :2] for r in rs if len(r) >= 3]
+        own = arrays(rings)
+        self.rings = own + _not_drawn(own, arrays(near))
         self.gap = road_gap
         if self.rings:
             self.box = np.array([[r[:, 0].min(), r[:, 1].min(), r[:, 0].max(), r[:, 1].max()] for r in self.rings])
-            cent = np.array([r.mean(0) for r in self.rings])
-            _, first = np.unique(np.round(cent * 2.).astype(np.int64), axis=0, return_index=True)
-            self.cent = cent[np.sort(first)]
+            self.cent = np.array([r.mean(0) for r in self.rings])
         else:
             self.box, self.cent = np.zeros((0, 4)), np.zeros((0, 2))
 
@@ -556,23 +634,28 @@ class Obstacles:
 
     def free(self, p, clear=.4, own=None):
         """Is p off the road (and its edge) and at least clear m from every building (except the one centred at own)?"""
+        return self.free_all(np.asarray(p, np.float64)[None], clear, own)
+
+    def free_all(self, pts, clear=.4, own=None):
+        """free() of every point of pts (n, 2) at once: True when all of them are."""
         import buildings as b
-        p = np.asarray(p, np.float64)
-        if self.gap is not None and self.gap(p) < max(clear, .5):
+        pts = np.asarray(pts, np.float64)
+        if self.gap is not None and bool((self.gap(pts) < max(clear, .5)).any()):
             return False
         bx = self.box
-        near = np.nonzero((p[0] >= bx[:, 0] - clear) & (p[0] <= bx[:, 2] + clear)
-                          & (p[1] >= bx[:, 1] - clear) & (p[1] <= bx[:, 3] + clear))[0]
-        for k in near:
-            r = self.rings[k]
-            if own is not None and float(dnp.hypot(*(r.mean(0) - own))) < 1.:
+        x, y = pts[:, 0, None], pts[:, 1, None]
+        hit = (x >= bx[:, 0] - clear) & (x <= bx[:, 2] + clear) & (y >= bx[:, 1] - clear) & (y <= bx[:, 3] + clear)
+        for k in np.nonzero(hit.any(0))[0]:
+            if own is not None and float(dnp.hypot(*(self.cent[k] - own))) < 1.:
                 continue
-            if b._inside(r, (float(p[0]), float(p[1]))):
+            r, q = self.rings[k], pts[hit[:, k]]
+            if any(b._inside(r, (float(p[0]), float(p[1]))) for p in q):
                 return False
             e = np.roll(r, -1, 0) - r
-            t = np.clip(((p - r) * e).sum(1) / np.maximum((e * e).sum(1), 1e-12), 0., 1.)
-            q = r + t[:, None] * e
-            if float(dnp.hypot(q[:, 0] - p[0], q[:, 1] - p[1]).min()) < clear:
+            d = q[:, None, :] - r
+            t = np.clip((d * e).sum(2) / np.maximum((e * e).sum(1), 1e-12), 0., 1.)
+            v = r + t[:, :, None] * e - q[:, None, :]
+            if float(dnp.hypot(v[:, :, 0], v[:, :, 1]).min()) < clear:
                 return False
         return True
 
@@ -606,7 +689,7 @@ def front_yard(spec, a, d, length, out, edge, gap, gmin, gmax, obstacles=None, g
                     *(-.8 + (length + 1.6) * k / max(2, int((length + 1.6) / 2.)) for k in range(max(2, int((length + 1.6) / 2.)) + 1))})
     while depth >= 3.:
         pts = [at(s, t) for s in spots for t in (*np.arange(.5, depth, 1.), depth, depth + .3)]
-        if obstacles is None or all(obstacles.free(q, .4, own) for q in pts):
+        if obstacles is None or obstacles.free_all(np.array(pts), .4, own):
             break
         depth -= .5
     else:

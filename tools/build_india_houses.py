@@ -1,11 +1,12 @@
-"""Textures and BeamNG materials of the Indian house models (server/indiahouse_mesh.py), procedural placeholders.
+"""Textures and BeamNG materials of the Indian house models (server/indiahouse_mesh.py): photographs and script-drawn maps.
 
 Writes art/shapes/beamngEarth/in_houses/main.materials.json and the textures' PNGs; run tools/mod_textures_dds.py
 afterwards so only the .webp sources and their textures.json entries stay (server/tests/test_mod_textures.py).
-Integer hashes and plain float arithmetic only: no host fonts, downloaded imagery or random state, the output is the
-same on every machine.
+No host fonts, downloads or random state. The script-drawn maps are not promised to be the same to the last bit on
+every machine (the window atlas goes through numpy's exp, sin and arctan2, the PNG and webp bytes through the installed
+libraries); server/tests/test_india_houses.py compares them with the shipped files by PSNR.
 
-Texture file names are stable on purpose. plaster, cement, brick, shutter and terrace (PHOTO) are AI-made photographic
+Texture file names are stable on purpose. plaster, cement, brick, shutter, terrace, tiles, stone and wood (PHOTO) are AI-made photographic
 textures (OpenAI image generation, made seamless by period-cropping and edge blending, see CREDITS.md). Their colour
 maps live only as the committed sources mod/texture_sources/.../in_houses/<name>.color.webp: this tool reads them back,
 re-emits the PNG unchanged and derives the normal map from their luminance, at NORMAL_PHOTO_PX (the luminance
@@ -18,7 +19,6 @@ near white). Scale:
     (the same constants: indiahouse_mesh.UV_M)
     tiles.color     0.9 m (2 x 2 checker of beige and maroon glazed tiles)   stone.color   1.5 m (stone cladding)
     wood.color      1.2 m tall (8 horizontal planks, any width)   (tiles, stone and wood carry their own colour like brick)
-    (tiles, stone and wood are PHOTO names too, procedural placeholders until their photos are committed)
     window.color    a 2 x 2 atlas of one window each (a cell is the whole window, about 1.25 x 1.3 m): top left plain
                     MS bars, top right bars with a segmental arch and fan above, bottom left a sliding aluminium
                     window, bottom right a wood-framed window with louvred shutters (script-drawn, not PHOTO;
@@ -282,4 +282,4 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=OUT)
     args = parser.parse_args()
     build(args.output)
-    print("Indian-house materials and placeholder textures:", args.output)
+    print("Indian-house materials and textures:", args.output)

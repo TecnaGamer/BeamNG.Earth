@@ -1303,7 +1303,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
     in_guess = False
     if h is not None and indiahouses.ON and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
-            and indiahouses.in_box(lat, lon) and indiahouses.house_candidate(attrs, abs(area)) \
+            and indiahouses.in_box(lat, lon) and indiahouses.takes(ring, attrs, abs(area)) \
+            and not indiahouses.keeps_height(attrs, abs(area)) \
             and indiahouses.in_india(*attrs.get("_in_location", (lat, lon))):
         h = None            # (India: no machine-learned footprint height is a building's: 25 m on a town house; floors below)
         in_guess = nf is None
@@ -1464,7 +1465,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             nf = 2 + int(seed * 2)
         else:
             nf = 2 + int(seed * 3)
-    if in_guess and indiahouses.ON and indiahouses.in_box(lat, lon) and indiahouses.house_candidate(attrs, abs(area)) \
+    if in_guess and indiahouses.ON and indiahouses.in_box(lat, lon) and indiahouses.takes(ring, attrs, abs(area)) \
             and indiahouses.in_india(*attrs.get("_in_location", (lat, lon))):
         nf = indiahouses.cap_floors(nf, area, 2 * min(hl, hw))      # (India: a guessed storey count a house has)
     # (Overture writes half_hipped: OSM's half-hipped never matched, its 133 k roofs came out predicted; its saltbox is
@@ -5524,8 +5525,8 @@ def _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop):
             if failed[j]:
                 if tall:            # (crossed all over: the whole of it over the roads)
                     items[k] = (_spec_copy(spec, min_h=ROAD_CLEAR_PASSAGE_H, height=spec.height - ROAD_CLEAR_PASSAGE_H,
-                                           door=None, porch=False, stoop=None, sign=None,
-                                           in_house=False), g0, g1)   # (the Indian model has no raised body: stock)
+                                           door=None, porch=False, stoop=None, sign=None, in_house=None,
+                                           **indiahouses.stock_looks(spec)), g0, g1)   # (no raised Indian body: stock)
                     count(spec, "passage")
                 else:
                     count(spec, "kept")
@@ -5542,14 +5543,15 @@ def _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop):
                     continue
                 h = ROAD_CLEAR_PASSAGE_H if tall else spec.height
                 fl = max(1, int(round(h / max(spec.floor_h or FLOOR_M, 1.0))))
-                body.append((_spec_copy(spec, ring=p, gring=gp, height=h, roof="flat", holes=None, floors=fl,
+                body.append((_spec_copy(spec, **indiahouses.stock_looks(spec), ring=p, gring=gp, height=h, roof="flat",
+                                        holes=None, floors=fl,
                                         floor_h=h / fl, door=None, porch=False, stoop=None, sign=None, steeple=False,
-                                        tank=False, hf=False, skel=False, fr_house=False, in_house=False),
+                                        tank=False, hf=False, skel=False, fr_house=False, in_house=None),
                              float(gp.min()), g1 if tall else float(gp.max())))   # (tall: its top meets the part over)
             if tall:
                 items[k] = (_spec_copy(spec, min_h=ROAD_CLEAR_PASSAGE_H, height=spec.height - ROAD_CLEAR_PASSAGE_H,
                                        ring=ring if was_box else spec.ring, door=None, porch=False,
-                                       stoop=None, sign=None, in_house=False,
+                                       stoop=None, sign=None, in_house=None, **indiahouses.stock_looks(spec),
                                        floors=max(1, int(spec.floors or 1) - 1)), g0, g1)
                 count(spec, "passage")
             else:
@@ -7117,10 +7119,10 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
     A, D = np.ascontiguousarray(A), np.ascontiguousarray(D)
     rows = []
 
-    def _road_gap(p):               # (the nearest road edge's distance from p: indiahouses.Obstacles)
-        t = np.clip(((p - A) * D).sum(1) / L2, 0.0, 1.0)
-        q = A + t[:, None] * D
-        return float((dnp.hypot(q[:, 0] - p[0], q[:, 1] - p[1]) - SHALF).min())
+    def _road_gap(p):               # (each point's (n, 2) distance from the nearest road edge: indiahouses.Obstacles)
+        t = np.clip(((p[:, None, :] - A) * D).sum(2) / L2, 0.0, 1.0)
+        v = A + t[:, :, None] * D - p[:, None, :]
+        return (dnp.hypot(v[:, :, 0], v[:, :, 1]) - SHALF).min(1)
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
     if infer_drives:
         footprints = _DriveIndex(others + [(None, ring) for ring in drive_rings])
@@ -7201,7 +7203,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
         if spec.in_house and indiahouses.ON:
             # an Indian house on a market street: a shop house (the road's class and built-up flag, the buildings round it)
             if obst is None:
-                obst = indiahouses.Obstacles([r for _, r in others] + list(near or ()), _road_gap)
+                obst = indiahouses.Obstacles([r for _, r in others], _road_gap, near or ())
             c0 = ring.mean(0)
             density = obst.count_near(c0, indiahouses.DENSE_RADIUS_M)
             if indiahouses.wants_shop(spec, scls[kseg], surb[kseg], float(DK[edge]), density):

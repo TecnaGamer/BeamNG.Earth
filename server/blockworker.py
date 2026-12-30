@@ -5195,7 +5195,7 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
                     # (brfar: policy R, its decks' chains read airport ground outside the box; the rest: the area tag)
                     *((("rules", _ground_rules()),) if kind == "brfar" else
                       _airport_area(float(tile.frame.lat0), float(tile.frame.lon0), *tile.box)),
-                    *(_india_key(tile.frame, tile.box) if kind in ("bldfar", "bldpack", "bldsky") else ()))
+                    *(_india_key(tile.frame, tile.box) if kind in ("bldfar", "bldpack", "bldsky", "bldhz") else ()))
     frame_ll = (float(tile.frame.lat0), float(tile.frame.lon0))
     got = revisit.load(_s.cache_dir, kind, k)
     if got is not None:
