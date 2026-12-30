@@ -7,6 +7,8 @@ pub mod profiler;
 pub mod profiler_rows;
 pub mod pruning;
 pub mod queue;
+#[path = "../../earthfast/src/host/sched/core.rs"]
+pub mod scheduler;
 pub mod requests;
 pub mod stream;
 pub mod sweep;

@@ -19,6 +19,12 @@ else:
 
 AVAILABLE = _ef is not None
 
+# Keep the server-facing executor API. The native queue never owns a
+# Python job, worker or future. v2host imports threading only on use.
+if getattr(_ef, "SCHED_ABI", None) == 1:
+    import v2host
+    _ef.Sched, _ef.Lane = v2host.Sched, v2host.Lane
+
 # --- the exit: no thread on top of the kernels' Rust frames while the interpreter finalizes -------------------------
 # CPython before 3.14 (the packaged app's 3.12) ends every other thread that takes the GIL during finalization with
 # pthread_exit(), on Linux a forced unwind through all the thread's frames. A background thread in a kernel then (the
