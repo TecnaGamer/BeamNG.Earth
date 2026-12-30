@@ -37,7 +37,6 @@ WAY_KEYS = EXIT_KEYS + ('highway', 'oneway', 'lanes', 'lanes:forward', 'lanes:ba
                        'width', 'bridge', 'layer', 'tunnel', 'access', 'service')
 MATERIALS = ['bne_exit_green', 'bne_exit_white', 'bne_exit_metal', 'bne_exit_letters', 'bne_exit_blue']
 GUIDE_MATERIALS = MATERIALS + ['bne_guide_red', 'bne_guide_black', 'bne_guide_letters', 'bne_guide_letters_black']
-GUIDE_ASPECT = .88       # compact guide lettering, retaining the glyph cap height
 STATE_CODES = set('AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC'.split())
 
 
@@ -532,16 +531,34 @@ def lettering():
         return json.load(f)
 
 
+def _ink_native():
+    import fast
+    fast.require(735, 'sign lettering')
+    if getattr(fast._ef, 'GUIDE_INK_ABI', None) != 1:
+        raise fast.NativeMissing(f'sign lettering needs GUIDE_INK_ABI 1: {fast.REBUILD}')
+    return fast._ef
+
+
+@lru_cache(maxsize=1)
+def _font():
+    data = lettering()
+    rows = [(c, g['advance'], g['bbox'], g['uv']) for c, g in data['glyphs'].items()]
+    return _ink_native().SignFont(data['capHeight'], rows)
+
+
 def _text(value):
-    glyphs = lettering()['glyphs']
-    replacements = {'’': "'", '‘': "'", '–': '-', '—': '-', '…': '...'}
-    return ''.join(c if c in glyphs else replacements.get(c, ''.join(
-        p for p in unicodedata.normalize('NFKD', c) if p in glyphs) or '?') for c in str(value))
+    value = str(value)
+    parts = {}
+    if not value.isascii():
+        # Replace unpaired surrogates as unknown characters before passing UTF-8.
+        value = value.encode('utf-8', 'replace').decode('utf-8')
+        glyphs = lettering()['glyphs']
+        parts = {c: unicodedata.normalize('NFKD', c) for c in set(value) if c not in glyphs}
+    return _font().normalize(value, parts)
 
 
 def text_width(value, height):
-    data = lettering()
-    return sum(data['glyphs'][c]['advance'] for c in _text(value))*height/data['capHeight']
+    return _font().width(_text(value), height, False)
 
 
 def guide_lettering():
@@ -555,7 +572,7 @@ def guide_glyph(char):
 
 
 def guide_width(value, height):
-    return sum(glyph['advance']/data['capHeight'] for data, glyph in map(guide_glyph, _text(value)))*height*GUIDE_ASPECT
+    return _font().width(_text(value), height, True)
 
 
 def route_symbols(routes, state=''):
@@ -753,36 +770,14 @@ class Mesh:
         self._append(_mesh_native().guide_panel(self._placement(), width, bottom, height, material, offset))
 
     def text(self, value, y, baseline, height, max_width):
-        value = _text(value)
-        data = lettering()
-        scale = min(height/data['capHeight'], max_width/max(text_width(value, data['capHeight']), 1e-6))
-        cursor = y-sum(data['glyphs'][c]['advance'] for c in value)*scale/2
-        for c in value:
-            glyph = data['glyphs'][c]
-            l, t, r, b = glyph['bbox']
-            u0, v0, u1, v1 = glyph['uv']
-            if r > l and b > t:
-                self.quad([(.074,cursor+l*scale,baseline-b*scale), (.074,cursor+r*scale,baseline-b*scale),
-                           (.074,cursor+r*scale,baseline-t*scale), (.074,cursor+l*scale,baseline-t*scale)],
-                          3, [(u0,v0),(u1,v0),(u1,v1),(u0,v1)])
-            cursor += glyph['advance']*scale
+        self._letters(value, y, baseline, height, max_width, 'standard')
+
+    def _letters(self, value, y, baseline, height, max_width, style):
+        for points, material, uv in _font().letters(_text(value), y, baseline, height, max_width, style):
+            self.quad(points, material, uv)
 
     def guide_text(self, value, y, baseline, height, max_width, black=False):
-        value = _text(value)
-        fit = min(1., max_width/max(guide_width(value,height),1e-6))
-        baseline += height*(1.-fit)/2
-        cursor = y-guide_width(value,height)*fit/2
-        for char in value:
-            data, glyph = guide_glyph(char)
-            scale = height*fit/data['capHeight']
-            xscale = scale*GUIDE_ASPECT
-            l,t,r,b = glyph['bbox'];u0,v0,u1,v1 = glyph['uv']
-            if r>l and b>t:
-                material = 8 if black else 7 if char in guide_lettering()['glyphs'] else 3
-                self.quad([(.079,cursor+l*xscale,baseline-b*scale),(.079,cursor+r*xscale,baseline-b*scale),
-                           (.079,cursor+r*xscale,baseline-t*scale),(.079,cursor+l*xscale,baseline-t*scale)],
-                          material,[(u0,v0),(u1,v0),(u1,v1),(u0,v1)])
-            cursor += glyph['advance']*xscale
+        self._letters(value, y, baseline, height, max_width, 'black' if black else 'guide')
 
     def distance_text(self, row, bottom, stacked=False):
         value = row['value']
@@ -791,14 +786,12 @@ class Mesh:
         match = re.fullmatch(r'1/([24]) MILE', value) if stacked else None
         if match:
             h = row['height']
-            word = guide_width('MILE', h)
-            start = row['y']-(.92+word)/2
-            baseline = bottom+row['baseline']
-            self.guide_text('1',start+.12,baseline+.35,.28,.26)
-            self.guide_text(match[1],start+.55,baseline-.02,.30,.32)
-            self.quad([(.079,start+.19,baseline-.02),(.079,start+.23,baseline-.02),
-                       (.079,start+.53,baseline+.65),(.079,start+.49,baseline+.65)],1)
-            self.guide_text('MILE',start+.92+word/2,baseline+.06,h,word+.01)
+            numerator, denominator, slash, word = _font().fraction(
+                match[1], row['y'], bottom+row['baseline'], h)
+            self.guide_text(*numerator)
+            self.guide_text(*denominator)
+            self.quad(slash, 1)
+            self.guide_text(*word)
         else:
             self.guide_text(value,row['y'],bottom+row['baseline'],row['height'],row['max_width'])
 
@@ -851,40 +844,7 @@ class Mesh:
             if route.get('qualifier'):
                 self.guide_text(route['qualifier'],y,bottom+h+.04,.16,w+.12)
             return
-        if kind=='interstate':
-            contour=np.array([[-.43,1.],[-.23,.96],[0.,.97],[.23,.96],[.43,1.],
-                [.49,.80],[.50,.64],[.45,.43],[.32,.20],[0.,0.],[-.32,.20],[-.45,.43],[-.50,.64],[-.49,.80]])[::-1]
-        elif kind=='us':
-            contour=np.array([[-.50,.84],[-.32,1.],[-.23,.96],[-.12,.94],[0.,1.],[.12,.94],[.23,.96],[.32,1.],[.50,.84],
-                [.43,.72],[.42,.62],[.45,.49],[.48,.37],[.48,.27],[.44,.18],[.36,.12],[.23,.08],[.10,.05],
-                [0.,0.],[-.10,.05],[-.23,.08],[-.36,.12],[-.44,.18],[-.48,.27],[-.48,.37],[-.45,.49],[-.42,.62],[-.43,.72]])[::-1]
-        elif route.get('state')=='MI':
-            contour=np.array([[0.,0.],[.5,.5],[0.,1.],[-.5,.5]])
-        elif route.get('state')=='CA':
-            # California spade, adapted to the requested white guide-sign silhouette.
-            contour=np.array([[0.,0.],[.32,.02],[.46,.07],[.50,.14],[.50,.42],[.46,.62],[.37,.78],[.22,.91],
-                              [0.,1.],[-.22,.91],[-.37,.78],[-.46,.62],[-.50,.42],[-.50,.14],[-.46,.07],[-.32,.02]])
-        else:
-            angle=np.linspace(0.,2*math.pi,49)[:-1]
-            contour=np.c_[.49*dnp.cos(angle),.5+.49*dnp.sin(angle)]
-        outer=contour*[w,h]+[y,bottom]
-        inner=(contour-[0.,.5])*[w-.055,h-.055]+[y,bottom+h*.5]
-        # Separate faces at one depth; no stacked white fill under a coloured face.
-        for a,b,c,d in zip(outer,np.roll(outer,-1,axis=0),np.roll(inner,-1,axis=0),inner):
-            self.quad([(.067,*a),(.067,*b),(.067,*c),(.067,*d)],1 if kind=='interstate' else 6)
-        def clip(poly, level, above):
-            out=[]
-            for a,b in zip(poly,np.roll(poly,-1,axis=0)):
-                ia,ib=(a[1]>=level,b[1]>=level) if above else (a[1]<=level,b[1]<=level)
-                if ia:out.append(a)
-                if ia!=ib:out.append(a+(b-a)*((level-a[1])/(b[1]-a[1])))
-            return np.asarray(out)
-        pieces=((clip(inner,bottom+h*.72,True),5),(clip(inner,bottom+h*.72,False),4)) if kind=='interstate' else ((inner,1),)
-        for poly, material in pieces:
-            # These contours are star-shaped; a centre fan preserves concave shield shoulders.
-            centre=poly.mean(0)
-            for a,b in zip(poly,np.roll(poly,-1,axis=0)):
-                self.triangle([(.067,*centre),(.067,*a),(.067,*b)],material)
+        self._shield_faces(kind, route.get('state') or '', y, bottom, w, h)
         if kind=='interstate':
             self.guide_text('INTERSTATE',y,bottom+h*.79,h*.10,w*.79)
             self.guide_text(route['number'],y,bottom+h*.24,h*.40,w*.78)
@@ -896,6 +856,13 @@ class Mesh:
             self.guide_text(route['number'],y,bottom+h*.30,h*.43,w*.72,black=True)
         if route.get('qualifier'):
             self.guide_text(route['qualifier'],y,bottom+h+.04,.16,w+.12)
+
+    def _shield_faces(self, kind, state, y, bottom, width, height, mile=False):
+        border, fill = _ink_native().sign_shield(kind, state, y, bottom, width, height, mile)
+        for points, material in border:
+            self.quad(points, material)
+        for points, material in fill:
+            self.triangle(points, material)
 
     def arrow(self, y, bottom, left, size=.75):
         # Diagonal shoulder arrow, built as opaque white geometry (no glyph dependency).
