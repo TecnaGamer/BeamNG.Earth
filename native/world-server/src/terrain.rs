@@ -31,6 +31,8 @@ pub mod surface;
 #[path = "../../earthfast/src/farpvs/prepare/core.rs"]
 pub mod visibility;
 pub mod zoom;
+#[path = "../../earthfast/src/warm/core.rs"]
+pub mod warm;
 
 #[path = "../../earthfast/src/farpvs/sizing.rs"]
 pub mod sizing;

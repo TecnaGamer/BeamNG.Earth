@@ -733,6 +733,14 @@ class FarPhoto:
         return size
 
 
+def require_warm_policy():
+    fast.require(742, "background imagery")
+    fast.require_abi("WARM_POLICY_ABI", 1, "background imagery")
+    if not all(callable(getattr(fast._ef, name, None))
+               for name in ("warm_order", "warm_evict", "warm_failure", "warm_not_before")):
+        raise fast.NativeMissing(f"Missing background imagery scheduler. {fast.REBUILD}")
+
+
 class Imagery:
     disk = cachemod.NONE    # the server's cache.Cache (last use per file, the size cap); set by earthd
     # strict: a source that fails (offline: its tile not on disk) fails the render instead of the next source
@@ -754,6 +762,7 @@ class Imagery:
         fetcher: the server's netfetch.Fetcher (shared limits); None = one of its own.
         leaf_on: leaf-off sources' vegetation takes the summer reference's colour (season.leaf_on).
         season_mode: the season grade of every texture (season.amounts_for: "auto" = today's, "fall", "off")."""
+        require_warm_policy()
         self.cache_dir = cache_dir
         self.chain = tuple(SOURCES[s] if isinstance(s, str) else s for s in chain)
         self.fetcher = fetcher if fetcher is not None else netfetch.Fetcher()
@@ -796,6 +805,7 @@ class Imagery:
         self._warm_thread = None
         self._closed = False                # close(): the warm thread returns
         self._fetch_closed = False          # under _lock, before any queued fetch is cancelled
+        self._far_order = None              # cached tag order, invalidated on insertion or priority change
         self._far_warm = {}                 # far_warm(): tag -> (priority, frame, x0, y0, size, px, done callback)
         self._far_keys = {}                 # ... tag -> (its item, its lazy keys, [any fetched]) (the warm thread's)
         self._warm_failed = OrderedDict()   # warm thread: key -> (failures, not asked before: monotonic s)
@@ -1960,9 +1970,11 @@ class Imagery:
             return
         with self._warm_cv:
             self._far_warm[tag] = (priority, frame, x0, y0, size, px, done)
-            if len(self._far_warm) > FAR_WARM_MAX:      # (the farthest dropped)
-                for t in sorted(self._far_warm, key=lambda t: self._far_warm[t][0])[FAR_WARM_MAX:]:
-                    del self._far_warm[t]
+            self._far_order = None
+            if len(self._far_warm) > FAR_WARM_MAX:
+                tags = list(self._far_warm)
+                for i in fast._ef.warm_evict([v[0] for v in self._far_warm.values()], FAR_WARM_MAX):
+                    del self._far_warm[tags[i]]
             if self._warm_thread is None:
                 self._warm_thread = threading.Thread(target=self._warm_loop, name="img-warm", daemon=True)
                 self._warm_thread.start()
@@ -2009,12 +2021,26 @@ class Imagery:
         if now is None:
             now = time.monotonic()
         skip = set()
+        order = None
         while True:
             with self._warm_cv:
-                tags = [t for t in self._far_warm if t not in skip]
-                if not tags:
+                if not self._far_warm:
+                    self._far_order = None
                     return None
-                tag = min(tags, key=lambda t: self._far_warm[t][0])
+                # A producer can replace a request during a cache check. Restart
+                # in the new order, still skipping deferred tags for this pass.
+                if self._far_order is None:
+                    tags = list(self._far_warm)
+                    ranks = fast._ef.warm_order([v[0] for v in self._far_warm.values()])
+                    self._far_order = [tags[i] for i in ranks]
+                if order is not self._far_order:
+                    order = self._far_order
+                    pending = iter(order)
+                for tag in pending:
+                    if tag in self._far_warm and tag not in skip:
+                        break
+                else:
+                    return None
                 item = self._far_warm[tag]
             prio, frame, x0, y0, size, px, done = item
             got = self._far_keys.get(tag)
@@ -2130,12 +2156,15 @@ class Imagery:
         after WARM_HOST_RETRY_S (down) or WARM_DEFERRED_S (no prefetch now)."""
         now = time.monotonic()
         name = key[0].name
-        if e.deferred or e.unavailable:
-            self._warm_host_wait[name] = now + (WARM_DEFERRED_S if e.deferred else WARM_HOST_RETRY_S)
-            if e.deferred:
-                return                      # (not the key's fault: not counted)
-        fails = self._warm_failed.pop(key, (0, 0.0))[0] + 1
-        self._warm_failed[key] = (fails, now + WARM_RETRY_S[min(fails, len(WARM_RETRY_S)) - 1])
+        previous = self._warm_failed.get(key, (0, 0.0))[0]
+        host, failure = fast._ef.warm_failure(now, previous, e.deferred, e.unavailable, WARM_RETRY_S,
+                                               WARM_DEFERRED_S, WARM_HOST_RETRY_S)
+        if host is not None:
+            self._warm_host_wait[name] = host
+        if failure is None:
+            return
+        self._warm_failed[key] = failure
+        self._warm_failed.move_to_end(key)
         while len(self._warm_failed) > WARM_RETRY_MAX:
             self._warm_failed.popitem(last=False)
         self._count(name + ":warm-retry")
@@ -2144,13 +2173,8 @@ class Imagery:
         """None when warm()'s thread may ask key now; else the monotonic time it may, after its own failures or its
         host's (math.inf: it failed len(WARM_RETRY_S) times, left out of the lists until WARM_RETRY_S[-1] has
         passed)."""
-        t = self._warm_host_wait.get(key[0].name, 0.0)
-        got = self._warm_failed.get(key)
-        if got is not None:
-            if got[0] >= len(WARM_RETRY_S) and got[1] > now:
-                return math.inf
-            t = max(t, got[1])
-        return t if t > now else None
+        return fast._ef.warm_not_before(now, self._warm_host_wait.get(key[0].name, 0.0),
+                                        len(WARM_RETRY_S), self._warm_failed.get(key))
 
     def _warm_done(self, key):
         """Nothing (more) to fetch for key's parent: it was fetched (its last child, the one written last, is
