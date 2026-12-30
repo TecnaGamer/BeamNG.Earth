@@ -20,7 +20,6 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::gradesep::np_interp;
 use crate::levels::np_sum;
 use crate::roadnet::dualpair::{self, Room};
 use crate::{dual_side_core, polyline_dist_core};
@@ -32,6 +31,7 @@ const PAVED: i8 = 0;
 const GRAVEL: i8 = 2;
 
 mod lanes;
+mod town;
 mod width;
 use width::*;
 
@@ -252,70 +252,6 @@ fn lane_counts(l: &Layer, rules: &RoadRules, idx: &[usize], flow_fn: &Bound<'_, 
     })
 }
 
-/// roads._urban_samples: the line's points every URBAN_SAMPLE_M at most (endpoints kept), by distance.
-fn urban_samples(ll: &[P], step_m: f64) -> Vec<P> {
-    if ll.len() < 2 {
-        return ll.to_vec();
-    }
-    let (mut mn, mut mx) = (ll[0][1], ll[0][1]);
-    for p in ll {
-        if p[1] < mn || mn.is_nan() { mn = p[1] }
-        if p[1] > mx || mx.is_nan() { mx = p[1] }
-    }
-    let lat = 0.5 * (mn + mx);
-    let sx = 111320.0 * lat.to_radians().dcos();
-    let mut dist = vec![0.0f64; ll.len()];
-    for k in 1..ll.len() {
-        let (dx, dy) = ((ll[k][0] - ll[k - 1][0]) * sx, (ll[k][1] - ll[k - 1][1]) * 110540.0);
-        dist[k] = dist[k - 1] + (dx * dx + dy * dy).sqrt();
-    }
-    let total = dist[ll.len() - 1];
-    if total < 1e-8 {
-        return vec![ll[0]];
-    }
-    let count = std::cmp::max(2, (total / step_m).ceil() as usize + 1);
-    let step = total / ((count - 1) as f64);
-    let xs: Vec<f64> = ll.iter().map(|p| p[0]).collect();
-    let ys: Vec<f64> = ll.iter().map(|p| p[1]).collect();
-    (0..count).map(|k| {
-        let s = if k == count - 1 { total } else { (k as f64) * step };
-        [np_interp(s, &dist, &xs), np_interp(s, &dist, &ys)]
-    }).collect()
-}
-
-/// roads._beside: the points ds[n] m left and right of each vertex of line n (counts of pts in turn).
-fn beside(pts: &[P], counts: &[usize], ds: &[f64]) -> (Vec<P>, Vec<P>) {
-    let mut left = pts.to_vec();
-    let mut right = pts.to_vec();
-    let mut k = 0;
-    for (&c, &d) in counts.iter().zip(ds) {
-        let p = &pts[k..k + c];
-        if c >= 2 {
-            let lat: Vec<f64> = p.iter().map(|q| q[1]).collect();
-            let mx = 111320.0 * (np_sum(&lat) / (c as f64)).to_radians().dcos();
-            let m = [mx, 110540.0];
-            let q: Vec<P> = p.iter().map(|v| [v[0] * m[0], v[1] * m[1]]).collect();
-            for j in 0..c {
-                let t = if j == 0 {
-                    [(q[1][0] - q[0][0]) / 1.0, (q[1][1] - q[0][1]) / 1.0]
-                } else if j == c - 1 {
-                    [(q[c - 1][0] - q[c - 2][0]) / 1.0, (q[c - 1][1] - q[c - 2][1]) / 1.0]
-                } else {
-                    [(q[j + 1][0] - q[j - 1][0]) / 2.0, (q[j + 1][1] - q[j - 1][1]) / 2.0]
-                };
-                let h = t[0].dhypot(t[1]);
-                let h = if h.is_nan() { h } else if h > 1e-9 { h } else { 1e-9 };
-                let t = [t[0] / h, t[1] / h];
-                let off = [(-t[1] * d) / m[0], (t[0] * d) / m[1]];
-                left[k + j] = [p[j][0] + off[0], p[j][1] + off[1]];
-                right[k + j] = [p[j][0] - off[0], p[j][1] - off[1]];
-            }
-        }
-        k += c;
-    }
-    (left, right)
-}
-
 /// numpy's mean of a float column (pairwise sum / n).
 fn np_mean(v: &[f64]) -> f64 {
     np_sum(v) / (v.len() as f64)
@@ -335,20 +271,10 @@ fn np_median(v: &[f64]) -> f64 {
     if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
 }
 
-/// Bool mean (np.mean of a bool slice).
-fn bmean(v: &[bool]) -> f64 {
-    (v.iter().filter(|&&b| b).count() as f64) / (v.len() as f64)
-}
-
 /// The kernels' scalar constants read at each call (roads._spec_prm: tests change some).
 struct Prm {
     min_part: f64,
-    urban_sample: f64,
-    urban_share: f64,
-    urban_beside: f64,
-    urban_highway_beside: f64,
-    urban_beside_share: f64,
-    urban_both_share: f64,
+    town: town::Town,
     dual_gap0: f64,
     dual_gap1: f64,
     dual_share: f64,
@@ -362,8 +288,6 @@ struct Prm {
     mountain_road: f64,
     mountain_max_lanes: f64,
     se_town_kmh: f64,
-    edge_m: f64,
-    reg_beside: f64,
     winding_on: bool,
     winding_deg_km: f64,
     winding_min_m: f64,
@@ -374,10 +298,12 @@ impl Prm {
     fn new(p: &HashMap<String, f64>) -> PyResult<Prm> {
         let g = |k: &str| prm_get(p, k);
         Ok(Prm {
-            min_part: g("MIN_PART")?, urban_sample: g("URBAN_SAMPLE_M")?, urban_share: g("URBAN_SHARE")?,
-            urban_beside: g("URBAN_BESIDE_M")?, urban_highway_beside: g("URBAN_HIGHWAY_BESIDE_M")?,
-            urban_beside_share: g("URBAN_BESIDE_SHARE")?,
-            urban_both_share: g("URBAN_BOTH_SHARE")?, dual_gap0: g("DUAL_GAP_M0")?, dual_gap1: g("DUAL_GAP_M1")?,
+            min_part: g("MIN_PART")?, town: town::Town {
+                sample_m: g("URBAN_SAMPLE_M")?, share: g("URBAN_SHARE")?, beside_m: g("URBAN_BESIDE_M")?,
+                highway_m: g("URBAN_HIGHWAY_BESIDE_M")?, beside_share: g("URBAN_BESIDE_SHARE")?,
+                both_share: g("URBAN_BOTH_SHARE")?, street_share: g("REGIONAL_BESIDE_SHARE")?, edge_m: g("EDGE_M")?,
+            },
+            dual_gap0: g("DUAL_GAP_M0")?, dual_gap1: g("DUAL_GAP_M1")?,
             dual_share: g("DUAL_SHARE")?, dual_cos: g("DUAL_COS")?, mountain_on: g("MOUNTAIN_ON")? != 0.0,
             street_dual_overlap: p.get("STREET_DUAL_OVERLAP").copied().unwrap_or(0.0) != 0.0,
             cell: match ["CELL_LON0", "CELL_LAT0", "CELL_LON1", "CELL_LAT1"].map(|k| p.get(k).copied()) {
@@ -386,8 +312,7 @@ impl Prm {
             },
             mountain_switchbacks: g("MOUNTAIN_SWITCHBACKS")?, mountain_span: g("MOUNTAIN_SPAN_M")?,
             mountain_turn: g("MOUNTAIN_TURN_DEG")?, mountain_road: g("MOUNTAIN_ROAD_M")?,
-            mountain_max_lanes: g("MOUNTAIN_MAX_LANES")?, se_town_kmh: g("SE_TOWN_MAX_KMH")?, edge_m: g("EDGE_M")?,
-            reg_beside: g("REGIONAL_BESIDE_SHARE")?,
+            mountain_max_lanes: g("MOUNTAIN_MAX_LANES")?, se_town_kmh: g("SE_TOWN_MAX_KMH")?,
             winding_on: p.get("WINDING_ON").copied().unwrap_or(0.0) != 0.0,
             winding_deg_km: p.get("WINDING_DEG_PER_KM").copied().unwrap_or(f64::INFINITY),
             winding_min_m: p.get("WINDING_MIN_M").copied().unwrap_or(f64::INFINITY),
@@ -889,63 +814,36 @@ impl RoadRules {
             // (a motorway's or trunk road's built-up land further out, URBAN_HIGHWAY_BESIDE_M: WorldCover's built-up
             // fringe of a wide rural freeway's own pavement reached the 30 m probes, I-25 at the Colorado / Wyoming line,
             // wyo-backroads' PR #1117)
-            let reach: Vec<f64> = asks.iter().map(|q| if self.has(l.cls[q.i] as usize, F_MOTORWAY | F_TRUNK) {
-                prm.urban_highway_beside
-            } else {
-                prm.urban_beside
-            }).collect();
-            let edge: Vec<f64> = vec![prm.edge_m; asks.len()];
-            let (pts, counts) = py.detach(|| {
-                let mut pts: Vec<P> = Vec::new();
-                let mut counts = Vec::with_capacity(lines.len());
-                for &(a, b) in &lines {
-                    let ll: Vec<P> = (a..b).map(|k| l.pt(k)).collect();
-                    let s = urban_samples(&ll, prm.urban_sample);
-                    counts.push(s.len());
-                    pts.extend(s);
+            let highway: Vec<bool> = asks.iter().map(|q| self.has(l.cls[q.i] as usize, F_MOTORWAY | F_TRUNK)).collect();
+            let probes = py.detach(|| {
+                let (mut probes, mut ll) = (town::Probes::default(), Vec::new());
+                for (&(a, b), &highway) in lines.iter().zip(&highway) {
+                    ll.clear();
+                    ll.extend((a..b).map(|k| l.pt(k)));
+                    probes.road(&prm.town, &ll, highway)?;
                 }
-                let (lf, rt) = beside(&pts, &counts, &reach);
-                let mut all = pts.clone();
-                all.extend(lf);
-                all.extend(rt);
-                if european {
-                    let (el, er) = beside(&pts, &counts, &edge);
-                    all.extend(el);
-                    all.extend(er);
-                }
-                (all, counts)
-            });
-            let lat: Vec<f64> = pts.iter().map(|p| p[1]).collect();
-            let lon: Vec<f64> = pts.iter().map(|p| p[0]).collect();
+                probes.sides(&prm.town, european)?;
+                Ok(probes)
+            }).map_err(|e: &str| PyValueError::new_err(format!("road_specs: {e}")))?;
+            let lat: Vec<f64> = probes.points.iter().map(|p| p[1]).collect();
+            let lon: Vec<f64> = probes.points.iter().map(|p| p[0]).collect();
             let got = urban_fn.call1((lat.into_pyarray(py), lon.into_pyarray(py)))?;
             let ua: PyReadonlyArray1<bool> = got.extract()?;
             let u_all = ua.as_array().to_vec();
-            let m: usize = counts.iter().sum();
-            if u_all.len() != pts.len() {
-                return Err(PyValueError::new_err("road_specs: urban_fn: one value per point"));
-            }
-            let (u, ul, ur) = (&u_all[..m], &u_all[m..2 * m], &u_all[2 * m..3 * m]);
-            let by: Vec<bool> = ul.iter().zip(ur).map(|(a, b)| *a || *b).collect();
-            let both: Vec<bool> = ul.iter().zip(ur).map(|(a, b)| *a && *b).collect();
-            let mut k = 0;
-            for (q, &count) in asks.iter().zip(&counts) {
+            let votes = probes.votes(&prm.town, &u_all)
+                .map_err(|e| PyValueError::new_err(format!("road_specs: urban_fn: {e}")))?;
+            for (q, vote) in asks.iter().zip(votes) {
                 let i = q.i;
                 let c = l.cls[i] as usize;
-                let sl = k..k + count;
-                if european {
-                    frontage[i] = [bmean(&u_all[3 * m + sl.start..3 * m + sl.end]),
-                                   bmean(&u_all[4 * m + sl.start..4 * m + sl.end])];
+                if let Some(edge) = vote.edge {
+                    frontage[i] = edge;
                 }
-                let mb = bmean(&both[sl.clone()]);
-                developed_both.insert(i, mb >= prm.urban_both_share);
-                let urban = bmean(&u[sl.clone()]) >= prm.urban_share && bmean(&by[sl.clone()]) >= prm.urban_beside_share
-                    && (!self.has(c, F_MOTORWAY | F_TRUNK) || mb >= prm.urban_both_share);
-                k += count;
+                developed_both.insert(i, vote.both);
+                let urban = vote.urban;
                 let mut kind = l.skind[i];
                 // (a village's or subdivision's street: built-up land beside it, roads.REGIONAL_BESIDE_SHARE; a
                 // service road keeps the rule: a farm driveway runs through its farmyard's built-up land)
-                let streets = !self.has(c, F_SERVICE) && bmean(&by[sl.clone()]) >= prm.reg_beside;
-                if regional[i] && !urban && !streets {
+                if regional[i] && !urban && !(vote.street && !self.has(c, F_SERVICE)) {
                     kind = GRAVEL;
                 }
                 let ow = l.has_ow[i];
@@ -1249,7 +1147,7 @@ fn rural_connectors(l: &Layer, rules: &RoadRules, prm: &Prm, out: &mut [Option<S
     let scale = [111320.0 * np_mean(&lat).to_radians().dcos(), 110540.0];
     for &i in &cand {
         let Some(e) = ends(i) else { continue };
-        if l.lens[i] > 2.0 * prm.urban_beside {
+        if l.lens[i] > 2.0 * prm.town.beside_m {
             continue;
         }
         let mut att: [Vec<usize>; 2] = [Vec::new(), Vec::new()];

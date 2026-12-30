@@ -7,6 +7,7 @@ native/earthfast/src/host/pool/core.rs server/pools.py:RespawningPool._cap be296
 native/earthfast/src/host/pool/core.rs server/pools.py:RespawningPool._open ba113b98fb95
 native/earthfast/src/host/pool/core.rs server/pools.py:RespawningPool.overdue 0743509b6b74
 native/earthfast/src/launchcrash/core.rs launcher.py:_LOG_TAIL c72855fa1aa4
+native/earthfast/world-host/src/elevation/mirror/terrain/roads.rs server/roads.py:URBAN_CLASS a23430f79184
 native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:DECODED_BYTES_MAX 02e345c80956
 native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:DECODED_MAX 0da6765120bc
 native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:Pack._remember 4b8311eee037
@@ -253,6 +254,13 @@ native/world-server/src/terrain/roads/regional.rs server/roads.py:regional_unpav
 native/world-server/src/terrain/roads/specs.rs server/roads.py:SE_GRAVEL_CLASSES 447772c63633
 native/world-server/src/terrain/roads/specs.rs server/roads.py:SE_NO_STRIPS 63719f1dab19
 native/world-server/src/terrain/roads/surfaces.rs server/roads.py:REGIONAL_CLASSES 24f0f5d18dac
+native/world-server/src/terrain/roads/urban.rs server/roads.py:REGIONAL_BESIDE_SHARE a37e03cdb160
+native/world-server/src/terrain/roads/urban.rs server/roads.py:SPEC_EDGE_M 188b68542e08
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_BESIDE_M 666fa669498b
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_BESIDE_SHARE 750825fb1f55
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_BOTH_SHARE ce8a7fd61447
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_HIGHWAY_BESIDE_M c5a955c78142
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_SAMPLE_M e128505fb4eb
 native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_SHARE 335e568b2d5d
 native/world-server/src/terrain/roads/wall_polygons.rs server/roadwidth.py:polygon_walls 10828be3ae58
 native/world-server/src/terrain/roads/wall_profile.rs server/roadwidth.py:CARRIAGE_MIN a03191996a42
