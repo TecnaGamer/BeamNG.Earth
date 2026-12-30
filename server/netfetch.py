@@ -1780,6 +1780,13 @@ def shared_gate(host, policy, d=None):
         return g
 
 
+def _stats():
+    import fast
+    fast.require(726, "network statistics")
+    fast.require_abi("NET_STATS_ABI", 1, "network statistics")
+    return fast._ef
+
+
 class Fetcher:
     """See the module docstring. clock / sleep / rng / transport / wall are injectable (tests)."""
 
@@ -1832,7 +1839,7 @@ class Fetcher:
             if h is None:
                 h = self._hosts[name] = Host(name, self.policy(name), self.clock, self.sleep)
                 if self._loaded.get(name):
-                    h.day.update({k: v for k, v in self._loaded[name].items() if k in h.day})
+                    _stats().stats_restore(h.day, self._loaded[name])
             return h
 
     def register_chain(self, name, urls_or_hosts):
@@ -2338,20 +2345,14 @@ class Fetcher:
                 d = json.load(f)
         except (OSError, ValueError):
             return
-        if isinstance(d, dict) and isinstance(d.get("hosts"), dict):
-            self._loaded = {k: v for k, v in d["hosts"].items() if isinstance(v, dict)}
+        self._loaded = _stats().stats_loaded(d)
 
     def snapshot(self):
         """{host: today's counters, plus budget left and breaker state}."""
+        stats = _stats()
         with self._lock:
-            hosts = dict(self._hosts)
-            out = {name: dict(self._loaded.get(name, {})) for name in self._loaded if name not in hosts}
-            for name, h in hosts.items():
-                out[name] = dict(h.day)
-        for name, h in hosts.items():
-            b = h.policy.daily_budget
-            out[name]["budget_left"] = None if b is None else max(0, b - out[name]["requests"])
-            out[name]["breaker"] = h.breaker.state
+            hosts, out = stats.stats_rows(self._hosts, self._loaded)
+        stats.stats_finish(hosts, out)
         return out
 
     def flush(self):
@@ -2372,24 +2373,10 @@ class Fetcher:
     def summary(self, reset=False):
         """One line: per host the requests since the last reset (status classes, retries, MB) and
         the open breakers; "" when nothing happened."""
-        parts = []
+        stats = _stats()
         with self._lock:
-            hosts = sorted(self._hosts.values(), key=lambda h: h.name)
-            for h in hosts:
-                m = h.minute
-                if any(m.values()):
-                    extra = ", ".join(f"{k} {m[k]}" for k in ("s404", "s429", "s3xx", "s5xx", "errors", "retries",
-                                                               "deferred", "unavailable", "trips") if m[k])
-                    parts.append(f"{h.name} {m['requests']} req {m['bytes'] / 1e6:.1f} MB"
-                                 + (f" ({extra})" if extra else "") + f", today {h.day['requests']}")
-                if reset:
-                    h.minute = dict.fromkeys(COUNTERS, 0)
-        down = self.unavailable_hosts()
-        if down:
-            parts.append("circuit open: " + ", ".join(down))
-        if self.offline_flag:
-            parts.append("offline")
-        return "; ".join(parts)
+            parts = stats.stats_minute(self._hosts, COUNTERS, reset)
+        return stats.stats_line(parts, self.unavailable_hosts(), self.offline_flag)
 
     def tick(self):
         """Once a minute (earthd): persist the counters; the summary of the last minute, or ""."""

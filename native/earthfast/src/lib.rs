@@ -90,6 +90,7 @@ mod manifest;
 mod s3url;
 mod netfetch;
 mod netstate;
+mod netstats;
 mod countrymap;
 mod carriageway_solver;
 mod carriageways;
@@ -7539,6 +7540,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     server_flags::register(m)?;
     netfetch::register(m)?;
     netstate::register(m)?;
+    netstats::register(m)?;
     // 307: gen_ground(..., gr, gc): its sampling lattices on the global texel grid, the caller's square with a halo
     // (Codex review of 306: overlapping blocks drew the same ground in other colours)
     // 308: generated ground stage 2: gg_regions(..., line, line_kind, ...) and the surface / pattern kinds,
