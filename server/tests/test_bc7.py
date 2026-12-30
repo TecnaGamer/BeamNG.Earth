@@ -30,6 +30,42 @@ class Bc7Test(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bc7.decode(bytes(n), 5, 5)
 
+    def test_cpu_file_calls_native_chain_and_gpu_failure_falls_back(self):
+        from unittest import mock
+        img = np.arange(64 * 64 * 4, dtype=np.uint8).reshape(64, 64, 4)
+        chain = bc7.mips(img)
+        expected = bc7.header(64, 64, len(chain)) + b"".join(map(bc7.encode, chain))
+        kernel = bc7._codec()
+        with mock.patch.object(bc7, "_GPU_FAILED", False), mock.patch.object(bc7.fast, "gpu_now", return_value=True), \
+                mock.patch.object(kernel, "bc7_encode_gpu", side_effect=RuntimeError("test failure")) as gpu, \
+                mock.patch.object(bc7.fast, "gpu_fallback") as fallback, \
+                mock.patch.object(kernel, "bc7_encode_chain", wraps=kernel.bc7_encode_chain) as cpu:
+            self.assertEqual(bc7.dds(img), expected)
+            self.assertEqual(bc7.dds(img), expected)
+            gpu.assert_called_once()
+            fallback.assert_called_once_with("bc7", "failed")
+            self.assertEqual(cpu.call_count, 2)
+
+    def test_chain_bands_match_individual_levels(self):
+        from unittest import mock
+        rng = np.random.default_rng(343)
+        kernel = bc7._codec()
+        levels = [rng.integers(0, 256, (h, 2048, 4), np.uint8)[:, ::-1] for h in (12, 13, 25)]
+        expected = b"".join(bc7.encode(a.copy()) for a in levels)
+        with mock.patch.object(kernel, "bc7_encode_chain", wraps=kernel.bc7_encode_chain) as encode:
+            actual = bc7.encode_chain(levels, (2048, 12, 98))
+        encode.assert_called_once()
+        self.assertEqual(actual, bc7.header(2048, 12, 3, 98) + expected)
+        import terrainprefill
+        events = []
+        with mock.patch.object(terrainprefill.pacer, "pace", lambda: events.append("pace")), \
+                mock.patch.object(terrainprefill.pacer, "hold", lambda: events.append("hold")):
+            self.assertEqual(terrainprefill.encode_paced(levels[-1]), bc7.encode(levels[-1]))
+        self.assertEqual(events, ["pace", "hold"] * 3)
+        with mock.patch.object(kernel, "BC7_CODEC_ABI", 0):
+            with self.assertRaisesRegex(bc7.fast.NativeMissing, "BC7_CODEC_ABI"):
+                bc7.encode_chain(levels)
+
     def test_round_trip(self):
         rng = np.random.default_rng(5)
         # photo-like: a smooth luminance field with a colour cast and a little per-channel noise
