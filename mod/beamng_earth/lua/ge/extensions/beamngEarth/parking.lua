@@ -529,6 +529,24 @@ function M.update(aid, player, blk, gov)
   end
 end
 
+-- Read-only tile references for the hybrid scenery. Only current-anchor
+-- rows are eligible. A dropped or replaced tile invalidates its parked cars.
+function M.hasAmbientTile(tile)
+  return tile and spots[tile.key]==tile
+end
+
+function M.ambientTiles(aid,x,y,r)
+  local result={}
+  for _,tile in pairs(spots) do
+    if tile.anchor==aid and tile.x0<=x+r and tile.x1>=x-r and tile.y0<=y+r and tile.y1>=y-r then
+      result[#result+1]=tile
+    end
+  end
+  local function dist(a) return (a.x0+a.x1-2*x)^2+(a.y0+a.y1-2*y)^2 end
+  table.sort(result,function(a,b) return dist(a)<dist(b) end)
+  return result
+end
+
 function M.status()
   local n = 0
   for _ in pairs(objs) do n = n + 1 end

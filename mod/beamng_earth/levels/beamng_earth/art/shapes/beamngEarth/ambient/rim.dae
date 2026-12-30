@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+<asset><created>2026-12-28T00:00:00Z</created><modified>2026-12-28T00:00:00Z</modified>
+<unit name="meter" meter="1"/><up_axis>Z_UP</up_axis></asset>
+<library_effects><effect id="bne_auto_alloy-fx"><profile_COMMON><technique sid="common"><lambert><diffuse><color>0.54 0.56 0.58 1</color></diffuse></lambert></technique></profile_COMMON></effect></library_effects>
+<library_materials><material id="bne_auto_alloy" name="bne_auto_alloy"><instance_effect url="#bne_auto_alloy-fx"/></material></library_materials>
+<library_geometries><geometry id="car" name="ambient_rim_1"><mesh>
+<source id="xyz"><float_array id="coords" count="33">0.0000 0.0000 0.0000 0.0000 0.1800 0.0000 0.0000 0.1678 0.0651 0.0000 0.0556 0.1712 0.0000 -0.0100 0.1797 0.0000 -0.1456 0.1058 0.0000 -0.1740 0.0460 0.0000 -0.1456 -0.1058 0.0000 -0.0975 -0.1513 0.0000 0.0556 -0.1712 0.0000 0.1138 -0.1395</float_array>
+<technique_common><accessor source="#coords" count="11" stride="3">
+<param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+</accessor></technique_common></source>
+<source id="normals"><float_array id="vectors" count="3">1.0 0.0 0.0</float_array>
+<technique_common><accessor source="#vectors" count="1" stride="3">
+<param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+</accessor></technique_common></source>
+<vertices id="vertices"><input semantic="POSITION" source="#xyz"/></vertices>
+<triangles material="bne_auto_alloy" count="5"><input semantic="VERTEX" source="#vertices" offset="0"/><input semantic="NORMAL" source="#normals" offset="1"/><p>0 0 1 0 2 0 0 0 3 0 4 0 0 0 5 0 6 0 0 0 7 0 8 0 0 0 9 0 10 0</p></triangles></mesh></geometry></library_geometries>
+<library_visual_scenes><visual_scene id="Scene"><node id="ambient_rim_1" name="ambient_rim_1">
+<instance_geometry url="#car"><bind_material><technique_common><instance_material symbol="bne_auto_alloy" target="#bne_auto_alloy"/></technique_common>
+</bind_material></instance_geometry></node></visual_scene></library_visual_scenes>
+<scene><instance_visual_scene url="#Scene"/></scene></COLLADA>

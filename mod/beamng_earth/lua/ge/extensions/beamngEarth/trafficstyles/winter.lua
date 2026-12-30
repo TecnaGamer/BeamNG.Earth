@@ -71,10 +71,11 @@ function W.accel(style, a, g)
   return p and math.min(a, p * 9.81) or a
 end
 
--- Winter Road Grip's spots, when the traffic feels them; nil: none.
+-- The winter road details' spots (wintergrip.lua, or the add-on it came from), when the traffic feels them; nil: none.
 function W.spots()
   local e = rawget(_G, 'extensions')
-  local wrg = rawget(_G, 'winterRoadGrip') or (type(e) == 'table' and rawget(e, 'winterRoadGrip')) or nil
+  local wrg = rawget(_G, 'winterRoadGrip') or (type(e) == 'table' and rawget(e, 'winterRoadGrip'))
+    or rawget(_G, 'beamngEarth_wintergrip')
   if not (type(wrg) == 'table' and wrg.getSpots and wrg.getSettings) then return nil end
   local ok, st = pcall(wrg.getSettings)
   if not ok or type(st) ~= 'table' or not st.on or not st.traffic then return nil end

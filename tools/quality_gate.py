@@ -37,7 +37,7 @@ MODULES = (
     "test_rail_crossing_assets",
     "test_external_env", "test_addon_archive", "test_addonrun",
     "test_far_collect",
-    "test_native_stress",
+    "test_native_stress", "test_native_road_widths",
     "test_bridge_level_spans",
     "test_linux_question",
     "test_far_jobs",
@@ -75,6 +75,8 @@ MODULES = (
     # test_sharedmem's real blocks are Windows' own, a file stands in for one elsewhere).
     "test_sharedmem", "test_worker_start", "test_enginepatch", "test_enginepatch_terfast", "test_ground_cut",
     "test_terrainpatch", "test_snow_flap",
+    # PR #2335's car shapes. No network or game (each skips its one look at an installed game or Agent Traffic).
+    "test_ambientagent", "test_ambientstock",
 )
 
 

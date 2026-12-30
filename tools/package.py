@@ -23,6 +23,7 @@ FILES = ["install.py", "modtextures.py", "cliffstock.py", "clifftextures.py", "s
          "enginepatch.py", "enginepatch_cloudctl.py", "enginepatch_code.py", "enginepatch_terfast.py", "enginepatch_terfast_code.py", "run_server.bat", "run_server.sh", "README.md", "LICENSE", "CREDITS.md", "TELEMETRY.md",
          "VERSION", "docs/nationwide-highway-shields.md", "docs/QUICKSTART.md", "docs/LOCALIZATION.md", "docs/MODERNIZATION.md", "docs/MODERNIZATION_VALIDATION.md",
          "docs/SKETCHFAB_ASSETS.md", "docs/RELAUNCH_TROUBLESHOOTING.md", "docs/STABILITY_VALIDATION.md",
+         "ambientstock.py", "ambientagent.py", "docs/HYBRID_TRAFFIC.md",
          "docs/INITIAL_LOADING_VALIDATION.md",
          "docs/CLASS_GRID_CACHE.md",
          "docs/SUBSEA_TUNNEL_VALIDATION.md",

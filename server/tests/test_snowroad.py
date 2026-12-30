@@ -136,6 +136,58 @@ class Remaps(unittest.TestCase):
 
 
 @unittest.skipUnless(native(), "earthfast 640")
+class WholeBridges(unittest.TestCase):
+    """A road that is a bridge from end to end has no road_specs entry: a cleared motorway's bridge took the class of
+    no road (P2) and lay under a side street's packed snow (M-12, dry at both ends)."""
+
+    def setUp(self):
+        from test_roads import FRAME, features
+        self.frame = FRAME
+        # a motorway in three pieces, the middle one all bridge, over a tertiary; and one that is all tunnel
+        self.feats = features([[(0, -300), (0, -40)], [(0, -40), (0, 40)], [(0, 40), (0, 300)], [(-200, 0), (200, 0)],
+                               [(150, -300), (150, -100)]],
+                              ["motorway"] * 3 + ["tertiary", "motorway"],
+                              flags=[(1, "is_bridge", 0.0, 1.0), (4, "is_tunnel", 0.0, 1.0)],
+                              ids=["a", "b", "c", "under", "tube"])
+
+    def lines(self, **k):
+        return snowroad.road_lines([self.feats], self.frame, **k)
+
+    def test_lines(self):
+        self.assertEqual(sorted(self.lines(ground_only=False)[6]), ["a", "c", "under"])     # (as the photos read them)
+        self.assertEqual(sorted(self.lines(ground_only=False, whole=True)[6]), ["a", "b", "c", "tube", "under"])
+        self.assertEqual(self.lines(bridges=True, whole=True)[6], ["b"])
+        self.assertEqual(sorted(self.lines(whole=True)[6]), ["a", "c", "under"])            # (the ground parts: no deck)
+
+    def test_deck_and_paint(self):
+        every, decks = self.lines(ground_only=False, whole=True), self.lines(bridges=True, whole=True)
+        # the deck drawn 2 m beside the mapped line, its middle right over the street
+        chunks = [{"m": "road_asphalt_2lane", "deck": True, "n": [[2, -40, 6], [2, 0, 6], [2, 40, 6]]},
+                  {"m": "line_white", "n": [[3, 18, 6], [3, 24, 6]]},
+                  {"m": "line_white", "n": [[150, -210, -6], [150, -200, -6]]},
+                  {"m": "line_white", "n": [[-60, 0, 0], [-50, 0, 0]]}]
+        out = snowroad.remap_chunks(chunks, every, None, decks)
+        self.assertEqual([c["m"] for c in out], ["bne_snow_deck_p0", "bne_snow_line_white_p0", "bne_snow_line_white_p0",
+                                                 "bne_snow_line_white_p2"])
+        # the local road state: main roads bare, side streets under packed snow
+        lay = snowroad.rs_layout()
+        rs = [0] * fast._ef.ROADSTATE_NL
+        rs[lay[0] + 2], rs[lay[1] + 2] = 2, 2
+        out = snowroad.remap_chunks(chunks, every, {"q": 2, "rs": rs}, decks)
+        self.assertEqual([c["m"] for c in out], ["road_asphalt_2lane", "line_white", "line_white", "bne_rs_line_white_k2"])
+
+    def test_the_skins_read_them(self):
+        import blockworker
+        import mapcells
+        cell = mock.Mock(layers={"roads": self.feats})
+        with mock.patch.object(blockworker, "_s", mock.Mock(spec=["md"], md=mock.Mock(cell=lambda *a, **k: cell))), \
+                mock.patch.object(mapcells, "cells_for_bbox", lambda *a: [0]):
+            self.assertIn("b", blockworker._snow_lines(self.frame, (-50, -50, 50, 50))[6])
+            self.assertEqual(blockworker._snow_lines(self.frame, (-50, -50, 50, 50), bridges=True)[6], ["b"])
+            self.assertNotIn("b", blockworker._snow_lines(self.frame, (-50, -50, 50, 50), True)[6])
+
+
+@unittest.skipUnless(native(), "earthfast 640")
 class Kernel(unittest.TestCase):
     def test_classes(self):
         self.assertEqual(list(fast._ef.snowroad_classes(["motorway", "trunk_link", "primary", "tertiary",

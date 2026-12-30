@@ -1,0 +1,665 @@
+{
+  "wintergrip_drift": {
+    "name": "wintergrip_drift",
+    "mapTo": "wintergrip_drift",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/assets/materials/decalroad/wet/m_snow_road/t_snow_road_b.color.dds",
+        "baseColorFactor": [
+          1.08,
+          1.08,
+          1.1,
+          1
+        ],
+        "normalMap": "/assets/materials/decalroad/wet/m_snow_road/t_snow_road_nm.normal.dds",
+        "normalMapStrength": 0.6,
+        "opacityMap": "/art/beamngEarth/wintergrip/spot_drift_o.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 0.9
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_slush": {
+    "name": "wintergrip_slush",
+    "mapTo": "wintergrip_slush",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/assets/materials/decalroad/wet/m_snow_road/t_snow_road_b.color.dds",
+        "baseColorFactor": [
+          0.58,
+          0.56,
+          0.52,
+          1
+        ],
+        "normalMap": "/assets/materials/decalroad/wet/m_snow_road/t_snow_road_nm.normal.dds",
+        "normalMapStrength": 1.0,
+        "opacityMap": "/art/beamngEarth/wintergrip/spot_slush_o.png",
+        "opacityFactor": 0.95,
+        "roughnessFactor": 0.18
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_ice": {
+    "name": "wintergrip_ice",
+    "mapTo": "wintergrip_ice",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/assets/materials/decalroad/wet/m_gm_wet/t_gm_wet_b.color.dds",
+        "baseColorFactor": [
+          0.42,
+          0.46,
+          0.52,
+          1
+        ],
+        "opacityMap": "/art/beamngEarth/wintergrip/spot_ice_o.png",
+        "opacityFactor": 0.7,
+        "roughnessFactor": 0.03
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_bare": {
+    "name": "wintergrip_bare",
+    "mapTo": "wintergrip_bare",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/assets/materials/decalroad/wet/m_road_wet/t_road_wet_b.color.dds",
+        "baseColorFactor": [
+          0.5,
+          0.5,
+          0.5,
+          1
+        ],
+        "opacityMap": "/art/beamngEarth/wintergrip/spot_bare_o.png",
+        "opacityFactor": 0.95,
+        "roughnessFactor": 0.12
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_sand": {
+    "name": "wintergrip_sand",
+    "mapTo": "wintergrip_sand",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/assets/materials/decalroad/wet/m_road_wet/t_road_wet_b.color.dds",
+        "baseColorFactor": [
+          0.85,
+          0.62,
+          0.4,
+          1
+        ],
+        "normalMap": "/assets/materials/decalroad/wet/m_snow_road/t_snow_road_nm.normal.dds",
+        "normalMapStrength": 1.5,
+        "opacityMap": "/art/beamngEarth/wintergrip/spot_sand_o.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 0.95
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rut_1": {
+    "name": "wintergrip_rut_1",
+    "mapTo": "wintergrip_rut_1",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_1_c.png",
+        "baseColorFactor": [
+          0.92,
+          0.88,
+          0.83,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_1_n.png",
+        "normalMapStrength": 1.0,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_1_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 1.0,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_1_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_1_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rut_2": {
+    "name": "wintergrip_rut_2",
+    "mapTo": "wintergrip_rut_2",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_2_c.png",
+        "baseColorFactor": [
+          0.92,
+          0.88,
+          0.83,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_2_n.png",
+        "normalMapStrength": 1.0,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_2_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 1.0,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_2_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_2_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rut_3": {
+    "name": "wintergrip_rut_3",
+    "mapTo": "wintergrip_rut_3",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_3_c.png",
+        "baseColorFactor": [
+          0.92,
+          0.88,
+          0.83,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_3_n.png",
+        "normalMapStrength": 1.0,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_3_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 1.0,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_3_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_3_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rut_4": {
+    "name": "wintergrip_rut_4",
+    "mapTo": "wintergrip_rut_4",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_4_c.png",
+        "baseColorFactor": [
+          0.92,
+          0.88,
+          0.83,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_4_n.png",
+        "normalMapStrength": 1.0,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_4_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 1.0,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_4_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_4_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rutslush_1": {
+    "name": "wintergrip_rutslush_1",
+    "mapTo": "wintergrip_rutslush_1",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_1_c.png",
+        "baseColorFactor": [
+          0.72,
+          0.68,
+          0.62,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_1_n.png",
+        "normalMapStrength": 0.8,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_1_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 0.6,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_1_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_1_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rutslush_2": {
+    "name": "wintergrip_rutslush_2",
+    "mapTo": "wintergrip_rutslush_2",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_2_c.png",
+        "baseColorFactor": [
+          0.72,
+          0.68,
+          0.62,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_2_n.png",
+        "normalMapStrength": 0.8,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_2_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 0.6,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_2_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_2_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rutslush_3": {
+    "name": "wintergrip_rutslush_3",
+    "mapTo": "wintergrip_rutslush_3",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_3_c.png",
+        "baseColorFactor": [
+          0.72,
+          0.68,
+          0.62,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_3_n.png",
+        "normalMapStrength": 0.8,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_3_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 0.6,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_3_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_3_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rutslush_4": {
+    "name": "wintergrip_rutslush_4",
+    "mapTo": "wintergrip_rutslush_4",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_4_c.png",
+        "baseColorFactor": [
+          0.72,
+          0.68,
+          0.62,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_4_n.png",
+        "normalMapStrength": 0.8,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_4_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 0.6,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_4_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_4_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rutclear_1": {
+    "name": "wintergrip_rutclear_1",
+    "mapTo": "wintergrip_rutclear_1",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_1_c.png",
+        "baseColorFactor": [
+          0.88,
+          0.84,
+          0.79,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_1_n.png",
+        "normalMapStrength": 0.9,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_1_a.png",
+        "opacityFactor": 0.92,
+        "roughnessFactor": 0.9,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_1_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_1_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rutclear_2": {
+    "name": "wintergrip_rutclear_2",
+    "mapTo": "wintergrip_rutclear_2",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_2_c.png",
+        "baseColorFactor": [
+          0.88,
+          0.84,
+          0.79,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_2_n.png",
+        "normalMapStrength": 0.9,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_2_a.png",
+        "opacityFactor": 0.92,
+        "roughnessFactor": 0.9,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_2_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_2_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rutclear_3": {
+    "name": "wintergrip_rutclear_3",
+    "mapTo": "wintergrip_rutclear_3",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_3_c.png",
+        "baseColorFactor": [
+          0.88,
+          0.84,
+          0.79,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_3_n.png",
+        "normalMapStrength": 0.9,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_3_a.png",
+        "opacityFactor": 0.92,
+        "roughnessFactor": 0.9,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_3_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_3_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_rutclear_4": {
+    "name": "wintergrip_rutclear_4",
+    "mapTo": "wintergrip_rutclear_4",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/rut_4_c.png",
+        "baseColorFactor": [
+          0.88,
+          0.84,
+          0.79,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/rut_4_n.png",
+        "normalMapStrength": 0.9,
+        "opacityMap": "/art/beamngEarth/wintergrip/rut_4_a.png",
+        "opacityFactor": 0.92,
+        "roughnessFactor": 0.9,
+        "roughnessMap": "/art/beamngEarth/wintergrip/rut_4_r.png",
+        "ambientOcclusionMap": "/art/beamngEarth/wintergrip/rut_4_o.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_bed_snow": {
+    "name": "wintergrip_bed_snow",
+    "mapTo": "wintergrip_bed_snow",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/bed_c.png",
+        "baseColorFactor": [
+          0.92,
+          0.88,
+          0.83,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/bed_n.png",
+        "normalMapStrength": 1.0,
+        "opacityMap": "/art/beamngEarth/wintergrip/bed_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 1.0,
+        "roughnessMap": "/art/beamngEarth/wintergrip/bed_r.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_bed_slush": {
+    "name": "wintergrip_bed_slush",
+    "mapTo": "wintergrip_bed_slush",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/bed_c.png",
+        "baseColorFactor": [
+          0.72,
+          0.68,
+          0.62,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/bed_n.png",
+        "normalMapStrength": 0.8,
+        "opacityMap": "/art/beamngEarth/wintergrip/bed_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 0.6,
+        "roughnessMap": "/art/beamngEarth/wintergrip/bed_r.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  },
+  "wintergrip_bed_clear": {
+    "name": "wintergrip_bed_clear",
+    "mapTo": "wintergrip_bed_clear",
+    "class": "Material",
+    "Stages": [
+      {
+        "baseColorMap": "/art/beamngEarth/wintergrip/bed_c.png",
+        "baseColorFactor": [
+          0.88,
+          0.84,
+          0.79,
+          1
+        ],
+        "normalMap": "/art/beamngEarth/wintergrip/bed_n.png",
+        "normalMapStrength": 0.9,
+        "opacityMap": "/art/beamngEarth/wintergrip/bed_a.png",
+        "opacityFactor": 1.0,
+        "roughnessFactor": 0.9,
+        "roughnessMap": "/art/beamngEarth/wintergrip/bed_r.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "annotation": "ASPHALT",
+    "castShadows": false,
+    "dynamicCubemap": true,
+    "translucent": true,
+    "translucentZWrite": true,
+    "materialTag0": "RoadAndPath",
+    "materialTag1": "beamngEarth",
+    "version": 1.5
+  }
+}
