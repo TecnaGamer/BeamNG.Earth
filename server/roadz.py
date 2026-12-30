@@ -3080,6 +3080,8 @@ class RoadZ:
                 whole = self.lines(src, k) if k not in away else None
                 if whole is None:
                     if some:
+                        import revisit      # (said here too: a cell left to the server's prefetch says nothing itself)
+                        revisit.fault(lidar=True)
                         away.add(k)
                         continue
                     if src == "tlm":        # (Switzerland's cells not to be had now: the next source, BD TOPO at
