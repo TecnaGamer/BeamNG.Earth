@@ -31,6 +31,7 @@ fn invalid() -> PyErr {
 }
 
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
 fn sea_feature_rows<'py>(
     py: Python<'py>,
     kind: PyReadonlyArray1<'py, u8>,

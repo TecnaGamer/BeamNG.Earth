@@ -338,6 +338,7 @@ pub struct Rows {
 }
 
 impl Rules {
+    #[allow(clippy::too_many_arguments)]
     pub fn classify(
         &self,
         rows: &mut Rows,

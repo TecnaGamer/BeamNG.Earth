@@ -53,7 +53,8 @@ def covering_water(md, la, lo):
     f = md.cell(mapcells.cell_of(la, lo), layers=("water",)).layers.get("water")
     if f is None:
         return []
-    sea, lakes = set(seacarve.SeaCarver._sea_rows(f)), set(seacarve.SeaCarver._lake_rows(f))
+    rows = seacarve._water_rows(f, True)
+    sea, lakes = set(rows[0].tolist()), set(rows[2].tolist())
     out = []
     for i in range(len(f.ids)):
         if f.kind[i] != 3:

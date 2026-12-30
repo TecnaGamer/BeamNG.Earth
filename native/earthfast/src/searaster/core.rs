@@ -177,18 +177,22 @@ impl Grid {
     }
 
     /// Integral images of the finite minima and their counts, added
-    /// down columns first then across each row to retain rounding.
+    /// down columns first then across each row to retain rounding. The
+    /// sums start at -0. (as np.cumsum, whose first element is the value
+    /// itself), a cell without a minimum adds +0.
     fn box_mean(self, low: &[f64], r: usize) -> Vec<f64> {
         let stride = self.cols + 1;
         let mut prefix = vec![(0., 0.); (self.rows + 1) * stride];
-        let mut columns = vec![(0., 0.); self.cols];
+        let mut columns = vec![(-0., 0.); self.cols];
         for y in 0..self.rows {
-            let mut row = (0., 0.);
+            let mut row = (-0., 0.);
             for x in 0..self.cols {
                 let a = low[y * self.cols + x];
                 if a.is_finite() {
                     columns[x].0 += a;
                     columns[x].1 += 1.;
+                } else {
+                    columns[x].0 += 0.;
                 }
                 row.0 += columns[x].0;
                 row.1 += columns[x].1;

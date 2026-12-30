@@ -287,19 +287,21 @@ def _concat_feats(feats):
 
 def _polygon_native():
     import fast
-    fast.require(703, "sea polygon processing")
-    if getattr(fast._ef, "SEA_POLYGONS_ABI", None) != 1:
-        raise fast.NativeMissing(f"sea polygon processing needs SEA_POLYGONS_ABI 1: {fast.REBUILD}")
+    fast.require(739, "sea polygon processing")
+    fast.require_abi("SEA_POLYGONS_ABI", 1, "sea polygon processing")
     return fast._ef
 
 
 def _water_rows(f, inland):
-    """Sea, river and lake polygons in feature order. A tagged bay can also be a lake."""
+    """The rows (sea, rivers, lakes) of the water features f, each in feature order: the sea's ocean polygons and water
+    areas tagged as tidal ones (SEA_WATER_TAGS; a tagged bay can also be a lake), the rivers and lakes only when inland
+    (there is a DEM for their levels)."""
     def column(key):
         values = f.attrs.get(key)
         return np.asarray(values, object).tolist() if values is not None else None
     inter = f.attrs.get("is_intermittent") if inland else None
-    columns = (column("subtype"), column("class") if inland else None, column("tags"), column("name") if inland else None)
+    columns = (np.asarray(f.attrs["subtype"], object).tolist(), column("class") if inland else None, column("tags"),
+               column("name") if inland else None)
     return _polygon_native().sea_feature_rows(
         np.ascontiguousarray(f.kind, np.uint8), columns, (SEA_SUBTYPES, SEA_WATER_TAGS),
         (LAKE_SUBTYPES, LAKE_SKIP_CLASSES), (RIVER_SUBTYPES, RIVER_SKIP_CLASSES), inland,
@@ -337,9 +339,8 @@ def shore_steps(water, kmax):
 
 def _raster_native():
     import fast
-    fast.require(703, "sea raster processing")
-    if getattr(fast._ef, "SEA_RASTER_ABI", None) != 1:
-        raise fast.NativeMissing(f"sea raster processing needs SEA_RASTER_ABI 1: {fast.REBUILD}")
+    fast.require(739, "sea raster processing")
+    fast.require_abi("SEA_RASTER_ABI", 1, "sea raster processing")
     return fast._ef
 
 
@@ -785,8 +786,13 @@ class SeaCarver:
             complete = bathy is not None
             reach = BATHY_MAX / SHORE_SLOPE if complete else DEPTH_CAP / DEPTH_SLOPE
             st = shore_steps(sea, int(math.ceil(reach / px)) + 2)
+            # (no bathymetry, offline or refused: the generic floor, not cached. Where the mosaic has no sea floor, its
+            # land DEM over Sydney Harbour 2-6 m up, the depth bands' (natural.py) or the generic one, not BATHY_MIN: 1 m
+            # of clear water showed the aerial photo's bridge shadow on the bed, 2026-10-18)
             if complete and natural.BATHY:
                 band = self._bands(ox // CELL_PX + 1, oy // CELL_PX + 1, ox, oy, n)
+        # (the river mask spread OUTLINE_PAD_PX past the water: a lookup next to a river, the depth is bilinear, is never
+        # taken for a lake; the levels LEVEL_PAD_PX onto the shore for the bilinear lookups beside it)
         planes = native.sea_finish(sea, depth, level, outline, (CELL_PX, PAD_PX, OUTLINE_PAD_PX, LEVEL_PAD_PX),
                                    (px, SEA_E, DEPTH_SLOPE, DEPTH_CAP, SHORE_SLOPE, BATHY_MIN, BATHY_MAX),
                                    st, bathy, band)
@@ -1105,18 +1111,6 @@ class SeaCarver:
             np.ascontiguousarray(m, bool), np.ascontiguousarray(e, np.float64), (RIVER_DEM_STEP, j0, i0),
             level + WATER_BANK_M)
 
-    @staticmethod
-    def _sea_rows(f):
-        return _water_rows(f, False)[0]
-
-    @staticmethod
-    def _river_rows(f):
-        return _water_rows(f, True)[1]
-
-    @staticmethod
-    def _lake_rows(f):
-        return _water_rows(f, True)[2]
-
     def _water_elevations(self, area, m, ox, oy, wet=None):
         """Deterministic DEM probes on a tagged sea, the lake interior or the dry ring outside a lake."""
         lat, lon = _polygon_native().sea_sample_points(
@@ -1131,12 +1125,16 @@ class SeaCarver:
             return None
 
     def _near_sea_level(self, m, ox, oy):
-        """Treat a harbour as sea unless its DEM median is high (Lake Michigan, GitHub #45)."""
+        """Is the DEM inside the pixels m (a water area tagged as the sea's: SEA_WATER_TAGS) near sea level (median at
+        most TAG_SEA_MAX_M)? Lake Michigan's harbours, tagged harbour at 176 m, were carved as the sea down to 0 m:
+        holes 180 m deep along Chicago's lakeshore (GitHub #45); Sydney Harbour's DEM reads 2-6 m. Yes without a DEM."""
         e = self._water_elevations("sea", m, ox, oy)
         return e is None or _polygon_native().sea_near_level(e, TAG_SEA_MAX_M)
 
     def _lake_level(self, m, ox, oy, px, wet=None):
-        """Quantised median of a sufficiently large, flat lake, capped by the ground around its shore."""
+        """The water level of a lake (its pixels m): the median DEM height inside, away from the banks, quantised to
+        LEVEL_Q, no higher than the ground round its shore (_shore_ground, away from the other water wet); None if it
+        is too small or not flat (a river, bad data). (One at sea level and touching it joins the sea: _build_cell)"""
         e = self._water_elevations("lake", m, ox, oy)
         if e is None:
             return None
@@ -1148,7 +1146,8 @@ class SeaCarver:
         return native.sea_lake_height(surface, SHORE_DROP_M, LEVEL_Q, shore)
 
     def _shore_ground(self, m, ox, oy, wet=None):
-        """Ground percentile in the shore ring, excluding other water."""
+        """The SHORE_PCT percentile of the ground in a ring SHORE_RING_PX outside the lake's pixels m, but on the water
+        wet (None: no ring in the raster or no DEM)."""
         e = self._water_elevations("shore", m, ox, oy, wet)
         return None if e is None else _polygon_native().sea_shore_ground(e, SHORE_PCT)
 
