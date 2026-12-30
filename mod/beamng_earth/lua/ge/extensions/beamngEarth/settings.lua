@@ -226,6 +226,9 @@ M.SCHEMA = {
   -- the traffic's amount by the place (navgraph.lua M.ADAPTIVE, server traffic.py; PR #728 / #773, ProxyFirewall202):
   -- more cars in cities, fewer in the country, never more than the player's own amount
   adaptiveTraffic = { kind = 'bool', default = false, label = 'Adaptive traffic amount' },
+  -- the traffic's driver styles (trafficstyles.lua; the add-on Traffic Driver Styles, built in): OFF by default; on, it
+  -- turns BeamNG.Earth's own speeding and multi-lane overtaking off while it drives the traffic (speeding.lua, overtake.lua)
+  trafficStyles = { kind = 'bool', default = false, label = 'Traffic driver styles' },
   stationBuses = { kind = 'bool', default = true, label = 'Buses at bus stations' },
   -- the live air traffic (airtraffic.lua, server airtraffic.py; devo343's Live Air Traffic add-on, built in): OFF by
   -- default, and on only once its consent text was accepted (airTrafficConsent >= airtraffic.CONSENT_VERSION: the
@@ -393,7 +396,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'seasonDate', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
-  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'roadAppearance', 'roadColor', 'roadStrength', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
+  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'roadAppearance', 'roadColor', 'roadStrength', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'trafficStyles', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite', 'autodriveSpeedOffsetMph',
   'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'navVoiceName', 'navVoiceSpeed', 'navVoiceVolume', 'minimapZoom', 'minimapNames', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
@@ -898,6 +901,28 @@ local function clearanceApply(key, on)
 end
 
 M.APPLY = {
+  -- the traffic's driver styles (trafficstyles.lua): the extension and its modules are loaded only while the setting is
+  -- on (not in modScript.lua), so off they take no memory, no hook and no time. The game unloads it when a level is
+  -- left; onClientPostStartMission applies the setting again.
+  trafficStyles = function(v)
+    local name = 'beamngEarth_trafficstyles'
+    local ts, ext = rawget(_G, name), rawget(_G, 'extensions')
+    if v == true then
+      if not ts and ext and ext.load then
+        ext.load(name)
+        ts = rawget(_G, name)
+      end
+      if ts and ts.setEnabled then ts.setEnabled(true) end
+    elseif ts then
+      if ts.setEnabled then ts.setEnabled(false) end         -- (everything it changed put back)
+      if ext and ext.unload then
+        ext.unload(name)
+        for k in pairs(package.loaded) do
+          if type(k) == 'string' and k:find('beamngEarth/trafficstyles', 1, true) then package.loaded[k] = nil end
+        end
+      end
+    end
+  end,
   -- the live air traffic: on only with the consent given (airtraffic.setEnabled checks it again)
   airTraffic = function(v)
     local at = rawget(_G, 'beamngEarth_airtraffic')
@@ -1250,6 +1275,13 @@ function M.uiState()
 end
 
 function M.uiSet(key, v) return M.set(key, v, true) end
+
+-- The styles window's key while the styles are off (their extension is not loaded then): where to switch them on.
+function M.trafficStylesOff()
+  if not ui_message then return end
+  ui_message(require('beamngEarth/i18n').t('settings.trafficStylesOff', nil,
+    'Traffic driver styles are off: turn them on in the BeamNG.Earth settings, Experimental'), 6, 'trafficDriverStyles')
+end
 
 
 function M.uiReset()
