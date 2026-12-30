@@ -42,8 +42,8 @@ struct ShaderStampRecord(core::Record);
 #[pymethods]
 impl ShaderStampRecord {
     /// The start is known to run. None: well. Else why it cannot be recorded.
-    fn started(&self) -> Option<String> {
-        self.0.started().err()
+    fn started(&self, py: Python<'_>) -> Option<String> {
+        py.detach(|| self.0.started().err())
     }
 
     /// The game has ended. None: recorded. Else why not.
@@ -52,29 +52,52 @@ impl ShaderStampRecord {
     }
 }
 
-/// alone() -> no other game runs, asked once; what it raises goes on to the caller.
-/// -> (proven, why, the start to be recorded or None)
-#[pyfunction]
-fn shader_stamp_begin(
-    py: Python<'_>,
-    what: Inputs,
-    alone: Py<PyAny>,
-    seconds: f64,
-) -> PyResult<(bool, String, Option<ShaderStampRecord>)> {
-    let what = inputs(what);
-    let alone = || Python::attach(|py| alone.call0(py)?.extract::<bool>(py));
-    let s = py.detach(|| core::begin(&what, alone, limits(seconds)))?;
-    Ok((s.proven, s.why, s.record.map(ShaderStampRecord)))
+/// Single-use continuation. Process discovery happens in Python between
+/// prepare and finish, with no attached Rust call spanning that wait.
+#[pyclass]
+struct ShaderStampCheck {
+    inputs: core::Inputs,
+    pending: Option<Result<core::Pending, String>>,
+}
+
+#[pymethods]
+impl ShaderStampCheck {
+    #[getter]
+    fn needs_probe(&self) -> bool {
+        matches!(self.pending, Some(Ok(_)))
+    }
+
+    fn finish(
+        &mut self,
+        py: Python<'_>,
+        alone: bool,
+    ) -> PyResult<(bool, String, Option<ShaderStampRecord>)> {
+        let pending = self.pending.take().ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("shader check already finished")
+        })?;
+        let s = py.detach(|| core::finish(&self.inputs, pending, alone));
+        Ok((s.proven, s.why, s.record.map(ShaderStampRecord)))
+    }
 }
 
 #[pyfunction]
-fn shader_stamp_forget(user: PathBuf) -> PyResult<()> {
-    Ok(core::forget(&user)?)
+fn shader_stamp_prepare(py: Python<'_>, what: Inputs, seconds: f64) -> ShaderStampCheck {
+    let inputs = inputs(what);
+    let pending = py.detach(|| core::prepare(&inputs, limits(seconds)));
+    ShaderStampCheck {
+        inputs,
+        pending: Some(pending),
+    }
+}
+
+#[pyfunction]
+fn shader_stamp_forget(py: Python<'_>, user: PathBuf) -> PyResult<()> {
+    Ok(py.detach(|| core::forget(&user))?)
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SHADER_STAMP_ABI", 3)?;
-    m.add_function(wrap_pyfunction!(shader_stamp_begin, m)?)?;
+    m.add("SHADER_STAMP_ABI", 4)?;
+    m.add_function(wrap_pyfunction!(shader_stamp_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(shader_stamp_forget, m)?)?;
     Ok(())
 }

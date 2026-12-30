@@ -1672,6 +1672,18 @@ SHADER_WALK_S = 5.0         # the check before a start takes longer than this: g
 SHADER_WALK_END_S = 20.0    # ... after the game's end, where nobody waits for it
 
 
+class _ShaderCheck:
+    """Keep process discovery between the two native parts of the same check."""
+
+    def __init__(self):
+        self._kernel = apppaths.launcher_kernel("SHADER_STAMP_ABI", "the shader store check", 4)
+        self.shader_stamp_forget = self._kernel.shader_stamp_forget
+
+    def shader_stamp_begin(self, what, alone, seconds):
+        check = self._kernel.shader_stamp_prepare(what, seconds)
+        return check.finish(check.needs_probe and alone())
+
+
 class ShaderStore:
     """One start's answer to "may the game load its shader store": left_out (the flag is not passed) and why, one plain
     sentence. Any doubt or error passes the flag. native_game_argv asks before the spawn (it takes the last start's
@@ -1686,7 +1698,7 @@ class ShaderStore:
 
     @staticmethod
     def _native():
-        return apppaths.launcher_kernel("SHADER_STAMP_ABI", "the shader store check", 3)
+        return _ShaderCheck()
 
     def may_load(self, prefix, exe, options, env=None, wrapper=()):
         self.left_out, self._record = False, None
