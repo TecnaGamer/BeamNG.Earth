@@ -16185,12 +16185,12 @@ def require_tile_votes():
 
 def run(ap, args):
     try:            # first, before any startup work (the CDN lookups below fetch): a mixed install never serves
-        imagerymod.require_photo_budget()
         from roadappearance import active as active_road_tint
-        require_tile_votes()
         if active_road_tint() is not None and not getattr(getattr(fast._ef, "PaintStyle", None), "SUPPORTS_ROAD_TINT", False):
             raise fast.NativeMissing("Road appearance requires a rebuilt earthfast module.")
         fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
+        imagerymod.require_photo_budget()       # (after it: that line names both sides of a mixed install)
+        require_tile_votes()
         farrestoremod.require_plan()
         for name in ("FAR_DELTA_ABI", "FAR_SIGHT_ABI", "FAR_PUMP_ABI"):    # (asked again at first use)
             fast.require_abi(name, 1, "far tiles")

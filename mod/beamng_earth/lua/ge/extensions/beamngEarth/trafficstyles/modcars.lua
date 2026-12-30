@@ -47,17 +47,31 @@ MC.WARM_LOAD = '\nif not beamngEarth_trafficstyles_warmEngine and extensions and
 -- ... and the simplified cars' power at speed (topSpeed.lua: nothing in any other car)
 MC.TOP_LOAD = '\nif not beamngEarth_trafficstyles_topSpeed and extensions and extensions.load then '
   .. 'pcall(extensions.load, "beamngEarth_trafficstyles_topSpeed") end'
-local function softPush(cap, secs)
+-- ... and a mod car's push goes on after it, softly, to the speed asked for (modPush.lua: left at 50 km/h, or not launched
+-- at all, it crawled away in front of everyone)
+MC.MOD_LOAD = '\nif not beamngEarth_trafficstyles_modPush and extensions and extensions.load then '
+  .. 'pcall(extensions.load, "beamngEarth_trafficstyles_modPush") end'
+-- ... and a car with a post-crash brake is pushed no harder than SOFT_MS2: it takes 50 m/s2 for a crash, and braked to a
+-- stop on an empty road right after its launch
+MC.SOFT_MS2 = 20
+MC.SOFT_FOR = 'if controller and controller.getControllersByType then '
+  .. 'local _ok, _c = pcall(controller.getControllersByType, "braking/postCrashBrake") '
+  .. 'if _ok and type(_c) == "table" and next(_c) then local _okL, _l = pcall(function() return vel:length() end) '
+  .. 'if _okL and _l then dt = math.max(dt, _l / ' .. MC.SOFT_MS2 .. ') end end end '
+local function softPush(cap, secs, ms2)
   secs = secs or MC.PUSH_S
   return MC.NO_SPIN .. '\nif thrusters and type(thrusters.applyVelocity) == "function" and not _tdsSoftPush2 then '
     .. '_tdsSoftPush2 = _tdsSoftPush or thrusters.applyVelocity; thrusters.applyVelocity = function(vel, dt, node) '
     .. 'if not dt or dt < ' .. secs .. ' then dt = ' .. secs .. ' end '
     .. 'local _m = ' .. (cap or 1e9) .. ' if type(_tdsPushCap) == "number" and _tdsPushCap < _m then _m = _tdsPushCap end '
-    .. 'if _m < 1e9 then local _ok, _l = pcall(function() return vel:length() end) '
-    .. 'if _ok and _l and _l > _m then if _m <= 0 then return end vel = vel * (_m / _l) end end '
+    .. 'local _ask if _m < 1e9 then local _ok, _l = pcall(function() return vel:length() end) '
+    .. 'if _ok and _l and _l > _m then if _m <= 0 then return end vel = vel * (_m / _l) _ask = _l end end '
+    .. MC.SOFT_FOR
+    .. (cap and 'if beamngEarth_trafficstyles_modPush then if _ask and type(_tdsPushCap) == "number" then _ask = math.min(_ask, _tdsPushCap) end '
+      .. 'if _ask and _ask <= _m then _ask = nil end pcall(beamngEarth_trafficstyles_modPush.start, _ask, dt, ' .. (ms2 or 4) .. ') end ' or '')
     .. 'local _r = _tdsSoftPush2(vel, dt, node) '
     .. 'if beamngEarth_trafficstyles_launchGear then pcall(beamngEarth_trafficstyles_launchGear.arm, dt) end return _r end end'
-    .. MC.GEAR_LOAD .. MC.WARM_LOAD .. MC.TOP_LOAD
+    .. MC.GEAR_LOAD .. MC.WARM_LOAD .. MC.TOP_LOAD .. (cap and MC.MOD_LOAD or '')
 end
 MC.NO_LAUNCH = softPush(MC.PUSH_MAX_MS)       -- a mod car
 MC.SOFT_LAUNCH = softPush(nil)                -- a stock traffic car
@@ -75,7 +89,8 @@ MC.SEMI_ROAD_MS = 16.4     -- on roads of 60 km/h and up, or two lanes one way: 
 MC.SEMI_OFF_S = 15         -- on a smaller one this long (not a ramp), unseen: sent elsewhere ...
 MC.SEMI_MOVE_S = 10        -- ... again this long after ...
 MC.SEMI_MOVES = 3          -- ... this many times, then taken away until the player is on a bigger road
-MC.SEMI_LAUNCH = softPush(MC.SEMI_PUSH_MS, MC.SEMI_PUSH_S)
+MC.SEMI_GO_MS2 = 2         -- ... and on from there this softly
+MC.SEMI_LAUNCH = softPush(MC.SEMI_PUSH_MS, MC.SEMI_PUSH_S, MC.SEMI_GO_MS2)
 -- Pure: the configuration to spawn, exists(path) -> bool. -> name | nil (no hwTraffic, or one without the semi)
 function MC.semiConfig(exists)
   local function has(f)
@@ -98,8 +113,9 @@ function MC.nextKind(nCar, wantCar, nSemi, wantSemi, rnd)
   if car and semi then return (nSemi / wantSemi < nCar / wantCar or (nSemi == nCar and rnd() < 0.5)) and 'semi' or 'car' end
   return semi and 'semi' or car and 'car' or nil
 end
--- The push cap of a mod car's entry (modCars.ids[id])
+-- What a mod car's entry (modCars.ids[id]) gets at once, for the cars put down behind it
 function MC.pushMax(m) return type(m) == 'table' and m.semi and MC.SEMI_PUSH_MS or MC.PUSH_MAX_MS end
+MC.PUSHED_MS = 5           -- a mod car this fast after its respawn has had its push
 function MC.launchCode(m)
   if not m then return MC.SOFT_LAUNCH end
   return type(m) == 'table' and m.semi and MC.SEMI_LAUNCH or MC.NO_LAUNCH
@@ -116,12 +132,13 @@ function MC.tail(model, len)
 end
 -- Both taken out again (the car given back to the game or over to hwTraffic, the styles switched off or unloaded):
 -- thrusters.applyVelocity and beamngEarth_spawnMotion as they were before, no push cap left, the gear helper
--- (launchGear.lua), the warm engine (warmEngine.lua) and the power at speed (topSpeed.lua) unloaded.
+-- (launchGear.lua), the mod car's push on (modPush.lua), the warm engine (warmEngine.lua) and the power at speed (topSpeed.lua) unloaded.
 MC.UNPATCH = 'if _tdsSoftPush2 and thrusters then thrusters.applyVelocity = _tdsSoftPush2 end _tdsSoftPush2 = nil '
   .. 'if _tdsSpawnMotion0 ~= nil then beamngEarth_spawnMotion = _tdsSpawnMotion0 or nil _tdsSpawnMotion0 = nil end '
   .. '_tdsPushCap = nil '
   .. 'if beamngEarth_trafficstyles_launchGear and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_launchGear") end '
   .. 'if beamngEarth_trafficstyles_warmEngine and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_warmEngine") end '
+  .. 'if beamngEarth_trafficstyles_modPush and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_modPush") end '
   .. 'if beamngEarth_trafficstyles_topSpeed and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_topSpeed") end'
 -- (should one break all the same:) a mod car standing still STUCK_S (active, its own driving, no car within STUCK_AHEAD_M ahead, no junction near) is
 -- broken all the same: taken away like a respawn, seen or not (standing in the lane, it was run into, the player too).

@@ -2047,6 +2047,24 @@ class RunFlagTest(unittest.TestCase):
         self.assertEqual(game[0][game[0].index(self.exe) + 1:],
                          [F262, "-userpath", os.path.dirname(self.user), "-console"])
 
+    def test_hybrid_traffic_prepared_only_when_saved_on(self):
+        """PR #2335: off (the default, a missing or broken file) the conversion's module is not even imported."""
+        saved = Path(self.user, "settings", "beamngEarth.json")
+        saved.parent.mkdir(exist_ok=True)
+        for text in (None, "{}", '{"ghostTraffic": false}', '{"ghostTraffic": "yes"}', '{"ghostTraffic": tr'):
+            with self.subTest(text), mock.patch.dict(sys.modules, {"ambientstock": None}):    # (its import would raise)
+                saved.unlink(missing_ok=True)
+                if text is not None:
+                    saved.write_text(text, encoding="utf-8")
+                self.assertEqual(len(self.run_launcher()[0]), 1)
+        saved.write_text('{"ghostTraffic": true}', encoding="utf-8")
+        stock = mock.Mock()
+        with mock.patch.dict(sys.modules, {"ambientstock": stock}):
+            self.run_launcher()
+            stock.prepare.assert_called_once()
+            self.run_launcher(running=True)
+            stock.prepare.assert_called_once()      # (never under a running game)
+
     def test_second_start_after_a_good_one(self):
         """tq 781: the one start without the flag, and the row says so and why (every doubt: ShaderStoreTest in
         test_launcher_linux.py)."""

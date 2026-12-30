@@ -65,7 +65,8 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   no camera in it is left out, and a new reading replaces the data in use only once complete. Only the 0.1 degree tiles within 3 km of the player are kept.
 - **Simplified cars' power** (`topspec`, `topSpeed` in the car; its own switch): past 90 km/h a `simple_traffic` car gets
   the power its full car's figures (top speed, horsepower) call for; it was out of breath at about 150 km/h.
-- **Mod cars in traffic** (off by default): installed mod vehicles join the simple traffic, with a soft, capped launch.
+- **Mod cars in traffic** (off by default): installed mod vehicles join the simple traffic, with a soft launch: pushed to 50 km/h, then helped on
+  to the traffic's speed (`modPush.lua`).
   One too many for the adaptive amount rests, switched off, and is woken when there is room (`_modCarRest`).
 - **Semis** (its own switch): while hwTraffic is installed, up to two of its one-vehicle semis (`us_semi`,
   `hwt_articulated*.pc` in its own zip; nothing of it is included here), only while the player is on a road of 60 km/h and

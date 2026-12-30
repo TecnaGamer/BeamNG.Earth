@@ -52,6 +52,33 @@ class SourceSupervisor(unittest.TestCase):
             self.assertNotIn(key, env)
             self.assertEqual(inherited[key], "old")
 
+    def test_hybrid_traffic_prepared_only_when_saved_on(self):
+        """PR #2335: nothing imported while it is off; on, a Python without numpy leaves the earlier shapes alone."""
+        with tempfile.TemporaryDirectory() as folder:
+            saved = Path(folder, "settings", "beamngEarth.json")
+            saved.parent.mkdir()
+            for text in (None, "{}", '{"ghostTraffic": false}', '{"ghostTraffic": tr'):
+                if text is not None:
+                    saved.write_text(text, encoding="utf-8")
+                with self.subTest(text), mock.patch.dict(sys.modules, {"ambientstock": None, "cdae": None}), \
+                        mock.patch.object(start.install, "say") as say:
+                    start.prepare_traffic(folder, folder)
+                    say.assert_not_called()
+            saved.write_text('{"ghostTraffic": true}', encoding="utf-8")
+            marker = Path(folder, "temp/beamngEarth/shapes/ambient_stock/fleet.json")
+            marker.parent.mkdir(parents=True)
+            marker.write_bytes(b"{}")
+            loaded = {k: v for k, v in sys.modules.items() if k != "cdae" and k.split(".")[0] != "numpy"}
+            with mock.patch.dict(sys.modules, {**loaded, "numpy": None}, clear=True), \
+                    mock.patch.object(start.install, "say") as say:
+                start.prepare_traffic(folder, folder)
+            say.assert_called_once()
+            self.assertEqual(marker.read_bytes(), b"{}")
+            stock = mock.Mock()
+            with mock.patch.dict(sys.modules, {"ambientstock": stock}):
+                start.prepare_traffic(folder, folder)
+            stock.prepare.assert_called_once_with(launcher.game_install_dir, folder, start.install.say)
+
     def test_interrupt_is_not_a_settings_error(self):
         with mock.patch.object(experimental, "read_settings", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
