@@ -36,7 +36,7 @@ pub struct Vote {
 }
 
 impl Probes {
-    /// The next road's samples (roads._urban_samples): at most town.sample_m apart, both ends kept. An empty line has none.
+    /// The next road's samples: at most town.sample_m apart, both ends kept. An empty line has none.
     pub fn road(&mut self, town: &Town, line: &[P], highway: bool) -> Result<(), &'static str> {
         let start = self.points.len();
         self.sample(line, town.sample_m)?;
@@ -68,6 +68,7 @@ impl Probes {
             self.points.push(first);
             return Ok(());
         }
+        // (an infinite or absurd length: its two ends)
         let count = ((total / step_m).ceil() as usize).wrapping_add(1).max(2);
         self.points.try_reserve(count).map_err(|_| "a road with too many town samples")?;
         let step = total / ((count - 1) as f64);
@@ -90,7 +91,7 @@ impl Probes {
         Ok(())
     }
 
-    /// The points beside the samples (roads._beside), after the last road; frontage: the street's edges too.
+    /// The points beside the samples, after the last road; frontage: the street's edges too.
     pub fn sides(&mut self, town: &Town, frontage: bool) -> Result<(), &'static str> {
         let n = self.points.len();
         let size = n.checked_mul(if frontage { 5 } else { 3 }).ok_or("too many town samples")?;
@@ -194,5 +195,53 @@ fn beside(points: &mut [P], n: usize, at: std::ops::Range<usize>, ds: &[f64], la
             points[(2 * k + 1) * n + j] = [p[0] + off[0], p[1] + off[1]];
             points[(2 * k + 2) * n + j] = [p[0] - off[0], p[1] - off[1]];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOWN: Town = Town { sample_m: 20.0, share: 0.5, beside_m: 30.0, highway_m: 90.0, beside_share: 0.35,
+                              both_share: 0.1, street_share: 0.2, edge_m: 9.0 };
+
+    fn samples(line: &[P]) -> Vec<P> {
+        let mut probes = Probes::default();
+        probes.road(&TOWN, line, false).unwrap();
+        probes.points
+    }
+
+    #[test]
+    fn lines_without_a_length() {
+        let p = [8.0, 50.0];
+        assert!(samples(&[]).is_empty());
+        assert_eq!(samples(&[p]), [p]);
+        assert_eq!(samples(&[p, p, p]), [p]);
+        // 30 m with a repeated vertex: three samples, the ends as they are.
+        let q = [8.0, 50.0 + 30.0 / LAT_M];
+        let got = samples(&[p, p, q, q]);
+        assert_eq!((got.len(), got[0], got[2]), (3, p, q));
+    }
+
+    #[test]
+    fn broken_coordinates_take_two_samples() {
+        let p = [8.0, 50.0];
+        for bad in [[f64::INFINITY, 50.0], [-1e30, 50.0]] {
+            let got = samples(&[p, bad]);
+            assert_eq!((got.len(), got[1]), (2, bad));
+        }
+        let got = samples(&[p, [f64::NAN, 50.0], p]);
+        assert!(got.len() == 2 && got.iter().flatten().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn one_answer_per_point() {
+        let mut probes = Probes::default();
+        probes.road(&TOWN, &[[8.0, 50.0]], true).unwrap();
+        probes.sides(&TOWN, true).unwrap();
+        assert_eq!(probes.points, [[8.0, 50.0]; 5]);
+        assert!(probes.votes(&TOWN, &[true; 4]).is_err());
+        let vote = probes.votes(&TOWN, &[true, true, false, true, false]).unwrap().next().unwrap();
+        assert_eq!(vote, Vote { urban: false, both: false, street: true, edge: Some([1.0, 0.0]) });
     }
 }
