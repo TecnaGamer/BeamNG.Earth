@@ -559,7 +559,7 @@ DL_LIVE_S = 120.0
 DL_URGENT_WAIT_S = 10.0             # (the urgent lane's: no live wait)
 _MISS = ("no tile",)                # (_fetch_raw's ready(): a 404 another process remembered)
 # Callers of the raw reads (_note): the module that asked (frames of these skipped), for the telemetry's DEM detail.
-_SKIP_MODULES = frozenset(("dem", "runtimeprofiler", "contextlib", "functools", "threading",
+_SKIP_MODULES = frozenset(("dem", "fast", "runtimeprofiler", "contextlib", "functools", "threading",
                            "concurrent.futures.thread", "concurrent.futures._base", "pools"))
 
 
@@ -2139,7 +2139,7 @@ class Dem:
     def sample(self, lat, lon, zoom, progress=None, *, cached_only=False, decoded=None):
         """Bilinear elevation (m) at arbitrary lat/lon arrays from zoom-level tiles. Points from polardem.FROM_LAT
         (84.9 deg) on (Mapterhorn's heights stop short of 85, Web Mercator at 85.05) come from the Copernicus DEM
-        (polardem.py; 0 m on the Arctic Ocean). earthfast.dem_sample does the work (pixel coordinates, the box of
+        (polardem.py; 0 m on the Arctic Ocean). Rust does the work (pixel coordinates, the box of
         tiles or its groups, the tiles the bilinear reads: only those are asked, the bilinear on them in place); this
         keeps the tile store and the polar DEM. For consecutive cached-only probes in one build, pass the same
         empty dict as decoded to reuse up to four raw decodes (a ProbeTiles also says when raw heights were read).
@@ -2154,15 +2154,14 @@ class Dem:
         else:
             shape = np.broadcast(lat, lon).shape
             lat, lon = np.broadcast_to(lat, shape).ravel(), np.broadcast_to(lon, shape).ravel()
-        fast.require(484, "dem_sample")
         if cached_only:
             tiles = lambda keys: self._cached_sample_tiles(keys, decoded)
         else:
             tiles = lambda keys: self._sample_tiles(keys, progress)
         polar = lambda la, lo: self._polar_heights(la, lo, zoom, cached_only=cached_only)
         max_tiles = 9 if cached_only else MAX_TILES_PER_SAMPLE
-        return fast._ef.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, max_tiles, SPARSE_MIN_TILES,
-                                   SPARSE_RATIO, SPARSE_GROUP, tiles, polar).reshape(shape)
+        return fast.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, max_tiles, SPARSE_MIN_TILES,
+                               SPARSE_RATIO, SPARSE_GROUP, tiles, polar).reshape(shape)
 
     def _cached_raw(self, source, z, x, y):
         return self.disk.read(self._path(source, z, x, y))
@@ -2261,7 +2260,6 @@ class Dem:
         lat = np.asarray(lat, dtype=np.float64)
         lon = np.asarray(lon, dtype=np.float64)
         shape = lat.shape
-        fast.require(484, "dem_sample")
 
         def fetch(keys):
             out = []
@@ -2288,8 +2286,8 @@ class Dem:
                                 memo.popitem(last=False)
                 out.append(a)
             return out
-        return fast._ef.dem_sample(lat.ravel(), lon.ravel(), GLOBAL_ZOOM, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE,
-                                   SPARSE_MIN_TILES, SPARSE_RATIO, SPARSE_GROUP, fetch, lambda la, lo: None).reshape(shape)
+        return fast.dem_sample(lat.ravel(), lon.ravel(), GLOBAL_ZOOM, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE,
+                               SPARSE_MIN_TILES, SPARSE_RATIO, SPARSE_GROUP, fetch, lambda la, lo: None).reshape(shape)
 
     def _polar_heights(self, lat, lon, zoom, *, cached_only=False):
         """(dem_sample's polar) heights at points past polardem.FROM_LAT, None when the polar DEM can't be had."""
