@@ -264,6 +264,7 @@ mod beammp;
 mod railfit;
 mod gridinterp;
 mod imageryprep;
+mod photobudget;
 mod dejunction;
 mod streetlabels;
 mod highwayroutes;
@@ -7349,6 +7350,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mapcells::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_cell, m)?)?;
     imageryprep::register(m)?;
+    photobudget::register(m)?;
         // 259: tunnel entrances (portal: portal_mesh, tunnel_cover_mesh, portal_style)
     m.add_function(wrap_pyfunction!(portal::portal_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::tunnel_cover_mesh, m)?)?;

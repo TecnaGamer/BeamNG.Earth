@@ -13,6 +13,8 @@ pub mod read;
 #[path = "../../earthfast/src/relief/core.rs"]
 pub mod relief;
 pub mod resident;
+#[path = "../../earthfast/src/photobudget/core.rs"]
+pub mod photobudget;
 pub mod roads;
 #[path = "../../earthfast/src/farhorizon/sight.rs"]
 pub mod sight;

@@ -8186,19 +8186,19 @@ class Server:
         except Exception as e:
             log.debug("far texture caps: %s", e)
             return list(fulls)
+        request, pixels = fast._ef.photo_request, fast._ef.photo_pixels
+        ceiling = farpvsmod.UP_PX_MAX
         out = []
         for node, full, la, lo, t in zip(nodes, fulls, lat, lon, tiles):
             try:
-                reach = imagerymod.zoom_for(la, node.size / farpvsmod.UP_PX_MAX)
-                texel = imagerymod.ground_res(la, self.imagery.sharp_zoom(la, lo, reach))
+                size = node.size
+                reach, scale = request(la, size, ceiling)
+                # The lookup may lock the cache or start a probe. Keep it between native calls.
+                source = self.imagery.sharp_zoom(la, lo, reach)
+                px = pixels(scale, source, size, full, ceiling)
             except Exception as e:              # (no imagery chain to ask: the level's own)
                 log.debug("far texture cap %s: %s", t.key, e)
-                out.append(full)
-                continue
-            px = full
-            while px * 2 <= farpvsmod.UP_PX_MAX and node.size / (px * 2) >= texel * 0.9:   # (a z14 tile at 1024 px
-                # over USGS's z16 is 1.885 m against 1.88: the same photos, not enlarged)
-                px *= 2
+                px = full
             out.append(px)
         return out
 
@@ -16017,6 +16017,7 @@ def _local_locks(ap, cache_dir):
 
 def run(ap, args):
     try:            # first, before any startup work (the CDN lookups below fetch): a mixed install never serves
+        imagerymod.require_photo_budget()
         from roadappearance import active as active_road_tint
         if active_road_tint() is not None and not getattr(getattr(fast._ef, "PaintStyle", None), "SUPPORTS_ROAD_TINT", False):
             raise fast.NativeMissing("Road appearance requires a rebuilt earthfast module.")
