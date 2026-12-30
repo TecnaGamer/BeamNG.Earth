@@ -31,6 +31,9 @@ use farselect::{Node, SelSt};
 
 type Key = Arc<str>;
 type Ck = (i64, Key);
+#[path = "reveal.rs"]
+mod reveal;
+
 type Group = (Vec<Key>, Vec<Key>);
 type GKey = (i64, Vec<Key>, Vec<Key>);
 
@@ -657,25 +660,28 @@ impl St {
 }
 
 impl FarState {
-    fn lock(&self, py: Python<'_>) -> PyResult<G<'_>> {
+    fn try_lock(&self) -> PyResult<Option<G<'_>>> {
         let me = tid();
-        loop {
-            match self.st.try_lock() {
-                Ok(g) => {
-                    self.owner.store(me, Ordering::SeqCst);
-                    return Ok(G { g, owner: &self.owner });
+        let g = match self.st.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                if self.owner.load(Ordering::SeqCst) == me {
+                    return Err(PyRuntimeError::new_err("FarState used again from a callback while it is busy"));
                 }
-                Err(TryLockError::Poisoned(p)) => {
-                    self.owner.store(me, Ordering::SeqCst);
-                    return Ok(G { g: p.into_inner(), owner: &self.owner });
-                }
-                Err(TryLockError::WouldBlock) => {
-                    if self.owner.load(Ordering::SeqCst) == me {
-                        return Err(PyRuntimeError::new_err("FarState used again from a callback while it is busy"));
-                    }
-                    py.detach(std::thread::yield_now);
-                }
+                return Ok(None);
             }
+        };
+        self.owner.store(me, Ordering::SeqCst);
+        Ok(Some(G { g, owner: &self.owner }))
+    }
+
+    fn lock(&self, py: Python<'_>) -> PyResult<G<'_>> {
+        loop {
+            if let Some(g) = self.try_lock()? {
+                return Ok(g);
+            }
+            py.detach(std::thread::yield_now);
         }
     }
 
@@ -1068,11 +1074,31 @@ impl FarState {
         self.far_lazy_tick_impl(conn, server)
     }
 
-    /// Connection.pvs_reveal: far tiles a new far PVS no longer hides re-rendered (far_retex).
-    /// (It reads the lease table, server/farowner.py: the interface is checked first.)
-    fn pvs_reveal(&self, conn: &Bound<'_, PyAny>, server: &Bound<'_, PyAny>) -> PyResult<()> {
+    /// Older servers expect this entry to call back and complete the refresh.
+    /// Never silently return a snapshot to such a caller.
+    fn pvs_reveal(&self, _conn: &Bound<'_, PyAny>, server: &Bound<'_, PyAny>) -> PyResult<()> {
         super::restore::lease_abi(server)?;
-        self.pvs_reveal_impl(conn, server)
+        Err(PyRuntimeError::new_err("FAR_REVEAL_ABI 1 requires a matching server"))
+    }
+
+    /// None means busy. Only the host retries, with no guard or native frame held.
+    fn reveal_snapshot<'py>(&self, py: Python<'py>, active: i64) -> PyResult<Option<Bound<'py, PyList>>> {
+        let rows: Vec<_> = {
+            let Some(st) = self.try_lock()? else { return Ok(None) };
+            let ga = self.ga();
+            let visible = reveal::visible(
+                st.desired.iter(),
+                |key| st.ck(ga, active, key),
+                |ck| st.shown.contains_key(ck),
+                |key| st.sent.contains_key(*key),
+            );
+            visible.map(|(ck, t)| (ck, t.obj.clone_ref(py))).collect()
+        };
+        let result = PyList::empty(py);
+        for (ck, tile) in rows {
+            result.append((ck_tuple(py, &ck)?, tile))?;
+        }
+        Ok(Some(result))
     }
 
     /// Connection.far_lazy_tick: the larger far tiles' best photos queued (every FAR_LAZY_EVERY_S at most).
@@ -1961,7 +1987,14 @@ fn conn_send(conn: &Bound<'_, PyAny>, msg: &Bound<'_, PyAny>, limit: usize) -> P
     send_frame(conn, limit, &mut || Ok(super::pyjson::encode_frame(py, msg, Some(&raw))?.as_bytes().to_vec()))
 }
 
+#[pyfunction]
+fn far_texture_short(current: i64, needed: i64, coarse: bool) -> Option<bool> {
+    reveal::texture_short(current, needed, coarse)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("FAR_REVEAL_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(far_texture_short, m)?)?;
     m.add_function(wrap_pyfunction!(conn_send, m)?)?;
     m.add_class::<FarState>()?;
     m.add_function(wrap_pyfunction!(far_swap_groups, m)?)?;

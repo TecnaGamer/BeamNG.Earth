@@ -25,6 +25,7 @@ MODULES = (
     "test_prefetch_chain", "test_demand", "test_roadwidth", "test_roadcorners",
     "test_sketchfab_assets", "test_subsea_tunnels", "test_tunnels",
     "test_host_package", "test_carriageway_solver",
+    "test_far_reveal",
     "test_portugal_imagery",
     "test_rail_crossing_assets",
     "test_external_env", "test_addon_archive", "test_addonrun",

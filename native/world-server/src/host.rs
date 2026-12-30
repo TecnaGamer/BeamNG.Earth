@@ -1,4 +1,6 @@
 //! World session policies shared with the native host and the temporary extension.
+#[path = "../../earthfast/src/host/reveal.rs"]
+pub mod reveal;
 pub mod blockfiles;
 pub mod control;
 pub mod late;

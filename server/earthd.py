@@ -10211,6 +10211,14 @@ def _far_cfg():
             "horizon_max_level": farfield.HORIZON_MAX_LEVEL, "g": globals(), "send_fn": Connection.send}
 
 
+def require_far_reveal():
+    fast.require(739, "far visibility refresh")
+    fast.require_abi("FAR_REVEAL_ABI", 1, "far visibility refresh")
+    cls = getattr(fast._ef, "FarState", None)
+    if not callable(getattr(cls, "reveal_snapshot", None)) or not callable(getattr(fast._ef, "far_texture_short", None)):
+        raise fast.NativeMissing(f"Missing far visibility refresh kernel. {fast.REBUILD}")
+
+
 class _BoundedLru:
     """The dict interface farfield.horizon_grid() uses for its block-maximum cache, over the server's
     OrderedDict: LRU order, at most `size` entries (only the one horizon worker reads and writes it)."""
@@ -14518,7 +14526,8 @@ class Connection:
         needs = self.s.tile_tex_px_many(anchor, [pairs[q][1] for q in idx]) if idx else []
         for q, need in zip(idx, needs):
             info, t = pairs[q]
-            out[q] = info.tex_px < need or (bool(info.coarse) and not self.s.pvs_hidden(anchor, t))
+            short = fast._ef.far_texture_short(info.tex_px, need, bool(info.coarse))
+            out[q] = not self.s.pvs_hidden(anchor, t) if short is None else short
         return out
 
     def far_lazy_tick(self):
@@ -14615,9 +14624,36 @@ class Connection:
         self.pvs_key = None
 
     def pvs_reveal(self):
-        """Far tiles shown (or sent) with less texture than they should have now (a PVS that no longer hides them):
-        stale, re-rendered live nearest first (earthfast FarState.pvs_reveal)."""
-        self._far().pvs_reveal(self, self.s)
+        """Sharpen visible far textures after a PVS change. Query services outside the state snapshot."""
+        far, s = self._far(), self.s
+        abi = getattr(s, "FAR_LEASE_ABI", None)
+        if abi != fast.FAR_LEASE_ABI:
+            raise RuntimeError(f"earthfast speaks the far slot lease interface {fast.FAR_LEASE_ABI}, "
+                               f"the server's Python {abi if abi is not None else 'none'}: "
+                               "install the server and its native module of one release")
+        if self.active is None or s.anchors.get(self.active) is None or self.first_ramp is not None or not s.pvs_on:
+            return
+        aid = self.active
+        while (rows := far.reveal_snapshot(aid)) is None:
+            time.sleep(0)
+        tiles, owner = s.tiles, s.far_owner
+        candidates, pairs = [], []
+        for ck, tile in rows:
+            info = tiles.get(ck)
+            # An active writer may have read the old view. Ask again even if marked stale.
+            if info is None or info.material is None or (info.stale and ck not in owner):
+                continue
+            candidates.append((ck, info))
+            pairs.append((info, tile))
+        count = 0
+        for (ck, info), short in zip(candidates, self.tex_short_many(pairs)):
+            if short:
+                s.far_stale(ck, info, pump=False)
+                count += 1
+        if count:
+            s.pvs_stats["revealed"] += count
+            log.info("far PVS: %d far tiles in sight now, sharpened", count)
+            s._retex_pump()
 
     def ck(self, key):
         """The server's key of far tile `key` under the active anchor (Server.far_ck: a global tile's names none)."""
@@ -15812,6 +15848,7 @@ def run(ap, args):
         fast.rockface_api()
         fast.far_owner_api()
         import bridgetypes
+        require_far_reveal()
         bridgetypes.supports_api("the world server")    # (without it every bridge stood without its piers)
         import threedmr                     # (binds its kernels)
         fast.model_shape_api(threedmr)
