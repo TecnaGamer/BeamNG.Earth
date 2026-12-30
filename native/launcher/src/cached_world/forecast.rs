@@ -1,4 +1,5 @@
-//! This is the only network capability of the pinned terrain server.
+//! This is the only network capability of the pinned terrain server besides
+//! the elevation packs, which never run in the same session.
 //! Only rounded forecast cells may leave the process. Keep errors, request
 //! URLs and response bodies out of the log and the persistent budget.
 mod rate;
@@ -6,32 +7,14 @@ mod rate;
 use earth_world_host::weather::derive;
 use rate::Rate;
 use serde_json::Value;
-use std::{env, io, path::Path, sync::Arc, time::Duration};
-use ureq::{http::Response, tls::TlsConfig, Agent, Body};
+use std::{env, io, path::Path, time::Duration};
+use ureq::{http::Response, Agent, Body};
 
 const LIMIT: u64 = 256 * 1024;
 
 fn agent() -> Agent {
-    // Use the existing radio provider for this preview. No post-quantum
-    // key exchange. Review provider and native object provenance before release.
-    #[expect(deprecated, reason = "rustls 0.23.49 marks ring as classical TLS only")]
-    let tls = TlsConfig::builder()
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .build();
-    Agent::config_builder()
-        .tls_config(tls)
-        .proxy(None)
-        .https_only(true)
-        .max_redirects(0)
-        .http_status_as_error(false)
+    super::http::config()
         .timeout_global(Some(Duration::from_secs(10)))
-        .max_response_header_size(16 * 1024)
-        // Avoid retaining TLS buffers or stale sockets between refreshes.
-        .max_idle_connections(0)
-        .user_agent(format!(
-            "BeamNG.Earth/{} (+https://github.com/TecnaGamer/BeamNG.Earth)",
-            include_str!("../../../../VERSION").trim()
-        ))
         .build()
         .new_agent()
 }

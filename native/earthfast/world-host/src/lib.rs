@@ -23,6 +23,7 @@ pub mod cover;
 pub mod borders;
 pub mod elevation;
 pub mod ground;
+pub mod jobs;
 pub mod leases;
 #[cfg(feature = "map-tiles")]
 #[path = "../../src/pmtiles/native.rs"]
@@ -280,6 +281,7 @@ impl<T: Service> Server<T> {
                             continue;
                         }
                         if pool.available == 0 || client.ground.running >= workers::PER_CLIENT {
+                            client.ground.press(obj.get("anchorId"));
                             client.inbox.frames.push_front(data);
                             client.ground.waiting = true;
                             pool.waiting.push_back(id);

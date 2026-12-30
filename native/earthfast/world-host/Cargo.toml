@@ -6,6 +6,13 @@ license = "MIT"
 publish = false
 description = "Native BeamNG.Earth world session event loop"
 
+# A small stand-in for server/jobworker.py, for tests/jobs.
+[[bin]]
+name = "fake-job-worker"
+path = "tests/jobs/fake.rs"
+test = false
+doc = false
+
 [dependencies]
 crc32fast = { version = "=1.5.4", optional = true }
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"], optional = true }
@@ -18,8 +25,8 @@ earth-ground-query = { path = "../ground-query" }
 earth-float-cache = { path = "../float-cache" }
 earth-elevation = { path = "../../elevation" }
 earth-world = { path = "../../world-server" }
-earth-transport = { path = "../transport", features = ["cancel-blocked"] }
-serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
+earth-transport = { path = "../transport" }
+serde_json = { version = "1.0.157", features = ["raw_value", "float_roundtrip"] }
 serde = { version = "1", default-features = false, features = ["std"] }
 getrandom = { version = "0.4", features = ["std"] }
 
@@ -36,5 +43,5 @@ wet-roads = ["dep:png"]
 
 [build-dependencies]
 # Compile Census polygons into a read-only latitude index, retaining exact coordinates.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 png = { version = "=0.17.16", optional = true }
