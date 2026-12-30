@@ -33,6 +33,8 @@ S.DEFAULTS = {
   modCars = false,       -- installed mod cars join the traffic (modcars.lua), at most modCarsMax of them
   modCarsMax = 3,
   modCarsBad = {},       -- mod car models left out: they "crash" standing right after every spawn (modcars.lua SPAWN_CRASH_*)
+  byCountry = true,      -- the shares and how far over the limit by the country (S.COUNTRY; BeamNG.Earth only)
+  autobahn = true,       -- Germany: no limit on motorways with none posted (S.openRoad)
   mpLocalTraffic = false, -- BeamMP: the traffic and parked cars this player's game spawns not sent to the server (off: shared)
   obstacles = true,
   noRobotVans = true,    -- simple_traffic's robot delivery vans (Careful-Bot) swapped out on fast roads (S.offFastRoads)      -- invisible obstacles on the road ahead of traffic (BeamNG.Earth's stale tree collision): obstacles.lua
@@ -151,7 +153,7 @@ S.ORDER = { 'calm', 'normal', 'reckless' }
 -- kept the old reckless aggression after an update: the log of 2026-11-29 8:07).
 S.SAVED_KEYS = { 'on', 'labels', 'lookahead', 'weather', 'takeOverEarth', 'log', 'earthTuning', 'noPopOut', 'launch',
                  'cameras', 'cameraWarn', 'matchCars', 'lanes', 'overtake', 'hud', 'runYellow', 'modCars', 'modCarsMax', 'modCarsBad',
-                 'obstacles', 'mpLocalTraffic', 'shares' }
+                 'obstacles', 'mpLocalTraffic', 'byCountry', 'autobahn', 'shares' }
 
 -- A car is "seen" (not to be taken away in front of the player): within VIEW_M of the camera, within VIEW_COS of its
 -- forward direction (cos 70 degrees), not behind a building (a ray from the camera hits nothing before it). Kept at
@@ -420,23 +422,98 @@ S.KEEP_LEFT_SHARE = 0.3
 -- the same, the inner lane to the keep-left reckless ones and passing.
 S.LANE_PREF = { calm = { 0, 0.3 }, normal = { 0.15, 0.6 }, reckless = { 0.4, 0.8 } }
 
+-- How a country drives (ISO code), over the window's settings: shares, the window's calm / normal / reckless times
+-- these; road and town, how far over the limit a normal driver goes (km/h; the settings' own ranges where left out).
+-- Estimates: from BeamNG.Earth's own country profiles (speeding.lua), and from what each country fines (Russia and its
+-- neighbours: nothing up to +20). A country not listed drives by the settings as they are.
+S.COUNTRY = {}
+do
+  local function add(codes, shares, road, town)
+    for cc in codes:gmatch('%a%a') do S.COUNTRY[cc] = { shares = shares, road = road, town = town } end
+  end
+  add('CH NO DK SG',       { 1.5, 1.0, 0.4 }, { 0, 7 }, { 0, 4 })       -- dear fines, dense checks
+  add('SE FI IS NL AU NZ', { 1.3, 1.0, 0.5 }, { 1, 9 }, { 0, 5 })
+  add('DE AT LU',          { 1.1, 1.0, 0.8 }, { 2, 13 }, { 1, 8 })
+  add('JP',                { 1.4, 1.0, 0.4 }, { 8, 20 }, { 3, 10 })     -- everybody over the low limits, few race
+  add('GB IE',             { 1.1, 1.0, 0.7 }, { 3, 14 }, { 1, 7 })
+  add('FR ES BE CZ SK SI HU EE', { 1.0, 1.0, 1.0 }, { 3, 15 }, { 2, 10 })
+  add('US CA',             { 0.9, 1.1, 0.9 }, { 7, 20 }, { 4, 13 })     -- "5 to 10 mph over"
+  add('PL PT KR IL HR LT LV', { 0.9, 1.0, 1.2 }, { 5, 19 }, { 4, 14 })
+  add('IT GR RO BG RS TR CY MT ME MK AL BA', { 0.7, 1.0, 1.5 }, { 6, 22 }, { 5, 16 })
+  add('RU BY UA KZ MD KG UZ', { 0.8, 1.1, 1.4 }, { 10, 19 }, { 7, 18 })
+  add('GE AM AZ',          { 0.6, 1.0, 1.9 }, { 8, 25 }, { 7, 20 })
+  add('MX BR AR CO CL PE', { 0.8, 1.0, 1.4 }, { 5, 21 }, { 5, 16 })
+  add('AE SA QA KW OM BH EG IR', { 0.6, 1.0, 1.9 }, { 8, 20 }, { 6, 18 })
+end
+-- Pure: a country's profile (nil: not known, or the switch off)
+function S.country(st, cc)
+  if st.byCountry == false or type(cc) ~= 'string' then return nil end
+  return S.COUNTRY[cc:upper()]
+end
+
+-- Germany's motorways with no limit posted. BeamNG.Earth gives one the class's default, OPEN_KMH, as it does not pass
+-- "maxspeed=none" on. Its graph tells that default from a mapped 120 only in bends (posted < 0: the default); on the
+-- straight the two look the same, and it is taken for open: signed 120s are the rarer by far. (posted > 0: a sign.)
+-- Not a ramp (one lane), not where the road's own bend holds the AI under OPEN_BEND_KMH.
+S.OPEN_COUNTRY = { DE = true }
+S.OPEN_KMH = 120
+S.OPEN_BEND_KMH = 100
+-- the speed there (km/h): 130 is the advised one; a car over OPEN_HEAVY_KG keeps to a truck's
+S.OPEN = { calm = { 105, 130 }, normal = { 125, 170 }, heavy = { 82, 92 } }
+S.OPEN_HEAVY_KG = 3500
+-- Pure: is the road graph's edge e such a road?
+function S.openRoad(e, cc)
+  if type(e) ~= 'table' or type(cc) ~= 'string' or not S.OPEN_COUNTRY[cc:upper()] or not e.oneWay then return false end
+  if type(e.lanes) == 'string' and #e.lanes < 2 then return false end
+  local v, posted = tonumber(e.speedLimit), tonumber(e.posted)
+  if posted and posted > 0 then return false end
+  local legal = posted and posted < 0 and -posted or v
+  if not legal or math.abs(legal * S.KMH - S.OPEN_KMH) > 0.5 then return false end
+  return not v or v * S.KMH >= S.OPEN_BEND_KMH
+end
+
+-- Buses, coaches and trucks: never a reckless driver, the outer lane, and no faster than HEAVY_KMH, whatever the limit
+-- (seen 2026-12-28: a bus doing 150: a 13 m coach of the agent_traffic packs, which give no weight, drew a
+-- reckless driver that keeps to the left lane).
+S.HEAVY_LEN_M = 7
+S.HEAVY_KMH = { 82, 98 }
+-- Pure: a heavy one? len: its length (m), info: its configuration's figures
+function S.isHeavy(len, info)
+  return (tonumber(len) or 0) >= S.HEAVY_LEN_M or type(info) == 'table' and (tonumber(info.Weight) or 0) > S.OPEN_HEAVY_KG
+end
+
 -- A driver: { style, aggression, under (share), overRoad, overTown (m/s) } from the settings and a random function
--- rnd() -> [0, 1); car: the configuration's info (S.carScore; nil: the shares as they are, or st.matchCars off).
-function S.driver(st, rnd, car)
+-- rnd() -> [0, 1); car: the configuration's info (S.carScore; nil: the shares as they are, or st.matchCars off);
+-- big: its length (m, S.isHeavy; nil: not known). cc: the country (S.COUNTRY; nil: none known). open: its speed on an open autobahn (m/s), in Germany only.
+function S.driver(st, rnd, car, cc, big)
   local shares = st.shares
-  if st.matchCars ~= false and car then shares = S.carShares(st.shares, S.carScore(car)) end
+  local heavy = S.isHeavy(big, car)
+  local land = S.country(st, cc)
+  if land then
+    shares = {}
+    for i, k in ipairs(S.ORDER) do shares[k] = (tonumber(st.shares[k]) or 0) * land.shares[i] end
+  end
+  if st.matchCars ~= false and car then shares = S.carShares(shares, S.carScore(car)) end
+  if heavy then
+    local calm, normal = tonumber(shares.calm) or 0, tonumber(shares.normal) or 0
+    shares = { calm = calm, normal = calm + normal > 0 and normal or 1, reckless = 0 }
+  end
   local style = S.pick(shares, rnd())
   local p = st[style]
   local d = { style = style, aggression = lerp(p.aggression, rnd()) }
   if style == 'calm' then
     d.under = lerp(p.under, rnd()) / 100
   elseif style == 'normal' then
-    d.overRoad = lerp(p.overRoad, rnd()) / S.KMH
-    d.overTown = lerp(p.overTown, rnd()) / S.KMH
+    d.overRoad = lerp(land and land.road or p.overRoad, rnd()) / S.KMH
+    d.overTown = lerp(land and land.town or p.overTown, rnd()) / S.KMH
   elseif style == 'reckless' then
     d.keepLeft = rnd() < S.KEEP_LEFT_SHARE    -- (LN.keepLane: the inner lane all the way, not only to pass)
   end
   d.lanePref = d.keepLeft and 1 or lerp(S.LANE_PREF[style], rnd())
+  if style ~= 'reckless' and type(cc) == 'string' and S.OPEN_COUNTRY[cc:upper()] then
+    d.open = lerp(heavy and S.OPEN.heavy or S.OPEN[style], rnd()) / S.KMH
+  end
+  if heavy then d.heavy, d.top, d.lanePref = true, lerp(S.HEAVY_KMH, rnd()) / S.KMH, 0 end
   return d
 end
 
@@ -446,11 +523,12 @@ end
 --               MODEL_REF_KMH, reckless from its aggression (MODEL.reckless.over)
 --   T           time gap factor, on the model's own gap
 --   politeness  MOBIL politeness (0 selfish .. 0.5 courteous)
+--   openV       m/s on a road with no limit (S.openRoad): the driver's own there, a reckless one 165-210 km/h
 --   keepRight   pull toward the outer lane (m/s^2 of the model's lane-change gain; negative: the inner lane)
 S.MODEL = {
   calm = { T = 1.25, politeness = 0.5, keepRight = 0.3 },
   normal = { T = 1.0, politeness = 0.3, keepRight = 0.1 },
-  reckless = { T = 0.7, politeness = 0.05, keepRight = 0, keepLeft = -0.2, over = { 1.15, 1.30 } },
+  reckless = { T = 0.7, politeness = 0.05, keepRight = 0, keepLeft = -0.2, over = { 1.15, 1.30 }, open = { 165, 210 } },
 }
 S.MODEL_REF_KMH = 100
 
@@ -459,7 +537,7 @@ function S.model(d)
   if type(d) ~= 'table' then return nil end
   local m = S.MODEL[d.style]
   if not m then return nil end
-  local v0f
+  local v0f, openV
   if d.style == 'calm' then
     v0f = 1 - (tonumber(d.under) or 0)
   elseif d.style == 'normal' then
@@ -468,8 +546,11 @@ function S.model(d)
     local a = S.DEFAULTS.reckless.aggression
     local u = clamp(((tonumber(d.aggression) or a[1]) - a[1]) / math.max(1e-6, a[2] - a[1]), 0, 1)
     v0f = lerp(m.over, u)
+    openV = lerp(m.open, u) / S.KMH
   end
-  return { v0f = v0f, T = m.T, politeness = m.politeness, keepRight = d.keepLeft and m.keepLeft or m.keepRight }
+  openV = openV or d.open or lerp(S.OPEN[d.style], 0.5) / S.KMH
+  return { v0f = v0f, T = m.T, politeness = m.politeness, keepRight = d.keepLeft and m.keepLeft or m.keepRight,
+    openV = openV }
 end
 
 -- The weather's factor on the calm and normal drivers' cap: rain and snow 0..1. -> 0.6..1
@@ -478,16 +559,20 @@ function S.weatherFactor(rain, snow)
 end
 
 -- A driver's cap (m/s) on a road whose limit is limit (m/s); nil: no cap (reckless) or no limit known.
-function S.cap(d, limit, wf)
+-- open: the road has no limit posted (S.openRoad): the driver's own speed there.
+function S.cap(d, limit, wf, open)
   if d.style == 'reckless' then return nil end
   limit = tonumber(limit)
   if not limit or limit <= 0 or limit == math.huge then return nil end
   local c
-  if d.style == 'calm' then
+  if open and S.OPEN[d.style] then
+    c = d.open or lerp(S.OPEN[d.style], 0.5) / S.KMH
+  elseif d.style == 'calm' then
     c = limit * (1 - (d.under or 0))
   else
     c = limit + ((limit * S.KMH < S.TOWN_KMH) and (d.overTown or 0) or (d.overRoad or 0))
   end
+  if d.top then c = math.min(c, d.top) end
   return math.max(2, c * (wf or 1))
 end
 

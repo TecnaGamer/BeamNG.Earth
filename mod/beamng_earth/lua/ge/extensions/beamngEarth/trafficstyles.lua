@@ -117,6 +117,19 @@ local function limitOf(e)
   return nil
 end
 
+-- The country (ISO code) of BeamNG.Earth's road graph round the player; nil off BeamNG.Earth.
+local function earthCountry()
+  local ng = package.loaded['beamngEarth/navgraph']
+  local ok, g = pcall(function() return ng and ng.graph and ng.graph() end)
+  local cc = ok and type(g) == 'table' and g.rules and g.rules.country or nil
+  if type(cc) == 'string' and cc:match('^%a%a$') then return cc:upper() end
+  return nil
+end
+M._earthCountry = earthCountry
+
+-- Is the edge a German motorway with no limit (S.openRoad)? By M._cc, the country as of the last tick.
+function M._isOpen(e) return st.autobahn ~= false and M._cc ~= nil and S.openRoad(e, M._cc) end
+
 -- The lowest cap ahead along the road (n1 -> n2, the way the car goes), up to look metres: the straightest way on at
 -- every junction (where no way goes on fairly straight the look stops: a turn the AI may or may not take).
 -- -> the lowest cap, the metres to it | nil
@@ -148,7 +161,7 @@ local function lowestAhead(nodes, d, pos, n1, n2, look, wf)
       end
     end
     if not nextId then break end
-    local cap = S.cap(d, limitOf(links[nextId]), wf)
+    local cap = S.cap(d, limitOf(links[nextId]), wf, M._isOpen(links[nextId]))
     if cap and (not best or cap < best) then best, bestAt = cap, dist end
     prev, cur, dx, dy, dist = cur, nextId, ndx, ndy, dist + nl
   end
@@ -164,15 +177,6 @@ local function earthApi()
   return nil
 end
 
--- The country (ISO code) of BeamNG.Earth's road graph round the player; nil off BeamNG.Earth.
-local function earthCountry()
-  local ng = package.loaded['beamngEarth/navgraph']
-  local ok, g = pcall(function() return ng and ng.graph and ng.graph() end)
-  local cc = ok and type(g) == 'table' and g.rules and g.rules.country or nil
-  if type(cc) == 'string' and cc:match('^%a%a$') then return cc:upper() end
-  return nil
-end
-M._earthCountry = earthCountry
 
 -- The road's grip now (winter.lua: 1 dry), looked at every tick; 1 with the 'weather' switch off.
 M._grip = 1
@@ -2018,7 +2022,7 @@ local function tryLaunch(id, v, c, nodes, wf, data)
   if not bend then return true end                                  -- (the road not known: as placed)
   local edge = edgeOf(nodes, tr.n1, tr.n2)
   local limit = limitOf(edge) or tonumber(tr.speedLimit)
-  local target = S.launchSpeed(c.d, limit, S.cap(c.d, limit, wf), c.d.style == 'reckless' and M._playerPace(id, c) or nil)
+  local target = S.launchSpeed(c.d, limit, S.cap(c.d, limit, wf, M._isOpen(edge)), c.d.style == 'reckless' and M._playerPace(id, c) or nil)
   if target and c.d.style == 'reckless' then target = target * (wf or 1) end    -- (the others' by their cap)
   if w.flee then target = S.fleeTarget(target, w.flee, c.hp, c.kg) end
   -- (before a bend: softly, S.softLaunch, not left standing)
@@ -3362,11 +3366,17 @@ function API.driver(rnd, info)
   if type(rnd) ~= 'function' and not (type(rnd) == 'table' and getmetatable(rnd) and getmetatable(rnd).__call) then
     rnd = math.random
   end
-  return S.driver(st, rnd, type(info) == 'table' and info or nil)
+  return S.driver(st, rnd, type(info) == 'table' and info or nil, earthCountry())
 end
 
--- The driver in a car-following model's terms (styles.lua S.model): { v0f, T, politeness, keepRight }
+-- The driver in a car-following model's terms (styles.lua S.model): { v0f, T, politeness, keepRight, openV }
 function API.model(d) return S.model(d) end
+
+-- Is an edge of the road graph (map.getMap()'s link: speedLimit, oneWay, lanes, posted) a German motorway with no limit
+-- (S.openRoad), the player's switch for it on? The caller's drivers go at the model's openV there.
+function API.openRoad(e)
+  return st.on == true and st.autobahn ~= false and S.openRoad(e, earthCountry())
+end
 
 -- Our helpers into a car another mod drives (d: its driver from API.driver; nil: a normal one). -> true when sent
 function API.equip(vid, d)
@@ -3537,6 +3547,7 @@ local function tick()
   M._grip = grip
   local iceSpots = M.WN.slippery(grip) and M.WN.spots() or nil
   local wf = weatherFactor()
+  M._cc = earthCountry()
   -- BeamNG.Earth's loaded ground (its box) and the player's speed, for the cars near its edge
   local ground = nil
   local tp = package.loaded['beamngEarth/terrainpatch']
@@ -3615,14 +3626,15 @@ local function tick()
         if c then signalOff(id, c) end                              -- (no signal left on for the new driver)
         local okI, info, model, cfgKey = pcall(carInfo, id)
         if not okI then info, model, cfgKey = nil, nil, nil end
-        c = { d = S.driver(st, math.random, info), respawn = v.respawnCount, at = -1e9, model = model, config = cfgKey, bornAt = clock }
+        local okLen, len = pcall(function() return getObjectByID(id):getInitialLength() end)
+        c = { d = S.driver(st, math.random, info, M._cc, okLen and len or nil), respawn = v.respawnCount, at = -1e9, model = model, config = cfgKey, bornAt = clock }
         if info then
           local hot = S.carScore(info)
           c.hot = hot and math.floor(hot * 100 + 0.5) / 100
           c.hp, c.kg = tonumber(info.Power), tonumber(info.Weight)
         end
         if st.log then
-          pcall(LOG.note, id, 'driver', { sty = c.d.style, left = c.d.keepLeft or nil, model = model, config = cfgKey, hot = c.hot, hp = c.hp, kg = c.kg })
+          pcall(LOG.note, id, 'driver', { sty = c.d.style, left = c.d.keepLeft or nil, heavy = c.d.heavy, model = model, config = cfgKey, hot = c.hot, hp = c.hp, kg = c.kg, cc = M._cc })
         end
         -- reckless drivers run yellow lights when they could not stop in comfort, and every car stops short of the
         -- line (sighook.lua: the wrapper goes in once, the flags every new driver)
@@ -3757,7 +3769,7 @@ local function tick()
           c.sentMode, c.sent, c.sentAggr = 'off', nil, aggr
         end
       else
-        local cap = S.cap(c.d, limit, wf)
+        local cap = S.cap(c.d, limit, wf, M._isOpen(e))
         if cap and st.lookahead and tr and tr.n1 ~= '' and tr.pos then
           local ahead, at = lowestAhead(nodes, c.d, tr.pos, tr.n1, tr.n2, S.lookDist(v.speed, brakeA), wf)
           cap = S.brakeCap(c.d.style, cap, ahead, at or 0, brakeA)
@@ -3853,6 +3865,7 @@ local function ptrs()
           weather = im.BoolPtr(st.weather), earth = im.BoolPtr(st.takeOverEarth), log = im.BoolPtr(st.log),
           earthTuning = im.BoolPtr(st.earthTuning), noPopOut = im.BoolPtr(st.noPopOut), launch = im.BoolPtr(st.launch),
           cameras = im.BoolPtr(st.cameras), cameraWarn = im.BoolPtr(st.cameraWarn), matchCars = im.BoolPtr(st.matchCars),
+          byCountry = im.BoolPtr(st.byCountry), autobahn = im.BoolPtr(st.autobahn),
           lanes = im.BoolPtr(st.lanes), overtake = im.BoolPtr(st.overtake), hud = im.BoolPtr(st.hud),
           runYellow = im.BoolPtr(st.runYellow), modCars = im.BoolPtr(st.modCars), modCarsMax = im.IntPtr(st.modCarsMax),
           obstacles = im.BoolPtr(st.obstacles), mpLocal = im.BoolPtr(st.mpLocalTraffic),
@@ -3882,6 +3895,14 @@ local function drawWindow()
     if im.Checkbox('Pick the style by the car (hot cars: reckless)##tds_match', p.matchCars) then
       st.matchCars, changed, reassign = p.matchCars[0], true, true
     end
+    if im.Checkbox('Drive as the country does##tds_cc', p.byCountry) then
+      st.byCountry, changed, reassign = p.byCountry[0], true, true
+    end
+    if st.byCountry then
+      im.TextDisabled('  now: ' .. (not M._cc and 'not known (BeamNG.Earth only)'
+        or M._cc .. (S.COUNTRY[M._cc] and '' or ' (no profile: the shares as they are)')))
+    end
+    if im.Checkbox('Germany: no limit on motorways without a sign##tds_ab', p.autobahn) then st.autobahn, changed = p.autobahn[0], true end
     if im.Checkbox('Two lanes one way: reckless pass slow cars on either side##tds_lanes', p.lanes) then st.lanes, changed = p.lanes[0], true end
     if im.Checkbox('One lane each way: reckless pass on the oncoming lane##tds_ovt', p.overtake) then
       st.overtake, changed = p.overtake[0], true
@@ -4163,6 +4184,8 @@ local function hudUpdate()
     if api and api.speedLimit then okU, sl = pcall(api.speedLimit) end
     hud.mph = okU and type(sl) == 'table' and sl.unit == 'mph' or false
     hud.num, hud.lostAt = S.signNumber(lim, hud.mph), nil
+    M._cc = earthCountry()
+    hud.open = M._isOpen(e)
     -- (the country of BeamNG.Earth's road graph: the sign drawn as its own, S.signStyle)
     hud.country = earthCountry() or hud.country
     hud.style = S.signStyle(hud.country)
@@ -4206,7 +4229,17 @@ local function drawHud()
       im.ImDrawList_AddText1(dl, im.ImVec2(x - ts.x / 2, y - ts.y / 2), c, t)
     end
     local style = hud.style or 'vienna'
-    if style == 'us' or style == 'ca' then
+    if hud.open then
+      -- (no limit: Germany's sign 282, a white disc with five slanting black stripes)
+      im.ImDrawList_AddCircleFilled(dl, im.ImVec2(cx, cy), HUD_R, col(0.35, 0.35, 0.35, 1), 48)
+      im.ImDrawList_AddCircleFilled(dl, im.ImVec2(cx, cy), HUD_R - 2, col(1, 1, 1, 1), 48)
+      for i = -2, 2 do
+        local off, r = i * HUD_R * 0.13, HUD_R - 4
+        local half = math.sqrt(r * r - off * off)
+        local ox, oy, hx, hy = off * 0.7071, off * 0.7071, half * 0.7071, half * 0.7071
+        im.ImDrawList_AddLine(dl, im.ImVec2(cx + ox - hx, cy + oy + hy), im.ImVec2(cx + ox + hx, cy + oy - hy), col(0, 0, 0, 1), 3)
+      end
+    elseif style == 'us' or style == 'ca' then
       -- (a white board, a black edge: "SPEED LIMIT" over the figure in the US, "MAXIMUM" in Canada)
       local w, h = HUD_R * 0.82, HUD_R
       im.ImDrawList_AddRectFilled(dl, im.ImVec2(cx - w, cy - h), im.ImVec2(cx + w, cy + h), col(0, 0, 0, 1), 6)

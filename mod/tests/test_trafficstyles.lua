@@ -659,6 +659,64 @@ check('... an ordinary car there is launched, not put back', tpArgs == nil)
 traffic[47], traffic[48] = nil, nil
 for i = #teleported, 1, -1 do if teleported[i] == 47 then table.remove(teleported, i) end end
 
+-- Germany: a motorway with no limit posted (120 by BeamNG.Earth's default), then a signed 100
+do
+  nodes.ab1 = { pos = P(-9000, 0), radius = 3.5, links = {} }
+  nodes.ab2 = { pos = P(-7000, 0), radius = 3.5, links = {} }
+  nodes.ab3 = { pos = P(-6000, 0), radius = 3.5, links = {} }
+  link('ab1', 'ab2', { speedLimit = 33.33, lanes = '++', inNode = 'ab1', outNode = 'ab2', oneWay = true })
+  link('ab2', 'ab3', { speedLimit = 27.78, lanes = '++', inNode = 'ab2', outNode = 'ab3', oneWay = true })
+  local ngWas = package.loaded['beamngEarth/navgraph']
+  local cc = 'DE'
+  local ngT = ngWas or {}
+  local graphWas = ngT.graph
+  ngT.graph = function() return { rules = { country = cc } } end
+  package.loaded['beamngEarth/navgraph'] = ngT
+  local sharesWas, tuningWas = st.shares, st.earthTuning
+  st.shares, st.earthTuning = { calm = 0, normal = 1, reckless = 0 }, false
+  local function capAt(id, n1, n2, x)
+    car(id, n1, n2, x, 30)
+    M.onUpdate(0.6) M.onUpdate(0.6)
+    local cap = speedOf(last(id))
+    traffic[id] = nil
+    M.onUpdate(0.6)
+    return (cap or 0) * 3.6
+  end
+  local open = capAt(71, 'ab1', 'ab2', -8800)
+  check('autobahn: a normal driver past 120 + 5', open >= 124.9 and open <= 170.1, open)
+  local lookWas = st.lookahead
+  st.lookahead = true
+  local near = capAt(72, 'ab1', 'ab2', -7010)
+  st.lookahead = lookWas
+  check('autobahn: down for the 100 ahead', near < 125, near)
+  st.autobahn = false
+  local shutApi = M.api.openRoad({ speedLimit = 33.33, oneWay = true })
+  local shut = capAt(73, 'ab1', 'ab2', -8800)
+  check('autobahn: switched off, by the default limit', shut > 121 and shut < 133.1, shut)
+  st.autobahn = true
+  check('autobahn: the API says so', M.api.openRoad({ speedLimit = 33.33, oneWay = true }) == true
+    and M.api.openRoad({ speedLimit = 27.8, oneWay = true }) == false and M.api.openRoad({ speedLimit = 33.3, oneWay = true, posted = 33.3 }) == false
+    and M.api.openRoad(nil) == false and shutApi == false)
+  cc = 'FR'
+  check('autobahn: the API, not in France', M.api.openRoad({ speedLimit = 33.33, oneWay = true }) == false)
+  local fr = capAt(74, 'ab1', 'ab2', -8800)
+  check('autobahn: not in France', fr >= 122.9 and fr <= 135.1, fr)
+  cc = 'DE'
+  getPlayerVehicle = function() return { getPosition = function() return vec3(-8000, 0, 0) end,
+    getVelocity = function() return vec3(30, 0, 0) end, getDirectionVector = function() return vec3(1, 0, 0) end } end
+  map.findBestRoad = function() return 'ab1', 'ab2', 0 end
+  M.onUpdate(0.6)
+  check('autobahn: the sign shows no limit', M._hud().open == true)
+  map.findBestRoad = function() return 'ab2', 'ab3', 0 end
+  M.onUpdate(0.6)
+  check('autobahn: a signed road its own sign again', M._hud().open == false and M._hud().num == 100, M._hud().num)
+  getPlayerVehicle, map.findBestRoad = nil, nil
+  ngT.graph = graphWas
+  package.loaded['beamngEarth/navgraph'] = ngWas
+  st.shares, st.earthTuning = sharesWas, tuningWas
+  M.onUpdate(0.6)
+end
+
 -- lanes: a straight two-lane one-way road x 2000 -> 3000 (half width 3.5), and a two-way one 0 -> 1500 at y = 5000
 nodes.m1 = { pos = P(2000, 0), radius = 3.5, links = {} }
 nodes.m2 = { pos = P(3000, 0), radius = 3.5, links = {} }

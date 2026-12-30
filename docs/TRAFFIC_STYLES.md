@@ -25,6 +25,12 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
 
 - **The style by the car.** Power per tonne and 0–100 time of the car the traffic already has decide how likely each
   style is (a 420 hp Bolide is reckless ~6 times in 10, a heavy van rarely).
+- **The country** (`S.COUNTRY`, the window's switch): the shares and how far over the limit by the country the road graph
+  names (`graph.rules.country`). The figures are estimates, from `speeding.lua`'s own profiles and what each country fines.
+- **Germany's motorways with no limit** (`S.openRoad`, its own switch): calm 105–130, normal 125–170 km/h, reckless as
+  ever. The graph does not pass "none" on: a motorway at the class default of 120 is taken for open, so on a straight a
+  signed 120 is too. The speed sign on the screen shows sign 282 there.
+- **Heavy vehicles** (7 m and longer, or over 3.5 t): never reckless, the outer lane, 82–98 km/h at most.
 - **Lanes.** Calm and normal drivers keep to the outer lane of a road with two or more lanes their way, reckless ones
   to the inner one; a respawned car is put in the lane its style likes. Left-hand traffic is mirrored.
 - **Overtaking.** On multi-lane roads on either side; on a road with one lane each way a reckless driver may pass a slow

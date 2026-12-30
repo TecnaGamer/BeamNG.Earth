@@ -222,6 +222,8 @@ do
     math.abs(r0.v0f - 1.15) < 1e-9 and math.abs(r1.v0f - 1.30) < 1e-9 and math.abs(rl.v0f - 1.30) < 1e-9
     and r0.T < 1 and r0.politeness < 0.1)
   check('model: reckless keep-left pulls inward, others not', rl.keepRight < 0 and r0.keepRight == 0)
+  check('model: the speed on an open road', math.abs(r0.openV * 3.6 - 165) < 0.01 and math.abs(r1.openV * 3.6 - 210) < 0.01
+    and S.model({ style = 'normal', open = 40 }).openV == 40 and math.abs(S.model({ style = 'calm' }).openV * 3.6 - 117.5) < 0.01)
   check('model: no driver, unknown style -> nil', S.model(nil) == nil and S.model({ style = 'x' }) == nil)
   local seq, i = { 0.1, 0.5, 0.2, 0.9, 0.3 }, 0
   local function rnd() i = i + 1 return seq[(i - 1) % #seq + 1] end
@@ -242,6 +244,85 @@ do
   check('robot van: nothing else in the traffic: the fallback', S.swapFor({ 'robotvan_bamboo' }, math.random, 'covet_base') == 'covet_base')
   check('robot van: no fallback, no swap', S.swapFor({}, math.random, nil) == nil)
   check('robot van: on by default', S.DEFAULTS.noRobotVans == true)
+end
+
+-- the country's way of driving (S.COUNTRY)
+do
+  local function runOf(cc, n, stX)
+    local c, sum, k = { calm = 0, normal = 0, reckless = 0 }, 0, 0
+    for _ = 1, n do
+      local d = S.driver(stX, math.random, nil, cc)
+      c[d.style] = c[d.style] + 1
+      if d.style == 'normal' then sum, k = sum + d.overRoad * 3.6, k + 1 end
+    end
+    return c, sum / math.max(1, k)
+  end
+  local stC = S.merge({})
+  local ch, chOver = runOf('CH', 8000, stC)
+  local ru, ruOver = runOf('ru', 8000, stC)
+  local no, noOver = runOf(nil, 8000, stC)
+  check('country: Switzerland calmer than the settings, Russia less so', ch.reckless < no.reckless and ru.reckless > no.reckless
+    and ch.calm > no.calm, ch.reckless .. ' ' .. no.reckless .. ' ' .. ru.reckless)
+  check('country: over the limit by the country', chOver < noOver and ruOver > noOver, chOver .. ' ' .. noOver .. ' ' .. ruOver)
+  local un = select(2, runOf('ZZ', 4000, stC))
+  check('country: an unlisted one drives by the settings', math.abs(un - noOver) < 1)
+  local off = S.merge({ byCountry = false })
+  check('country: switched off', S.country(off, 'CH') == nil and off.byCountry == false)
+  local none = runOf('GE', 500, S.merge({ shares = { calm = 100, normal = 0, reckless = 0 } }))
+  check('country: a share at 0 stays 0', none.calm == 500)
+  local okT = true
+  for cc, p in pairs(S.COUNTRY) do
+    okT = okT and #cc == 2 and #p.shares == 3 and p.road[1] <= p.road[2] and p.town[1] <= p.town[2]
+  end
+  check('country: the table is whole', okT and S.COUNTRY.DE and S.COUNTRY.US and S.COUNTRY.RU)
+end
+
+-- the open autobahn (S.openRoad)
+do
+  local v120 = 120 / 3.6
+  local function e(t) t.oneWay = t.oneWay ~= false return t end
+  check('autobahn: the class default in a bend', S.openRoad(e { speedLimit = 30, posted = -33.3, lanes = '++' }, 'DE'))
+  check('autobahn: nothing posted, straight', S.openRoad(e { speedLimit = 33.33 }, 'de'))
+  check('autobahn: a sign of 120 in a bend is kept', not S.openRoad(e { speedLimit = 30, posted = 33.3 }, 'DE'))
+  check('autobahn: 100 and 130 are signs', not S.openRoad(e { speedLimit = 100 / 3.6 }, 'DE') and not S.openRoad(e { speedLimit = 130 / 3.6 }, 'DE'))
+  check('autobahn: a tight bend, a one-lane ramp, a two-way road are not', not S.openRoad(e { speedLimit = 20, posted = -33.3 }, 'DE')
+    and not S.openRoad(e { speedLimit = v120, lanes = '+' }, 'DE') and not S.openRoad(e { speedLimit = v120, oneWay = false }, 'DE'))
+  check('autobahn: Germany only', not S.openRoad(e { speedLimit = v120 }, 'AT') and not S.openRoad(e { speedLimit = v120 }, nil)
+    and not S.openRoad(nil, 'DE'))
+  local lo, hi = 1e9, 0
+  for _ = 1, 4000 do
+    local d = S.driver(S.merge({ shares = { calm = 0, normal = 1, reckless = 0 } }), math.random, nil, 'DE')
+    local c = S.cap(d, v120, 1, true) * 3.6
+    lo, hi = math.min(lo, c), math.max(hi, c)
+    if S.cap(d, v120) * 3.6 > 134 then hi = 999 end
+  end
+  check('autobahn: normal 125-170 there, by the sign elsewhere', lo >= 124.9 and lo < 128 and hi > 167 and hi <= 170.1, lo .. ' ' .. hi)
+  local truck = S.driver(S.merge({ shares = { calm = 0, normal = 1, reckless = 0 } }), math.random, { Weight = 9000, Power = 300 }, 'DE')
+  check('autobahn: a truck keeps under 92', S.cap(truck, v120, 1, true) * 3.6 <= 92.1)
+  check('autobahn: a driver from before the border', math.abs(S.cap({ style = 'calm', under = 0 }, v120, 1, true) * 3.6 - 117.5) < 0.1)
+  check('autobahn: reckless still without a cap', S.cap({ style = 'reckless' }, v120, 1, true) == nil)
+  check('autobahn: rain slows it too', S.cap({ style = 'calm', open = 30 }, v120, 0.8, true) == 24)
+  local keep = S.merge({ autobahn = false })
+  check('settings: the new switches are kept', keep.autobahn == false and S.merge({}).autobahn == true)
+  local saved = {}
+  for _, k in ipairs(S.SAVED_KEYS) do saved[k] = true end
+  check('settings: the new switches are saved', saved.byCountry and saved.autobahn)
+end
+
+-- buses and trucks: no reckless driver, the outer lane, a bus's speed
+do
+  local bad = nil
+  for _ = 1, 200 do
+    local d = S.driver(S.merge({ shares = { calm = 0, normal = 0, reckless = 1 } }), math.random, nil, 'RU', 12.9)
+    local cap = S.cap(d, 130 / 3.6)
+    if d.style == 'reckless' or d.keepLeft or d.lanePref ~= 0 or not d.heavy or cap * 3.6 > 98.01 then bad = d.style .. ' ' .. tostring(cap) end
+  end
+  check('a 13 m coach, reckless drivers only: a normal one, 98 km/h at most', bad == nil, bad)
+  local d = S.driver(S.merge({ shares = { calm = 0, normal = 1, reckless = 0 } }), math.random, nil, nil, 12.9)
+  check('... in town by the limit', S.cap(d, 50 / 3.6) < 70 / 3.6)
+  check('a heavy truck by its weight, a van not', S.isHeavy(nil, { Weight = 9000 }) and not S.isHeavy(5.5, { Weight = 2400 }) and not S.isHeavy(nil, nil))
+  local r = S.driver(S.merge({ shares = { calm = 0, normal = 0, reckless = 1 } }), math.random, nil, 'RU', 4.8)
+  check('a car: as before', r.style == 'reckless' and not r.heavy and S.cap(r, 30) == nil)
 end
 
 print(string.format('%d passed, %d failed', passed, failed))
