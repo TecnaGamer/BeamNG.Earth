@@ -13,6 +13,8 @@ pub mod roads;
 pub mod slope;
 pub mod surface;
 pub mod zoom;
+#[path = "../../earthfast/src/warm/core.rs"]
+pub mod warm;
 
 #[derive(Clone, Copy)]
 pub struct Quantizer {

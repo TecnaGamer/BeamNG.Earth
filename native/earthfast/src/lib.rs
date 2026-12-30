@@ -314,6 +314,7 @@ mod railseam;
 mod stageshare;
 mod terrainio;
 mod terrainpacks;
+mod warm;
 mod terraintex;
 mod classgrid;
 mod frontage;
@@ -8209,6 +8210,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // and one-time wipe of our photo packs in the game's terrain texture cache, server/terrainpacks.py)
     routemarker::register(m)?;
     terrainpacks::register(m)?;
+    warm::register(m)?;
     // foot_landing_points, foot_landing (footlanding.rs, #1605: footbridges.add calls them)
     footlanding::register(m)?;
     launchcrash::register(m)?;

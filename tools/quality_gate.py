@@ -34,6 +34,7 @@ MODULES = (
     "test_shape_river_port", "test_blockcache",
     "test_barriers", "test_boundary_rendering",
     "test_container",
+    "test_warm_policy",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
     "test_apppaths", "test_env_keys",
     "test_check_locales_tool", "test_i18n_readable",
