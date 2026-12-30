@@ -279,10 +279,16 @@ hidden = {}
 pool.activeVehs = { 70, 72 }
 pool:setMaxActiveAmount(1)
 check('pool: only seen ones left: none goes yet', #hidden == 0 and pool.maxActiveAmount == 2, table.concat(hidden, ','))
-M.onUpdate(0.1)
-check('... still seen: still there', #hidden == 0)
+local tries, wrappedSet = 0, pool.setMaxActiveAmount
+pool.setMaxActiveAmount = function(...) tries = tries + 1 return wrappedSet(...) end
+for _ = 1, 4 do M.onUpdate(0.1) end
+check('... not looked at again every frame', tries == 0, tries)
+for _ = 1, 16 do M.onUpdate(0.1) end                 -- (2 s in all: each try sets the next one's time)
+check('... but about every 0.5 s', tries >= 3 and tries <= 4, tries)
+check('... still seen: still there', #hidden == 0 and pool.maxActiveAmount == 2)
+pool.setMaxActiveAmount = wrappedSet
 traffic[72].pos = P(700, 0)
-M.onUpdate(0.1)
+M.onUpdate(0.5)
 check('... one out of sight: it goes, the amount as asked', hidden[1] == 72 and #hidden == 1 and pool.maxActiveAmount == 1, table.concat(hidden, ','))
 traffic[72].pos = P(300, 0)
 hidden = {}

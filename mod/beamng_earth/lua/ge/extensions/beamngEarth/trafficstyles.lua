@@ -809,7 +809,7 @@ local function wrapPool(want)
       if goes > 0 then
         local okO, keyed, unseen = pcall(poolOrder, self)
         if okO and wanted > 0 and unseen < goes then
-          M._later = { pool = self, amount = wanted, limit = n - unseen }
+          M._later = { pool = self, amount = wanted, limit = n - unseen, at = clock + 0.5 }
           amount, goes = M._later.limit, unseen
         end
         if okO and st.log then
@@ -828,12 +828,14 @@ local function wrapPool(want)
   end
 end
 M._wrapPool = wrapPool     -- (tests)
--- The amount asked for, once the cars it was held for are out of sight (now: at once).
+-- The amount asked for, once the cars it was held for are out of sight (now: at once). Looked at every 0.5 s, not every
+-- frame: each try sorts the list with a camera check and a ray per car, and sets M._later (its time too) again.
 function M._poolLower(now)
   local l = M._later
   if not l then return end
   if l.pool ~= poolWrapped and not now then M._later = nil return end        -- (the traffic set up anew)
   if now or l.pool.maxActiveAmount ~= l.limit then M._later = nil end       -- (set by someone else: theirs)
+  if M._later and clock < l.at then return end
   if l.pool.maxActiveAmount == l.limit then l.pool:setMaxActiveAmount(l.amount) end
 end
 
