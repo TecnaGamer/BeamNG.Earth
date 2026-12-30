@@ -78,14 +78,16 @@ fn process_birth(pid: u32, handle: Option<usize>) -> Option<u64> {
 
 #[cfg(not(windows))]
 #[pyfunction]
-fn process_pss(pid: u32) -> Option<f64> {
-    read::report(&read::Proc, pid)
+fn process_pss(py: Python<'_>, pid: u32) -> Option<f64> {
+    // The kernel walks every mapping of the process for this file (many ms at 1-2 GB): not under the interpreter lock,
+    // the server's other threads go on.
+    py.detach(|| read::report(&read::Proc, pid))
 }
 
 #[cfg(not(windows))]
 #[pyfunction]
-fn process_pss_parts(pid: u32) -> Option<(f64, f64)> {
-    read::parts(&read::Proc, pid)
+fn process_pss_parts(py: Python<'_>, pid: u32) -> Option<(f64, f64)> {
+    py.detach(|| read::parts(&read::Proc, pid))
 }
 
 #[cfg(windows)]
