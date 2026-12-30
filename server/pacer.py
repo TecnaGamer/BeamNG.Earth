@@ -51,7 +51,7 @@ def pace():
 
 def exiting(wait_s):
     """The process exits (fast.py's atexit hook): wake the threads sleeping in pace() and wait (at most wait_s) until
-    they are out of it. pace() is called back from the kernels (sun_scores, the horizon march, colormatch's blurs): a
+    they are out of it. pace() is called back from the kernels (colormatch's blurs, ratio and seams): a
     thread asleep in it when the interpreter finalized was ended by CPython < 3.14 with pthread_exit through the
     kernel's Rust frames (fast.py, _exit_hook). True when none is left."""
     _exit.set()
