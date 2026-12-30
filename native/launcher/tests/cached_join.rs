@@ -296,6 +296,40 @@ fn offline_first_join_publishes_and_releases_a_ticketed_revision() {
     stop(&mut server);
 }
 
+#[test]
+fn plant_layer_is_local_to_each_driver_and_does_not_need_an_anchor() {
+    let root = fixture();
+    let (mut server, port, sid) = launch(&root.0);
+    let mut first = connect(port);
+    let mut second = connect(port);
+    hello(&mut first, &sid);
+    hello(&mut second, &sid);
+    send(
+        &mut first,
+        json!({"type":"plants","id":7,"lat":53.737,"lon":-0.997,"r_km":3}),
+    );
+    send(
+        &mut second,
+        json!({"type":"plants","id":9,"lat":0,"lon":0,"r_km":0.1}),
+    );
+    assert_eq!(
+        receive(&mut second, "plants_result"),
+        json!({"type":"plants_result","id":9,"items":[]})
+    );
+    let frame = frame::read_frame(&mut first).unwrap().unwrap();
+    assert_eq!(
+        frame,
+        br#"{"type":"plants_result","id":7,"items":[{"id":"osm:w34383063","lat":53.738016,"lon":-0.999763,"name":"Drax Power Station","fuel":"B","mw":3960,"closed":false,"closedYear":0,"km":0.21}]}"#
+    );
+    send(&mut first, json!({"type":"plants","lat":0,"id":8}));
+    assert_eq!(
+        receive(&mut first, "plants_result"),
+        json!({"type":"plants_result","id":8,"items":[],"error":"KeyError: 'lon'"})
+    );
+    drop((first, second));
+    stop(&mut server);
+}
+
 fn stop(server: &mut Server) {
     request_stop(&server.0);
     let start = Instant::now();

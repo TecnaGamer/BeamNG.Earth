@@ -10,6 +10,7 @@ mod files;
 mod forecast;
 mod layout;
 pub(super) mod manual;
+mod plants;
 mod platform;
 #[cfg(feature = "bundled-mod")]
 mod presence;
