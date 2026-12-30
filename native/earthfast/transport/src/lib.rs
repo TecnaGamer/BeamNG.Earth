@@ -53,6 +53,8 @@ struct Inbox {
     evs: Vec<Ev>,
     /// the wake byte is written and Python has not taken the inbox since
     woken: bool,
+    /// Native jobs can finish between the consumer checking its queue and sleeping.
+    notified: bool,
     /// a stall logged for the frames waiting now (once per stall)
     stall_logged: bool,
 }
@@ -414,11 +416,26 @@ impl Host {
         self.addr.port()
     }
 
-    /// A single consumer waits for the next batch. Empty means timeout or shutdown.
+    /// Wake the native consumer after publishing a result to its own queue.
+    /// Calls coalesce until the next wait, so check that queue after every
+    /// batch, even an empty one. Does not retain the host or signal a foreign waker.
+    pub fn notifier(&self) -> impl Fn() + Send + Sync + 'static {
+        let weak = Arc::downgrade(&self.shared);
+        move || {
+            let Some(shared) = weak.upgrade() else { return };
+            if !std::mem::replace(&mut shared.inbox().notified, true) {
+                shared.ready.notify_one();
+            }
+        }
+    }
+
+    /// A single consumer waits for the next batch. Empty means timeout,
+    /// shutdown or a native notification.
     pub fn wait(&self, timeout: Duration) -> Vec<Ev> {
-        let (ib, _) = self.shared.ready.wait_timeout_while(self.shared.inbox(), timeout, |ib| {
-            ib.evs.is_empty() && !self.shared.stopping()
+        let (mut ib, _) = self.shared.ready.wait_timeout_while(self.shared.inbox(), timeout, |ib| {
+            ib.evs.is_empty() && !ib.notified && !self.shared.stopping()
         }).unwrap_or_else(|p| p.into_inner());
+        ib.notified = false;
         self.drain(ib)
     }
 
@@ -560,6 +577,47 @@ mod tests {
     }
 
     #[test]
+    fn native_notifications_survive_early_completion_and_do_not_replace_events() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let host = Host::start(listener, Options::default()).unwrap();
+        let weak = Arc::downgrade(&host.shared);
+        let notify = host.notifier();
+        notify();
+        notify();
+        assert!(!host.shared.inbox().woken);
+        assert!(host.take().is_empty());
+        let start = Instant::now();
+        assert!(host.wait(TIMEOUT).is_empty());
+        assert!(start.elapsed() < TIMEOUT);
+        assert!(!host.shared.inbox().notified);
+        notify();
+        host.shared.push(Ev::Drained(3));
+        assert!(host.shared.inbox().woken);
+        assert!(matches!(host.wait(TIMEOUT).as_slice(), [Ev::Drained(3)]));
+        assert!(!host.shared.inbox().notified);
+        host.shutdown();
+        drop(host);
+        assert!(weak.upgrade().is_none());
+        notify();
+    }
+
+    #[test]
+    fn native_job_wakes_wait_without_network_traffic() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let host = Host::start(listener, Options::default()).unwrap();
+        let notify = host.notifier();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            notify();
+        });
+        let start = Instant::now();
+        assert!(host.wait(TIMEOUT).is_empty());
+        assert!(start.elapsed() < TIMEOUT);
+        worker.join().unwrap();
+        host.shutdown();
+    }
+
+    #[test]
     fn standalone_round_trip_and_clean_eof() {
         let (host, mut client) = connected();
         let mut events = host.wait(TIMEOUT);
@@ -596,10 +654,56 @@ mod tests {
             assert!(Instant::now() < until, "reader never reached its pause");
             std::thread::yield_now();
         }
+        let start = Instant::now();
         host.shutdown();
+        assert!(start.elapsed() < TIMEOUT, "took {:?}", start.elapsed());
         assert!(matches!(host.shared.inbox().evs.first(), Some(Ev::Connect(_))));
         drop(host);
         assert!(weak.upgrade().is_none(), "queued connection retained the host");
+    }
+
+    /// The client keeps its end open and does nothing (a frozen game): this side must still end at once.
+    #[test]
+    fn a_silent_client_does_not_hold_up_the_end() {
+        for (what, end) in [
+            ("close", WireCore::close as fn(&WireCore)),
+            ("abort", WireCore::abort),
+            ("abort of a full writer", |w| {
+                w.write_owned(vec![0; 64 << 20]);
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(w.pending() > 0, "the client's buffers took everything");
+                w.abort();
+            }),
+        ] {
+            let (host, _client) = connected();
+            let Some(Ev::Connect(wire)) = host.wait(TIMEOUT).pop() else { panic!("missing connection") };
+            std::thread::sleep(Duration::from_millis(50)); // (the reader blocks in its read by now)
+            let start = Instant::now();
+            end(&wire);
+            assert!(matches!(host.wait(TIMEOUT).as_slice(), [Ev::End(n, None)] if *n == wire.id), "{what}");
+            host.shutdown();
+            assert!(start.elapsed() < TIMEOUT, "{what} took {:?}", start.elapsed());
+        }
+    }
+
+    /// close() lets a paused reader read on while the queue still goes out: that read must end with the host too.
+    #[test]
+    fn a_paused_reader_does_not_hold_up_the_end_after_close() {
+        let (host, mut client) = connected();
+        client.write_all(&frame::frame(&vec![0; wire::READ_HIGH + 1])).unwrap();
+        let Some(Ev::Connect(wire)) = host.wait(TIMEOUT).into_iter().next() else { panic!("missing connection") };
+        let until = Instant::now() + TIMEOUT;
+        while wire.unread_bytes() == 0 {
+            assert!(Instant::now() < until, "reader never reached its pause");
+            std::thread::yield_now();
+        }
+        wire.write_owned(vec![0; 64 << 20]);
+        wire.close();
+        std::thread::sleep(Duration::from_millis(50)); // (the reader blocks in its next read by now)
+        assert!(wire.pending() > 0, "the client's buffers took everything");
+        let start = Instant::now();
+        host.shutdown();
+        assert!(start.elapsed() < TIMEOUT, "took {:?}", start.elapsed());
     }
 
     #[test]

@@ -276,7 +276,7 @@ def paints_edge_line(cls, style):
 # Ramps and slip roads (Overture subclass "link", any class): one lane and its shoulders, whatever the class
 # (Columbia's US-29 ramps were drawn 13 m wide, a whole motorway, 2026-10-14 photos): m paved by lanes a way.
 LINK_SHOULDER_M = 1.75
-LINK_M = {1: 8.3, 2: 13.1}
+LINK_M = {1: 8.3, 2: 13.1}     # one lane 4.8 + two shoulders 1.75 each; two lanes 4.8 each + the same shoulders
 LINK_LANE_M = 4.8       # a one-lane ramp's lane between its shoulders
 URBAN_ARTERIAL = {"trunk": 13.2}     # primaries in towns are often 2 lanes (Lancaster County's PA-340)
 LANE_M = 3.3            # m per lane when counting the lanes a carriageway holds
@@ -1152,7 +1152,7 @@ def _facts_load(feats, kind, extra):
 # (bakepack.py), in place of the code hash; the plans' key holds it too (plancache.plans_format). Bump it whenever a
 # change makes other facts (level ranges, specs, lane flow, grade separations or their inputs' rules), or players keep
 # the old ones; tests/test_bake_formats.py fails until it is bumped.
-FACTS_FORMAT = 65     # 65: 63 and 64 together (each part's branch alone used its number; 64's was made before 63's deck widths), 2026-12-29; 64: separately mapped sidewalks with per-side overrides and inferred untagged sides (PR #1595), 2026-12-29; 63: India's road profile (indiaroads.py, BNE_IN_ROADS, PR #1799): unmapped rural widths by IRC:73, town streets by IRC:86, no raised footpath on minor streets the map says nothing about, 1.8 m footpaths (IRC:103), decks and tunnels as wide as their roads, 2026-12-29; 62: a motorway's lanes at their real width (LANE_W, GitHub #1785), 2026-12-29; 60: a merged road whose main way is not in the cell takes its lanes from its ways that are (osm_own_way_lanes, GitHub #1768), 2026-12-29; 48 to 59 and 61 are other branches'; 47: a one-way street's bridge at least ONEWAY_DECK_M wide (_structure_width: the level ranges of the roads it crosses), 2026-12-27; 46: the road train, 2026-12-26: 36 with the bridge branch's mapped ranges (END_HOME_M, a mapped bridge past a road it ends over) and the tunnel branch's level ranges (gradesep.VERSION 4) in the same facts (37 to 45 are other open branches'); 36: the regional gravel rule in the US only where enough of the area's roads have a surface tag (REGIONAL_US_TAGGED, GitHub #1321), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
+FACTS_FORMAT = 67     # 67: the outside contributors' batch (65 on its branch alone): India's road profile (indiaroads.py, BNE_IN_ROADS, PR #1799): unmapped rural widths by IRC:73, town streets by IRC:86, no raised footpath on minor streets the map says nothing about, 1.8 m footpaths (IRC:103), decks and tunnels as wide as their roads; and separately mapped sidewalks with per-side overrides and inferred untagged sides (PR #1595), 2026-12-30; 66 (PR #2389) and 65 are other branches'; 64: a one-way ramp's mapped width far over its lanes is not taken, and every cell's copy of a road without its mapped width has one lane count (width_rejected, _home_lanes), 2026-12-29; 63 is another branch's; 62: a motorway's lanes at their real width (LANE_W, GitHub #1785), 2026-12-29; 60: a merged road whose main way is not in the cell takes its lanes from its ways that are (osm_own_way_lanes, GitHub #1768), 2026-12-29; 48 to 59 and 61 are other branches'; 47: a one-way street's bridge at least ONEWAY_DECK_M wide (_structure_width: the level ranges of the roads it crosses), 2026-12-27; 46: the road train, 2026-12-26: 36 with the bridge branch's mapped ranges (END_HOME_M, a mapped bridge past a road it ends over) and the tunnel branch's level ranges (gradesep.VERSION 4) in the same facts (37 to 45 are other open branches'); 36: the regional gravel rule in the US only where enough of the area's roads have a surface tag (REGIONAL_US_TAGGED, GitHub #1321), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
 
 
 # The measured widths' specs' own version (road_specs with widths: in their facts key's extra, beside FACTS_FORMAT, so
@@ -5062,6 +5062,9 @@ WIDTH_PLATFORM_X = 1.6      # the road revamp plan's WIDTH repair (section 2.2):
                             # #901). (The lower side of the plan's rule is left out: a mapped width under 0.7 x the
                             # lanes is as often a lane count too high, Avenue de Verdun at Porte d'Italie mapped 2 lanes
                             # and 3.6 m is one lane on the aerial.)
+                            # A one-way ramp, motorway or trunk too, where the map has its lanes: the ramps of Boston's
+                            # Bowker Overpass, two lanes each and mapped 33.5 m (110 ft, all of it), lay over each
+                            # other as one slab (42.35017, -71.09200)
 
 
 def _lane_evidence(feats):
@@ -5103,9 +5106,11 @@ def width_rejected(feats):
     width), read from its home cell's copy where that is at hand (home_copy: every copy of a segment round its home
     decides alike, whichever lane tags its own cell joined), else its own; with none anywhere only a trunk (not a link)
     is tested, as two lanes: a motorway, a link or any other road without lane data keeps its width (one carriageway of
-    a big motorway carries 5-6 lanes; a wide street has no lanes tag). A one-way carriageway keeps its width (a divided
-    road's is mapped as wide as its roadway, and the pairing caps it, dual_cap). Only a width wider than the fewest
-    lanes allow asks for the home copy. Never in place: the readers of a mapped width ask width_table / mapped_osm_width.
+    a big motorway carries 5-6 lanes; a wide street has no lanes tag). A one-way street keeps its width (a divided
+    road's is mapped as wide as its roadway, and the pairing caps it, dual_cap); a one-way link with lane data is
+    tested as well (its shoulders are in the two SHOULDER_M; not by the measuring rules, MEASURING). Only a width wider
+    than the fewest lanes allow asks for the home copy. Never in place: the readers of a mapped width ask width_table /
+    mapped_osm_width.
     Remembered on feats. MA Route 2's 30.5 m and 18.3 m (100 ft / 60 ft rights-of-way) on a two-lane trunk, GitHub
     #901 (earthfast roadnet::widthlanes::width_rejected).
 
@@ -5130,6 +5135,7 @@ def _width_rejected_made(feats):
     import mapgeom
     import roadlanes
     fast.require(404, "width_rejected")
+    fast.require(0, "width_rejected's ramps")      # (its interface: fast.ROAD_ABIS)
     # (the input contract, roadnet::pyobj::Contract: the attrs an exact dict, class / subtype / osm_width and the width
     # rule's columns None, exact lists / tuples or 1-D numpy arrays of numbers, text or objects of None / bool / int /
     # float / str / numpy scalars, the width rule a mapgeom.RuleTable; anything else TypeError)
@@ -5138,7 +5144,8 @@ def _width_rejected_made(feats):
     return fast._ef.width_rejected(
         feats, n, list(STYLE), feats.attrs, lambda: _rule_cols(feats.rules.get("oneway"), n)[0],
         lambda: roadlanes.links(feats), lambda: _road_rules(feats), wt if nw else None, nw, ow,
-        lambda: _osm_values(feats, "width", None, None), float(WIDTH_PLATFORM_X), _lane_evidence, home_copy)
+        lambda: _osm_values(feats, "width", None, None), float(WIDTH_PLATFORM_X), _lane_evidence, home_copy,
+        MEASURING not in feats.__dict__)
 
 
 def width_table(feats):
@@ -5235,27 +5242,52 @@ def _osm_values(feats, name, lo, hi):
 HOME_LANE_CLASSES = frozenset(("motorway", "trunk", "primary", "secondary", "tertiary"))
 
 
+def _width_off(feats):
+    """(n,) bool: the features with a mapped width width_rejected takes out (none on the measuring layer)."""
+    out = np.zeros(len(feats), bool)
+    if MEASURING not in feats.__dict__:
+        rows, osm = width_rejected(feats)
+        if len(rows) and np.any(rows):
+            out[np.asarray(feats.rules["width"].feature)[rows]] = True
+        out[:len(osm)] |= osm
+    return out
+
+
 def _home_lanes(feats, classes, own):
     """own (OpenStreetMap's lane count per feature, NaN none) with, for a road of HOME_LANE_CLASSES that has none here,
     its home cell's (home_copy's), else the first of the other cells its points lie in, by name (Revamped roads only:
     lanegraph.MODE surface). A cell joins the tags of the ways in it, so one copy of a road had its count and the next
     cell's had none (24 places, 2026-12-22: 51 of 769 copies away from home, and 30 of 761 roads whose OSM way lies
     outside their home cell: a two-lane ramp bridge at Cincinnati, GitHub #1744, one lane wide). A count of its own
-    stays: either may be a same-named way's (earthfast osmjoin), the layer does not tell which."""
+    stays: either may be a same-named way's (earthfast osmjoin), the layer does not tell which.
+    A road whose mapped width is no carriageway's (width_rejected) is drawn by its lanes, so with both kinds of roads
+    every copy of it takes one count, its home cell's before its own: a ramp mapped 31 m wide, 4 lanes in one cell and
+    none in the next, was 31 m in both and would step to its class's width at the cell's edge."""
     import lanegraph
     me = feats.__dict__.get("_bnge_cell")
-    if lanegraph.MODE != "surface" or me is None or feats.__dict__.get("_bnge_neighbours") is None:
+    if me is None or feats.__dict__.get("_bnge_neighbours") is None:
+        return own
+    every = lanegraph.MODE == "surface"
+    wide = _width_off(feats)
+    if not every and not wide.any():
         return own
     import mapcells
     homes, out, counts = _home_cells(feats), np.array(own, np.float64), {}
     po, ro, co = feats.part_off, feats.ring_off, feats.coord_off
+    said = {}                                   # (a wide road's copies without that count: what lane data they have)
     for i, c in enumerate(classes):
-        if np.isfinite(out[i]) or c not in HOME_LANE_CLASSES:
+        if not wide[i] and (not every or np.isfinite(out[i]) or c not in HOME_LANE_CLASSES):
             continue
         ll = np.asarray(feats.lonlat[co[ro[po[i]]]:co[ro[po[i + 1]]]], np.float64)
         cells = {str(k) for k in mapcells.cells_of(ll[:, 1], ll[:, 0])}
         for cell in [homes[i]] + sorted(cells - {homes[i]}):
+            if cell == me[0] and np.isfinite(own[i]):
+                out[i] = own[i]                 # (a wide one's own, in its turn)
+                break
             got = _copy_in(feats, i, cell)      # (None for this cell itself)
+            if wide[i] and (cell == me[0] or got is not None):
+                at, j = (feats, i) if cell == me[0] else got
+                said.setdefault(i, []).append(int(_lane_evidence(at)[j]))
             if got is None:
                 continue
             other, j = got
@@ -5264,6 +5296,8 @@ def _home_lanes(feats, classes, own):
             if np.isfinite(counts[id(other)][j]):
                 out[i] = counts[id(other)][j]
                 break
+        else:       # (no plain count in any: lanes:forward alone, or a section's)
+            out[i] = next((n for n in said.get(i, ()) if n > 0), out[i])
     return out
 
 

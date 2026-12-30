@@ -224,6 +224,13 @@ class SnowgroundBuildTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "sample lattice"):
                 build.kernel_metadata(self.kernel)
 
+    def test_kernel_identity_covers_its_sources(self):
+        digest = hashlib.sha256()
+        for name in ("snowground.rs", "snowobs.rs", "snowobs/bands.rs", "dm.rs", "dm/ops.rs"):
+            source = (build.ROOT / "native/earthfast/src" / name).read_bytes()
+            digest.update(source.replace(b"\r\n", b"\n") + b"\0")
+        self.assertEqual(build.kernel_metadata(self.kernel)["kernel_sha256"], digest.hexdigest())
+
     def test_land_at_west_edge_pole_and_high_north(self):
         land = np.full((129, 129), 225, np.float32)
         for key in [(0, 204), (720, 0), (600, 40)]:

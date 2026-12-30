@@ -81,15 +81,20 @@ To see, check and compare what a server change does to a place without the game:
 
 **What CI runs** is defined in `.github/workflows/quality.yml`, the source of truth; every job in it must pass. Its
 `regression` job (Linux and Windows) checks the checked-in Rust module, rebuilds it, then runs `tools/quality_gate.py`
-(the selected server modules, the Lua tests, some `.mjs` tests, one Rust crate's tests and a package build); other
-jobs test Rust crates with their own feature flags. To run the gate locally, build the Rust module (below), then run
-it with the environment quality.yml gives that step and the whole workflow (today these two; check the file):
+(the selected server modules, the Lua tests, `tools/native_server_gate.py`, `tools/native_drift.py` (a report only),
+`tools/native_compare.py`, some `.mjs` tests, one more Rust crate's tests and a package build); other jobs test Rust
+crates with their own feature flags. To run the gate locally, build the Rust module (below), then run it with the
+environment quality.yml gives that step and the whole workflow (today these two; check the file):
 
 ```sh
 BNE_TELEMETRY=off BNE_REQUIRE_SNOWPACK=1 .venv/bin/python tools/quality_gate.py
 ```
 
 In PowerShell: `$env:BNE_TELEMETRY="off"; $env:BNE_REQUIRE_SNOWPACK="1"; .\.venv\Scripts\python tools\quality_gate.py`.
+
+`tools/native_compare.py` only warns, like `tools/native_drift.py`, while no release has the native server: a change of
+the Python server alone needs nothing more. It fails only when the Python server ends before or during the comparison.
+
 GitHub may hold a new contributor's first run until a maintainer starts it. A red job you believe is unrelated: say
 so in the PR, with the failing test name. Name the tests you ran in the PR, and what you could not run ("not tested
 in game").

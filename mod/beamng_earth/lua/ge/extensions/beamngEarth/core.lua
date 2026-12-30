@@ -1915,14 +1915,28 @@ local function onMessage(msg)
     if msg.radius ~= nil then M.setFarRadius(msg.radius) end
   elseif t == 'user_dir_mismatch' then  -- the server writes its files where this game does not look (GitHub #770)
     st.userDirMismatch = msg
-    log('E', 'beamngEarth', 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses '
-      .. tostring(msg.game) .. (msg.kept == false and ': start BeamNG.Earth with --user-dir and that folder'
+    -- two servers, two fields: the Python server's kept says whether it saved the game's folder for its next start, the
+    -- native launcher sends saved = false, as it saves nothing; an older server sends neither and saved it
+    local detail = 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses ' .. tostring(msg.game)
+    local notice
+    if msg.saved == false then
+      -- A session-only launcher leaves preferences untouched. Restarting with the same arguments cannot fix this.
+      notice = 'The map cannot load because the server and game use different BeamNG user folders. '
+        .. 'Close the game and BeamNG.Earth. Relaunch BeamNG.Earth with the option --user-dir "'
+        .. tostring(msg.game) .. '".'
+      log('E', 'beamngEarth', detail .. '. ' .. notice)
+      msg.relaunch = notice
+    else
+      log('E', 'beamngEarth', detail .. (msg.kept == false and ': start BeamNG.Earth with --user-dir and that folder'
         or ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)'))
-    guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning',
-      msg = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
-        .. 'cannot load. ' .. (msg.kept == false and M.relaunchText()
+      msg.relaunch = M.RELAUNCH_TEXT
+      if msg.kept == false then msg.relaunch = M.notKeptText(msg.game) end
+      notice = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
+        .. 'cannot load. ' .. (msg.kept == false and msg.relaunch
           or 'Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
-          .. '(' .. tostring(msg.game) .. ').') })
+          .. '(' .. tostring(msg.game) .. ').')
+    end
+    guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning', msg = notice })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
     st.loadProgress = msg
   elseif t == 'share_info' then        -- BeamMP shared generation v2: our share code and weight (mpsession poses)
@@ -4867,6 +4881,7 @@ function M.restartServer()
   local r, sr = M._restart, M._srvrestart
   if sr.BUSY[r.phase] then return false, 'a restart is under way' end
   if not (net.isConnected() and st.sessionId) then return false, 'the world server is not connected' end
+  if st.userDirMismatch and st.userDirMismatch.saved == false then return false, M.relaunchText() end
   if not st.restartable then
     return false, 'this world server was not started by the BeamNG.Earth app: restart it by hand'
   end
@@ -4886,11 +4901,14 @@ end
 M.RELAUNCH_TEXT = 'The world server uses a different BeamNG user folder: close the game and BeamNG.Earth and start BeamNG.Earth again.'
 -- (user_dir_mismatch kept == false: the server did not keep the game's folder, so a new start alone changes nothing; an
 -- older server says nothing)
+function M.notKeptText(game)
+  return 'BeamNG.Earth does not switch to the game\'s folder by itself here: close the game and BeamNG.Earth, then start '
+    .. 'BeamNG.Earth with the option --user-dir "' .. tostring(game) .. '".'
+end
+-- (what the mismatch message said to do: onMessage)
 function M.relaunchText()
   local m = st.userDirMismatch
-  if not (m and m.kept == false) then return M.RELAUNCH_TEXT end
-  return 'BeamNG.Earth does not switch to the game\'s folder by itself here: close the game and BeamNG.Earth, then start '
-    .. 'BeamNG.Earth with the option --user-dir "' .. tostring(m.game) .. '".'
+  return m and m.relaunch or M.RELAUNCH_TEXT
 end
 -- For the settings page (settings.uiState): the settings waiting for a restart (values: the player's, as in effect;
 -- order: theirs; needs: settings.NEEDS),

@@ -5,3 +5,57 @@ edition = "2021"
 description = "BeamNG.Earth launcher decisions and Steam status"
 license = "MIT"
 publish = false
+default-run = "earth-launcher"
+
+# The world host's stand-in for server/jobworker.py, for tests/cached_join/worker.rs.
+[[bin]]
+name = "fake-session-worker"
+path = "../earthfast/world-host/tests/jobs/fake.rs"
+required-features = ["cached-world"]
+test = false
+doc = false
+
+[[bin]]
+name = "earth-launcher"
+path = "src/main.rs"
+required-features = ["app"]
+
+[dependencies]
+# Use the same ring provider as the radio client. Restrict the opt-in
+# forecast and elevation transports to verified TLS, Mozilla roots and bounded gzip.
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"], optional = true }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+earth-texdds = { path = "../texdds", optional = true }
+earth-world = { path = "../world-server", optional = true }
+serde_json = { version = "1.0.157", features = ["raw_value", "float_roundtrip"], optional = true }
+serde = { version = "1", default-features = false, features = ["std"], optional = true }
+sha2 = { version = "0.10", optional = true }
+earth-world-host = { path = "../earthfast/world-host", optional = true }
+earth-transport = { path = "../earthfast/transport", optional = true }
+getrandom = { version = "0.4", features = ["std"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[features]
+default = ["app"]
+# The native launcher. Without it: app_paths and steam only, no dependencies.
+app = ["dep:earth-world", "dep:serde_json", "dep:serde"]
+# shader_stamp.rs, Unix only: its digest, the game's mod list and settings, names in a folder held open (openat and the
+# like). native/earthfast switches this one on without "app": it has all three crates anyway, serde_json with both features.
+shader-stamp = ["dep:sha2", "dep:serde_json", "dep:libc"]
+snowpack-reader = ["cached-world", "earth-world-host/snowpack-reader"]
+weather-http = ["cached-world", "earth-world-host/wet-roads", "dep:ureq", "dep:rustls"]
+elevation-http = ["cached-world", "dep:ureq", "dep:rustls"]
+embedded-mod = ["bundled-mod"]
+bundled-mod = ["cached-world", "dep:earth-texdds"]
+cached-world = ["app", "earth-world-host/map-tiles", "earth-world-host/worldcover", "serde/derive", "dep:zstd", "dep:libm", "dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
+
+[build-dependencies]
+zstd = { version = "0.13", default-features = false, optional = true }
+libm = { version = "0.2", optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[dev-dependencies]
+sha2 = "0.10"
+earth-float-cache = { path = "../earthfast/float-cache" }
