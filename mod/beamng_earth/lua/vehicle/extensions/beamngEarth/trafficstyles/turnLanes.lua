@@ -246,7 +246,9 @@ M.guard = { holds = 0, frees = 0, replans = 0, noReplan = 0 }
 
 -- Pure: the first object in the target lane (side +1 right, -1 left) of a car at pos heading dir moving at vel,
 -- length len; objects {id = {pos, vel, dirVec}}. Returns id, along (m, + ahead), closing (m/s, + when it is faster).
-function M.sideBusy(pos, dir, vel, len, side, objects, selfId)
+-- lenOf(id) (optional): the other one's length; a semi's position is just behind its nose, its box 18 m back from there
+M.LONG_M, M.NOSE_M = 15, 2.5
+function M.sideBusy(pos, dir, vel, len, side, objects, selfId, lenOf)
   if not (pos and dir and objects and side and side ~= 0) then return nil end
   local dx, dy = dir.x, dir.y
   local dn = math.sqrt(dx * dx + dy * dy)
@@ -267,6 +269,10 @@ function M.sideBusy(pos, dir, vel, len, side, objects, selfId)
         local closing = ovA - evA
         local behind = len + M.GUARD_BEHIND_M + math.max(0, closing) * M.GUARD_BEHIND_S + math.max(0, ovA) * M.GUARD_GAP_S
         local ahead = len + M.GUARD_AHEAD_M + math.max(0, -closing)
+        if along >= ahead and along < ahead + 30 and lenOf then
+          local okL, l = pcall(lenOf, id)
+          if okL and type(l) == 'number' and l >= M.LONG_M then ahead = ahead + l - M.NOSE_M end
+        end
         if along > -behind and along < ahead then return id, along, closing end
       end
     end
@@ -286,7 +292,8 @@ function M.guardLaneChange(r)
   local ex = md and md.positions and r.path and md.positions[r.path[lc.pathIdx or 0] or '']
   local nearExit = ex and ((ex.x - pos.x) ^ 2 + (ex.y - pos.y) ^ 2) < M.GUARD_EXIT_M ^ 2
   M.len = M.len or (obj.getInitialLength and obj:getInitialLength()) or 4.6
-  local id, along, closing = M.sideBusy(pos, dir, vel, M.len, side, mapmgr.getObjects() or {}, objectId)
+  local id, along, closing = M.sideBusy(pos, dir, vel, M.len, side, mapmgr.getObjects() or {}, objectId,
+    obj.getObjectInitialLength and function(oid) return obj:getObjectInitialLength(oid) end or nil)
   if id and nearExit then
     -- the lane never came free before the fork: a new route from here, not a late lane change
     if not lc.tdsReplan then

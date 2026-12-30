@@ -32,6 +32,8 @@ S.DEFAULTS = {
   cameraWarn = true,     -- ... and the player is told of one ahead
   modCars = false,       -- installed mod cars join the traffic (modcars.lua), at most modCarsMax of them
   modCarsMax = 3,
+  hwSemis = true,        -- hwTraffic's one-vehicle semis in the traffic, while that mod is installed (modcars.lua SEMI_*)
+  hwSemisMax = 2,
   modCarsBad = {},       -- mod car models left out: they "crash" standing right after every spawn (modcars.lua SPAWN_CRASH_*)
   byCountry = true,      -- the shares and how far over the limit by the country (S.COUNTRY; BeamNG.Earth only)
   autobahn = true,       -- Germany: no limit on motorways with none posted (S.openRoad)
@@ -154,7 +156,7 @@ S.ORDER = { 'calm', 'normal', 'reckless' }
 -- What the settings file keeps: the window's switches and the shares. The ranges stay the mod's (a saved copy of them
 -- kept the old reckless aggression after an update: the log of 2026-11-29 8:07).
 S.SAVED_KEYS = { 'on', 'labels', 'lookahead', 'weather', 'takeOverEarth', 'log', 'earthTuning', 'noPopOut', 'launch',
-                 'cameras', 'cameraWarn', 'matchCars', 'lanes', 'overtake', 'hud', 'runYellow', 'modCars', 'modCarsMax', 'modCarsBad',
+                 'cameras', 'cameraWarn', 'matchCars', 'lanes', 'overtake', 'hud', 'runYellow', 'modCars', 'modCarsMax', 'modCarsBad', 'hwSemis', 'hwSemisMax',
                  'obstacles', 'mpLocalTraffic', 'byCountry', 'autobahn', 'topSpeed', 'parked', 'shares' }
 
 -- A car is "seen" (not to be taken away in front of the player): within VIEW_M of the camera, within VIEW_COS of its
@@ -358,6 +360,7 @@ function S.merge(saved)
   local st = copy(S.DEFAULTS, keep)
   for _, k in ipairs(S.ORDER) do st.shares[k] = clamp(st.shares[k], 0, 100) end
   st.modCarsMax = math.floor(clamp(tonumber(st.modCarsMax) or S.DEFAULTS.modCarsMax, 1, 8))
+  st.hwSemisMax = math.floor(clamp(tonumber(st.hwSemisMax) or S.DEFAULTS.hwSemisMax, 1, 4))
   return st
 end
 

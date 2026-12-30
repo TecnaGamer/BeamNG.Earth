@@ -1350,6 +1350,63 @@ trafficState = 'off'
 M.onTrafficStopped()
 check('traffic stopped: ours deleted', deleted[502] == true and next(M.getModCars().ids) == nil)
 st.modCars, trafficState = false, 'on'
+-- hwTraffic's semis: only with its files there, on a road for one, none in BeamMP with shared traffic
+do
+  local fs0, mpc0, road0, map0 = rawget(_G, 'FS'), rawget(_G, 'MPCoreNetwork'), map.findClosestRoad, map.getMap
+  local files = {}
+  FS = { fileExists = function(_, p) return files[p] == true end, findFiles = function() return {} end }
+  local limit = 13.9
+  local nodesS = { sa = { pos = P(0, 0), radius = 4, links = {} }, sb = { pos = P(100, 0), radius = 4, links = {} } }
+  nodesS.sa.links.sb = { inNode = 'sa', outNode = 'sb', lanes = '-+', speedLimit = limit }
+  map.findClosestRoad = function() return 'sa', 'sb' end
+  map.getMap = function() return { nodes = nodesS } end
+  local n0 = #spawned
+  local function run(s) for _ = 1, s * 2 do M.onUpdate(0.5) end end
+  check('semis: on by default, two at most', st.hwSemis == true and st.hwSemisMax == 2)
+  run(40)
+  check('semis: none without hwTraffic', #spawned == n0)
+  files['/vehicles/us_semi/hwt_articulated.pc'] = true
+  run(60)
+  check('semis: none while the player is in a side street', #spawned == n0, #spawned - n0)
+  nodesS.sa.links.sb.speedLimit = 27.8
+  run(20)
+  local sp = spawned[n0 + 1]
+  check('semis: one on a fast road, hwTraffic\'s own configuration', #spawned == n0 + 1 and sp.group[1].model == 'us_semi'
+    and sp.group[1].config == 'hwt_articulated', #spawned - n0)
+  M.onVehicleGroupSpawned({ 510 }, 1, 'tdsModCars')
+  check('semis: counted as one, with its own push', M.getModCars().ids[510] and M.getModCars().ids[510].semi == true
+    and sentCmd(510, 'dt = 1.5'))
+  run(25)
+  M.onVehicleGroupSpawned({ 511 }, 1, 'tdsModCars')
+  run(60)
+  check('semis: two at most', #spawned == n0 + 2, #spawned - n0)
+  MPCoreNetwork = { isMPSession = function() return true end }
+  check('semis: none wanted in BeamMP with shared traffic', M._semiWant() == 0)
+  MPCoreNetwork = mpc0
+  st.hwSemis = false
+  M.onUpdate(1.1)
+  check('semis: switched off, gone', next(M.getModCars().ids) == nil and deleted[510] and deleted[511])
+  -- the road frame: a semi ahead is there down to its tail; round a semi itself, what is behind counts from its tail
+  local g0 = getObjectByID
+  getObjectByID = function(id)
+    return { getJBeamFilename = function() return id >= 520 and id < 530 and 'us_semi' or 'etk800' end,
+      getInitialLength = function() return id >= 520 and id < 530 and 21 or 4.6 end }
+  end
+  M._tails = {}
+  local f = { dx = 1, dy = 0, rx = 0, ry = -1, lat = 0, r = 3.6, w = 3.6, n = 2, idx = 1 }
+  local function ob(x, y) return { pos = P(x, y), vel = { x = 25, y = 0, z = 0 }, dirVec = { x = 1, y = 0, z = 0 } } end
+  local o = M._othersIn(f, 1, P(0, 0), { [520] = ob(30, 0) })
+  local near, far = 1e9, -1e9
+  for _, q in ipairs(o) do near, far = math.min(near, q.ahead), math.max(far, q.ahead) end
+  check('a semi 30 m ahead: its tail 11.5 m ahead', math.abs(near - 11.5) < 0.01 and far == 30, near .. ' ' .. far)
+  o = M._othersIn(f, 1, P(0, 0), { [2] = ob(30, 0) })
+  check('a car: one point', #o == 1 and o[1].ahead == 30)
+  o = M._othersIn(f, 520, P(0, 0), { [2] = ob(-10, 0), [3] = ob(-30, 0) })
+  table.sort(o, function(a, b) return a.id < b.id end)
+  check('round a semi: beside its box is beside it, behind counts from its tail', o[1].ahead > -0.2 and math.abs(o[2].ahead + 11.5) < 0.01)
+  getObjectByID, M._tails = g0, {}
+  FS, map.findClosestRoad, map.getMap = fs0, road0, map0
+end
 for _ = 1, 6 do M.onUpdate(0.5) end               -- (the traffic's cars taken up again for the unload below)
 
 -- invisible obstacles: a wall across the road at x 270 that the static ray hits, no tree drawn there

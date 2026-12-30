@@ -306,7 +306,7 @@ do
   check('settings: the new switches are kept', keep.autobahn == false and keep.topSpeed == false and S.merge({}).autobahn == true)
   local saved = {}
   for _, k in ipairs(S.SAVED_KEYS) do saved[k] = true end
-  check('settings: the new switches are saved', saved.byCountry and saved.autobahn and saved.topSpeed and saved.parked)
+  check('settings: the new switches are saved', saved.byCountry and saved.autobahn and saved.topSpeed and saved.parked and saved.hwSemis)
 end
 
 -- buses and trucks: no reckless driver, the outer lane, a bus's speed

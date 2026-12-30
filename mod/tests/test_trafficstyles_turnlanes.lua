@@ -200,6 +200,11 @@ do
   local function o(x, y, v, dy) return { pos = P(x, y), dirVec = P(0, dy or 1), vel = P(0, (dy or 1) * v), active = true } end
   local pos, vel = P(0, 0), P(0, 25)
   check('guard: beside on the right', TL.sideBusy(pos, N, vel, 4.6, 1, { [2] = o(3.6, 0, 25) }, 1) == 2)
+  do   -- a semi ahead in the lane moved into: its position 20 m on, its box right beside
+    local function lenOf(id) return id == 2 and 21 or 4.6 end
+    check('guard: beside a semi\'s box', TL.sideBusy(pos, N, vel, 4.6, 1, { [2] = o(3.6, 20, 25) }, 1, lenOf) == 2)
+    check('guard: a car that far on is not in the way', TL.sideBusy(pos, N, vel, 4.6, 1, { [3] = o(3.6, 20, 25) }, 1, lenOf) == nil)
+  end
   check('guard: the left free', TL.sideBusy(pos, N, vel, 4.6, -1, { [2] = o(3.6, 0, 25) }, 1) == nil)
   check('guard: 30 m back 11 m/s faster', TL.sideBusy(pos, N, vel, 4.6, -1, { [2] = o(-3.6, -30, 36) }, 1) == 2)
   check('guard: 40 m back at our speed', TL.sideBusy(pos, N, vel, 4.6, -1, { [2] = o(-3.6, -40, 25) }, 1) == nil)

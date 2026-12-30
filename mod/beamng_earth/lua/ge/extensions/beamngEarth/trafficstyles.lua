@@ -926,7 +926,7 @@ function M._liveCars(data, id)
           local okV, vel = pcall(function() return ob:getVelocity() end)
           if okP and p and (not okA or act ~= false) then
             local sp = okV and vel and math.sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z) or tonumber(data[oid] and data[oid].speed) or 0
-            out[#out + 1] = { pos = p, speed = sp, data = data[oid] }
+            out[#out + 1] = { pos = p, speed = sp, data = data[oid], id = oid }
           end
         end
       end
@@ -935,7 +935,7 @@ function M._liveCars(data, id)
   if not okE then
     for oid, o in pairs(data) do
       local p = oid ~= id and (o.pos or (o.tracking and o.tracking.pos)) or nil
-      if p then out[#out + 1] = { pos = p, speed = tonumber(o.speed) or 0, data = o } end
+      if p then out[#out + 1] = { pos = p, speed = tonumber(o.speed) or 0, data = o, id = oid } end
     end
   end
   return out
@@ -954,7 +954,7 @@ local function carAhead(data, id, tr, m)
     local p = o.pos
     local rx, ry = p.x - tr.pos.x, p.y - tr.pos.y
     local along, side = rx * fx + ry * fy, math.abs(rx * fy - ry * fx)
-    if along > 0 and along <= m and side <= (o.data and 4 or 2.5) then
+    if along > 0 and along - (along > m and M._tailOf(o.id) or 0) <= m and side <= (o.data and 4 or 2.5) then
       if not slowest or o.speed < slowest then slowest = o.speed end
     end
   end
@@ -1043,7 +1043,8 @@ local function launchKnown(oid, rc, prevCap)
   if c and c.respawn == rc and c.launched then k = c.launched end
   local pc = prevCap[oid]
   if pc and (not k or pc < k) then k = pc end
-  if modCars.ids[oid] then k = math.min(k or MC.PUSH_MAX_MS, MC.PUSH_MAX_MS) end
+  local mm = modCars.ids[oid]
+  if mm then k = math.min(k or MC.pushMax(mm), MC.pushMax(mm)) end
   return k
 end
 -- -> the cap (m/s) for car id from the cars ahead in its lane | nil (none). justRespawned: id -> true for the cars
@@ -1075,7 +1076,7 @@ local function pushCapFor(data, id, v, justRespawned, prevCap)
           if k then vAhead = k end
         end
         if vAhead then
-          local c = S.pushCap(along, vAhead)
+          local c = S.pushCap(along - M._tailOf(oid), vAhead)      -- (a semi: to its tail)
           if not cap or c < cap then cap = c end
         end
       end
@@ -1111,7 +1112,7 @@ local function pushCapUpdate()
     local since = w.placedAt and clock - w.placedAt or 0
     if w.placedAt and since <= PUSHCAP_WATCH_S then
       local cap = pushCapFor(data, id, v, justRespawned, prevCap)
-      if modCars.ids[id] and cap and cap >= MC.PUSH_MAX_MS then cap = nil end   -- (its own cap does it)
+      if modCars.ids[id] and cap and cap >= MC.pushMax(modCars.ids[id]) then cap = nil end   -- (its own cap does it)
       if (cap == nil) ~= (w.cap == nil) or (cap and math.abs(cap - w.cap) >= 1) then
         send(id, cap and string.format('_tdsPushCap = %.1f', cap) or '_tdsPushCap = false')
         if cap and st.log then
@@ -1210,8 +1211,25 @@ end
 M._roadFrame = roadFrame     -- (tests)
 
 -- The other vehicles round a car in its road frame: { id, ahead, lat (m right of the centre line), v (along) }.
+-- A long one (modcars.lua MC.tail: a semi) stands in it as points down its body to its tail, so the one behind it sees
+-- the box and one beside the box does not take the lane for free; round a semi itself, what is behind its position is
+-- counted from its own tail.
+M._tails = {}                -- id -> { m, at }
+function M._tailOf(id)
+  if type(id) ~= 'number' or id < 0 then return 0 end
+  local t = M._tails[id]
+  if t and clock - t.at < 30 and clock >= t.at then return t.m end
+  local ok, m = pcall(function()
+    local o = getObjectByID(id)
+    return MC.tail(o:getJBeamFilename(), o:getInitialLength())
+  end)
+  t = { m = ok and m or 0, at = clock }
+  M._tails[id] = t
+  return t.m
+end
 local function othersIn(f, id, pos, objs)
   local out = {}
+  local mine = M._tailOf(id)
   local me = be and be.getPlayerVehicleID and be:getPlayerVehicleID(0) or nil
   for oid, ob in pairs(objs or {}) do
     local p = oid ~= id and ob and ob.pos or nil
@@ -1221,15 +1239,31 @@ local function othersIn(f, id, pos, objs)
       local side = ox * f.rx + oy * f.ry
       if math.abs(ahead) < 600 and math.abs(side) < 25 then
         local vel = ob.vel
-        out[#out + 1] = { id = oid, ahead = ahead, lat = side + f.lat,
-                          v = vel and (vel.x * f.dx + vel.y * f.dy) or 0, parked = ob.parked or nil,
-                          player = (oid == me) or nil }
+        local v = vel and (vel.x * f.dx + vel.y * f.dy) or 0
+        local function add(a, s)
+          if mine > 0 and a < 0 then a = math.min(-0.1, a + mine) end
+          out[#out + 1] = { id = oid, ahead = a, lat = s + f.lat, v = v, parked = ob.parked or nil, player = (oid == me) or nil }
+        end
+        add(ahead, side)
+        local tail = M._tailOf(oid)
+        local d = tail > 0 and (ob.dirVec or vel)
+        local dl = d and math.sqrt(d.x * d.x + d.y * d.y) or 0
+        if dl > 0.1 then
+          local ax, sx = (d.x * f.dx + d.y * f.dy) / dl, (d.x * f.rx + d.y * f.ry) / dl
+          local k = 0
+          repeat
+            k = math.min(tail, k + MC.TAIL_STEP_M)
+            add(ahead - ax * k, side - sx * k)
+            out[#out].len = k + MC.NOSE_M
+          until k >= tail
+        end
       end
     end
   end
   return out
 end
 
+M._othersIn = othersIn       -- (tests)
 -- Lane moves made lately (no two cars into the same lane near each other at once: they met there in game).
 local recentMoves = {}
 local function noteMove(pos, lane)
@@ -3784,7 +3818,7 @@ local function tick()
         -- (every car, not only the mod cars: BeamNG.Earth's own launch made soft too (thrusters.applyVelocity over 0.5 s at
         -- least, no one-step spin of the tyres), its one-frame push set stock ETK coupes swaying, in game 2026-11-30; a mod
         -- car's push capped at MC.PUSH_MAX_MS as well)
-        if send(id, modCars.ids[id] and MC.NO_LAUNCH or MC.SOFT_LAUNCH) then patched[id] = true end
+        if send(id, MC.launchCode(modCars.ids[id])) then patched[id] = true end
         if respawned and st.launch then c.launch = { expires = clock + LAUNCH_GIVE_UP_S } end
         c.laneAt = clock + LN.SETTLE_S                                -- (no lane moves until it has settled)
         cars[id] = c
@@ -4011,6 +4045,7 @@ local function ptrs()
           byCountry = im.BoolPtr(st.byCountry), autobahn = im.BoolPtr(st.autobahn), topSpeed = im.BoolPtr(st.topSpeed),
           lanes = im.BoolPtr(st.lanes), overtake = im.BoolPtr(st.overtake), hud = im.BoolPtr(st.hud),
           runYellow = im.BoolPtr(st.runYellow), modCars = im.BoolPtr(st.modCars), modCarsMax = im.IntPtr(st.modCarsMax),
+          hwSemis = im.BoolPtr(st.hwSemis ~= false), hwSemisMax = im.IntPtr(st.hwSemisMax or 2),
           obstacles = im.BoolPtr(st.obstacles), parked = im.BoolPtr(st.parked ~= false), mpLocal = im.BoolPtr(st.mpLocalTraffic),
           calm = im.IntPtr(st.shares.calm), normal = im.IntPtr(st.shares.normal), reckless = im.IntPtr(st.shares.reckless) }
   return ptr
@@ -4055,6 +4090,17 @@ local function drawWindow()
     end
     if im.Checkbox('Reckless drivers run yellow lights##tds_yellow', p.runYellow) then
       st.runYellow, changed, reassign = p.runYellow[0], true, true
+    end
+    if im.Checkbox('Semis in traffic (hwTraffic\'s, while it is installed)##tds_semi', p.hwSemis) then
+      st.hwSemis, changed = p.hwSemis[0], true
+    end
+    if st.hwSemis then
+      if im.SliderInt('Semis at most##tds_semin', p.hwSemisMax, 1, 4) then st.hwSemisMax, changed = p.hwSemisMax[0], true end
+      local nS = 0
+      for _, m in pairs(modCars.ids) do if type(m) == 'table' and m.semi then nS = nS + 1 end end
+      im.TextDisabled(mpSession() and not st.mpLocalTraffic and '  none in BeamMP with shared traffic (the others may not have them)'
+        or not (M._semi and M._semi.config) and '  none: hwTraffic with its semi is not installed'
+        or string.format('  on the road: %d', nS))
     end
     if im.Checkbox('Mod cars in traffic (each one loading: a short hitch)##tds_modc', p.modCars) then
       st.modCars, changed = p.modCars[0], true
@@ -4466,22 +4512,67 @@ local function refPos()
   return core_camera and core_camera.getPosition and core_camera.getPosition() or nil
 end
 
+-- hwTraffic's semis (modcars.lua SEMI_*): how many wanted now, and their configuration. None in a BeamMP session with
+-- shared traffic: a player without hwTraffic has no such vehicle, theirs would come to nothing on their side.
+function M._semiWant()
+  if not st.hwSemis or (st.modCarsBad and st.modCarsBad[MC.SEMI_MODEL]) then return 0 end
+  if mpSession() and not st.mpLocalTraffic then return 0 end
+  local fs = rawget(_G, 'FS')
+  if not fs then return 0 end
+  local s = M._semi or {}
+  M._semi = s
+  if not s.at or clock - s.at > 10 or clock < s.at then
+    s.at = clock
+    local cfg = MC.semiConfig(function(p) return fs:fileExists(p) end)
+    if cfg ~= s.config then s.config, s.since = cfg, clock end
+  end
+  if not s.config or clock - s.since < MC.SEMI_SETTLE_S then return 0 end
+  return st.hwSemisMax, s.config
+end
+-- Is the player on a road for them?
+function M._semiPlace(ref)
+  local ok, e = pcall(function()
+    local n1, n2 = map.findClosestRoad(ref)
+    return edgeOf(map.getMap().nodes, n1, n2)
+  end)
+  return ok and MC.semiRoad(e)
+end
+-- One that got into the side streets: sent elsewhere unseen, at last taken away. -> true: taken away
+function M._semiStreets(gt, id, m)
+  local td = gt.getTrafficData and gt.getTrafficData()[id]
+  local tr = type(td) == 'table' and td.tracking or nil
+  local okE, e = pcall(function() return edgeOf(map.getMap().nodes, tr.n1, tr.n2) end)
+  if not okE or not e then return false end
+  if MC.semiRoad(e) then m.offSince = nil if m.semiMoveAt and clock - m.semiMoveAt > 60 then m.semiMoves = nil end return false end
+  m.offSince = m.offSince or clock
+  if clock - m.offSince < MC.SEMI_OFF_S or clock < (m.semiMoveAt or 0) + MC.SEMI_MOVE_S then return false end
+  local okS, seen = pcall(seenByCamera, id)
+  if not okS or seen then return false end
+  if (m.semiMoves or 0) >= MC.SEMI_MOVES then dropModCar(id, 'no road for a semi') return true end
+  m.semiMoves, m.semiMoveAt, m.offSince = (m.semiMoves or 0) + 1, clock, nil
+  pcall(M._sendBehind, gt, id)
+  if st.log then pcall(LOG.note, id, 'semiMoved', { n = m.semiMoves }) end
+  return false
+end
+
 local function modCarsUpdate()
   local gt = rawget(_G, 'gameplay_traffic')
-  if not st.modCars then
+  local wantSemi, semiCfg = M._semiWant()
+  local wantCar = st.modCars and st.modCarsMax or 0
+  if wantCar + wantSemi == 0 then
     if next(modCars.ids) then removeModCars('off') end
     modCars.nextAt = nil
     return
   end
   if not (gt and gt.getState and gt.getState() == 'on' and gt.insertTraffic) then modCars.nextAt = nil return end
-  local n, have = 0, {}
+  local n, have, nSemi = 0, {}, 0
   local ref = refPos()
   for id, m in pairs(modCars.ids) do
     local obj = getObjectByID(id)
     if not obj then
       modCars.ids[id] = nil                               -- (gone with the traffic set up again, or by the user)
     else
-      n = n + 1
+      if m.semi then nSemi = nSemi + 1 else n = n + 1 end
       have[m.model or ''] = true
       -- (parked by hwTraffic, switched off, to be handed back by it: left alone, its slot kept, hwcompat.lua)
       local taken = HW.taken(id)
@@ -4556,7 +4647,9 @@ local function modCarsUpdate()
         local p = obj:getPosition()
         if ref and p and p.z > ref.z + MC.UP_M then
           m.tries = m.tries + 1
-          if m.tries >= MC.TRIES then dropModCar(id, 'no spot') n = n - 1
+          if m.tries >= MC.TRIES then
+            dropModCar(id, 'no spot')
+            if m.semi then nSemi = nSemi - 1 else n = n - 1 end
           else
             pcall((gt.forceTeleport == guardedTeleport and origTeleport) or gt.forceTeleport, id)
             m.checkAt = clock + MC.CHECK_S
@@ -4565,40 +4658,50 @@ local function modCarsUpdate()
           m.checkAt = nil
         end
       end
+      if m.semi and not taken and not m.checkAt and modCars.ids[id] and M._semiStreets(gt, id, m) then nSemi = nSemi - 1 end
     end
   end
-  for id in pairs(modCars.ids) do                      -- (fewer wanted now)
-    if n <= st.modCarsMax then break end
-    dropModCar(id, 'fewer') n = n - 1
+  for id, m in pairs(modCars.ids) do                   -- (fewer wanted now)
+    if m.semi then
+      if nSemi > wantSemi then dropModCar(id, 'fewer') nSemi = nSemi - 1 end
+    elseif n > wantCar then dropModCar(id, 'fewer') n = n - 1 end
   end
   -- (BeamNG.Earth's adaptive traffic: the same share of the most, MC.adaptiveMax; one fewer at a time, an unseen one)
-  local most = st.modCarsMax
+  local most, mostSemi = wantCar, wantSemi
   local status = MC.adaptiveStatus()
   if status then
     local numGame = gt.getNumOfTraffic and tonumber(gt.getNumOfTraffic()) or nil
-    if numGame then numGame = math.max(0, numGame - n) end
-    most = MC.adaptiveMax(st.modCarsMax, status, numGame)
+    if numGame then numGame = math.max(0, numGame - n - nSemi) end
+    most, mostSemi = MC.adaptiveMax(wantCar, status, numGame), MC.adaptiveMax(wantSemi, status, numGame)
   end
   modCars.most = most
-  if n > most then
+  if n > most or nSemi > mostSemi then
     for id, m in pairs(modCars.ids) do
       local okS, seen = pcall(seenByCamera, id)
-      if not m.hwParked and okS and not seen then
+      if not m.hwParked and okS and not seen and (m.semi and nSemi > mostSemi or not m.semi and n > most) then
         if st.log then pcall(LOG.note, id, 'modCarAdaptive', { most = most, n = n, applied = status and status.applied,
           base = status and status.base ~= math.huge and status.base or nil }) end
-        dropModCar(id, 'adaptive') n = n - 1
+        dropModCar(id, 'adaptive')
+        if m.semi then nSemi = nSemi - 1 else n = n - 1 end
         break
       end
     end
   end
   if modCars.spawning and clock - modCars.spawning.at > 60 then modCars.spawning = nil end
-  if n >= most or modCars.spawning then return end
+  local kind = MC.nextKind(n, most, nSemi, mostSemi, math.random)
+  if not kind or modCars.spawning then return end
   -- (hwTraffic's budget for the game's cars full: a new one would only be parked by it, hwcompat.lua)
   if not HW.room() then return end
   modCars.nextAt = modCars.nextAt or clock + MC.FIRST_S
   if clock < modCars.nextAt then return end
+  -- (a semi only while the player is on a road for one: else a car, or it waits)
+  if kind == 'semi' and not (ref and M._semiPlace(ref)) then
+    if n >= most then return end
+    kind = 'car'
+  end
   modCars.nextAt = clock + MC.EVERY_S
-  local e = MC.pick(MC.withoutBad(modCarList(), st.modCarsBad), have, math.random)
+  local e = kind == 'semi' and { model = MC.SEMI_MODEL, config = semiCfg, semi = true }
+    or MC.pick(MC.withoutBad(modCarList(), st.modCarsBad), have, math.random)
   if not e or not ref then return end
   if not rawget(_G, 'core_multiSpawn') and extensions and extensions.load then pcall(extensions.load, 'core_multiSpawn') end
   local ms = rawget(_G, 'core_multiSpawn')
@@ -4620,13 +4723,13 @@ function M.onVehicleGroupSpawned(vehIds, groupId, name)
   modCars.spawning = nil
   local gt = rawget(_G, 'gameplay_traffic')
   for _, id in ipairs(vehIds or {}) do
-    if not (st.on and st.modCars and gt and gt.insertTraffic) then
+    if not (st.on and (e and e.semi and st.hwSemis or st.modCars) and gt and gt.insertTraffic) then
       local obj = getObjectByID(id)
       if obj then pcall(function() obj:delete() end) end
     else
       -- (into the traffic, never hidden by its active pool; then sent to a spot out of sight like a respawn)
       local objN = getObjectByID(id)
-      if objN and objN.queueLuaCommand and pcall(objN.queueLuaCommand, objN, MC.NO_LAUNCH) then patched[id] = true end   -- (before any launch)
+      if objN and objN.queueLuaCommand and pcall(objN.queueLuaCommand, objN, MC.launchCode({ semi = e and e.semi })) then patched[id] = true end   -- (before any launch)
       pcall(gt.insertTraffic, id, false, true)
       -- (out of the pool, so not cycled through it either: a pool swap with a car it does not hold left it faded out,
       -- invisible, driving on for a minute and more)
@@ -4634,7 +4737,7 @@ function M.onVehicleGroupSpawned(vehIds, groupId, name)
       if type(td) == 'table' then td.enableAutoPooling = false end
       local tp =(gt.forceTeleport == guardedTeleport and origTeleport) or gt.forceTeleport   -- (not "seen": up in the sky)
       if tp then pcall(tp, id) end
-      modCars.ids[id] = { model = e and e.model, config = e and e.config, tries = 0, checkAt = clock + MC.CHECK_S }
+      modCars.ids[id] = { model = e and e.model, config = e and e.config, semi = e and e.semi, tries = 0, checkAt = clock + MC.CHECK_S }
       if st.log then pcall(LOG.note, id, 'modCar', { model = e and e.model, config = e and e.config }) end
     end
   end

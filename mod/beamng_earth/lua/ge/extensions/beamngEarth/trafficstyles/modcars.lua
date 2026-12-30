@@ -46,10 +46,11 @@ MC.WARM_LOAD = '\nif not beamngEarth_trafficstyles_warmEngine and extensions and
 -- ... and the simplified cars' power at speed (topSpeed.lua: nothing in any other car)
 MC.TOP_LOAD = '\nif not beamngEarth_trafficstyles_topSpeed and extensions and extensions.load then '
   .. 'pcall(extensions.load, "beamngEarth_trafficstyles_topSpeed") end'
-local function softPush(cap)
+local function softPush(cap, secs)
+  secs = secs or MC.PUSH_S
   return MC.NO_SPIN .. '\nif thrusters and type(thrusters.applyVelocity) == "function" and not _tdsSoftPush2 then '
     .. '_tdsSoftPush2 = _tdsSoftPush or thrusters.applyVelocity; thrusters.applyVelocity = function(vel, dt, node) '
-    .. 'if not dt or dt < ' .. MC.PUSH_S .. ' then dt = ' .. MC.PUSH_S .. ' end '
+    .. 'if not dt or dt < ' .. secs .. ' then dt = ' .. secs .. ' end '
     .. 'local _m = ' .. (cap or 1e9) .. ' if type(_tdsPushCap) == "number" and _tdsPushCap < _m then _m = _tdsPushCap end '
     .. 'if _m < 1e9 then local _ok, _l = pcall(function() return vel:length() end) '
     .. 'if _ok and _l and _l > _m then if _m <= 0 then return end vel = vel * (_m / _l) end end '
@@ -59,6 +60,59 @@ local function softPush(cap)
 end
 MC.NO_LAUNCH = softPush(MC.PUSH_MAX_MS)       -- a mod car
 MC.SOFT_LAUNCH = softPush(nil)                -- a stock traffic car
+
+-- Semis from hwTraffic: its one-vehicle light semi (the
+-- tractor and a 53 ft box hinged at the kingpin, vehicles/us_semi/hwt_articulated*.pc in ITS zip), spawned out of the
+-- installed hwTraffic into the game's traffic the way the mod cars are. Nothing of it is in this mod: without hwTraffic
+-- installed there are none. With the dry van's own look when hwTraffic has made those meshes on this PC (hwt_dryvan.dae).
+MC.SEMI_MODEL = 'us_semi'
+MC.SEMI_DIR = '/vehicles/us_semi/'
+MC.SEMI_SETTLE_S = 10      -- the files first seen this long ago (hwTraffic writing the meshes reloads every us_semi)
+MC.SEMI_PUSH_MS = 22       -- a respawned one brought to 80 km/h at most ...
+MC.SEMI_PUSH_S = 1.5       -- ... over this long (21 m and 13 t: 0.5 s would jerk the hinge)
+MC.SEMI_ROAD_MS = 16.4     -- on roads of 60 km/h and up, or two lanes one way: a 21 m unit gets stuck in the side streets
+MC.SEMI_OFF_S = 15         -- on a smaller one this long (not a ramp), unseen: sent elsewhere ...
+MC.SEMI_MOVE_S = 10        -- ... again this long after ...
+MC.SEMI_MOVES = 3          -- ... this many times, then taken away until the player is on a bigger road
+MC.SEMI_LAUNCH = softPush(MC.SEMI_PUSH_MS, MC.SEMI_PUSH_S)
+-- Pure: the configuration to spawn, exists(path) -> bool. -> name | nil (no hwTraffic, or one without the semi)
+function MC.semiConfig(exists)
+  local function has(f)
+    local ok, r = pcall(exists, MC.SEMI_DIR .. f)
+    return ok and r and true or false
+  end
+  if has('hwt_articulated_dv.pc') and has('hwt_dryvan.dae') then return 'hwt_articulated_dv' end
+  if has('hwt_articulated.pc') then return 'hwt_articulated' end
+  return nil
+end
+-- Pure: a road for one (e: the road graph's edge)?
+function MC.semiRoad(e)
+  if type(e) ~= 'table' then return false end
+  if (tonumber(e.speedLimit) or 0) >= MC.SEMI_ROAD_MS then return true end
+  return e.oneWay and type(e.lanes) == 'string' and #e.lanes >= 2 or false
+end
+-- Pure: which kind to spawn next: 'semi' | 'car' | nil. nCar, nSemi on the road, wantCar, wantSemi at most, rnd() -> [0, 1)
+function MC.nextKind(nCar, wantCar, nSemi, wantSemi, rnd)
+  local car, semi = nCar < wantCar, nSemi < wantSemi
+  if car and semi then return (nSemi / wantSemi < nCar / wantCar or (nSemi == nCar and rnd() < 0.5)) and 'semi' or 'car' end
+  return semi and 'semi' or car and 'car' or nil
+end
+-- The push cap of a mod car's entry (modCars.ids[id])
+function MC.pushMax(m) return type(m) == 'table' and m.semi and MC.SEMI_PUSH_MS or MC.PUSH_MAX_MS end
+function MC.launchCode(m)
+  if not m then return MC.SOFT_LAUNCH end
+  return type(m) == 'table' and m.semi and MC.SEMI_LAUNCH or MC.NO_LAUNCH
+end
+-- Long vehicles: a position is one point (the semi's just behind its nose, its tail 18 m behind that), and every distance
+-- here is measured to it. A vehicle this long gets points down its body every TAIL_STEP_M (trafficDriverStyles othersIn).
+MC.LONG_M = 15
+MC.TAIL_STEP_M = 6
+MC.NOSE_M = 2.5            -- (its position this far behind its nose)
+-- Pure: how far its tail is behind its position (0: a car, a bus). len: its length
+function MC.tail(model, len)
+  len = tonumber(len) or 0
+  return model == MC.SEMI_MODEL and len >= MC.LONG_M and len - MC.NOSE_M or 0
+end
 -- Both taken out again (the car given back to the game or over to hwTraffic, the styles switched off or unloaded):
 -- thrusters.applyVelocity and beamngEarth_spawnMotion as they were before, no push cap left, the gear helper
 -- (launchGear.lua), the warm engine (warmEngine.lua) and the power at speed (topSpeed.lua) unloaded.
