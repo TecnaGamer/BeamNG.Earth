@@ -18,9 +18,9 @@ Working notes for moving the world server to Rust and removing Python. Written w
 As of 2026-12-30, 20:10 UTC. `dev` is at `6a371c6d` with native 739. No release contains the native server.
 
 - **In `dev`:** #2120, #2224, #2227, #2379, #2396 and #2397. #2396 brought in #2229, #2231, #2234, #2237, #2253, #2267, #2270 and #2271, which are closed.
-- **Drafts, all on that `dev`, GitHub's checks green on Linux and Windows:**
-  - #2423 removes 23 copied files; the native crates use the originals instead. About 5,000 lines less. It contains native 739 and goes in next.
-  - #2300, #2302 and #2315 build on each other: waiting blocks, messages about progress, quick ground.
+- **Drafts:**
+  - #2423 removes 23 copied files; the native crates use the originals instead. About 5,000 lines less. It contains native 739 and goes in next. GitHub's checks are running again.
+  - #2300, #2302 and #2315 build on each other: waiting blocks, messages about progress, quick ground. Still on native 738, where GitHub's checks were green. They follow after the tunnel work, one at a time.
 - **Draft #2439:** two repairs of the elevation download, needed before anybody turns it on. It contains native 739; GitHub's checks are running again.
 - **Draft #2453,** on top of #2423: the first three of about ten pieces of the shared road rules: road widths, the US gravel rule, lane counts with ramp widths. GitHub's checks are still running.
 - **Local only:** a small repair of the rule for waiting blocks in #2300.
