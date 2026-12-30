@@ -11,6 +11,7 @@ pub mod host;
 pub mod guide_mesh;
 pub mod membudget;
 pub mod placement;
+pub mod route_marker;
 pub mod rebase;
 pub mod route_stations;
 pub mod server_flags;
