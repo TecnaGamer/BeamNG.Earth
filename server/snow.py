@@ -104,12 +104,7 @@ def records(om):
 
 def hour_index(times, now):
     """The row of the UTC hour that holds `now` (the last row at or before it; 0 before the window)."""
-    h = int(now // 3600) * 3600
-    best = 0
-    for i, t in enumerate(times):
-        if t <= h:
-            best = i
-    return best
+    return fast.snow_clock().snow_hour_index(times, now)
 
 
 def regime_at(lat, lon):
@@ -398,7 +393,7 @@ class Service:
 
     def backoff(self, fails):
         """Seconds before another try after `fails` failed fetches in a row: retry_fast_s doubling, at most retry_s."""
-        return min(float(self.retry_s), float(self.retry_fast_s) * 2.0 ** min(max(0, int(fails) - 1), 60))
+        return fast.snow_clock().snow_retry(fails, float(self.retry_fast_s), float(self.retry_s), True)
 
     def commit(self, conn, raw):
         """(event loop) The W2 table of a new state: when it differs from the last, the provider's Field changes, the

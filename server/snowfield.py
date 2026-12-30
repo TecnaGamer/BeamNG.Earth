@@ -153,20 +153,14 @@ def hourly_url_many(points, past_hours=PAST_H, ahead=None):
 
 def retry_wait(fails):
     """Seconds before a failed ring's next try after `fails` failures in a row (the exponent is capped: days offline)."""
-    return min(RETRY_S[1], RETRY_S[0] * 2.0 ** min(fails - 1, 60))
+    return fast.snow_clock().snow_retry(fails, *RETRY_S, False)
 
 
 def window(recs, times, now):
     """(records, times, now's row) of a forcing for an evaluation at now, from PAST_H hours before its hour by the clock (a
     missing hour in between moves nothing): a forcing reused for its slot's later hours starts where a fresh one would, its
     lying snow seeded by the same hour. No records when all of them are still ahead: nothing is known of now."""
-    import snow as snowmod
-    hour = int(now // 3600) * 3600
-    i = snowmod.hour_index(times, now)
-    if not times or times[i] > hour:
-        return recs[:0], [], 0
-    first = next(k for k, t in enumerate(times) if k == i or t >= hour - 3600 * PAST_H)
-    return recs[first:], times[first:], i - first
+    return fast.snow_clock().snow_window(recs, times, now, PAST_H)
 
 
 def ims_url(day):
@@ -518,7 +512,7 @@ class SnowField:
 
     # -- forcing and tables
     def _slot(self, ring):
-        return int(self.clock() // SLOT_S[ring])
+        return fast.snow_clock().snow_slot(self.clock(), SLOT_S[ring])
 
     @staticmethod
     def _pkey(point):
@@ -549,7 +543,7 @@ class SnowField:
     def _defer(self, ring, why):
         """A ring held back until the day's weight refills (the next UTC midnight): no retry on every pose meanwhile."""
         now = self.clock()
-        until = (math.floor(now / 86400.0) + 1) * 86400.0
+        until = fast.snow_clock().snow_midnight(now)
         self.retry[ring] = (until, self.retry.get(ring, (0.0, 0))[1], now)
         log.info("snow field: the %s ring waits for the next day's Open-Meteo weight (%s, cap %d)", ring, why,
                  WEIGHT_CAP)
@@ -671,7 +665,7 @@ class SnowField:
     def _held(self, ring, now):
         """Does a ring wait for its next try? Not on a clock set back to before its last one: it could for days."""
         until, _, since = self.retry.get(ring, (0.0, 0, 0.0))
-        return since <= now < until
+        return fast.snow_clock().snow_held(now, since, until)
 
     def update(self, lat, lon, ring="near"):
         """(executor) The anchor at (lat, lon): one ring's due work ("near": hourly, its own forcing a cell, asked for

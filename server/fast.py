@@ -290,6 +290,13 @@ class _Missing:
         return missing
 
 
+@cache
+def snow_clock():
+    require(728, "snow refresh times")
+    require_abi("SNOW_CLOCK_ABI", 1, "snow refresh times")
+    return _ef
+
+
 def slot_api():
     """Check the pooled shape writer before the server starts any work."""
     require(714, "pooled shape publication")
