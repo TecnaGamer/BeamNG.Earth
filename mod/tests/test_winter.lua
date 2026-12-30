@@ -57,10 +57,25 @@ T.check(W.classOf(1.0, 29.06) == 0 and W.classOf(1.0, 20.1) == 1 and W.classOf(0
   and W.classOf(0.4, 6.7) == 4 and W.classOf(nil) == 2,
   'plow class from drivability and posted speed')
 local s, sl = W.iceFriction(-1)
-T.near(s, 0.14, 1e-9, 'ice near 0 degC: the most slippery')
-T.near(sl, 0.112, 1e-9, 'sliding 0.8x')
-T.near((W.iceFriction(-30)), 0.22, 1e-9, 'cold ice (clamped at -15 degC)')
-T.near((W.iceFriction(-8)), 0.18, 1e-9, 'ice at -8 degC')
+T.near(s, 0.17, 1e-9, 'ice near 0 degC: the most slippery')
+T.near(sl, 0.136, 1e-9, 'sliding 0.8x')
+T.near((W.iceFriction(-30)), 0.27, 1e-9, 'cold ice (clamped at -15 degC)')
+T.near((W.iceFriction(-8)), 0.22, 1e-9, 'ice at -8 degC')
+-- the stops measured on snow and ice (winter.lua, SLOTS: mean friction by temperature); a slot gives ~0.9 of its static
+local function stop(cond, tc) return 0.9 * W.roadValues({ cond, 0, tc, 'dry', 0, 0, 0 }, 0.12)[1] end
+for _, tc in ipairs({ 0, -18, -30 }) do
+  T.check(stop('packed', tc) >= 0.23 and stop('packed', tc) <= 0.38, 'packed snow at ' .. tc .. ' degC: as measured')
+end
+for _, c in ipairs({ 'ice', 'packed_icy', 'black_ice' }) do
+  T.check(stop(c, 0) >= 0.15 and stop(c, 0) <= 0.20, c .. ' at 0 degC: as measured')
+  T.check(stop(c, -18) >= 0.19 and stop(c, -18) <= 0.27, c .. ' in hard frost: as measured')
+  T.check(stop(c, -8) > stop(c, 0) and stop(c, -8) < stop(c, -18) and stop(c, -40) == stop(c, -15),
+    c .. ': grows with the frost, no further than -15 degC')
+end
+T.near(W.roadValues({ 'black_ice', 0, nil }, 0.12)[1], 0.21, 1e-9, 'no temperature: as near 0 degC')
+T.near(W.roadValues({ 'black_ice', 0, -15 }, 0.12)[2], 0.245, 1e-9, 'the sliding friction grows too')
+T.check(W.roadValues({ 'packed', 0, -15 }, 0.12)[1] == W.roadValues({ 'packed', 0, 0 }, 0.12)[1],
+  'packed snow: one value at any temperature')
 T.check(W.roadValues({ 'dry', 0, 1 }, 0.12) == nil, 'dry: stock')
 local wi0 = W.roadValues({ 'wet_ice', 0, 0, 'dry', 0, 0, 0 }, 0.12)
 local wi1 = W.roadValues({ 'wet_ice', 0, 0, 'dry', 0, 0, 1 }, 0.12)
@@ -76,8 +91,8 @@ T.check(wiGrit[1] == 0.25 and wiGrit[2] == 0.22, 'gritted wet ice keeps grit min
 local frGrit = W.roadValues({ 'frost', 0, -2, 'dry', 0, 1, 0 }, 0.12)
 T.check(frGrit[1] == 0.35 and frGrit[2] == 0.28, 'gritted frost keeps at least frost grip')
 local ice1 = W.roadValues({ 'ice', 0, -8, 'dry', 0, 0, 1 }, 0.12)
-T.near(ice1[1], 0.20, 1e-9, 'ice with full wheel tracks gains grip')
-T.near(ice1[2], 0.164, 1e-9, 'ice tracked sliding')
+T.near(ice1[1], 0.24, 1e-9, 'ice with full wheel tracks gains grip')
+T.near(ice1[2], 0.196, 1e-9, 'ice tracked sliding')
 local v = W.roadValues({ 'loose', 300, -4, 'loose', 300, 0, 0 }, 0.12)
 T.check(v[1] == 0.38 and v[6] == 'SNOW' and v[7] == 0.12, 'loose 30 cm: depth capped at the mesh limit')
 v = W.roadValues({ 'loose', 50, -4, 'loose', 50, 0, 0 }, 0.12)
@@ -116,10 +131,11 @@ local asphStock = core_environment.groundModels.ASPHALT.cdata
 W.onState(state({ 'packed', 40, -5, 'loose', 80, 0, 0.9 }, { 'black_ice', 0, -7, 'dusting', 10, 0, 0.9 },
   { 200, 4, 8, 0, 0, 30, 12 }))
 local m = byName()
-T.check(m.ASPHALT_OLD and m.ASPHALT_OLD.staticFrictionCoefficient == 0.27 and m.ASPHALT_OLD.collisiontype == 22,
+T.check(m.ASPHALT_OLD and m.ASPHALT_OLD.staticFrictionCoefficient == 0.31 and m.ASPHALT_OLD.collisiontype == 22,
   'terrain roads: packed snow (SNOW particles)')
 T.check(m.GROUNDMODEL_ASPHALT_OLD and m.GROUNDMODEL_ASPHALT_OLD ~= m.ASPHALT_OLD, 'its alias set too, its own copy')
-T.check(m.ASPHALT and m.ASPHALT.staticFrictionCoefficient == 0.18 and m.ASPHALT.collisiontype == 21, 'decks: black ice')
+T.check(m.ASPHALT and m.ASPHALT.collisiontype == 21, 'decks: black ice')
+T.near(m.ASPHALT.staticFrictionCoefficient, 0.21 * (1 + 0.4 * 6 / 14), 1e-9, 'decks: at -7 degC')
 T.check(m.GRID and m.GROUNDMODEL_ASPHALT1, 'the deck aliases')
 T.check(m.CONCRETE == nil and m.CONCRETE2 == nil, 'tunnel concrete (aliases of ASPHALT) keeps its grip')
 T.check(asphStock.staticFrictionCoefficient == 0.96 and asphStock.collisiontype == 10, 'the stock cdata is never written')
@@ -139,14 +155,21 @@ W.update(1.0)
 T.check(#calls == n, 'steady: no calls')
 core_environment.groundModels = models()
 W.update(1.0)
-T.check(#calls > n and byName().ASPHALT_OLD.staticFrictionCoefficient == 0.27, 'a reload: applied again')
+T.check(#calls > n and byName().ASPHALT_OLD.staticFrictionCoefficient == 0.31, 'a reload: applied again')
 
 -- the road under the car changes class: after the dwell the slots follow the new class's row
 n = #calls
 road.drivability, road.posted = 1.0, 29.06       -- a motorway: P0 dry
 W.update(1.0)
 T.check(#calls == n, 'not before the dwell')
-for _ = 1, 6 do W.update(1.0) end
+road.drivability, road.posted = 0.8, 11.2        -- (a crossing: the own street again a second later)
+W.update(1.0)
+road.drivability, road.posted = 1.0, 29.06
+W.update(1.0)
+W.update(1.0)
+T.check(#calls == n, 'a road crossed for a second counts for nothing: the dwell starts anew')
+W.update(1.0)
+T.check(#calls > n, 'the new road\'s grip 2 s after it was first seen, not 5')
 T.check(byName().ASPHALT_OLD == core_environment.groundModels.ASPHALT_OLD.cdata, 'P0 dry: stock cdata back')
 T.check(W.speedFactor() == 1, 'dry: full speed')
 
@@ -186,11 +209,11 @@ speeding.winter = nil
 T.check(W.aiParamsFor({ 'dry', 0, 5 }) == nil and W.aiParamsFor({ 'damp', 0, 5 }) == nil, 'dry / damp: stock AI')
 T.check(W.aiParamsFor({ 'wet', 0, 5 }).staticFrictionCoefMult > 0.55, 'wet: a little care')
 local ap = W.aiParamsFor({ 'ice', 0, -8, 'dry', 0, 0, 0 })
-T.near(ap.staticFrictionCoefMult, 0.95 * (0.18 / 0.96) * W.AI_MARGIN, 1e-9, 'ice: the AI told of the ice grip, with margin')
-T.check(ap.lookAheadKv > 1.3 and ap.lookAheadKv <= 1.8, 'ice: a longer look-ahead')
+T.near(ap.staticFrictionCoefMult, 0.95 * (0.22 / 0.96) * W.AI_MARGIN, 1e-9, 'ice: the AI told of the ice grip, with margin')
+T.near(ap.lookAheadKv, 0.6 / math.sqrt(0.22 / 0.96), 1e-9, 'ice: a longer look-ahead')
 T.near(W.aiParamsFor({ 'wet_ice', 0, 0, 'dry', 0, 0, 0 }).staticFrictionCoefMult,
   0.95 * (0.13 / 0.96) * W.AI_MARGIN, 1e-9, 'wet ice AI grip')
-T.check(W.aiParamsFor({ 'packed', 30, -5 }).staticFrictionCoefMult < 0.3, 'packed snow')
+T.check(W.aiParamsFor({ 'packed', 30, -5 }).staticFrictionCoefMult < 0.31, 'packed snow')
 T.check(speeding.gripCommand(nil) == 'ai.setParameters({staticFrictionCoefMult = 0.950, lookAheadKv = 0.60})',
   'stock command')
 local vars = { baseAggression = 0.35 }
@@ -299,7 +322,7 @@ W.onState(state({ 'dry', 0, 8, 'dry', 0, 0, 1 }, { 'dry', 0, 7, 'dry', 0, 0, 1 }
 T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.80 and W.readout() == 'Wet road, 8\194\176C',
   'snowstate dry + shown wet: wet, the real temperature')
 W.onState(state({ 'packed', 40, -5, 'loose', 80, 0, 0.9 }, { 'packed', 40, -5, 'loose', 80, 0, 0.9 }))
-T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.27, 'snowstate packed + shown wet: packed')
+T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.31, 'snowstate packed + shown wet: packed')
 -- the snowstate goes stale (a server without winter), the shown wet stays
 obj.getPosition = function() return pos end
 W.onHello()
@@ -430,6 +453,83 @@ do
   T.check(byName().ASPHALT_OLD.staticFrictionCoefficient < offMu, 'Winter\'s packed snow stays with it off')
   _G.beamngEarth_weather = had
   W.reset()
+end
+
+-- a big city's streets are treated too (wintercity.lua; #1641): its side streets' ice, on bridges as well, is a wet,
+-- salted road, gritted where salt no longer works; not in a village, not where nobody salts, never the snow
+do
+  local C = require('beamngEarth/wintercity')
+  local black = { 'black_ice', 0, -4, 'black_ice', 0, 0, 1 }
+  local t = C.treat(black)
+  T.check(t[1] == 'salt_wet' and t[3] == -4 and black[1] == 'black_ice', 'ice at -4 degC: salted (a copy)')
+  t = C.treat({ 'ice', 1, -12, 'ice', 1, 0, 1 })
+  T.check(t[1] == 'ice' and t[6] == 1 and C.treat({ 'packed_icy', 30, -4, 'loose', 60, 0, 1 })[6] == 1,
+    'too cold for salt, or on packed snow: grit')
+  for _, c in ipairs({ 'packed', 'loose', 'slush', 'dusting', 'wet', 'dry' }) do
+    local r = { c, 30, -4, c, 30, 0, 1 }
+    T.check(C.treat(r) == r, c .. ': as it was')
+  end
+  T.check(C.treat(nil) == nil, 'no row: none')
+  local function town(pop, dist) return { { name = 'A', population = pop, dist = dist } } end
+  T.check(C.inside(town(1000000, 10000)) and not C.inside(town(1000000, 11500)), 'a million: about 10.8 km')
+  T.check(C.inside(town(1000000, 11500), true) and not C.inside(town(1000000, 12000), true), 'left 1 km further out')
+  T.check(C.inside(town(13000000, 19900)) and not C.inside(town(13000000, 20100)), 'at most 20 km')
+  T.check(not C.inside(town(99000, 10)) and not C.inside(town(0, 10)) and not C.inside({}) and not C.inside(nil),
+    'a smaller town, one without a figure, none')
+
+  local asks, answer = 0, nil
+  local iced = W.roadValues(black, 0.12)[1]
+  local hadApi, hadObj, hadId = rawget(_G, 'beamngEarth_api'), getObjectByID, be.getPlayerVehicleID
+  _G.beamngEarth_api = { toGeo = function() return 55.7, 37.6 end,
+    towns = function(_, _, _, fn) asks, answer = asks + 1, fn return asks end }
+  local p = { x = 0, y = 0, z = 0 }
+  getObjectByID = function() return { getPosition = function() return p end } end
+  be.getPlayerVehicleID = function() return 7 end
+  road.drivability, road.posted = 0.8, 11.2
+  W.reset()
+  W._setClass(3)
+  local function put(regime, r, d)
+    local st = state(r, d)
+    st.regime = regime
+    W.onState(st)
+  end
+  local function mu(n) return byName()[n].staticFrictionCoefficient end
+  local dry = { 'dry', 0, 3, 'dry', 0, 0, 1 }
+  put(3, { 'packed', 40, -5, 'packed', 40, 0, 1 }, dry)
+  W.update(1.0)
+  T.check(asks == 0, 'no ice on any street: no question')
+  put(0, black, black)
+  W.update(1.0)
+  T.check(asks == 0 and math.abs(mu('ASPHALT') - iced) < 1e-9, 'a climate without salting: no question, the ice stays')
+  put(3, dry, black)
+  W.update(1.0)
+  T.check(asks == 1 and math.abs(mu('ASPHALT') - iced) < 1e-9, 'an iced bridge: the towns asked for, ice until the answer')
+  answer({ towns = {}, complete = false })
+  W.update(1.0)
+  T.check(asks == 1, 'a partial answer: not again at once')
+  for _ = 1, 30 do W.update(1.0) end
+  T.check(asks == 2, '... but after RETRY_S')
+  answer({ towns = town(1300000, 4000), complete = true })
+  W.update(1.0)
+  T.check(mu('ASPHALT') == 0.72 and mu('ASPHALT_OLD') == 0.96, 'the city: its bridge salted, the dry street dry')
+  T.check(not W.readout():find('ice'), 'the readout names no ice (' .. W.readout() .. ')')
+  for _ = 1, 60 do W.update(1.0) end
+  T.check(asks == 2, 'known and not moved: not asked again')
+  p.x = 1600
+  W.update(1.0)
+  T.check(asks == 3 and mu('ASPHALT') == 0.72, '1.6 km on: asked again, the city kept meanwhile')
+  answer({ towns = town(1300000, 30000), complete = true })
+  W.update(1.0)
+  T.check(math.abs(mu('ASPHALT') - iced) < 1e-9, 'out of the city: ice')
+  p.x = 3300
+  W.update(1.0)
+  local late = answer
+  W.onTeleport()
+  late({ towns = town(1300000, 10), complete = true })
+  put(3, dry, black)
+  T.check(math.abs(mu('ASPHALT') - iced) < 1e-9, 'an answer for the place left by a teleport: not taken')
+  W.reset()
+  _G.beamngEarth_api, getObjectByID, be.getPlayerVehicleID = hadApi, hadObj, hadId
 end
 
 T.done('test_winter')
