@@ -1,10 +1,13 @@
 """Terrain photo and detail coordinates at the lower edge of a tile."""
+import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import farfield
 import fast
 
