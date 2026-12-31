@@ -20,6 +20,11 @@ const PIT_STEP_M: f64 = 12.0;
 /// stands in it as before
 const PIT_LONG_M: f64 = 80.0;
 
+fn apart(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+    (dx * dx + dy * dy).sqrt()
+}
+
 /// Whether each point of at that is a pit's belongs to one no longer than PIT_LONG_M (points PIT_STEP_M apart are one pit's).
 fn short_pits(at: &[[f64; 2]], pit: &[bool]) -> Vec<bool> {
     let cell = |p: &[f64; 2]| ((p[0] / PIT_STEP_M).floor() as i64, (p[1] / PIT_STEP_M).floor() as i64);
@@ -41,7 +46,7 @@ fn short_pits(at: &[[f64; 2]], pit: &[bool]) -> Vec<bool> {
             let (cx, cy) = cell(&p);
             for c in (-1..=1).flat_map(|u| (-1..=1).map(move |v| (cx + u, cy + v))) {
                 for &j in left.get(&c).map_or(&[][..], |v| &v[..]) {
-                    if !seen[j] && (at[j][0] - p[0]).hypot(at[j][1] - p[1]) <= PIT_STEP_M {
+                    if !seen[j] && apart(at[j], p) <= PIT_STEP_M {
                         seen[j] = true;
                         group.push(j);
                     }
@@ -50,7 +55,7 @@ fn short_pits(at: &[[f64; 2]], pit: &[bool]) -> Vec<bool> {
             k += 1;
         }
         // (its length: the farthest point from its farthest end)
-        let far = |q: [f64; 2]| group.iter().map(|&i| (at[i], (at[i][0] - q[0]).hypot(at[i][1] - q[1])))
+        let far = |q: [f64; 2]| group.iter().map(|&i| (at[i], apart(at[i], q)))
             .fold((q, 0.0), |m, v| if v.1 > m.1 { v } else { m });
         let long = far(far(at[first]).0).1;
         for i in group {
