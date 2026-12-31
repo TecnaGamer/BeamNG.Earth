@@ -2044,6 +2044,33 @@ class RampInTheLanes(unittest.TestCase):
         self.assertTrue(all(long for long, _m in got[True]), got)
         self.assertEqual(got[True][0][1], got[False][0][1])
 
+    def test_a_lid_shorter_than_the_mouths_band_makes_no_section(self):
+        """A lid over the first or the last metres of a tunnel, fewer than a mouth's flat band (roads.LOW_HOLE_M), the tube
+        going on behind them: no section of their own. The tube's section had no mouth then, and its ground rose uncut
+        across the lanes right inside the portal (2 m of lid at a city trunk road's portal: the tunnel was shut)."""
+        from test_roads import features, FRAME
+        f = features([[(-250, 0), (-248, 0), (248, 0), (250, 0)]], ["motorway"], flags=[(0, "is_tunnel")])
+        seen = {}
+
+        def lid(end):
+            def low(_self, _k, _spec, _xy, s, _floor, kinds, *_a):
+                at = (s <= s[1]) if end == 0 else (s >= s[-1])
+                seen[end] = float(s[1] - s[0]) if end == 0 else float(s[-1] - s[-2])
+                return np.where(at, 1, kinds), np.where(at, 4.5, np.nan)
+            return low
+        got = {}
+        for end in (None, 0, 1):
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, lambda la, lo: np.full(np.shape(la), 30.0) + 12.0 * (
+                np.abs(FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)[0]) < 249.0))
+            with mock.patch.object(roads.TunnelProfiles, "_open_at_ramps",
+                                   roads.TunnelProfiles._open_at_ramps if end is None else lid(end)):
+                parts = tp.parts([f], (-300.0, -64.0, 300.0, 64.0))
+            got[end] = [(round(float(np.hypot(*(p[2][-1, :2] - p[2][0, :2]))), 1), tp.mouths.get(p[0]), tp.heights.get(p[0]))
+                        for p in parts]
+        for end in (0, 1):
+            self.assertLess(seen[end], roads.LOW_HOLE_M)        # (the lid's piece is shorter than the band)
+            self.assertEqual(got[end], got[None], (end, got))
+
 
 class PortalsUnderALid(unittest.TestCase):
     """A tunnel whose mapped end lies under its lid in the elevation, at joints and under crossing streets (Perth's
