@@ -61,6 +61,7 @@ MODULES = (
     "test_hklamps",
     "test_cliff_project",
     "test_hkbuildings",
+    "test_cliff_tone",
     "test_worldlab",
     "test_pull_reports", "test_check_player_reports",
     "test_stock_hedges",

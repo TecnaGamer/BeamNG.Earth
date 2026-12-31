@@ -49,6 +49,9 @@ pub struct Quantizer {
     offset: f64,
 }
 
+#[path = "../../earthfast/src/clifftone/core.rs"]
+pub mod clifftone;
+
 impl Quantizer {
     pub fn new(q: f64, base: f64) -> Self {
         let scale = 1. / q;

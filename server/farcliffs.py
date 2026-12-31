@@ -324,20 +324,16 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
     lat, lon, height = lat[local], lon[local], height[local]
     vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos))
     photo = cliffcolors.srgb(rgb) * 255 if broad else rgb
-    gain = weight[:, None]
     target = _rock_tint(cache_dir, lat, lon, built)
     if broad:
-        bands, _, _ = sheerrock.mineral(lat, lon, height)
-        target = cliffcolors.hold_hue(target * bands[:, None], 255. / ROCK_FACTOR)
+        values, _, _ = sheerrock.mineral(lat, lon, height)
     else:
-        # Narrow cuts sit among trees and grass. Preserve their local
-        # colour and illumination as the detail rises out of the photo.
-        # Only sustained steep slopes approach the main wall's albedo.
-        gain = gain * np.clip((.59 - normals[:, 2:3]) / .28, .12, 1.)
-    tint = np.rint(photo * (1 - gain) + gain * target)
-    colors = np.full((len(ids), 4), 255, np.uint8)
-    colors[:, :3] = np.clip(tint, 0, 255)
-    fade = np.column_stack((.5 * weight, np.full(len(ids), .5)))
+        values = normals[:, 2]
+    # Preserve the array cast for invalid colour samples and NumPy's error policy.
+    fast.require_abi("CLIFF_TONE_ABI", 1, "projected cliff colours")
+    colors, fade = fast._ef.cliff_tone(np.require(photo, float, "CA"), np.require(target, float, "CA"),
+                                       weight, np.require(values, float, "CA"), ROCK_FACTOR if broad else None)
+    colors = colors.astype(np.uint8)
     ground, remap = sheerrock._compact(t[ground_mask].ravel())
     return dict(positions=np.vstack((p[ground], pos[vtx])),
                 normals=np.vstack((built.normals[ground], normals[vtx])),

@@ -10,6 +10,7 @@ mod cliffcuts;
 mod cliffweight;
 mod powerplants;
 mod cellgrid;
+mod clifftone;
 mod mapcells;
 mod cliffproject;
 mod runwaymarks;
@@ -7524,6 +7525,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffselect::cliff_select, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_families, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_rock_tints, m)?)?;
+    clifftone::register(m)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_color_transfer, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_material_tints, m)?)?;
     wallfield::register(m)?;
