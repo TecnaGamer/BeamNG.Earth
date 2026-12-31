@@ -1,0 +1,216 @@
+# One system's part of quality.yml: the native module built once, then the server tests in shards and the rest of the
+# gate, each with that module.
+name: tests on one system
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: "linux or windows (tools/ci_tests.py)"
+        type: string
+        required: true
+      runner:
+        type: string
+        required: true
+      shards:
+        description: "The shard numbers from 1, as JSON"
+        type: string
+        required: true
+      all:
+        description: "Every test module on Windows too"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  BNE_TELEMETRY: "off"
+
+jobs:
+  # Caches. A pull request may only read what a push to its base branch saved, and what it saves itself GitHub keeps for
+  # that same pull request: it cannot reach dev or a release. Restored for pull requests only: a push (so every release)
+  # and a run started by hand build from nothing. The release's own jobs use no cache at all.
+  module:
+    name: native module
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Dependencies
+        run: python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard
+      - name: Verify the checked-in native module before rebuilding it
+        working-directory: server/tests
+        run: python -m unittest -q test_fast.RequireTest.test_shipped_kernel_meets_server_calls
+      - name: Cache key of the module (its sources, the build script, the compiler)
+        id: key
+        shell: bash
+        run: python tools/ci_tests.py native-key | tr -d '\r' >> "$GITHUB_OUTPUT"
+      - name: The same sources' module, built before
+        id: built
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: build/native-module
+          key: native-module-${{ inputs.runner }}-${{ steps.key.outputs.key }}
+      - name: Dependency builds
+        if: github.event_name == 'pull_request' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            native/earthfast/target
+          key: cargo-module-${{ inputs.runner }}-${{ hashFiles('native/earthfast/Cargo.lock') }}
+      - name: Build the module
+        if: steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          python tools/build_native.py
+          python tools/ci_tests.py depinfo
+          mkdir -p build/native-module
+          cp server/earthfast.${{ inputs.os == 'windows' && 'pyd' || 'abi3.so' }} build/native-module/
+          { rustc -V; echo "native/ $(git rev-parse HEAD:native) at commit $(git rev-parse HEAD), ${{ inputs.runner }}, ${{ github.event_name }}"; } > build/native-module/built-from.txt
+          cd build/native-module && sha256sum earthfast.* > SHA256SUMS
+      - name: Its checksum, and at most glibc 2.35
+        shell: bash
+        run: |
+          cd build/native-module
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS built-from.txt
+          if [ "${{ inputs.os }}" = linux ]; then
+            newest=$(objdump -T earthfast.abi3.so | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+            echo "newest symbol: $newest"
+            [ "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35 ]
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-module-${{ inputs.os }}
+          path: build/native-module
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - name: Keep the module
+        if: steps.built.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: build/native-module
+          key: native-module-${{ inputs.runner }}-${{ steps.key.outputs.key }}
+      - name: Keep the dependency builds (pushes only)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            native/earthfast/target
+          key: cargo-module-${{ inputs.runner }}-${{ hashFiles('native/earthfast/Cargo.lock') }}
+
+  tests:
+    name: server tests ${{ matrix.shard }}
+    needs: module
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Dependencies
+        # SciPy is a test-only independent QP reference (PR #814); it is not a server requirement.
+        # The Germany tests use the regional-data builder: zstandard is its Python <3.14 compression backend.
+        # fontTools reads the sign font in test_advance_sign_layout (tools/build_sign_glyphs.py).
+        run: python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard fonttools==4.68.0
+      - name: LuaJIT (the tests that run the mod's Lua)
+        if: inputs.os == 'linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends luajit
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-module-${{ inputs.os }}
+          path: build/native-module
+      - name: The run's own native module
+        shell: bash
+        run: |
+          (cd build/native-module && sha256sum -c SHA256SUMS)
+          cp build/native-module/earthfast.* server/
+      - name: Test
+        env:
+          BNE_REQUIRE_SNOWPACK: "1"
+        run: >-
+          python tools/ci_tests.py run --os ${{ inputs.os }} --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          --out build/ci-results ${{ inputs.all && '--all' || '' }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ inputs.os }}-${{ matrix.shard }}
+          path: build/ci-results/*.json
+          if-no-files-found: warn
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: quality-logs-${{ inputs.os }}-${{ matrix.shard }}
+          path: build/quality-tests/*.log
+          if-no-files-found: warn
+          overwrite: true
+
+  # Everything of tools/quality_gate.py but the Python test modules
+  gate:
+    name: Lua, Rust crates, UI scripts, package
+    needs: module
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Dependencies
+        run: python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard
+      - name: OSM tag inventory
+        run: python tools/build_taginfo.py --check
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-module-${{ inputs.os }}
+          path: build/native-module
+      - name: The run's own native module
+        shell: bash
+        run: |
+          (cd build/native-module && sha256sum -c SHA256SUMS)
+          cp build/native-module/earthfast.* server/
+      - name: Dependency builds
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            build/native-server
+          key: cargo-gate-${{ inputs.runner }}-${{ hashFiles('native/**/Cargo.lock') }}
+      - name: Foundation regression and package gate
+        env:
+          BNE_REQUIRE_SNOWPACK: "1"
+        run: python tools/quality_gate.py --without-modules
+      - name: Keep the dependency builds (pushes only)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            build/native-server
+          key: cargo-gate-${{ inputs.runner }}-${{ hashFiles('native/**/Cargo.lock') }}
