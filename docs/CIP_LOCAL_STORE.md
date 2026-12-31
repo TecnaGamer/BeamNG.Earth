@@ -1,6 +1,6 @@
 # Local CIP storage and grouped decoding
 
-Seven experiments for servers already using compact cells. All default off. Restart the server after changing its environment.
+Eight experiments for servers already using compact cells. All default off. Restart the server after changing its environment.
 
 * `BNGE_CIP_BATCH=1` groups up to four requested map layers per native decode. It also reads LiDAR road heights and the corresponding gaps together.
 * `BNGE_CIP_PACKS=1` stores small cells arriving in one range in immutable local packs. Existing loose files remain usable. Reverting to loose-only mode leaves packs on disk and may download their contents again. Use separate cache roots for comparisons.
@@ -9,6 +9,7 @@ Seven experiments for servers already using compact cells. All default off. Rest
 * `BNGE_CIP_REUSE=1` reuses staged road files, combines some terrain repaints and skips confirmed duplicate surface deliveries. See [road file reuse](#road-file-reuse).
 * `BNGE_CIP_GROUND=1` corrects late photo materials on graded terrain and speeds up reading neighbouring road cells. See [late photo materials and road grading](#late-photo-materials-and-road-grading).
 * `BNGE_CIP_DEFER_PHOTO=1` delays the first full generated photo on cold starts. Leave this off for normal tests. It can delay grading.
+* `BNGE_CIP_PLANS=1` reads pre-generated road plans from a local file and marks complete plans for export. See [local road plan packs](#local-road-plan-packs).
 
 The regular CIP switch, release, code-input checks, weekly data pins, coverage and fallbacks still apply. No new CDN format, kernel export, terrain key or game setting is needed. The switches are excluded from block cache settings because the stored inputs and generation rules are unchanged. A late correction can change the delivered materials. There is no migration or destructive rewrite of an existing cache.
 
@@ -315,3 +316,71 @@ The first Manhattan grading stage took 36.03 s on the previous branch and 43.04 
 The 30 targeted modules passed with defaults and again with ground corrections and the five earlier options enabled (954 passed, 14 skipped per configuration). Eight modules also passed with photo deferral enabled (164 passed, two skipped). Skips cover disabled dirt features and comparisons requiring an unavailable older commit. The default suite includes reruns after restoring the tracked mod fixtures and terrain material tables in a sparse checkout.
 
 In the separate 78 s Manhattan starts without deferral the control sent terrain at 13.38 s and graded terrain at 67.75 s. The candidate sent terrain at 16.26 s and missed the grading cutoff while the test suite was running. Repeating the candidate with `--stop-after 100` after the suite finished gave 14.99 s for terrain, 28.77 s for the full photo and 63.38 s for graded terrain. The initial and first graded .ter hashes matched the control. These results do not establish a repeatable cold-load improvement. Leave both options off by default.
+
+## Local road plan packs
+
+Use `BNGE_CIP_PLANS=1` for a route that will be visited on a fresh cache. The normal revisit cache already saves complete plans on the computer that generated them. On that same cache the pack can be redundant. A separate generation machine or a disposable generation cache makes the disk saving easier to realise. There is no new download, CDN deployment or automatic export.
+
+### Preparing a pack
+
+1. Start the server or WorldLab with CIP enabled and `BNGE_CIP_PLANS=1`. Choose a dedicated cache for generation. Drive the desired area and stop the capture. A run also needs its original map and elevation sources. Incomplete cells stay eligible for a later retry.
+2. Choose the finished run directory under the generation cache's `plans/`. Use the repository's Python environment and the native module for this branch. For example, with a generation run named `example` and a separate destination cache, run the command below.
+3. Start the destination server with the same inputs and switches, including `BNGE_CIP_PLANS=1`. A first successful read per plan cache logs `CIP plan hit`. Remove the setting to disable reads and export markers. Other files are unchanged.
+
+```sh
+.venv/bin/python tools/build_cip_plans.py build/generation/plans/example --cache build/destination --level 5
+```
+
+The exporter atomically replaces `bake/cip-plans.cipp` in the destination. Each export covers one run. Use only your own trusted local data. The digest detects corruption and misplaced records. It does not authenticate a publisher. Keep the original input data until you have checked coverage. No user cache is deleted.
+
+* **Eligibility.** The normal planner writes the optional identity into the existing completion marker. A short result, changed data versions, missing CIP coverage, an endpoint session, decision-archive mode, Hong Kong and Swiss local-only inputs and photo-derived surface overrides are excluded. Export checks the marker, cell, frame, signature and SHA-256 of the plan. A failed check leaves the previous destination intact.
+* **Storage.** A version 1 local pack uses the existing bake directory format and one native BCIP array section per plan. Export compares every decoded dtype, shape and byte with its source and restores the plans, stages, covers, tunnel openings and decks before publication. The reader caps the index at 8 MiB and individual cells at 32 MiB. These are local trusted files. The map cell archive and the plan and facts formats stay unchanged.
+* **Validity.** The key binds the CIP release and build to the existing plan revisit key, including the cell, map and DEM versions, planning frames, signature, plan and fact formats, switch set and namespace. No new geometry, precision rule or native export is needed. The server checks that the archive is open and covers the cell without fetching it. The active run and revisit cache take priority, then the local pack, then ordinary baked packs and generation. A missing or damaged record falls through. No plan files are extracted on a hit.
+
+### Measurement method
+
+The following captures used the merged dev plan format 191, with the five earlier storage options enabled. Both photo experiments were off. Use the same fixed local archives, settings, `--steady --offline` and fresh cache recipe as the [reuse tests](#repeating-the-reuse-tests). Add `--env BNGE_CIP_REUSE=1 --env BNGE_CIP_PLANS=1` on both sides. Run once, export to the second fresh cache and repeat with the pack. The second cache starts with the same raw inputs and only the additional plan file.
+
+* Manhattan used the z16 terrain and 3DEP road-height fixture, 3 km view, 6 GB limit, `--drive-at 100 --drive 24 --heading 28 --speed 14 --timeout 145`. Render at 95 and 145 s. Both sessions read all 16 initial LiDAR cells.
+* Kansas used the small 8 km view, 4 GB limit, `--drive 40 --heading 0 --speed 24`. Render at 55 and 120 s.
+* The host was Linux on an AMD EPYC 9V74 with a four-core quota, one OpenBLAS thread per process and warm OS file cache. Regression tests and rendering overlapped some runs. Timings start at teleport. Server CPU and gross Linux write bytes through grading use the sample closest to the first graded terrain message. Bytes are decimal MB. Motion counts use only the drive window. File generation and installation occurred separately.
+
+### Size and read cost
+
+The Manhattan run produced eight eligible cells. Five other plans lacked complete data. Kansas produced twelve eligible cells. For each set, seven alternating warm reads restored all plans from ordinary uncompressed NPZ files, the existing Zstandard revisit store and the level 5 BCIP file. The records were identical inputs for all three tests. Timings cover lookup, decoding and restoration of the in-memory plan objects. No road solving, downloading or game installation is included.
+
+| Area | NPZ MB | Revisit MB | BCIP MB | NPZ CPU ms | Revisit CPU ms | BCIP CPU ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Manhattan | 5.00 | 2.63 | 2.29 | 68.7 | 73.4 | 73.4 |
+| Kansas | 0.62 | 0.48 | 0.39 | 10.0 | 10.8 | 4.6 |
+
+All warm reads measured zero bytes written. In Manhattan the main gain comes from avoiding first-time planning. The level 5 export itself took 0.19 s after generation, versus 0.06 s in Kansas. Raising the level to 17 saved only another 74 kB in Manhattan. A full cold generation still pays the solving cost. The two small fixtures cannot establish a planet-wide storage budget.
+
+### WorldLab with pre-generated plans
+
+One drive per configuration per location, with the source run followed by a fresh run using its pack.
+
+| Measurement | Manhattan generated | Manhattan pack | Kansas generated | Kansas pack |
+| --- | ---: | ---: | ---: | ---: |
+| First terrain (s) | 10.96 | 12.08 | 1.83 | 2.42 |
+| First graded terrain (s) | 53.01 | 26.60 | 3.74 | 4.38 |
+| Grading stage (s) | 33.30 | 4.19 | 1.18 | 0.39 |
+| CPU through first graded terrain (s) | 141.13 | 63.76 | 15.87 | 11.67 |
+| Writes through first graded terrain (MB) | 433.49 | 254.97 | 38.76 | 21.40 |
+| First road tile (s) | 77.46 | 52.80 | 5.36 | 5.13 |
+| Full elapsed (s) | 156.0 | 157.1 | 120.9 | 125.8 |
+| Full CPU (s) | 495.57 | 448.92 | 79.91 | 80.80 |
+| Motion CPU (s) | 75.85 | 64.02 | 31.01 | 30.02 |
+| Full writes (MB) | 1028.78 | 845.28 | 316.01 | 327.87 |
+| Cancelled writes (MB) | 45.56 | 58.22 | 14.27 | 14.05 |
+| Motion writes (MB) | 103.85 | 70.06 | 160.65 | 176.04 |
+| Motion write calls | 2768 | 1701 | 6576 | 7206 |
+| Run plan files | 13 | 5 | 12 | 0 |
+
+Manhattan's five remaining plan files were all incomplete. Kansas created no loose plans on the packed pass, yet gross driving writes rose. This experiment optimises planning on dense first visits. It does not consistently reduce all disk traffic. The initial preview precedes the expensive grading step. Do not infer a faster first frame or lower physical SSD wear.
+
+Both first graded terrain files matched their respective controls byte for byte. In Manhattan all six terrain-only renders, ten shared road surfaces and both shared blocks' final heights matched. One later block differed at 446,374 lawn/dirt samples. The control's photo arrived late while the packed run had the photo on time. Final JPEGs matched. The separate late-photo correction was off. WorldLab cannot verify grip or vegetation in the game. Both Manhattan drives lacked an offline DEM tile and ended with partial road coverage (11 versus 13 of 38) and 32 flagged edge steps. Kansas settled with all 37 road tiles on both passes and 14 versus 11 flagged edge steps. Scene coverage and timing varied, including 228 versus 213 distant tiles in Manhattan and 332 versus 314 in Kansas.
+
+All six Kansas terrain-only renders, the geometry of 65 shared road surfaces and both shared final material grids matched. The terrain-only comparisons exclude traffic, roads, buildings and vegetation. Full scenes at fixed times are sensitive to which tiles have arrived.
+
+A second fresh Manhattan startup pair ran in reverse order, packed first, with `--stop-after 80` and no driving. Graded terrain arrived in 28.61 s with the pack and 64.42 s with generation. All four Manhattan starts delivered the same first graded terrain bytes. Through grading, server CPU was 66.38 versus 157.64 s and gross writes were 253.53 versus 563.77 MB. By 80 s both had written about 640 MB and the packed run used more CPU (220.99 versus 202.20 s). Earlier grading lets other work start sooner, so the savings at that milestone do not predict the cost of a full session.
