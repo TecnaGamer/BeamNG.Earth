@@ -258,8 +258,8 @@ fn a_block_without_its_cells_is_an_error_and_the_next_one_works() {
     go(&mut player, 2, 1.);
     assert_eq!(receive(&mut player, "anchor_ready")["requestId"], 2);
     stop(&mut server);
-    // One worker did all of it.
-    assert_eq!(fs::read(root.0.join("starts")).unwrap().len(), 1);
+    // By a new worker: the first one may hold plans that lack the cell.
+    assert_eq!(fs::read(root.0.join("starts")).unwrap().len(), 2);
 }
 
 #[test]
