@@ -69,8 +69,10 @@ class RequireTest(unittest.TestCase):
         PRs #2434, #2436 and #2437; FAR_RESTORE_ABI, FAR_DELTA_ABI, FAR_SIGHT_ABI and FAR_PUMP_ABI 1, PRs #2438,
         #2441, #2442 and #2447; BRIDGE_LANE_ABI, DECK_SPANS_ABI and BRIDGE_STEPS_ABI 1, PRs #2449, #2450 and #2452)
         744 (WARM_POLICY_ABI, TEXTURE_GUTTER_ABI, SKIRT_UV_ABI and ROCK_MASK_ABI 1, PRs #2482 and #2485 to #2487)
-        and 745 (TUNNEL_SHAPE_ABI 2, the fifth tunnel batch, PR #2389) next, and 790 (a TEST NUMBER until the
-        landing: lake ice, tq728: S1 tables of 8 columns; 713, 733 and 743 on its branch) is it now."""
+        745 (TUNNEL_SHAPE_ABI 2, the fifth tunnel batch, PR #2389)
+        and 746 (the traffic models, the offline worker, the late ground and the terrain grids, PRs #2509 to #2522) next,
+        and 790 (a TEST NUMBER until the landing: lake ice, tq728: S1 tables of 8 columns; 713, 733 and 743 on its
+        branch) is it now."""
         def ef(**kw):
             kw.setdefault("SNOWLOOK_ABI", 4)
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
@@ -79,7 +81,7 @@ class RequireTest(unittest.TestCase):
         self.assertEqual(fast.MIN_VERSION, 790)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
         for module, ok in ((ef(VERSION=790, SPECIES_ABI=1), True), (ef(VERSION=790), False),
-                           (ef(VERSION=790, SPECIES_ABI=2), False), (ef(VERSION=745, SPECIES_ABI=1), False),
+                           (ef(VERSION=790, SPECIES_ABI=2), False), (ef(VERSION=746, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:

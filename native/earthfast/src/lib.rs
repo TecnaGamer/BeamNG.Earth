@@ -27,6 +27,8 @@ mod clifffar;
 mod rockuv;
 mod cliffstock;
 mod gameinstall;
+mod trafficarrays;
+mod jobrequest;
 mod cliffground;
 mod cliffselect;
 mod rockridge;
@@ -114,18 +116,24 @@ mod cdaewrite;
 mod cdaeshape;
 mod cdaez;
 mod cdaereader;
+mod terraingrids;
 mod texdds;
 mod texdds_py;
 mod texture_output;
 mod textureinstall;
+mod trafficoffsets;
 mod textureplan;
+mod trafficjbeam;
 mod texturestamp;
+mod trafficdae;
 mod installfiles;
 mod installerplan;
+mod vehicleparts;
 mod stockassets;
 mod ambientmesh;
 mod clearance;
 mod riverindex;
+mod latechanges;
 mod f32z;
 mod demmirror;
 mod blockstore;
@@ -351,6 +359,7 @@ mod railpiers;
 mod bdtopo;
 mod hedgerows;
 mod linuxchoice;
+mod workerinit;
 mod nycmassing;
 mod rooftop;
 mod bldmesh;
@@ -364,6 +373,7 @@ mod geocode_providers;
 mod geocode_ranking;
 mod geopoint;
 mod groundahead;
+mod lateareas;
 mod map_labels;
 mod place_names;
 mod placecandidates;
@@ -6826,6 +6836,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
     cdaereader::register(m)?;
+    terraingrids::register(m)?;
     m.add_function(wrap_pyfunction!(cdaez::cdae_pack, m)?)?;
     m.add_function(wrap_pyfunction!(cdaez::cdae_unpack, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::cdae_zstats, m)?)?;
@@ -6870,6 +6881,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fartex::jpeg_rgb, m)?)?;
     m.add_class::<traffic::Routes>()?;
     riverindex::register(m)?;
+    latechanges::register(m)?;
     m.add_class::<clearance::Clearance>()?;
     m.add_class::<clearance::DeckLevels>()?;
     m.add_function(wrap_pyfunction!(dirtsteps::dirt_step_clamp, m)?)?;
@@ -6884,6 +6896,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(classgrid::class_grid_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(s3_dualstack_url, m)?)?;
     linuxchoice::register(m)?;
+    workerinit::register(m)?;
     m.add_function(wrap_pyfunction!(carriageways::carriageway_profiles, m)?)?;
     m.add_function(wrap_pyfunction!(mdhtml::md_html, m)?)?;
     m.add("PRIVACY_REGION_ABI", 1)?;
@@ -7029,6 +7042,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     geocode_ranking::register(m)?;
     geopoint::register(m)?;
     groundahead::register(m)?;
+    lateareas::register(m)?;
     map_labels::register(m)?;
     place_names::register(m)?;
     placecandidates::register(m)?;
@@ -7326,10 +7340,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
     texdds_py::register(m)?;
     textureinstall::register(m)?;
+    trafficoffsets::register(m)?;
     textureplan::register(m)?;
+    trafficjbeam::register(m)?;
     texturestamp::register(m)?;
+    trafficdae::register(m)?;
     installfiles::register(m)?;
     installerplan::register(m)?;
+    vehicleparts::register(m)?;
     stockassets::register(m)?;
     ambientmesh::register(m)?;
     // 287 (on 285; 286 is the stage-sharing branch's, 284 the governor branch's): the per-sample kernels on threads
@@ -7447,6 +7465,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_clip, m)?)?;
     m.add_function(wrap_pyfunction!(cliffcuts::cliff_cut_toes, m)?)?;
     gameinstall::register(m)?;
+    trafficarrays::register(m)?;
+    jobrequest::register(m)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_output, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_restore, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_clusters, m)?)?;
@@ -8300,9 +8320,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // tunnel_open_in_lanes, tunnel_floor_reach and tunnel_mouth_mates are new; LevelLayer.rules has other tunnel ends,
     // tunnel_cover_askew says which roads run along, tunnel_clear_lanes and arch_beside take more. The level rules the native
     // server shares (PR #2503) have no new name.
+    // 746: the launcher's traffic models (ambientstock.py, ambientagent.py): VEHICLE_PARTS_ABI 1 (PR #2509), TRAFFIC_DAE_ABI 1
+    // (PR #2510), TRAFFIC_JBEAM_ABI 1 (PR #2511), TRAFFIC_OFFSETS_ABI 1 (PR #2512) and TRAFFIC_ARRAY_ABI 1 (PR #2515). The offline
+    // worker's requests and start (jobworker.py): JOB_REQUEST_ABI 1 (PR #2516) and WORKER_INIT_ABI 1 (PR #2521). The late ground
+    // (lateground.py): LATE_AREA_ABI 1 (PR #2518) and LATE_CHANGE_ABI 1 (PR #2519). The terrain's sample grids and height steps
+    // (heightmap.py, farfield.py): TERRAIN_GRID_ABI 1 (PR #2522). The same results as the Python they replace.
     // 790: a TEST NUMBER of the lake ice's merge, never shipped: the landing gives the real one (tq728; 713, 733 and 743 on
     // its branch): lake ice: snowice.rs (snowice_rows / snowice_ims / snowice_heights), snow_lakes_in / snow_ice_as_read,
     // far_global_size, and SnowLook with S1 tables of 8 columns, not of 6 (SNOWLOOK_ABI 4).
-    m.add("VERSION", 790)?;  // (790: TEST NUMBER, lake ice, note above; 745: the fifth tunnel batch, note above; 744:the shared road rules, the background imagery's order and the terrain textures' borders, note above; 743: the cliff assets, the provisional terrain, the scheduler and the far field without waits, the bridge decks' kernels, note above; 742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    m.add("VERSION", 790)?;  // (790: TEST NUMBER, lake ice, note above; 746: the traffic models, the offline worker, the late ground and the terrain grids, note above; 745: the fifth tunnel batch, note above; 744:the shared road rules, the background imagery's order and the terrain textures' borders, note above; 743: the cliff assets, the provisional terrain, the scheduler and the far field without waits, the bridge decks' kernels, note above; 742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }
