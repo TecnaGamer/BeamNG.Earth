@@ -120,6 +120,7 @@ mod texdds_py;
 mod texture_output;
 mod textureinstall;
 mod textureplan;
+mod trafficjbeam;
 mod texturestamp;
 mod trafficdae;
 mod installfiles;
@@ -7320,6 +7321,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     texdds_py::register(m)?;
     textureinstall::register(m)?;
     textureplan::register(m)?;
+    trafficjbeam::register(m)?;
     texturestamp::register(m)?;
     trafficdae::register(m)?;
     installfiles::register(m)?;
