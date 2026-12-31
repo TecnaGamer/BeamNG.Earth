@@ -550,9 +550,9 @@ class LookTest(unittest.TestCase):
         photo = np.clip(np.array((60, 84, 87)) + np.random.default_rng(5).integers(-3, 4, (256, 256, 1)), 0, 255).astype(np.uint8)
         with winter("real") as sc:
             self.addCleanup(sc.set_packs, None)
-            for share in (200, 243):
+            for share, small in ((200, 0), (243, 0), (243, 8)):         # (a wide lake is open though the small ones are not)
                 sc.set_packs(self.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, share)))
-                self.s1(sc, 8, 0, cover=4)
+                self.s1(sc, small, 0, cover=4)
                 sq = (self.frame, -2000.0, -2000.0, 4000.0)
                 out = sc.apply(sc.spec_for_square(*sq, water=False), photo, *sq, np.full((17, 17), 300.0), -2000.0, -2000.0, 250.0)
                 self.assertTrue((out <= photo).all(), (share, float((out > photo).mean())))

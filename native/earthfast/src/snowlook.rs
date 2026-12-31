@@ -1391,10 +1391,11 @@ fn water_split(water: f64, lake: f64, still: f64, ice: f64) -> (f64, f64) {
 
 /// What an open lake has of open water past water_split's: its photo's teal or green water (lake), and all of cells that are
 /// all water (full: PACK_FULL). 0 under full ice, to the bit: a frozen lake is water_split's alone. No heights are asked: a
-/// wood as dark as the lake, in its cells, is drawn as the lake while that is open.
-fn open_more(water: f64, lake: f64, full: f64, still: f64, ice: f64) -> f64 {
+/// wood as dark as the lake, in its cells, is drawn as the lake while that is open. calm: how far the body is still water by
+/// the pack alone, whatever the photo's colour and the ground's height (water_split's still, at most this, has both in it).
+fn open_more(water: f64, lake: f64, full: f64, calm: f64, ice: f64) -> f64 {
     let wet = water.max(full);
-    (wet - water) * (1.0 - still * ice) + (lake - wet).max(0.0) * still * (1.0 - ice)
+    (wet - water) * (1.0 - calm * ice) + (lake - wet).max(0.0) * calm * (1.0 - ice)
 }
 
 /// Everything a texture's snow needs: its square in the frame, the height grid, the geodetic grid over the square,
@@ -1892,23 +1893,24 @@ impl SnowLook {
                 // water first (it wins over a crown): the map's where known; else the photo's dark blue water, or a
                 // hydro-flattened DEM surface where the photo is no brighter than water (a lake whatever its colour).
                 // Each texel is asked once whether it is water (0..1), and its body whether that is still water, a lake
-                // (0..1, the sea's share taken off); what is frozen of it is the lake's state alone (water_split)
+                // (0..1, the sea's share taken off; calm: by the pack alone, open_more); what is frozen of it is the lake's
+                // state alone (water_split)
                 let sea_at = |known: f64| known.max(1.0 - smooth(hl(8), p.sea_h.0, p.sea_h.1));
                 let hue = || water_hue(ri, gi, bi) * (1.0 - smooth(hl(4), p.water_slope.0, p.water_slope.1));
-                let (water, lake, still) = if let Some(wm) = wmask {
+                let (water, lake, still, calm) = if let Some(wm) = wmask {
                     // the map's water: authoritative where it is known
                     match wm[i * px + j] {
-                        WATER_MOVING | WATER_SEA => (1.0, 1.0, 0.0),
-                        WATER_STILL => (1.0, 1.0, 1.0),
-                        _ => (0.0, 0.0, 0.0),
+                        WATER_MOVING | WATER_SEA => (1.0, 1.0, 0.0, 0.0),
+                        WATER_STILL => (1.0, 1.0, 1.0, 1.0),
+                        _ => (0.0, 0.0, 0.0, 0.0),
                     }
                 } else if self.wsh.is_some() && hl(13) >= 0.0 {
                     // JRC's water share where the pack is had
                     let ph = WaterPhoto { dim: 1.0 - t_fv[mxi], hue: hue(), gr: (g - r) * inv255, gb: (cgg - cb) * inv255,
                                           cvar, rel: v / vml };
-                    let (water, lake, still) = pack_water(hl(13), hl(17), hl(15), &ph);
-                    let still = if lake > 0.0 && still > 0.0 { still * (1.0 - sea_at(hl(14))) } else { 0.0 };
-                    (water, lake, still)
+                    let (water, lake, body) = pack_water(hl(13), hl(17), hl(15), &ph);
+                    let still = if lake > 0.0 && body > 0.0 { body * (1.0 - sea_at(hl(14))) } else { 0.0 };
+                    (water, lake, still, body * (1.0 - hl(14)))
                 } else {
                     // (the DEM's water only as part of a wide body: the water share round it, blurred over lake_r_m,
                     // so a quantized plateau a grid node or two wide never shows as a pale rectangle in a forest)
@@ -1916,17 +1918,18 @@ impl SnowLook {
                     let dem = flat_water(ri, gi, bi, hl(9)) * (1.0 - smooth(cvar, p.flat_cv.0, p.flat_cv.1)) * lake;
                     let water = hue().max(dem);
                     // open: the sea (by height) and moving water (a narrow body: a river, a canal)
-                    (water, water, if water > 0.0 && lake > 0.0 { lake * (1.0 - sea_at(0.0)) } else { 0.0 })
+                    let still = if water > 0.0 && lake > 0.0 { lake * (1.0 - sea_at(0.0)) } else { 0.0 };
+                    (water, water, still, still)
                 };
                 // ice_w: frozen, snow-covered still water, flat and as bright as a field; open_w: open water under a winter
                 // sky, darker than the summer photo's
                 // (a road over a lake, a bridge or a causeway, is none of its ice: it is drawn as if the lake were open)
-                let frozen = if still > 0.0 && road_zone.is_none() { ice() } else { 0.0 };
+                let frozen = if calm > 0.0 && road_zone.is_none() { ice() } else { 0.0 };
                 // (a road is told by the photo's first rule, and so is all water without a snow table; full: only by cells JRC
                 // measured, not the open sea's)
                 let more = if wmask.is_some() || self.wsh.is_none() || road_zone.is_some() || self.field.is_none() { 0.0 } else {
                     let full = smooth(hl(13), PACK_FULL.0, PACK_FULL.1) * (1.0 - hl(14));
-                    open_more(water, lake, full, still, frozen)
+                    open_more(water, lake, full, calm, frozen)
                 };
                 // (a wood in the lake is no part of it)
                 let lake = match &mut woods {

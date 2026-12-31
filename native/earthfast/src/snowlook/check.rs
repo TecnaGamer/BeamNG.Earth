@@ -820,12 +820,33 @@ mod tests {
                 }
             }
         }
+        // frozen it is as white as any lake, whatever its colour: also just past the brightest a lake's photo is taken for
+        for water in [PALE, TEAL, [99, 128, 113], [140; 3], [141; 3], [235, 236, 238]] {
+            let (v, img) = coloured(243, 243, water);
+            let white = mean(&draw(9000.0, &v, 8, &img), 9000.0, |c| (21..39).contains(&c.0) && (21..39).contains(&c.1));
+            assert!(white > 200.0, "{water:?} frozen: {white}");
+        }
         // where the cells are part land the photo decides: a pale field in them is no water
         let (v, img) = coloured(180, 180, PALE);
         assert!(mean(&draw(9000.0, &v, 0, &img), 9000.0, |c| (21..39).contains(&c.0) && (21..39).contains(&c.1)) > 200.0);
         // and cells nobody measured are no water by themselves (the open sea is as dark as its photo; Greenland is not)
         let (v, img) = (Array2::from_elem((N, N), 255), paint(9000.0, |_, _| SAND));
         assert!(mean(&draw(9000.0, &v, 0, &img), 9000.0, |_| true) > 220.0);
+    }
+
+    #[test]
+    fn an_open_lake_is_one_at_any_height() {
+        // near the sea's level, with its floor carved or not (Spec's grid differs by tile level and by --sea)
+        for (share, water) in [(200, TEAL), (243, TEAL), (243, PALE)] {
+            let (v, img) = coloured(share, share, water);
+            let at = |h: f64| {
+                let look = country(params(), 9000.0, v.clone(), (0, 0), Array2::from_elem((33, 33), h));
+                let out = look.apply_core(img.view(), None).expect("snow");
+                mean(&out, 9000.0, |c| (21..39).contains(&c.0) && (21..39).contains(&c.1))
+            };
+            let (low, high) = (at(2.0), at(6.0));
+            assert!(low < 110.0 && (low - high).abs() < 1.0, "{share} {water:?}: {low} at 2 m, {high} at 6 m");
+        }
     }
 
     #[test]
@@ -869,8 +890,10 @@ mod tests {
             let (a, b, full, still, ice, wood) = (q(), q(), q(), q(), q(), q());
             let (water, lake) = (a.min(b), a.max(b));
             let more = open_more(water, lake, full, still, ice);
-            let (white, open) = water_split(water, lake * (1.0 - wood), still, ice);
-            assert!(more >= 0.0 && white + open + more <= 1.0 + 1e-12);
+            for s in [still, still * wood, 0.0] {       // (water_split's still is at most the pack's)
+                let (white, open) = water_split(water, lake * (1.0 - wood), s, ice);
+                assert!(more >= 0.0 && white + open + more <= 1.0 + 1e-12);
+            }
             assert_eq!(open_more(water, lake, full, 1.0, 1.0), 0.0, "a frozen lake as it was");
             assert_eq!(open_more(water, lake, 0.0, still, 1.0), 0.0, "under full ice only full cells that are no lake's");
             assert_eq!(open_more(water, water, 0.0, still, ice), 0.0, "the first rule's water as it was");
