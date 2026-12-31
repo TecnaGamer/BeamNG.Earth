@@ -260,6 +260,29 @@ class LookTest(unittest.TestCase):
             self.assertEqual(int(d[0]), 6)
             self.assertEqual(int(lo.sample(np.zeros(1), np.zeros(1))[0][0]), 0)
 
+    def test_permanent_snow_alone_keeps_a_lake_s_photo(self):
+        """Codex O1: without a snow table (permanent snow by the climate alone) a lake's bright cells, all water, are drawn
+        as before there were open lakes' rules: snowy land. No heights are read for them, and no key names the DEM."""
+        frame, photo = geodesy.EnuFrame(*ALPS), np.full((64, 64, 3), (200, 180, 160), np.uint8)
+        sq, grid = (-500, -500, 1000), (np.full((65, 65), 4200.0), -500, -500, 1000 / 64)
+        asked = []
+
+        def heights(la, lo, zoom, **_):
+            asked.append(zoom)
+            return np.full(np.shape(la), 4200.0)
+        with winter("real") as sc:
+            sc.set_provider(lambda s, w, n, e: None, climate=True)
+            sc.set_packs(self.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 243)))
+            self.addCleanup(sc.set_packs, None)
+            sp = sc.spec_for_square(frame, *sq)
+            self.assertTrue(sp.perm and sp.field is None and sp.wsh is not None and not sp.woods)
+            self.assertIs(sc.with_ground(sp, frame, sq, sq, SimpleNamespace(sample=heights)), sp)
+            for given in (sp, sp._replace(woods=True)):
+                got = sc.look(given, frame, *sq, *grid, heights=None).apply(photo)
+                self.assertGreater(int(got.min()), 200)
+            self.assertEqual(asked, [])
+            self.assertEqual(sp.sig, sc.spec_for_box(*sc.box_of(frame, *sq), level_m=1000).sig)
+
     def test_photo(self):
         with winter("heavy") as sc:
             sp, sl = self.look(sc, np.full((65, 65), 300.0))
@@ -1059,6 +1082,156 @@ class IslandTest(unittest.TestCase):
             self.assertTrue((a == b).all())
 
 
+class SlowDem:
+    """A DEM whose heights (LakeWoods' island) are there at once from `there` on; before, only for who waits."""
+    def __init__(self, heights, there=False, error=None):
+        self.heights, self.there, self.error, self.asked = heights, there, error, []
+
+    def sample(self, la, lo, zoom, cached_only=False):
+        self.asked.append(cached_only)
+        if not cached_only and self.error is not None:
+            raise self.error
+        h = self.heights(la, lo, zoom)
+        return h if self.there or not cached_only else np.where(np.arange(h.size).reshape(h.shape) == h.size - 1, np.nan, h)
+
+
+class GroundThereTest(unittest.TestCase):
+    """The heights round a lake (snowcover.with_ground, Server.snow_ground): in the texture's key (Codex O2); never waited for,
+    and a texture drawn without them is drawn again once they are there (Codex O3)."""
+    SQ = (-1500.0, -1500.0, 3000.0)
+
+    def setUp(self):
+        import earthd
+        self.S, self.earthd = earthd.Server, earthd
+        self.frame = geodesy.EnuFrame(*PLAINS)
+        self.heights = lambda la, lo, zoom: 100.0 + 12.0 * (np.hypot(
+            (np.asarray(la) - PLAINS[0]) * 111035.0, (np.asarray(lo) - PLAINS[1]) * 85394.0) < 350.0)
+        import snowcover as sc
+        sc._held.clear()
+
+    def lake(self, sc, share=240, ice=8):
+        sc.set_provider(lambda *_: sc.Field(0.1, uniform=sc.Table(((0, 8, 4, 0),), sc.NO_ROAD, ice)))
+        sc.set_packs(LookTest.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, share)))
+        self.addCleanup(sc.set_packs, None)
+
+    def test_the_key_names_the_dem_where_it_is_read(self):
+        import mapdata
+        with winter("real") as sc:
+            def sig(size, share, dem):
+                self.lake(sc, share)
+                with mock.patch.object(mapdata, "dem_identity", lambda: [dem]):
+                    sp = sc.spec_for_square(self.frame, -size / 2, -size / 2, size)
+                    return sp.woods, sp.sig, sc.without_roads(sp).sig
+            for size, share, read in ((3000.0, 240, True), (1024.0, 240, True), (3000.0, 0, False), (40000.0, 240, False)):
+                with self.subTest(size=size, share=share):
+                    a, b = sig(size, share, "a"), sig(size, share, "b")
+                    self.assertEqual((a[0], a[1] != b[1], a[2] != b[2]), (read,) * 3)
+                    self.assertEqual(sc.wood_step(size) is None, size > 25600)
+
+    def test_a_global_tile_s_key_names_it(self):
+        import farfield
+        import mapdata
+        x, y = int((PLAINS[1] + 180.0) / 360.0 * 8192), 3000
+        tile = farfield.GTile(13, x, y, 0, (0.0,) * 12, 3500.0)
+        srv = SimpleNamespace(tile_where=lambda a, t: self.S.tile_where(None, a, t))
+        with winter("real") as sc, mock.patch.object(self.earthd, "snowcovermod", sc):
+            self.lake(sc)
+            got = []
+            for dem in "aab":
+                with mock.patch.object(mapdata, "dem_identity", lambda: [dem]):
+                    got.append(self.S.far_snow(srv, None, tile, 256).sig)
+        self.assertTrue(got[0] == got[1] != got[2])
+
+    def test_never_waited_for(self):
+        """Not there: at once a short spec, drawn by the photo's rule and not kept; there: the island's wood is land."""
+        photo = np.full((128, 128, 3), (36, 60, 34), np.uint8)
+        with winter("real") as sc:
+            self.lake(sc)
+            sp = sc.spec_for_square(self.frame, *self.SQ)
+
+            def draw(dem):
+                got = sc.with_ground(sp, self.frame, self.SQ, self.SQ, dem)
+                with revisit.scope() as b:
+                    look = sc.look(got, self.frame, *self.SQ, np.full((17, 17), 100.0), *self.SQ[:2], self.SQ[2] / 16,
+                                   heights=sc.sampler(SimpleNamespace(dem=dem)))
+                return got, look.apply(photo), b.complete
+            slow, fast_ = SlowDem(self.heights, error=OSError("no tile")), SlowDem(self.heights, there=True)
+            short, white, kept = draw(slow)
+            self.assertEqual((short.short, short.ground, kept, sc.drawn(short).short), (True, None, False, True))
+            self.assertEqual(set(slow.asked), {True}, "nothing waits for the heights")
+            whole, wood, kept = draw(fast_)
+            self.assertEqual((whole.short, kept, whole.sig, short.sig), (False, True, sp.sig, sp.sig))
+            self.assertEqual(fast_.asked, [True], "read once: the spec carries them")
+            self.assertTrue(np.isfinite(whole.ground[0]).all())
+            self.assertLess(int(wood[60:68, 60:68].max()), int(white[60:68, 60:68].min()) - 60)
+            # (a stand-in for a failed download is no ground)
+            fault = SimpleNamespace(sample=lambda *a, **k: (revisit.fault(here=True), self.heights(*a))[1])
+            self.assertTrue(sc.with_ground(sp, self.frame, self.SQ, self.SQ, fault).short)
+
+    def test_drawn_again_once_they_are_there(self):
+        """The server's probe: soon after, by who may wait; it lists the texture once, and not while they do not come."""
+        S, now = self.S, [1000.0]
+        tile = SimpleNamespace(key=(5, 0, 0), level=5, size=3000.0, bbox=(-1500.0, -1500.0, 1500.0, 1500.0))
+        anchor, ck = SimpleNamespace(frame=self.frame, id=1), (1, "5_0_0")
+
+        def at_once(_pool, fn, *a):
+            from concurrent.futures import Future
+            f = Future()
+            f.set_result(fn(*a))
+            return f
+        dem = SlowDem(self.heights, error=OSError("no tile"))
+        srv = SimpleNamespace(dem=dem, tiles={}, anchors={1: anchor}, photo_shown={}, layout=SimpleNamespace(block=1024),
+                              loop=SimpleNamespace(is_closed=lambda: False, run_in_executor=at_once),
+                              tile_where=lambda a, t: (a.frame, -1500.0, -1500.0, 3000.0), _retex_pump=lambda: None)
+        listed = []
+        with winter("real") as sc, mock.patch.object(self.earthd, "snowcovermod", sc), \
+                mock.patch.object(self.earthd.time, "monotonic", lambda: now[0]), \
+                mock.patch.object(S, "_snow_draws_roads", lambda *_: False), \
+                mock.patch.object(S, "_snow_draws_water", lambda *_: False), \
+                mock.patch.object(S, "far_stale", lambda s, ck, *a, **k: listed.append(ck)):
+            self.lake(sc)
+
+            def render():
+                snow = S.far_snow(srv, anchor, tile, 128)
+                snow = S.snow_ground(srv, snow, self.frame, self.SQ, 128)
+                srv.tiles[ck] = SimpleNamespace(tile=tile, tex_px=128, snow_drawn=sc.drawn(snow))
+                return snow
+            self.assertTrue(render().short)
+            looks = []
+            for _ in range(400):            # (they never come: 400 s)
+                n = len(dem.asked)
+                S.snow_short_probe(srv)
+                if len(dem.asked) > n:
+                    looks.append(now[0] - 1000.0)
+                now[0] += 1.0
+            self.assertEqual((listed, looks[0]), ([], 5.0))
+            gaps = np.diff(looks)
+            self.assertTrue(gaps.min() >= 5.0 and gaps.max() <= 61.0 and len(looks) < 12, looks)
+            dem.error = None
+            for _ in range(70):
+                S.snow_short_probe(srv)
+                now[0] += 1.0
+            self.assertEqual(listed, [ck], "listed once")
+            # (and its render has them, also where the DEM forgot them meanwhile)
+            self.assertFalse(render().short)
+            for _ in range(700):
+                S.snow_short_probe(srv)
+                now[0] += 1.0
+            self.assertEqual(listed, [ck])
+
+    def test_every_render_in_the_server_reads_them_first(self):
+        """Each texture's spec (its key's) is given its ground before it is drawn or handed to a worker."""
+        import ast
+        tree = ast.parse(Path(self.earthd.__file__).read_text(encoding="utf-8"))
+        got = {}
+        for f in ast.walk(tree):
+            if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names = {n.attr for n in ast.walk(f) if isinstance(n, ast.Attribute)}
+                if names & {"base_ground", "snow_ground"} and f.name not in ("base_ground", "snow_short_probe"):
+                    got[f.name] = sorted(names & {"base_ground", "snow_ground"})
+        self.assertEqual(sorted(sum(got.values(), [])), ["base_ground", "base_ground", "snow_ground", "snow_ground"], got)
+
+
 class GlobalTileTest(unittest.TestCase):
     """A global far tile's snow is one for every anchor, and the server's is its worker's."""
 
@@ -1142,7 +1315,7 @@ class GlobalTileTest(unittest.TestCase):
         import earthd
         import farfield
         import imagery
-        dem = SimpleNamespace(sample=lambda la, lo, zoom: 300.0 + 12.0 * np.sin(np.asarray(la) * 4000.0) * np.sin(np.asarray(lo) * 3000.0))
+        dem = SimpleNamespace(sample=lambda la, lo, zoom, cached_only=False: 300.0 + 12.0 * np.sin(np.asarray(la) * 4000.0) * np.sin(np.asarray(lo) * 3000.0))
         grid = 300.0 + np.add.outer(np.arange(33.0), np.arange(33.0))
         with winter("heavy") as sc, mock.patch.object(earthd, "snowcovermod", sc):
             sc.set_packs(LookTest.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 230)))
@@ -1162,7 +1335,9 @@ class GlobalTileTest(unittest.TestCase):
         self.assertEqual(len(looks), 2)
         (a, given), (b, other) = looks
         self.assertEqual([given[k] for k in (2, 3, 4, 6, 7, 8)], [other[k] for k in (2, 3, 4, 6, 7, 8)])
-        self.assertTrue(np.array_equal(given[5], other[5]) and given[11] == other[11] == dem.sample)
+        self.assertTrue(np.array_equal(given[5], other[5]))
+        for a_ in (given, other):       # (the DEM's sampler, of what is there at once)
+            self.assertEqual((a_[11].func, a_[11].keywords), (dem.sample, {"cached_only": True}))
         _, x0, y0, size = server.tile_where(SimpleNamespace(frame=frame), node)
         self.assertEqual(given[2:5], imagery.gutter_square(x0, y0, size, 256))
         x, y = (np.random.default_rng(1).uniform(lo, lo + size, 500) for lo in (x0, y0))

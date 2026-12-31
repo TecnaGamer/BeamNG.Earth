@@ -1909,8 +1909,9 @@ impl SnowLook {
                     let ph = WaterPhoto { dim: 1.0 - t_fv[mxi], hue: hue(), gr: (g - r) * inv255, gb: (cgg - cb) * inv255,
                                           cvar, rel: v / vml };
                     // (full: only by cells JRC measured, never the open sea's or what no shard has; a road over the lake is
-                    // told by the photo; the ground is asked only where the photo's first rule leaves the cells a say)
-                    let full = if road_zone.is_some() { 0.0 } else {
+                    // told by the photo; without a snow table, permanent snow alone, the first rule stays the only one;
+                    // the ground is asked only where the photo's first rule leaves the cells a say)
+                    let full = if road_zone.is_some() || self.field.is_none() { 0.0 } else {
                         smooth(hl(13), PACK_FULL.0, PACK_FULL.1) * (1.0 - hl(14)) };
                     let full = match &self.ground {
                         Some(g) if full > 0.0 && ph.dim * (1.0 - smooth(ph.gr, 0.03, 0.08)) < 1.0 =>
@@ -1933,9 +1934,10 @@ impl SnowLook {
                 // sky, darker than the summer photo's
                 // (a road over a lake, a bridge or a causeway, is none of its ice: it is drawn as if the lake were open)
                 let frozen = if still > 0.0 && road_zone.is_none() { ice() } else { 0.0 };
-                // (a wood in the lake is no part of it; a road over it is water by the photo's first rule alone)
+                // (a wood in the lake is no part of it; a road over it, and any lake without a snow table, is water by the
+                // photo's first rule alone)
                 let lake = match &mut woods {
-                    _ if road_zone.is_some() => water,
+                    _ if road_zone.is_some() || self.field.is_none() => water,
                     Some(woods) if still * lake > 0.0 => lake * (1.0 - woods.at(i, j, (cr, cgg, cb))),
                     _ => lake,
                 };
