@@ -1,9 +1,12 @@
 """Regression cases for the wall mesh fields on masked terrain."""
+import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fast
 import sheerrock
 
