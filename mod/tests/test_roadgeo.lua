@@ -189,6 +189,7 @@ do
   local got = roads.skinReceipts(1)
   T.check(got and #got == 1 and got[1] == msg.skinReceipt, 'confirmed the installed skin')
   T.check(roads.skinReceipts(1) == nil, 'confirmation sent once')
+  T.check(roads._skinReceipts == nil, 'no idle receipt scan after the last confirmation')
 end
 T.check(#objsWith('rs_1_road') == 1 and #objsWith('rs_1_walk.') == 1, 'skin made')
 do  -- the puddles: made hidden while dry, shown and hidden again as the ground gets wet and dries (wetlook.lua)
