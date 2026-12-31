@@ -74,6 +74,7 @@ MODULES = (
     # PRs #2443 to #2446. No network, game or local data (test_enginepatch skips its one look at an installed game;
     # test_sharedmem's real blocks are Windows' own, a file stands in for one elsewhere).
     "test_sharedmem", "test_worker_start", "test_enginepatch", "test_enginepatch_terfast", "test_ground_cut",
+    "test_traffic_jbeam",
     "test_terrainpatch", "test_snow_flap",
     # PR #2335's car shapes. No network or game (each skips its one look at an installed game or Agent Traffic).
     "test_ambientagent", "test_ambientstock",

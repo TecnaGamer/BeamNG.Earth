@@ -28,18 +28,21 @@ def read(z, name, limit=4_000_000, prefix=PREFIX):
     return z.read(item).decode('utf-8-sig')
 
 
+def _jbeam():
+    import fast
+    fast.require_abi("TRAFFIC_JBEAM_ABI", 1, "traffic model definitions")
+    return fast._ef
+
+
 def parts(z):
     """Index top-level JBeam definitions. Never run JBeam expressions."""
     index = {}
+    native = _jbeam()
     for name in sorted(z.namelist()):
         if not name.startswith(PREFIX) or not name.endswith('.jbeam'):
             continue
         text = read(z, name[len(PREFIX):])
-        text = re.sub(r'//[^\n\r]*|/\*.*?\*/', '', text, flags=re.S)
-        heads = list(re.finditer(r'(?m)^[ \t]*"(simple_traffic[\w-]*)"\s*:\s*{', text))
-        for i, head in enumerate(heads):
-            end = heads[i+1].start() if i+1 < len(heads) else len(text)
-            index[head[1]] = text[head.end():end]
+        index.update(native.jbeam_sections(text, None))
     return index
 
 
@@ -65,15 +68,14 @@ def selected(z, db, key):
     parked = json.loads(read(z, key+'_parked.pc'))['parts']
     if body['simple_traffic_model'] != parked['simple_traffic_model']:
         raise ValueError('parked body differs')
-    hubs, rows = {}, []
-    for slot, part in body.items():
-        axle = slot[-1] if slot in ('simple_traffic_wheels_F', 'simple_traffic_wheels_R') else None
-        if axle:
-            # The static fitment has explicit mesh transforms instead of axle props.
-            part = parked[slot]
-        if 'passenger' in slot:
-            continue
+    native = _jbeam()
+    hubs, sections = {}, []
+    slots = list(body)
+    for i, axle in native.jbeam_slots(slots, None):
+        slot = slots[i]
+        part = parked[slot] if axle else body[slot]
         section = db.get(part, '')
+        sections.append((axle, section))
         for end in 'FR':
             offset = section.find('"simple_traffic_suspension_'+end+'_')
             if offset < 0:
@@ -82,21 +84,7 @@ def selected(z, db, key):
             if len(offsets) == 2:
                 x, y, z0 = vector(section[offset:], 'nodeMove')
                 hubs[end] = (x+float(offsets['X']), y, z0+float(offsets['Z']))
-        # Only rest-state flexbodies. Mesh names in props, beam groups, and
-        # deformMaterial entries are not independently visible pieces.
-        for block in re.finditer(r'"flexbodies"\s*:\s*\[', section):
-            fragment = section[block.end():]
-            depth = 1
-            for line in fragment.splitlines():
-                depth += line.count('[')-line.count(']')
-                if depth <= 0:
-                    break
-                item = re.match(r'\s*\[\s*"(traffic_[\w.-]+)"\s*,\s*\[', line)
-                if item and not item[1].endswith(('_dmg', '_damaged')):
-                    rows.append((item[1], axle, line))
-    if len(hubs) != 2 or not rows:
-        raise ValueError('missing chassis or suspension offsets')
-    return rows, hubs
+    return native.jbeam_meshes(sections, None, len(hubs) == 2), hubs
 
 
 class Library:

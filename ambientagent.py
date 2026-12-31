@@ -2,7 +2,6 @@
 No archive member is extracted or executed. Outputs stay in the user cache.
 """
 import json
-import re
 import zipfile
 
 import ambientstock as stock
@@ -20,16 +19,13 @@ GROUPS = {
 
 
 def index(z, prefix, family):
+    native = stock._jbeam()
     sections = {}
     for name in sorted(z.namelist()):
         if not name.startswith(prefix + family + '/') or not name.endswith('.jbeam'):
             continue
         text = stock.read(z, name, prefix='')
-        text = re.sub(r'//[^\n\r]*|/\*.*?\*/', '', text, flags=re.S)
-        heads = list(re.finditer(r'(?m)^[ \t]*"((?:agent_traffic_|'+family+r'_)[\w-]+)"\s*:\s*\{', text))
-        for i, head in enumerate(heads):
-            end = heads[i+1].start() if i+1 < len(heads) else len(text)
-            sections[head[1]] = text[head.end():end]
+        sections.update(native.jbeam_sections(text, family))
     return sections
 
 
@@ -43,38 +39,26 @@ def selection(z, prefix, model, key):
     body = db[selected[model+'_model']]
     # A saved configuration can omit default trim or reference an older
     # slot. Honour explicit empty slots and fill only missing defaults.
-    for slot, default in re.findall(r'\[\s*"('+family+r'_\w+)"\s*,\s*"(\w+)"', body):
+    native = stock._jbeam()
+    for slot, default in native.jbeam_defaults(body, family):
         if default in db:
             selected.setdefault(slot, default)
     chassis = '\n'.join(db.get(part, '') for part in selected.values())
-    hubs, rows = {}, []
+    hubs, sections = {}, []
     for end in 'FR':
         tag = '"'+model+'_suspension_'+end+'"'
         line = next((line for line in chassis.splitlines() if tag in line and '"nodeOffset"' in line), None)
         if not line:
             raise ValueError('missing axle offset')
         hubs[end] = stock.vector(line, 'nodeOffset')
-    for slot, part in selected.items():
-        axle = slot[-1] if slot in (model+'_wheels_F', model+'_wheels_R') else None
+    slots = list(selected)
+    for i, axle in native.jbeam_slots(slots, model):
+        part = selected[slots[i]]
         if axle:
             part += '_parked'
-        if not part or 'licenseplate' in slot:
-            continue
-        section = db.get(part, '')
-        for block in re.finditer(r'"flexbodies"\s*:\s*\[', section):
-            depth = 1
-            for line in section[block.end():].splitlines():
-                depth += line.count('[')-line.count(']')
-                if depth <= 0:
-                    break
-                item = re.match(r'\s*\[\s*"([\w.-]+)"\s*,\s*\[', line)
-                if item and item[1].startswith(family+'_') and not item[1].endswith(('_dmg','_damaged')):
-                    rows.append((item[1], axle, line))
-    if not any(name in (family+'_body', family+'_cab') for name, _, _ in rows):
-        raise ValueError('missing body')
-    if not all(any(a == end for _, a, _ in rows) for end in 'FR'):
-        raise ValueError('missing static wheels')
-    return rows, hubs
+        if part:
+            sections.append((axle, db.get(part, '')))
+    return native.jbeam_meshes(sections, family, True), hubs
 
 
 def car(z, group, key):
