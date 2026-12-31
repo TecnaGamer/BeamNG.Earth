@@ -3,7 +3,7 @@
 //! server starts, from the cache or from their hosts, and kept in the cache
 //! where the Python server looks for them.
 use super::{
-    index::{self, Index, Refused, Wanted},
+    index::{self, Index, Refused, Second, Wanted, SECOND},
     switch::{self, Choice, Env},
 };
 use crate::elevation::fetch::{
@@ -26,6 +26,8 @@ const FRESH: f64 = 3600.;
 const SHORT: Duration = Duration::from_secs(5);
 /// And for the index, 3 MB: nothing is built without it.
 const LONG: Duration = Duration::from_secs(60);
+/// And for the indexes of all second archives together, 0.7 MB.
+const OTHERS: Duration = Duration::from_secs(20);
 const LATEST_LIMIT: usize = 4096;
 
 /// One request, and none again for ten seconds (netfetch's policy).
@@ -78,6 +80,8 @@ fn ago(seconds: f64) -> String {
 
 type Check<T> = Box<dyn Fn(&[u8]) -> Result<T, String> + Send>;
 
+type Answer<T> = mpsc::Receiver<Result<T, String>>;
+
 /// One of the files.
 struct Wants<T> {
     name: &'static str,
@@ -98,7 +102,15 @@ impl<T: Send + 'static> Wants<T> {
 
     /// The file from its host. What is not whole or not right is not kept.
     fn ask(self, client: &Arc<Client>, url: String) -> Result<T, String> {
-        let (client, patience) = (Arc::clone(client), self.patience);
+        let patience = self.patience;
+        let told = self.begin(client, url)?;
+        told.recv_timeout(patience)
+            .unwrap_or_else(|_| Err("no answer in time".into()))
+    }
+
+    /// The same, but the answer comes later.
+    fn begin(self, client: &Arc<Client>, url: String) -> Result<Answer<T>, String> {
+        let client = Arc::clone(client);
         let (tell, told) = mpsc::channel();
         let ask = move || {
             let got = client.get(&url, self.limit, &AtomicBool::new(false));
@@ -112,8 +124,7 @@ impl<T: Send + 'static> Wants<T> {
         };
         let named = thread::Builder::new().name("cells-start".into());
         named.spawn(ask).map_err(|_| "no thread")?;
-        told.recv_timeout(patience)
-            .unwrap_or_else(|_| Err("no answer in time".into()))
+        Ok(told)
     }
 }
 
@@ -281,6 +292,55 @@ impl Source {
             name,
             index,
         })
+    }
+
+    /// The indexes of the second archives (bnwt.py): all four or none, and why.
+    /// Their content never changes under one address.
+    pub fn second(
+        &mut self,
+        way: Option<&(String, Arc<dyn Transport>)>,
+        overture: &str,
+    ) -> Result<Vec<(&'static str, Index)>, String> {
+        let folder = self.cache.join("mapdata/raw/bnwt").join(overture);
+        let client = way.map(|(base, transport)| {
+            let (transport, clock) = (Arc::clone(transport), Arc::clone(&self.clock));
+            let client = Arc::new(Client::with_rules(transport, clock, CELLS));
+            (base.trim_end_matches('/'), client)
+        });
+        let ask = |archive: Second| {
+            let release = overture.to_owned();
+            let check = move |data: &[u8]| {
+                Index::second(data, &archive, &release).map_err(|why| why.to_string())
+            };
+            let wants = Wants {
+                name: archive.name,
+                path: folder.join(archive.name).join("index.json"),
+                limit: index::LIMIT,
+                patience: OTHERS,
+                check: Box::new(check),
+            };
+            if let Some((index, _)) = wants.copy(0.) {
+                return Ok((archive.name, Ok(index)));
+            }
+            let (base, client) = client.as_ref().ok_or("not in the cache")?;
+            // bnwt.index_url: the versions of the format and of the content.
+            let url = format!("{base}/bnwt2/{overture}/{}.c1.index.json", archive.name);
+            Ok((archive.name, Err(wants.begin(client, url)?)))
+        };
+        // Asked for at the same time.
+        let asked: Vec<Result<_, String>> = SECOND.into_iter().map(ask).collect();
+        let end = Instant::now() + OTHERS;
+        let index = |asked| {
+            let (name, index): (_, Result<Index, Answer<Index>>) = asked?;
+            let index = index.or_else(|answer| {
+                let left = end.saturating_duration_since(Instant::now());
+                let late = |_| Err("no answer in time".into());
+                answer.recv_timeout(left).unwrap_or_else(late)
+            });
+            let index = index.map_err(|why| format!("{name}: {why}"))?;
+            Ok((name, index))
+        };
+        asked.into_iter().map(index).collect()
     }
 }
 

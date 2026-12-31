@@ -165,6 +165,28 @@ const POLL: Duration = Duration::from_millis(100);
 /// While a job waits for files: it may ask for more a hundred times.
 const QUICK: Duration = Duration::from_millis(20);
 const STARTS: u32 = 3;
+/// Blocks whose map data did not come, that are remembered.
+const LACKING: usize = 16;
+
+/// A block whose map data did not come. The game asks again every five seconds for
+/// as long as the player stands there, and each attempt costs a worker.
+struct Lack {
+    /// Its place, its centre there and its size. Not its anchor: each attempt to
+    /// arrive somewhere gets a new one.
+    block: ([u64; 4], usize),
+    fault: Fault,
+    times: u32,
+    until: Instant,
+}
+
+/// The rest after so many failures in a row: none after the first one, then the
+/// pause between two workers, twice that, and so on up to six times.
+fn rest(times: u32, pause: Duration) -> Duration {
+    match times {
+        0 | 1 => Duration::ZERO,
+        n => pause * (1 << (n - 2).min(3)).min(6),
+    }
+}
 
 pub struct Settings {
     /// From program.
@@ -232,6 +254,8 @@ pub struct Owner {
     asked: u64,
     /// How long the last job had open questions.
     waited: Duration,
+    /// The oldest first.
+    lacking: Vec<Lack>,
     unknown: BTreeSet<String>,
 }
 
@@ -247,6 +271,7 @@ impl Owner {
             mb: None,
             asked: 0,
             waited: Duration::ZERO,
+            lacking: Vec::new(),
             unknown: BTreeSet::new(),
         }
     }
@@ -666,9 +691,55 @@ impl Owner {
         })
     }
 
+    /// Remember a block that map data was missing for, or forget it.
+    fn lacks(&mut self, block: ([u64; 4], usize), result: &Result<Built, Fault>) {
+        let found = self.lacking.iter().position(|lack| lack.block == block);
+        let before = found.map(|i| self.lacking.remove(i));
+        match result {
+            Err(fault) if fault.kind == Kind::Supply => {
+                let times = before.map_or(0, |lack| lack.times) + 1;
+                let rest = rest(times, self.limits().pause);
+                if !rest.is_zero() {
+                    let seconds = rest.as_secs_f64();
+                    say(&format!("{times} times in a row, not again for {seconds:.0} s"));
+                }
+                if self.lacking.len() == LACKING {
+                    self.lacking.remove(0);
+                }
+                self.lacking.push(Lack {
+                    block,
+                    fault: fault.clone(),
+                    times,
+                    until: Instant::now() + rest,
+                });
+            }
+            // Nothing was learned about its map data.
+            Err(_) => self.lacking.extend(before),
+            Ok(_) => {}
+        }
+    }
+
     /// Build one block. serial gives a number that the session has never used in a file name.
     /// On a failure all files of the job are gone, but for those in retry: something still held them.
     pub fn build(
+        &mut self,
+        block: &Block,
+        control: &Control<'_>,
+        serial: &mut dyn FnMut() -> io::Result<u64>,
+        retry: &mut Vec<PathBuf>,
+    ) -> Result<Built, Fault> {
+        let ((lat, lon), (x, y)) = (block.place, block.center);
+        let own = ([lat, lon, x, y].map(f64::to_bits), block.size);
+        let held = self.lacking.iter().find(|lack| lack.block == own);
+        if let Some(lack) = held.filter(|lack| Instant::now() < lack.until) {
+            return Err(lack.fault.clone());
+        }
+        let result = self.build_now(block, control, serial, retry);
+        self.lacks(own, &result);
+        result
+    }
+
+    fn build_now(
         &mut self,
         block: &Block,
         control: &Control<'_>,

@@ -1,8 +1,11 @@
-//! One file of a build, a PMTiles archive of cells. Its head and directories
+//! One file of an archive, a PMTiles archive of cells. Its head and directories
 //! are kept in the cache as the Python server keeps them (bnwt.Part).
 use super::index::{self, ZOOM};
 use crate::{
-    elevation::fetch::{client::Client, store, Transport},
+    elevation::fetch::{
+        client::{Client, Clock, Rules},
+        store, Transport,
+    },
     map_archive::{Archive, Kind, HEAD},
     map_bytes::Source,
     pmtiles::archive::{directory_limited, ranges, Header},
@@ -32,6 +35,38 @@ const TABLE_LIMIT: usize = 16 << 20;
 /// Decoded directories of one part, in memory.
 const LEAVES: usize = 1 << 20;
 
+/// What the files of the cells look like.
+#[derive(Debug)]
+pub(super) struct Format {
+    magic: &'static [u8; 4],
+    ending: &'static str,
+    /// The version, before the number of layers.
+    version: [u8; 2],
+    /// Bytes behind the name of a layer: a letter for the codec (only CIP), the
+    /// offset and the length.
+    after: usize,
+    /// Another process may hold the cell there.
+    stored: fn(&Path) -> bool,
+}
+
+/// The cells of a build (native/earthfast/src/cip.rs).
+pub(super) static CIP: Format = Format {
+    magic: b"BCIP",
+    ending: "cip",
+    version: [1, 0],
+    after: 9,
+    stored: |path| copy(path, &CIP) != Copy::None,
+};
+
+/// The tiles of the second archives (native/earthfast/src/bnwt.rs).
+pub(super) static BNWT: Format = Format {
+    magic: b"BNWT",
+    ending: "bnwt",
+    version: [2, 0],
+    after: 8,
+    stored: |path| copy(path, &BNWT) != Copy::None,
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// The host or the way to it: it can help to ask again.
@@ -56,12 +91,24 @@ pub(super) struct Way {
     pub stop: Arc<AtomicBool>,
 }
 
+impl Way {
+    pub(super) fn new(transport: Arc<dyn Transport>, clock: &Arc<dyn Clock>, rules: Rules) -> Self {
+        let client = Client::with_rules(Arc::clone(&transport), Arc::clone(clock), rules);
+        Self {
+            client: Arc::new(client),
+            transport,
+            stop: Arc::default(),
+        }
+    }
+}
+
 /// A part at its host, and what the cache has of it.
 struct Remote {
     way: Way,
     url: String,
     dir: PathBuf,
-    /// The whole file, from the index of the build.
+    /// The whole file, from the index of the build. The second archives' indexes
+    /// do not say it: 0 until the head is read, which ends with the data.
     size: u64,
     /// Of the file with this head, if the host named one.
     tag: Mutex<Option<String>>,
@@ -71,8 +118,13 @@ struct Remote {
     fault: Mutex<Option<Fault>>,
 }
 
+/// The project's own files end with the data of their cells.
+fn ends(h: &Header) -> u64 {
+    h.data_offset.saturating_add(h.data_length)
+}
+
 /// `bytes FIRST-LAST/TOTAL`.
-fn content_range(text: &str) -> Option<[u64; 3]> {
+pub(super) fn content_range(text: &str) -> Option<[u64; 3]> {
     let (range, total) = text.trim().strip_prefix("bytes ")?.split_once('/')?;
     let (first, last) = range.split_once('-')?;
     let number = |text: &str| text.trim().parse().ok();
@@ -105,10 +157,14 @@ impl Remote {
         else {
             return Err(Fault::Host("no Content-Range".into()));
         };
-        if total != self.size {
+        let (end, known) = match self.size {
+            0 => (bytes.end.min(total), total),
+            size => (bytes.end, size),
+        };
+        if total != known {
             return Err(Fault::Changed);
-        } else if (first, last.checked_add(1)) != (bytes.start, Some(bytes.end))
-            || body.len() != limit
+        } else if (first, last.checked_add(1)) != (bytes.start, Some(end))
+            || body.len() as u64 != end - bytes.start
         {
             let got = body.len();
             return Err(Fault::Host(format!("{got} bytes instead of {limit}")));
@@ -123,8 +179,18 @@ impl Remote {
 
     /// The first bytes of the file.
     fn head(&mut self) -> Result<Vec<u8>, Fault> {
-        let length = HEAD.min(self.size);
-        let whole = |head: &[u8]| head.len() as u64 == length && Header::parse(head).is_ok();
+        let length = if self.size == 0 {
+            HEAD
+        } else {
+            HEAD.min(self.size)
+        };
+        let known = self.size;
+        let whole = |head: &[u8]| {
+            Header::parse(head).is_ok_and(|h| {
+                let size = if known == 0 { ends(&h) } else { known };
+                head.len() as u64 == HEAD.min(size)
+            })
+        };
         let (path, tag_path) = (self.dir.join("head.bin"), self.dir.join("head.json"));
         let copy = store::read(&path, HEAD as usize).ok().filter(|h| whole(h));
         let head = if let Some(head) = copy {
@@ -146,6 +212,9 @@ impl Remote {
             head
         };
         let h = Header::parse(&head).map_err(|e| lasting(&e))?;
+        if self.size == 0 {
+            self.size = ends(&h);
+        }
         self.leaves = h.leaf_offset..h.leaf_offset.saturating_add(h.leaf_length);
         Ok(head)
     }
@@ -206,16 +275,16 @@ pub(super) fn unwritten(e: io::Error) -> Fault {
 }
 
 /// Is this a cell? Only its table is read: a damaged body is found by the
-/// reader, who has to unpack it (earthfast cip.rs has the format).
-fn cell_ok(data: &[u8]) -> bool {
+/// reader, who has to unpack it.
+fn cell_ok(data: &[u8], format: &Format) -> bool {
     let table = || {
-        let body = data.strip_prefix(b"BCIP\x01\x00")?;
+        let body = data.strip_prefix(format.magic)?;
+        let body = body.strip_prefix(&format.version)?;
         let (count, mut rest) = body.split_first_chunk::<2>()?;
         let count = u16::from_le_bytes(*count);
         for _ in 0..count {
             let (length, tail) = rest.split_first()?;
-            // The name, a letter for the codec, the offset and the length.
-            rest = tail.get(usize::from(*length) + 9..)?;
+            rest = tail.get(usize::from(*length) + format.after..)?;
         }
         Some(count > 0 && rest.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]))
     };
@@ -231,28 +300,25 @@ pub(super) enum Copy {
     Whole,
 }
 
-pub(super) fn copy(path: &Path) -> Copy {
+pub(super) fn copy(path: &Path, format: &Format) -> Copy {
     use io::Read;
     let read = || {
         let mut start = Vec::new();
         fs::File::open(path)?.take(4).read_to_end(&mut start)?;
         io::Result::Ok(match &start[..] {
             b"" => Copy::Empty,
-            b"BCIP" => Copy::Whole,
+            start if start == format.magic => Copy::Whole,
             _ => Copy::None,
         })
     };
     read().unwrap_or(Copy::None)
 }
 
-/// Another process may hold it there.
-fn stored(path: &Path) -> bool {
-    copy(path) != Copy::None
-}
-
 /// The folder of the cells, and each cell's file in it.
-pub(super) fn path(tiles: &Path, (x, y): Cell) -> PathBuf {
-    tiles.join(x.to_string()).join(format!("{y}.cip"))
+pub(super) fn path(tiles: &Path, (x, y): Cell, format: &Format) -> PathBuf {
+    tiles
+        .join(x.to_string())
+        .join(format!("{y}.{}", format.ending))
 }
 
 #[derive(Default)]
@@ -265,8 +331,10 @@ struct Opened {
 
 pub(super) struct Part {
     way: Way,
+    format: &'static Format,
     url: String,
     dir: PathBuf,
+    /// 0: not known.
     size: u64,
     /// `cells/tiles/14`.
     tiles: PathBuf,
@@ -277,10 +345,17 @@ pub(super) struct Part {
 
 impl Part {
     /// `cells` is the folder of the build's cells, `url` where its files are.
-    pub(super) fn new(way: Way, url: &str, cells: &Path, p: &index::Part) -> Self {
+    pub(super) fn new(
+        way: Way,
+        format: &'static Format,
+        url: &str,
+        cells: &Path,
+        p: &index::Part,
+    ) -> Self {
         let name = p.file.strip_suffix(".pmtiles").unwrap_or(&p.file);
         Self {
             way,
+            format,
             url: format!("{url}/{}", p.file),
             dir: cells.join("parts").join(name),
             size: p.bytes.into(),
@@ -371,6 +446,7 @@ impl Part {
             fault.unwrap_or(Fault::Lasting(e))
         })?;
         let mut remote = self.remote();
+        remote.size = archive.source().size;
         remote.tag = Mutex::new(archive.source().tag.lock().unwrap().clone());
         // The bodies take the longest. Others may look for cells meanwhile.
         drop(opened);
@@ -385,7 +461,7 @@ impl Part {
         for (from, to, which) in tile_plan::plan(&spans, GAP, |at, length, gap, _| {
             ranges(at, length, gap, CHUNK)
         }) {
-            if to > self.size {
+            if to > remote.size {
                 return Err(lasting("a cell past the end of the file"));
             }
             let body = remote.ask(from..to)?.0;
@@ -393,7 +469,7 @@ impl Part {
                 let (at, length) = spans[i].expect("a planned span");
                 let start = (at - from) as usize;
                 let data = &body[start..start + length as usize];
-                if cell_ok(data) {
+                if cell_ok(data, self.format) {
                     self.put(cells[i], data)?;
                     done(cells[i]);
                 } else {
@@ -408,11 +484,12 @@ impl Part {
     }
 
     /// A cell that has no content.
-    pub(super) fn empty(file: &Path) -> Result<(), Fault> {
-        store::put_safely(file, &[], stored).map_err(unwritten)
+    pub(super) fn empty(file: &Path, format: &Format) -> Result<(), Fault> {
+        store::put_safely(file, &[], format.stored).map_err(unwritten)
     }
 
     fn put(&self, cell: Cell, data: &[u8]) -> Result<(), Fault> {
-        store::put_safely(&path(&self.tiles, cell), data, stored).map_err(unwritten)
+        let path = path(&self.tiles, cell, self.format);
+        store::put_safely(&path, data, self.format.stored).map_err(unwritten)
     }
 }

@@ -142,7 +142,8 @@ fn main() {
         hello["cells"] = json!({"build": cells["BNE_V2_CIP_BUILD"]});
     }
     fake.seen(
-        &json!({"start": init["args"], "pid": process::id(), "names": names, "cells": cells}),
+        &json!({"start": init["args"], "pid": process::id(), "names": names, "cells": cells,
+            "second": std::env::var("BNGE_BNWT_URL").ok()}),
     );
     match start.as_str() {
         "refuse" => return send(&bytes(&fault(&json!(0), "refused"))),
@@ -194,7 +195,9 @@ fn main() {
             asked += 1;
             let own = json!([[14, asked, 5]]);
             let keys = fake.plan.get("keys").unwrap_or(&own);
-            json!({"n": n, "ask": asked, "what": "files", "archive": "cells", "keys": keys})
+            let cells = json!("cells");
+            let archive = fake.plan.get("archive").unwrap_or(&cells);
+            json!({"n": n, "ask": asked, "what": "files", "archive": archive, "keys": keys})
         };
         // "ask 3": three questions, and a block once they are answered.
         if let Some(count) = word.strip_prefix("ask ").and_then(|k| k.parse().ok()) {

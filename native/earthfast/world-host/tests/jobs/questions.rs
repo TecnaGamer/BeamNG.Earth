@@ -233,3 +233,53 @@ fn between_two_jobs_nothing_is_asked() {
     assert_eq!(b.counts(), (2, 2));
     assert!(source.asked.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_block_that_fails_again_and_again_costs_no_worker_each_time() {
+    let words = ["ask 1", "ask 1", "ask 1", "good", "good"];
+    let (mut b, source) = bench(&words, Reply::Failed("gone".into()), Duration::ZERO);
+    let mut settings = setup::settings(&b.top, Path::new(FAKE));
+    let pause = Duration::from_secs(4);
+    settings.limits.pause = pause;
+    b.owner = Some(Owner::new(Shared::with_supply(settings, Some(source))));
+    let far = Block {
+        center: (BLOCK.center.0 + 8., BLOCK.center.1),
+        ..BLOCK
+    };
+    // The first repeat may come at once. Then there is a rest, for this block alone.
+    assert_eq!(b.bad(), Kind::Supply);
+    assert_eq!(b.bad(), Kind::Supply);
+    let (failed, begin) = (b.counts(), Instant::now());
+    assert_eq!(failed.1, 2);
+    for _ in 0..50 {
+        let fault = b.build(&BLOCK, &WANTED).unwrap_err();
+        assert_eq!((fault.kind, &*fault.text), (Kind::Supply, "gone"));
+    }
+    // Nor for the next attempt to arrive there, which has a frame of its own.
+    let again = Block {
+        anchor: BLOCK.anchor + 1,
+        ..BLOCK
+    };
+    assert_eq!(b.build(&again, &WANTED).unwrap_err().kind, Kind::Supply);
+    let spent = begin.elapsed();
+    assert!(spent < pause, "too slow to tell: {spent:?}");
+    assert_eq!(b.counts(), failed);
+    thread::sleep(pause);
+    // Tried again, in vain. Another block does not wait.
+    assert_eq!(b.bad(), Kind::Supply);
+    let begin = Instant::now();
+    assert_eq!(b.counts().1, 3);
+    b.build(&far, &WANTED).unwrap();
+    assert_eq!(b.counts().1, 4);
+    // Now the rest is twice as long.
+    thread::sleep((pause + pause / 4).saturating_sub(begin.elapsed()));
+    assert_eq!(b.bad(), Kind::Supply);
+    let spent = begin.elapsed();
+    assert!(spent < 2 * pause, "too slow to tell: {spent:?}");
+    assert_eq!(b.counts().1, 4);
+    thread::sleep(pause);
+    b.good();
+    assert_eq!(b.counts().1, 5);
+    // It has come: nothing is remembered.
+    assert_eq!(b.files().iter().filter(|n| n.ends_with(".ter")).count(), 2);
+}

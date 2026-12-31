@@ -1,13 +1,14 @@
-//! Downloads the cells of a build into the cache, as the Python server keeps
-//! them (cip.Reader). Nobody waits here: an order gives a ticket, and the ticket
-//! says how far it is.
+//! Downloads the cells of an archive into the cache, as the Python server keeps
+//! them (cip.Reader, bnwt.Reader), and the blocks of the ground cover. Nobody
+//! waits here: an order gives a ticket, and the ticket says how far it is.
 use super::{
+    blocks::{self, Blocks},
     index::{Index, ZOOM},
-    part::{copy, path, Cell, Copy, Fault, Part, Way},
+    part::{copy, path, Cell, Copy, Fault, Format, Part, Way, BNWT, CIP},
     source::{Build, CELLS},
 };
 use crate::elevation::fetch::{
-    client::{Client, Clock, System},
+    client::{Clock, System},
     Transport,
 };
 use std::{
@@ -22,6 +23,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+pub use super::blocks::URL as COVER_URL;
 
 /// Each has the cells of one part, so of one place.
 const THREADS: usize = 4;
@@ -106,15 +109,18 @@ impl Board {
     }
 }
 
-/// The cells of one build, for all sessions of the process.
+/// The cells of one archive, for all sessions of the process.
 #[derive(Clone)]
 pub struct Cells(Arc<Inner>);
 
 struct Inner {
+    /// None: tiles, and `index` says where they are.
+    blocks: Option<Blocks>,
+    format: &'static Format,
     index: Index,
-    /// Of the files of the build.
+    /// Of the files of the archive.
     url: String,
-    /// `mapdata/raw/cip/RELEASE/BUILD/cells` in the cache.
+    /// `mapdata/raw/cip/RELEASE/BUILD/cells` in the cache, for a build.
     folder: PathBuf,
     /// None: no request.
     way: Option<Way>,
@@ -138,6 +144,11 @@ pub struct Ticket {
 }
 
 impl Cells {
+    /// Whether the archive says anything about the cell.
+    pub(super) fn covers(&self, cell: Cell) -> bool {
+        self.0.covers(cell)
+    }
+
     /// `tiles` is the address of the tile host and the way to it. None: only what
     /// is in the cache.
     pub fn new(cache: &Path, build: Build, tiles: Option<(&str, Arc<dyn Transport>)>) -> Self {
@@ -150,29 +161,59 @@ impl Cells {
         tiles: Option<(&str, Arc<dyn Transport>)>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
         let place = format!("{}/{}", build.overture, build.name);
-        let base = tiles.as_ref().map_or("", |(base, _)| base);
-        let url = format!("{}/cip1/{place}", base.trim_end_matches('/'));
-        let way = tiles.map(|(_, transport)| Way {
-            client: Arc::new(Client::with_rules(
-                Arc::clone(&transport),
-                Arc::clone(&clock),
-                CELLS,
-            )),
-            transport,
-            stop: Arc::clone(&stop),
-        });
+        let (url, way) = match tiles {
+            Some((base, transport)) => {
+                let url = format!("{}/cip1/{place}", base.trim_end_matches('/'));
+                (url, Some(Way::new(transport, &clock, CELLS)))
+            }
+            None => (String::new(), None),
+        };
         Self(Arc::new(Inner {
-            index: build.index,
             url,
             folder: cache.join("mapdata/raw/cip").join(place).join("cells"),
-            way,
-            clock,
-            parts: Mutex::default(),
-            board: Mutex::default(),
-            changed: Condvar::new(),
-            stop,
+            ..Inner::new(&CIP, build.index, way, clock)
+        }))
+    }
+
+    /// The second archives, for the cells that a build leaves out. They share the
+    /// limits of their host.
+    pub fn second(
+        cache: &Path,
+        release: &str,
+        archives: Vec<(&'static str, Index)>,
+        (base, transport): (&str, Arc<dyn Transport>),
+    ) -> Vec<(&'static str, Self)> {
+        let clock: Arc<dyn Clock> = Arc::new(System(Instant::now()));
+        let way = Way::new(transport, &clock, CELLS);
+        let one = |(name, index): (&'static str, Index)| {
+            let inner = Inner {
+                url: format!("{}/bnwt2/{release}", base.trim_end_matches('/')),
+                folder: cache.join("mapdata/raw/bnwt").join(release).join(name),
+                ..Inner::new(&BNWT, index, Some(way.clone()), Arc::clone(&clock))
+            };
+            (name, Self(Arc::new(inner)))
+        };
+        archives.into_iter().map(one).collect()
+    }
+
+    /// The ground cover. Its cells are blocks (blocks.rs).
+    pub fn cover(cache: &Path, (base, transport): (&str, Arc<dyn Transport>)) -> Self {
+        Self::cover_with(cache, (base, transport), Arc::new(System(Instant::now())))
+    }
+
+    pub(super) fn cover_with(
+        cache: &Path,
+        (base, transport): (&str, Arc<dyn Transport>),
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let way = Way::new(transport, &clock, blocks::COVER);
+        Self(Arc::new(Inner {
+            blocks: Some(Blocks {
+                url: base.trim_end_matches('/').to_owned(),
+                folder: cache.join("mapdata/raw/worldcover").join(blocks::RELEASE),
+            }),
+            ..Inner::new(&CIP, Index::default(), Some(way), clock)
         }))
     }
 
@@ -190,6 +231,9 @@ impl Cells {
     /// waited for.
     pub fn stop(&self) {
         self.0.stop.store(true, Ordering::Relaxed);
+        if let Some(way) = &self.0.way {
+            way.stop.store(true, Ordering::Relaxed);
+        }
         self.0.board().queue.clear();
         self.0.changed.notify_all();
     }
@@ -278,12 +322,57 @@ impl Drop for Ticket {
 }
 
 impl Inner {
+    fn new(format: &'static Format, index: Index, way: Option<Way>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            blocks: None,
+            format,
+            index,
+            url: String::new(),
+            folder: PathBuf::new(),
+            way,
+            clock,
+            parts: Mutex::default(),
+            board: Mutex::default(),
+            changed: Condvar::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     fn board(&self) -> MutexGuard<'_, Board> {
         self.board.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn file(&self, cell: Cell) -> PathBuf {
-        path(&self.folder.join("tiles").join(ZOOM.to_string()), cell)
+        match &self.blocks {
+            Some(blocks) => blocks.file(cell),
+            None => path(
+                &self.folder.join("tiles").join(ZOOM.to_string()),
+                cell,
+                self.format,
+            ),
+        }
+    }
+
+    fn copy(&self, cell: Cell) -> Copy {
+        match &self.blocks {
+            Some(blocks) => blocks.copy(cell),
+            None => copy(&self.file(cell), self.format),
+        }
+    }
+
+    /// The number of the file at the host that has the cell. None: it has no content.
+    fn place(&self, (x, y): Cell) -> Option<usize> {
+        match &self.blocks {
+            Some(_) => Some(x.into()),
+            None => self.index.place(x, y),
+        }
+    }
+
+    fn covers(&self, cell: Cell) -> bool {
+        match &self.blocks {
+            Some(_) => Blocks::covers(cell),
+            None => self.index.covers(cell.0, cell.1),
+        }
     }
 
     /// Is this what the build has of the cell? An empty file is only believed if
@@ -294,9 +383,7 @@ impl Inner {
         match copy {
             Copy::Whole => true,
             Copy::Empty => {
-                self.way.is_none()
-                    || board.known.contains(&cell)
-                    || self.index.place(cell.0, cell.1).is_none()
+                self.way.is_none() || board.known.contains(&cell) || self.place(cell).is_none()
             }
             Copy::None => false,
         }
@@ -319,7 +406,7 @@ impl Inner {
         // The host's own thread orders ahead: no look at the disk there.
         let look = |cell: &Cell| match kind {
             AHEAD => Copy::None,
-            _ => copy(&inner.file(*cell)),
+            _ => inner.copy(*cell),
         };
         let copies: Vec<_> = cells.iter().map(look).collect();
         let now = inner.clock.now();
@@ -339,8 +426,8 @@ impl Inner {
             if board.flights.contains_key(&cell) {
                 continue;
             }
-            let part = inner.index.place(cell.0, cell.1);
-            let flight = if inner.index.covers(cell.0, cell.1) {
+            let part = inner.place(cell);
+            let flight = if inner.covers(cell) {
                 groups.entry(part).or_default().push(cell);
                 Flight::Queued
             } else {
@@ -418,16 +505,22 @@ impl Inner {
         };
         // Some may have come between the look at the disk and the order.
         let there = |cell: &Cell| {
-            let copy = copy(&self.file(*cell));
+            let copy = self.copy(*cell);
             self.right(&self.board(), *cell, copy)
         };
         let (there, open): (Vec<Cell>, Vec<Cell>) = cells.iter().partition(|c| there(c));
         there.into_iter().for_each(&mut done);
         match part {
             _ if open.is_empty() => Ok(()),
+            Some(_) if self.blocks.is_some() => {
+                let way = self.way.as_ref();
+                let way = way.ok_or(Fault::Lasting("not in the cache".into()))?;
+                let blocks = self.blocks.as_ref().expect("just seen");
+                blocks.fetch(way, &open, &mut done)
+            }
             Some(i) => self.part(i)?.fetch(&open, &mut done),
             None => open.into_iter().try_for_each(|cell| {
-                Part::empty(&self.file(cell))?;
+                Part::empty(&self.file(cell), self.format)?;
                 done(cell);
                 Ok(())
             }),
@@ -443,7 +536,7 @@ impl Inner {
             let way = self.way.clone();
             let way = way.ok_or(Fault::Lasting("not in the cache".into()))?;
             let own = &self.index.parts()[i];
-            Arc::new(Part::new(way, &self.url, &self.folder, own))
+            Arc::new(Part::new(way, self.format, &self.url, &self.folder, own))
         };
         parts.push((i, Arc::clone(&part)));
         if parts.len() > PARTS {
@@ -563,6 +656,11 @@ pub(super) mod tests {
         out[LEAVES..LEAVES + leaves.len()].copy_from_slice(&leaves);
         out.extend(data);
         out
+    }
+
+    /// A part without gaps, for the other archives' tests.
+    pub fn directory_file(at: u32, cells: &[(u32, u64, Vec<u8>)]) -> Vec<u8> {
+        made(at, cells, 0)
     }
 
     pub type Change = fn(&str, Range<u64>, Answered) -> Result<Answered, Lost>;

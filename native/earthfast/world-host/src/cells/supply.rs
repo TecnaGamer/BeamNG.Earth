@@ -1,6 +1,7 @@
-//! The cells for the Python worker's jobs. A question stays open while the host
-//! may come back. Without a cell the job is given up: a block without it would
-//! lack its roads and never be built again.
+//! The cells for the Python worker's jobs, those of the second archives, and the
+//! ground cover. A question stays open while the host may come back. Without a
+//! cell the job is given up: a block without it would lack its roads and never
+//! be built again.
 use super::{
     fetch::{Cells, State, Ticket},
     index::ZOOM,
@@ -36,26 +37,90 @@ impl Default for Patience {
     }
 }
 
+/// One archive, as the worker names it.
+struct Archive {
+    name: &'static str,
+    cells: Cells,
+    /// Its host did not answer the last question that has ended.
+    away: Arc<AtomicBool>,
+}
+
+/// The build's cells.
+const CELLS: &str = "cells";
+/// The ground cover. A block has the zoom 16, the number of its file and its own.
+const COVER: &str = "worldcover";
+
+impl Archive {
+    /// The cells of a key. The second archives are asked for whole squares, as
+    /// the Python server does (bnwt.BLOCK_ZOOM). None: not one of this archive.
+    fn cells(&self, &(z, x, y): &Key) -> Option<Vec<(u16, u16)>> {
+        let on_map = |v: u32| u16::try_from(v).ok();
+        let one = (on_map(x)?, on_map(y)?);
+        match (self.name, z) {
+            (COVER, 16) | (CELLS, ZOOM) => Some(vec![one]),
+            (COVER | CELLS, _) => None,
+            (_, SQUARE..=ZOOM) => {
+                let side = 1 << (ZOOM - z);
+                let from = one.0.checked_mul(side)?..;
+                let down = one.1.checked_mul(side)?;
+                let row = |x| (0..side).map(move |dy| (x, down + dy));
+                Some(from.take(side.into()).flat_map(row).collect())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The largest square of the second archives in one key.
+const SQUARE: u8 = 12;
+
 /// The downloads of a session, for its worker and ahead of it.
 pub struct ForJobs {
-    cells: Cells,
+    archives: Vec<Archive>,
     /// The build that the worker has to read.
     build: String,
     patience: Patience,
-    /// The host did not answer the last question that has ended.
+    /// Of the tile host, which has all archives but the ground cover.
     away: Arc<AtomicBool>,
     refused: AtomicBool,
 }
 
 impl ForJobs {
     pub fn new(cells: Cells, build: String, patience: Patience) -> Self {
-        Self {
+        let away = Arc::<AtomicBool>::default();
+        let cells = Archive {
+            name: CELLS,
             cells,
+            away: away.clone(),
+        };
+        Self {
+            archives: vec![cells],
             build,
             patience,
-            away: Arc::default(),
+            away,
             refused: AtomicBool::new(false),
         }
+    }
+
+    /// And the second archives by their names.
+    pub fn and_second(mut self, archives: Vec<(&'static str, Cells)>) -> Self {
+        let own = archives.into_iter().map(|(name, cells)| Archive {
+            name,
+            cells,
+            away: self.away.clone(),
+        });
+        self.archives.extend(own);
+        self
+    }
+
+    /// And the ground cover.
+    pub fn and_cover(mut self, cells: Cells) -> Self {
+        self.archives.push(Archive {
+            name: COVER,
+            cells,
+            away: Arc::default(),
+        });
+        self
     }
 
     /// The worker does not take this build: nothing is needed ahead of it.
@@ -66,21 +131,28 @@ impl ForJobs {
 
 impl Supply for ForJobs {
     fn order(&self, archive: &str, keys: &[Key]) -> Box<dyn Order> {
-        let on_map = |v: u32| u16::try_from(v).ok();
-        let cell = |&(z, x, y): &Key| (z == ZOOM).then_some((on_map(x)?, on_map(y)?));
-        let cells: Option<Vec<_>> = keys.iter().map(cell).collect();
-        let Some(cells) = cells.filter(|_| archive == "cells") else {
+        let found = self.archives.iter().find(|a| a.name == archive);
+        let wanted = found.and_then(|a| {
+            let cells: Option<Vec<_>> = keys.iter().map(|key| a.cells(key)).collect();
+            let mut cells = cells?.concat();
+            // A square may go over the edge of what an archive says anything about.
+            if ![CELLS, COVER].contains(&a.name) {
+                cells.retain(|&cell| a.cells.covers(cell));
+            }
+            Some((a, cells))
+        });
+        let Some((archive, cells)) = wanted else {
             return Box::new(Unknown);
         };
-        let away = self.away.load(Ordering::Relaxed);
+        let away = archive.away.load(Ordering::Relaxed);
         let patience = if away {
             self.patience.then
         } else {
             self.patience.first
         };
         Box::new(Wanted {
-            ticket: self.cells.ask(&cells),
-            source: self.cells.clone(),
+            ticket: archive.cells.ask(&cells),
+            source: archive.cells.clone(),
             cells,
             pause: self.patience.pause,
             next: None,
@@ -89,7 +161,7 @@ impl Supply for ForJobs {
             left: None,
             came: false,
             cause: None,
-            away: self.away.clone(),
+            away: archive.away.clone(),
         })
     }
 

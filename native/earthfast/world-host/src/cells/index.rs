@@ -1,6 +1,7 @@
 //! The index of a build (cells.index.json): what it was made from, and in which
 //! file each cell lies. As cip.Archive._check, which also compares the versions
 //! of rules that only the Python code knows. A build is only read if both do.
+//! And the indexes of the second archives (bnwt.Archive._check).
 use crate::pmtiles::archive::checked_tile_id;
 use serde_json::{value::RawValue, Value};
 use sha2::{Digest, Sha256};
@@ -55,11 +56,12 @@ impl fmt::Display for Refused {
 pub struct Part {
     pub first: u32,
     pub last: u32,
+    /// 0: the index does not say it.
     pub bytes: u32,
     pub file: Box<str>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Index {
     /// Rising, without overlaps.
     parts: Vec<Part>,
@@ -85,10 +87,14 @@ fn file_ok(name: &str) -> bool {
         && name.strip_suffix(".pmtiles").is_some_and(|n| !n.is_empty())
 }
 
-fn part(text: &RawValue, cells: &std::ops::RangeInclusive<u64>) -> Option<Part> {
+/// `sized`: only with its length.
+fn part(text: &RawValue, cells: &std::ops::RangeInclusive<u64>, sized: bool) -> Option<Part> {
     let v: Value = serde_json::from_str(text.get()).ok()?;
     let id = |name: &str| v[name].as_u64().filter(|id| cells.contains(id));
-    let bytes = v["bytes"].as_u64().filter(|n| PART_BYTES.contains(n))?;
+    let bytes = match sized {
+        true => v["bytes"].as_u64().filter(|n| PART_BYTES.contains(n))?,
+        false => 0,
+    };
     let file = v["file"].as_str().filter(|name| file_ok(name))?;
     Some(Part {
         first: id("first")? as u32,
@@ -98,20 +104,108 @@ fn part(text: &RawValue, cells: &std::ops::RangeInclusive<u64>) -> Option<Part> 
     })
 }
 
+/// One of the second archives: what its index has to say (bnwt.ARCHIVES).
+#[derive(Clone, Copy, Debug)]
+pub struct Second {
+    pub name: &'static str,
+    source: &'static str,
+    layers: &'static [&'static str],
+}
+
+pub const SECOND: [Second; 4] = [
+    Second {
+        name: "base",
+        source: "parquet",
+        layers: &["water", "land_use", "infrastructure"],
+    },
+    Second {
+        name: "transportation",
+        source: "pmtiles2",
+        layers: &["roads", "connectors", "road_routes"],
+    },
+    Second {
+        name: "buildings",
+        source: "pmtiles2",
+        layers: &["buildings", "building_parts"],
+    },
+    Second {
+        name: "places",
+        source: "pmtiles2",
+        layers: &["places"],
+    },
+];
+
+/// The parts of an index by their names. The files one by one: all of them
+/// together take ten times the memory.
+struct Doc<'a>(BTreeMap<&'a str, &'a RawValue>);
+
+impl<'a> Doc<'a> {
+    fn read(data: &'a [u8]) -> Result<Self, Refused> {
+        let doc = (data.len() <= LIMIT).then(|| serde_json::from_slice(data).ok());
+        doc.flatten().map(Self).ok_or(Refused::Damaged("no index"))
+    }
+
+    fn field(&self, name: &str) -> Value {
+        let text = self.0.get(name).map(|v| v.get());
+        text.and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default()
+    }
+
+    /// The cells and their files.
+    fn index(&self, sized: bool) -> Result<Index, Refused> {
+        let coverage = (self.field("coverage").as_array())
+            .and_then(|all| all.iter().map(rectangle).collect::<Option<Vec<_>>>())
+            .ok_or(Refused::Damaged("coverage"))?;
+        let parts = (self.0.get("parts"))
+            .and_then(|v| serde_json::from_str::<Vec<&RawValue>>(v.get()).ok())
+            .and_then(|parts| {
+                // All cells of the zoom lie between two numbers.
+                let first = checked_tile_id(ZOOM, 0, 0)?;
+                let cells = first..=first + (1 << (2 * ZOOM)) - 1;
+                parts
+                    .iter()
+                    .map(|p| part(p, &cells, sized))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .filter(|parts| {
+                let whole = parts.iter().all(|p| p.first <= p.last);
+                whole && parts.is_sorted_by(|a, b| a.last < b.first)
+            })
+            .ok_or(Refused::Damaged("parts"))?;
+        Ok(Index { parts, coverage })
+    }
+}
+
 impl Index {
+    /// The index of a second archive, if it is whole and of this release.
+    pub fn second(data: &[u8], want: &Second, overture: &str) -> Result<Self, Refused> {
+        let doc = Doc::read(data)?;
+        let field = |name: &str| doc.field(name);
+        // bnwt.FORMAT and bnwt.CONTENT.
+        if field("format") != "bnwt" || field("version") != 2 || field("content") != 1 {
+            return Err(Refused::Other("format"));
+        } else if field("release") != overture {
+            return Err(Refused::Other("release"));
+        } else if field("archive") != want.name || field("source") != want.source {
+            return Err(Refused::Other("archive"));
+        }
+        let layers = field("layers");
+        let has = |layer: &&str| {
+            layers
+                .as_array()
+                .is_some_and(|all| all.iter().any(|v| v == layer))
+        };
+        if !want.layers.iter().all(has) {
+            return Err(Refused::Other("layers"));
+        }
+        doc.index(false)
+    }
+
     /// The index, if it is whole and of the build that this session reads.
     pub fn read(data: &[u8], want: &Wanted<'_>) -> Result<Self, Refused> {
         use Refused::*;
-        // The parts one by one: all of them together take ten times the memory.
-        let doc: BTreeMap<&str, &RawValue> = (data.len() <= LIMIT)
-            .then(|| serde_json::from_slice(data).ok())
-            .flatten()
-            .ok_or(Damaged("no index"))?;
-        let field = |name: &str| -> Value {
-            let text = doc.get(name).map(|v| v.get());
-            text.and_then(|v| serde_json::from_str(v).ok())
-                .unwrap_or_default()
-        };
+        let doc = Doc::read(data)?;
+        let field = |name: &str| doc.field(name);
         if field("format") != "cip" || field("version") != 1 || field("archive") != "cells" {
             return Err(Other("format"));
         } else if field("release") != want.overture {
@@ -135,26 +229,7 @@ impl Index {
         if code["dem"] != serde_json::json!([ELEVATION, packs, want.namespace]) {
             return Err(Elevation(word(&code["dem"][1])));
         }
-        let coverage = (field("coverage").as_array())
-            .and_then(|all| all.iter().map(rectangle).collect::<Option<Vec<_>>>())
-            .ok_or(Damaged("coverage"))?;
-        let parts = (doc.get("parts"))
-            .and_then(|v| serde_json::from_str::<Vec<&RawValue>>(v.get()).ok())
-            .and_then(|parts| {
-                // All cells of the zoom lie between two numbers.
-                let first = checked_tile_id(ZOOM, 0, 0)?;
-                let cells = first..=first + (1 << (2 * ZOOM)) - 1;
-                parts
-                    .iter()
-                    .map(|p| part(p, &cells))
-                    .collect::<Option<Vec<_>>>()
-            })
-            .filter(|parts| {
-                let whole = parts.iter().all(|p| p.first <= p.last);
-                whole && parts.is_sorted_by(|a, b| a.last < b.first)
-            })
-            .ok_or(Damaged("parts"))?;
-        Ok(Self { parts, coverage })
+        doc.index(true)
     }
 
     pub fn parts(&self) -> &[Part] {
