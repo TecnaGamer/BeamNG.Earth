@@ -392,7 +392,9 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   Places panel) to have it done in minutes instead: the game pauses and the download and building get every CPU core
   until it is done (each map host's own limits still apply); the game goes on by itself when it ends, or press
   **Stop fast**. With the game closed: start the app with `--cache-areas` (or `--cache-areas half`, with half as many
-  processes); it makes every saved area that is not done and ends.
+  processes); it makes every saved area that is not done and ends. Tick **Hold until I close the
+  game** and nothing of the area is made while you play: when the game has closed, the launcher's window counts down and
+  makes it.
 - In multiplayer the map has a **Players** list: follow a player, show everyone, or set the GPS to them. Teleport
   works without a car too (the free camera goes there).
 - **Stops on a GPS route** (2D and 3D maps): once a destination is set, right-click **Add stop here** (the 2D map also has a search result's

@@ -1945,7 +1945,7 @@ class RunFlagTest(unittest.TestCase):
 
     def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
                      alive=True, fail=False, mode=None, start=None, options="%command% -console", beammp=None,
-                     flags=1, session=None, closed=True, cache_areas=None):
+                     flags=1, session=None, closed=True, cache_areas=None, held=None):
         """session: what the game does until it has ended well (its process then gives code 0); then the launcher sees
         its end. flags: how many copies of the flag the game's argv has (0: a proven start's, ours left out)."""
         popens, rows, ended = [], [], []
@@ -2014,6 +2014,8 @@ class RunFlagTest(unittest.TestCase):
             p("start_server", side_effect=lambda *a, **k: self.modes.append(os.environ.get("BNGEARTH_CACHE_AREAS")) or server)
             p("wait_server_ready", return_value=True)
             p("follow_areas", side_effect=lambda s: self.order.append("areas") or True)
+            p("held_areas", return_value=["Harbour"] if held else [])
+            p("offer_held", return_value=held)
             p("beammp_up", return_value=beammp)
             p("wait_for_game", side_effect=wait_for_game)
             p("stop_server", side_effect=lambda s: self.order.append("server"))
@@ -2180,6 +2182,15 @@ class RunFlagTest(unittest.TestCase):
             self.assertEqual((self.modes, self.order), ([mode], ["areas", "server"]))
         self.run_launcher()
         self.assertEqual((self.modes, self.order[0]), ([None], "server"), "the next start: a server as ever")
+
+    def test_held_areas_after_the_game(self):
+        self.run_launcher(held="half")
+        self.assertEqual(self.modes, [None, "half"])
+        self.assertEqual(self.order[0], "server", "the game's server is stopped first")
+        self.assertEqual(self.order[-2:], ["areas", "server"])
+        self.assertNotIn("BNGEARTH_CACHE_AREAS", os.environ)
+        self.run_launcher(held="full", closed=False)
+        self.assertEqual(self.modes, [None], "the server ended, not the game: nothing is made")
 
     def test_beammp_start(self):
         # (own pass r13: BeamMP's launcher runs with --no-launch beside the game; the game itself is still the

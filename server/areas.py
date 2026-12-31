@@ -30,6 +30,11 @@ Its plan takes the corridor's tiles at each zoom (earthfast corridor_tiles: in o
 ready first) where a box takes its rectangle's; its pins are the cache keys under the corridor's map data cells
 (keys_in_cover).
 
+Held areas ("held": the map's "Hold until I close the game", area_add's "hold", area_cmd "hold"): nothing of them is
+downloaded or built while a game may be there; they stand in the list as paused. When the game has closed the launcher
+makes them in a run without it (areasonly.py). They stay held: after an update what is missing waits for the next close
+too. "Resume" or "Fast" ends it.
+
 Modes and phases: an area's mode names the phases its job walks, in order (MODES); each phase is a plan of steps
 (phase_steps) the thread fetches the same way. "data": the downloads. "world" (the user, 2026-10-29: "pre generate
 along a route or area"): the downloads, then every road geotile's content (roads, sidewalks, bridges, buildings,
@@ -389,6 +394,7 @@ class Areas:
                                    "retry_at": 0.0, "mode": a.get("mode") if a.get("mode") in MODES else DEFAULT_MODE,
                                    "failedPasses": int(a.get("failedPasses", 0)),
                                    "unavailable": int(a.get("unavailable", 0)),
+                                   **({"held": True} if a.get("held") is True else {}),
                                    "valid": str(a.get("valid", "")), "why": str(a.get("why", ""))[:120],
                                    "photos": [str(n) for n in a.get("photos") or ()]})
             except (KeyError, TypeError, ValueError):
@@ -405,7 +411,7 @@ class Areas:
         doc = {"v": STORE_VERSION, "next": self.next_id,
                "areas": [{k: a[k] for k in ("id", "name", "s", "w", "n", "e", "created", "paused", "complete", "total",
                                             "diskBytes", "mode", "route", "failedPasses", "unavailable", "valid",
-                                            "why", "photos")
+                                            "why", "photos", "held")
                           if k in a and (k != "route" or a[k] is not None)}
                          for a in self.areas]}
         try:
@@ -895,18 +901,20 @@ class Areas:
         return out
 
     # --- the list ---------------------------------------------------------------------------------
-    def add(self, s, w, n, e, name="", mode=DEFAULT_MODE, fast=False):
-        """A new saved area (its download starts in the background; fast: in fast mode). (True, area id) or (False,
-        why)."""
+    def add(self, s, w, n, e, name="", mode=DEFAULT_MODE, fast=False, hold=False):
+        """A new saved area (its download starts in the background; fast: in fast mode; hold: held). (True,
+        area id) or (False, why)."""
         try:
             box = check_box(s, w, n, e)
             mode = check_mode(mode, self.s)
         except ValueError as err:
             return False, str(err)
-        return self._fast_after(self._add(box, None, self.plan(*box, mode=mode), name, mode), fast)
+        return self._fast_after(self._add(box, None, self.plan(*box, mode=mode), name, mode, hold),
+                                fast and not hold)
 
-    def add_route(self, lats, lons, half, name="", mode=DEFAULT_MODE, fast=False):
-        """A new saved route (its corridor: half m each side; fast: in fast mode). (True, area id) or (False, why)."""
+    def add_route(self, lats, lons, half, name="", mode=DEFAULT_MODE, fast=False, hold=False):
+        """A new saved route (its corridor: half m each side; fast: in fast mode; hold: held). (True, area id)
+        or (False, why)."""
         try:
             lats, lons, half = check_route(lats, lons, half)
             mode = check_mode(mode, self.s)
@@ -914,14 +922,14 @@ class Areas:
             return False, str(err)
         route = {"lat": lats, "lon": lons, "half": half}
         return self._fast_after(self._add(route_bounds(route), route, self.plan_route(lats, lons, half, mode), name,
-                                          mode), fast)
+                                          mode, hold), fast and not hold)
 
     def _fast_after(self, res, fast):
         if fast and res[0]:
             self.command(res[1], "fast")
         return res
 
-    def _add(self, box, route, est, name, mode=DEFAULT_MODE):
+    def _add(self, box, route, est, name, mode=DEFAULT_MODE, hold=False):
         if not est.get("ok"):
             return False, est.get("error") or "no estimate"
         short = self._disk_room(est.get("diskBytes", 0))
@@ -940,7 +948,8 @@ class Areas:
                                "e": box[3],
                                "created": time.time(), "paused": False, "complete": False, "total": est.get("items", 0),
                                "diskBytes": est.get("diskBytes", 0), "done": 0, "state": "queued", "msg": "",
-                               "retry_at": 0.0, "mode": mode, "photos": self._photos_asked()})
+                               "retry_at": 0.0, "mode": mode, "photos": self._photos_asked(),
+                               **({"held": True} if hold else {})})
             self._save()
         self.pin_at = -1e18
         self.wake.set()
@@ -976,19 +985,26 @@ class Areas:
         """pause / resume / delete an area (delete: it stops, its data stays in the cache, unpinned). True if done."""
         with self.lock:
             a = next((x for x in self.areas if x["id"] == aid), None)
-            if a is None or op not in ("pause", "resume", "delete", "fast", "slow"):
+            if a is None or op not in ("pause", "resume", "delete", "fast", "slow", "hold"):
                 return False
             if op == "fast":
                 if a["complete"]:
                     return False
                 self.fast_id = aid
+                if self.only is None:
+                    a.pop("held", None)
                 a["paused"], a["retry_at"], a["state"], a["msg"] = False, 0.0, "queued", ""
             elif op == "slow":
                 if self.fast_id == aid:
                     self.fast_id = None
+            elif op == "hold":
+                if a["complete"]:
+                    return False
+                a["held"], a["paused"], a["state"], a["msg"] = True, False, "queued", ""
             elif op == "pause":
                 a["paused"], a["state"], a["msg"] = True, "paused", ""
             elif op == "resume":
+                a.pop("held", None)
                 a["paused"], a["complete"], a["retry_at"], a["state"], a["msg"] = False, False, 0.0, "queued", ""
                 a["failedPasses"], a["unavailable"] = 0, 0      # (asked again: the unavailable items get new tries)
             else:
@@ -998,7 +1014,7 @@ class Areas:
                         os.remove(p)
                     except OSError:
                         pass
-            if op in ("pause", "delete") and self.fast_id == aid:
+            if op in ("pause", "delete", "hold") and self.fast_id == aid:
                 self.fast_id = None
             self._save()
         if op == "delete":
@@ -1007,6 +1023,10 @@ class Areas:
         self.wake.set()
         self._changed(force=True)
         return True
+
+    def waits(self, a):
+        """Is area a held, and this server not a run without the game?"""
+        return bool(a.get("held")) and self.only is None
 
     def is_fast(self, a):
         return self.fast_id is not None and a is not None and a["id"] == self.fast_id
@@ -1036,12 +1056,18 @@ class Areas:
         with self.lock:
             cur = next((x for x in self.areas if x["id"] == self.current), None)
 
+            def shown(a):
+                return dict({k: a[k] for k in ("id", "name", "s", "w", "n", "e", "state", "done", "total", "mode")},
+                            msg=note(a), **({"state": "paused", "held": True} if not a["complete"] and self.waits(a)
+                                            else {}))
+
             def note(a):
+                if self.waits(a) and not a["complete"]:
+                    return ""
                 if a["state"] == "queued" and not a["msg"] and cur is not None and cur is not a:
                     return f"waiting for {cur['name']} (one at a time)"
                 return a["msg"]
-            out = {"areas": [dict({k: a[k] for k in ("id", "name", "s", "w", "n", "e", "state", "done", "total",
-                                                     "mode")}, msg=note(a),
+            out = {"areas": [dict(shown(a),
                                   **({"route": self._preview(a), "half": a["route"]["half"]} if a["route"] else {}))
                              for a in self.areas]}
         if self.pinned_bytes is not None:
@@ -1133,7 +1159,7 @@ class Areas:
         with self.lock:
             fast = [a for a in self.areas if self.is_fast(a)]
             for a in fast + self.areas:
-                if not a["paused"] and not a["complete"] and a["retry_at"] <= now:
+                if not a["paused"] and not a["complete"] and a["retry_at"] <= now and not self.waits(a):
                     return a
         return None
 
@@ -1164,7 +1190,7 @@ class Areas:
 
     def _alive(self, a):
         with self.lock:
-            return not self.closed and a in self.areas and not a["paused"]
+            return not self.closed and a in self.areas and not a["paused"] and not self.waits(a)
 
     def _gate(self, a):
         """Wait until the download may go on (False: the area was paused / deleted, or the server closes)."""

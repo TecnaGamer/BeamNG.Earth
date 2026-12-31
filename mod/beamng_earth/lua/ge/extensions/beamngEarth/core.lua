@@ -4796,10 +4796,10 @@ function M.requestRoutePlan(id, half, mode)
   return true
 end
 -- routeVer: the estimate's (area_plan_result.routeVer): the server refuses it for another route (stale)
-function M.routeAdd(id, half, name, mode, fastOn, routeVer)
+function M.routeAdd(id, half, name, mode, fastOn, routeVer, hold)
   if not net.isConnected() then return false end
   net.send({ type = 'area_add', id = id, route = 'current', half = half, name = name, mode = mode,
-             fast = fastOn == true, routeVer = tonumber(routeVer) })
+             fast = fastOn == true, routeVer = tonumber(routeVer), hold = hold == true or nil })
   return true
 end
 function M.takeAreaPlan(id)
@@ -4976,9 +4976,10 @@ function M._restartTeardown()
   r.ours = false
   if r.phase == 'loading' or r.phase == 'done' then r.phase = nil end
 end
-function M.areaAdd(id, s, w, n, e, name, mode, fastOn)
+function M.areaAdd(id, s, w, n, e, name, mode, fastOn, hold)
   if not net.isConnected() then return false end
-  net.send({ type = 'area_add', id = id, s = s, w = w, n = n, e = e, name = name, mode = mode, fast = fastOn == true })
+  net.send({ type = 'area_add', id = id, s = s, w = w, n = n, e = e, name = name, mode = mode, fast = fastOn == true,
+             hold = hold == true or nil })
   return true
 end
 function M.areaCmd(id, area, op)

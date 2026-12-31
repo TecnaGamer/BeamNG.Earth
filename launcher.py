@@ -30,6 +30,7 @@ terminal when started from a file manager (else it logs to ~/.cache/beamng-earth
 """
 
 import argparse
+import json
 import multiprocessing
 import os
 import re
@@ -230,6 +231,12 @@ def overture_pick(args):
         return None
 
 
+def served_cache_dir(given):
+    """The folder a server given --cache-dir (None: not given) uses: earthd's rules, home expanded, relative to ROOT."""
+    return apppaths.default_cache_dir() if given is None else \
+        os.path.abspath(os.path.join(ROOT, os.path.expanduser(given)))
+
+
 def clear_cache(given):
     """--clear-cache (GitHub #1081: deleting the cache's many small files took a player very long): the download cache
     the server is about to use (given: its --cache-dir as earthd's own parse of the final argv took it, else the
@@ -237,8 +244,7 @@ def clear_cache(given):
     no server runs (the caller checked the port). given is resolved by earthd's rules (home expanded, relative to its
     folder ROOT), no longer by a scan of the options' text (tq259 round 7 own pass: "--cache-d X", "--cache-dir=~/c" or a
     relative folder from another cwd cleared another folder than the server's)."""
-    path = apppaths.default_cache_dir() if given is None else \
-        os.path.abspath(os.path.join(ROOT, os.path.expanduser(given)))
+    path = served_cache_dir(given)
     sys.path.insert(0, os.path.join(ROOT, "server"))
     try:
         import cache as cachemod
@@ -1217,6 +1223,57 @@ def follow_areas(server):
         return True
     say(t("launcher.areas.notDone"))
     return False
+
+
+HELD_WAIT_S = 30            # the countdown before the held areas are made
+
+
+def held_areas(given):
+    """The names of the areas held until the game is closed (server/areas.py) that are not done. given: the server's
+    --cache-dir, resolved as clear_cache does, None the default."""
+    cache_dir = served_cache_dir(given)
+    try:
+        with open(os.path.join(cache_dir, "areas", "areas.json"), encoding="utf-8") as f:
+            return [str(a["name"]) for a in json.load(f)["areas"]
+                    if a.get("held") is True and not a.get("complete") and not a.get("paused")]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def key_pressed():
+    """A key pressed in this window (Windows), or None."""
+    if not IS_WIN:
+        return None
+    try:
+        import msvcrt
+        if msvcrt.kbhit():
+            k = msvcrt.getwch()
+            if k in ("\0", "\xe0"):     # (an arrow or a function key comes as two)
+                msvcrt.getwch()
+            return k
+    except (ImportError, OSError):
+        pass
+    return None
+
+
+def offer_held(names, wait=HELD_WAIT_S):
+    """The game has closed and areas are held: a countdown, then "full" or "half" (key Q), or None (any other key: they
+    wait for the next time)."""
+    while key_pressed() is not None:        # (typed before: no answer)
+        pass
+    say()
+    say(t("launcher.areas.held", names=", ".join(names), seconds=wait))
+    for _ in range(wait * 10):
+        k = key_pressed()
+        if k is not None:
+            if k in ("\r", "\n"):
+                return "full"
+            if k in ("q", "Q"):
+                return "half"
+            say(t("launcher.areas.later"))
+            return None
+        time.sleep(0.1)
+    return "full"
 
 
 def wait_server(server):
@@ -3538,6 +3595,20 @@ def run(args):
         stop_server(server)
     if closed and shaders is not None:      # (last: it can take seconds, and nothing of ours should run on meanwhile)
         shaders.ended(proc)
+    names = held_areas(cache_given) if closed else []
+    mode = offer_held(names) if names else None
+    if mode:            # (a server of its own for them: areasonly.py; the restarts so far are not its)
+        server_env(os.environ, mode)
+        limiter = _srvrestart().Limiter()
+        server = RestartingServer(lambda: start_server(
+            user_dir, extra, log_path, game_running=False, restart_times=limiter.times,
+            overture_release=pick.release() if pick is not None else None), port, log_path, limiter=limiter)
+        try:
+            server_up(server, log_path, port, game_started=False)
+            follow_areas(server)
+        finally:
+            stop_server(server)
+            server_env(os.environ, None)
 
 
 ORPHAN_EXIT = 3             # a spawned worker's exit code when its server process ended before it started (not 0:

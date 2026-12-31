@@ -151,6 +151,71 @@ class OnlyTest(unittest.TestCase):
             x.update(complete=True, state="done", msg="", _checked=True)
         self.assertEqual(a.only.look(), ([], False))
 
+    def test_held_until_the_game_is_closed(self):
+        s = Server()
+        a = areas.Areas(self.dir, s)
+        a.start()
+        self.addCleanup(a.close)
+        ok, held = a.add(*BOX, name="Held", hold=True, fast=True)
+        ok, free = a.add(*BOX2, name="Free")
+        self.assertTrue(wait_for(lambda: a.areas[1]["complete"]))
+        m = a.message()["areas"]
+        self.assertEqual((m[0]["state"], m[0]["held"], m[0]["done"], a.message()["fast"]), ("paused", True, 0, ""))
+        self.assertNotIn("held", m[1])
+        self.assertFalse(a.command(free, "hold"), "done: nothing to hold")
+        import launcher
+        self.assertEqual(launcher.held_areas(self.dir), ["Held"])
+        a.close()
+        b, _ = self.run_areas()         # (the run without the game)
+        self.assertTrue(self.watch(b)[1])
+        self.assertTrue(b.areas[0]["complete"] and b.areas[0]["held"])
+        self.assertEqual(launcher.held_areas(self.dir), [])
+        b.close()
+        c = areas.Areas(self.dir, Server())     # (an update: what is missing waits for the next close)
+        c.areas[0].update(complete=False, state="queued")
+        self.assertIsNone(c._next())
+        self.assertTrue(c.command(held, "resume"))
+        self.assertEqual((c._next()["id"], "held" in c.message()["areas"][0]), (held, False))
+
+    def test_held_areas_in_the_folder_the_server_uses(self):
+        """--cache-dir as the server takes it: home expanded, relative to the app's folder, not to this process's."""
+        import launcher
+        areas.Areas(self.dir, StubServer()).add(*BOX, name="Held", hold=True)
+        home, name = os.path.split(self.dir)
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            self.assertEqual(launcher.held_areas(os.path.join("~", name)), ["Held"])
+        with mock.patch.object(launcher, "ROOT", home):
+            self.assertEqual(launcher.held_areas(name), ["Held"])
+        with mock.patch.object(launcher.apppaths, "default_cache_dir", return_value=self.dir):
+            self.assertEqual(launcher.held_areas(None), ["Held"])
+
+    def test_hold_stops_what_runs(self):
+        s = Server()
+        real = s.mapdata.predownload
+        s.mapdata.predownload = lambda *k: (time.sleep(0.02), real(*k))[1]
+        a = areas.Areas(self.dir, s)
+        a.start()
+        self.addCleanup(a.close)
+        ok, aid = a.add(*BOX, fast=True)
+        self.assertTrue(wait_for(lambda: s.mapdata.got))
+        self.assertTrue(a.command(aid, "hold"))
+        self.assertEqual((a.message()["fast"], a.message()["areas"][0]["state"]), ("", "paused"))
+        self.assertTrue(wait_for(lambda: a.current is None))
+        n = len(s.mapdata.got)
+        time.sleep(0.2)
+        self.assertEqual(len(s.mapdata.got), n)
+        self.assertTrue(a.command(aid, "fast"))
+        self.assertTrue(wait_for(lambda: a.areas[0]["complete"], 30))
+
+    def test_the_countdown(self):
+        import launcher
+        for keys, want in (([], "full"), (["\r"], "full"), ([None] * 5 + ["q"], "half"), (["x"], None), (["\x1b"], None)):
+            n = iter([None] + keys)
+            with mock.patch.object(launcher, "key_pressed", side_effect=lambda: next(n, None)), \
+                    mock.patch.object(launcher, "say") as say, mock.patch.object(launcher.time, "sleep"):
+                self.assertEqual(launcher.offer_held(["Harbour"], 3), want, keys)
+                self.assertIn("Harbour", say.call_args_list[1][0][0])
+
     def test_the_server_ends_first(self):
         said = []
         self.assertFalse(areasonly.watch(types.SimpleNamespace(poll=lambda: 1), said.append, self.status))
