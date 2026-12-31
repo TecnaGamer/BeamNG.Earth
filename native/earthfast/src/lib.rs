@@ -178,6 +178,7 @@ mod tunnelstreet;
 mod tunnelsill;
 mod decktube;
 mod tunnelwhole;
+mod tunnelramp;
 mod tunnelrec;
 mod portal;
 mod portalclear;
@@ -6522,8 +6523,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     vegvines::register(m)?;
     m.add_function(wrap_pyfunction!(bc7_encode_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelramp::tunnel_ramp_feet, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelramp::tunnel_open_at_ramps, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_askew, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelcover::tunnel_open_in_lanes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
     bakepack::register(m)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
@@ -6540,7 +6544,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_squares_across, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_nodes_between, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelwhole::tunnel_whole_line, m)?)?;
-    m.add("TUNNEL_SHAPE_ABI", 1)?;    // (fast.ROAD_ABIS: the tunnel kernels' results by name)
+    m.add("TUNNEL_SHAPE_ABI", 2)?;    // (fast.ROAD_ABIS: the tunnel kernels' results by name; 2: LevelLayer.rules' tunnel ends too)
     m.add_function(wrap_pyfunction!(tunnelsill::tunnel_sill, m)?)?;
     m.add_function(wrap_pyfunction!(decktube::deck_tube_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
@@ -6552,6 +6556,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(openclear::tunnel_floor_under, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelopen::tunnel_open_rooms, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelopen::tunnel_end_walls, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelopen::tunnel_floor_reach, m)?)?;
     m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_bores, m)?)?;
     m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_joined, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
@@ -8104,6 +8109,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_own_ends, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_lower, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_high, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_mates, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelroom::tunnel_first_metres, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelroom::tunnel_portal_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_mid_joins, m)?)?;
@@ -8271,6 +8277,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // #2494, #2495 and #2496), WALL_FIELD_ABI 2, ROCK_UV_ABI 2, ROCK_GRID_ABI 1, ROCK_RIDGE_ABI 1 and ROCK_BANDS_ABI 1; the
     // cliff faces' choice (PR #2492), FACE_AXIS_ABI 1; the far cliffs' weights (PR #2497), CLIFF_WEIGHT_ABI 1; the projected faces' choice
     // (PR #2500), CLIFF_PROJECT_ABI 1, and the rock tint and cliff colours (PR #2502), CLIFF_TONE_ABI 1. Road rules shared with the native server (PRs #2483, #2488 and #2498): the same roads, no new name.
-    m.add("VERSION", 744)?;  // (744: the shared road rules, the background imagery's order and the terrain textures' borders, note above; 743: the cliff assets, the provisional terrain, the scheduler and the far field without waits, the bridge decks' kernels, note above; 742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 745: the fifth tunnel batch (PR #2389, with PR #2398), TUNNEL_SHAPE_ABI 2: tunnel_ramp_feet, tunnel_open_at_ramps,
+    // tunnel_open_in_lanes, tunnel_floor_reach and tunnel_mouth_mates are new; LevelLayer.rules has other tunnel ends,
+    // tunnel_cover_askew says which roads run along, tunnel_clear_lanes and arch_beside take more. The level rules the native
+    // server shares (PR #2503) have no new name.
+    m.add("VERSION", 745)?;  // (745: the fifth tunnel batch, note above; 744:the shared road rules, the background imagery's order and the terrain textures' borders, note above; 743: the cliff assets, the provisional terrain, the scheduler and the far field without waits, the bridge decks' kernels, note above; 742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

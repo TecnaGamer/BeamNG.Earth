@@ -60,8 +60,8 @@ class SubseaFinalTest(unittest.TestCase):
             self.assertIsNone(got, read)
 
     def test_awaiting_when_the_resolve_reached_its_limit(self):
-        read = {self.cell} | {f"14/0/{i}" for i in range(roads.CHAIN_CELLS - 1)}
-        self.assertEqual(len(read), roads.CHAIN_CELLS)
+        read = {self.cell} | {f"14/0/{i}" for i in range(roads.TUNNEL_CANON_CELLS - 1)}
+        self.assertEqual(len(read), roads.TUNNEL_CANON_CELLS)
         got, _ = self.solve(_owner(read))
         self.assertIsNone(got)
 
@@ -170,7 +170,7 @@ class SubseaInfeasibleTest(unittest.TestCase):
         self.assertIs(again, subsea.LEFT_OUT, "deterministic")
 
     def test_awaiting_while_an_end_cell_is_not_read_or_the_limit_reached(self):
-        for read in (None, set(), {"14/1/1"}, {self.cell} | {f"14/0/{i}" for i in range(roads.CHAIN_CELLS - 1)}):
+        for read in (None, set(), {"14/1/1"}, {self.cell} | {f"14/0/{i}" for i in range(roads.TUNNEL_CANON_CELLS - 1)}):
             got, _ = self.solve(_bore_owner(read, self.ground, self.wet))
             self.assertIsNone(got, read)
 
