@@ -1893,7 +1893,9 @@ position; vehicles see water they drive into, but not water that appears around 
   pack's rows have no lake ice yet (six columns: read as open). A texture's key has only the ice it can show
   (`snowcover.spec_for_box`): none for a texture without a water mask and without a lake in the water share pack
   (`snow_lakes_in`), no wide lakes' share without a wide lake, and no row more than 300 m of height from its ground
-  (`snow_ice_as_read`); the picture is made from the same clamped rows. The water objects near the player do not freeze.
+  (`snow_ice_as_read`); the picture is made from the same clamped rows. A frozen lake
+  tile near the player (seatiles.py `L...`) gets one flat sheet in the photo's colour of ice (`sea_ice`: seaice.py, snowlook/sheet.rs,
+  icesheet.lua; `BNE_NEAR_ICE=off` leaves it out); a tile with thin ice, or more than a tenth of it a river's mouth, stays water.
 - **Rivers (2026-10-13):** Overture `river` / `stream` polygons (not drains or ditches; canals with
   locks broke into dozens of 16 m tiles, so they wait for River objects). Their level follows the DEM
   pixel by pixel: the DEM every 4th pixel, the lowest of the 3 x 3 samples around (the flattened

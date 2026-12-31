@@ -164,6 +164,7 @@ import gravity as gravitymod  # noqa: E402
 import airportgrade as airportgrademod  # noqa: E402
 import airports as airportsmod  # noqa: E402
 import seacarve as seacarvemod  # noqa: E402
+import seaice as seaicemod  # noqa: E402
 import seatiles as seatilesmod  # noqa: E402
 import vegetation as vegetationmod
 import buildings as buildingsmod  # noqa: E402
@@ -10841,6 +10842,7 @@ class Connection:
         self.sea_busy = False                   # a water-tile plan is running (sea_tiles)
         self.sea_checked = None                 # (anchor id, 512 m square, monotonic, complete) of the last plan
         self.sea_sent = None                    # (anchor id, tiles) of the last "sea" message
+        self.near_ice = None                    # the ice on its lake tiles (seaice.Sheets), once a mod asks for it
         self.base_busy = False                  # a base photo refresh is running (base_refresh)
         self.pose_aid = None                    # the active anchor once a pose came in it: focus is the car's place
         self.hm_key = None                      # the block this game stands on (_set_block)
@@ -12405,6 +12407,7 @@ class Connection:
             self.waterguard_ok = self.s.sea is None or msg.get("waterguard") == WATERGUARD_VERSION
             if not self.waterguard_ok:
                 log.warning("hello: the mod has no water guard (older than this server): underwater tunnels may flood")
+            self.near_ice = seaicemod.begin(self, msg)
         if getattr(self, "lease", None) is None and kind in ("prepare_anchor", "commit_anchor", "prepare_terrain", "commit_terrain", "pose"):
             # (a client that skipped hello: a fresh lease, not resumable, and the request goes on as before PR #817;
             # the mod always says hello first on its connection, so its reconnect still resumes before any request)
@@ -14774,6 +14777,9 @@ class Connection:
     def sea_tiles(self, aid, x, y):
         """Send the mod the water tiles around the player (seatiles.plan and plan_lakes; its sea.lua),
         planned again in another 512 m square or after SEA_CHECK_S, sent when the set changed."""
+        ice = getattr(self, "near_ice", None)
+        if ice is not None:                     # (the snow may have changed over the tiles the mod has)
+            ice.on_pose(aid)
         last, now = self.sea_checked, time.monotonic()
         sq = seatilesmod.square_of(x, y)        # the plan is the same anywhere in this square
         # again after SEA_CHECK_S only when the last plan lacked map data (built meanwhile): a complete one stays
@@ -14931,6 +14937,8 @@ class Connection:
                 if self.sea_sent is None or self.sea_sent[0] != aid or self.sea_sent[1] != msg:
                     self.sea_sent = (aid, msg)
                     self.send({"type": "sea", "anchorId": aid, "tiles": msg[0], "rivers": msg[1], "shores": msg[2]})
+                if ice is not None:
+                    ice.planned(aid, frame, tiles)
             except Exception as e:      # offline, no map data: no water tiles
                 log.debug("sea tiles: %s: %s", type(e).__name__, e)
             finally:

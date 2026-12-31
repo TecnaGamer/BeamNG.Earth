@@ -128,6 +128,7 @@
     "globalFar": {"type": "int", "optional": true, "doc": "... and the far field from level 3 up as global tiles (farfield.lua GLOBAL_FAR: select_global)"},
     "readySet": {"type": "int", "optional": true, "doc": "it takes a built block near its target (follow.preferReady: 'terrain_ready_set')"},
     "userPath": {"type": "str", "optional": true, "doc": "the game's own user folder (FS:getUserPath: Server.check_user_dir, GitHub #770)"},
+    "seaIce": {"type": "int", "optional": true, "doc": "1: it draws ice on the lake tiles near the car (icesheet.lua): 'sea_ice'"},
     "deckGuard": {"type": "int", "optional": true, "doc": "it slows the car before a bridge whose road tile has not come (deckguard.lua PROTO: 'deck_spans')"}
    }
   },
@@ -1388,6 +1389,14 @@
     "anchorId": {"type": "int"},
     "tiles": {"type": "list"},
     "rivers": {"type": "list"}
+   }
+  },
+  "sea_ice": {
+   "doc": "the frozen lake tiles of the last 'sea' (seaice.py; hello.seaIce, BNE_WINTER, additive): tiles [key, r, g, b], an sRGB byte each, all of them (not listed: liquid water; [] after some: none is left); v 1",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "v": {"type": "int"},
+    "tiles": {"type": "list"}
    }
   },
   "credits": {
