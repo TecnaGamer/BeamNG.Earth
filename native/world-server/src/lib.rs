@@ -35,4 +35,5 @@ pub mod sign_pavement;
 pub mod startup;
 pub mod sign_layout;
 pub mod terrain;
+pub mod late_areas;
 pub mod sun_fit;
