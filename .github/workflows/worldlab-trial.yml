@@ -1,0 +1,99 @@
+# A trial: how often do tools/worldlab and the game agree? Two commits at five places the game was driven at. It runs only
+# on a push to its own branch, reads the repository and writes nothing to it. A job is green for "pass" alone: "could not
+# judge" (exit status 2) is red like a new fault (1), and the table in the job's summary says which.
+name: worldlab trial
+
+on:
+  push:
+    branches: [lab/worldlab-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worldlab-trial
+  cancel-in-progress: true
+
+env:
+  BNE_TELEMETRY: "off"
+  BNGE_TELEMETRY: "off"
+  BASE: b6b74e09f99341d9b418ffa630d1e6367da989d2      # native 746
+  HEAD: 471c3e17d5405f081c488d5b9983581c7bc94508      # native 747
+
+jobs:
+  place:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 3           # (the project's own tests need runners)
+      matrix:
+        include:
+          - { name: los-angeles, lat: "34.038190", lon: "-118.273677", known: "" }
+          # (the known ramp hole is 188 m west and 77 m south of the place: 340 m inside the 1024 m block)
+          - { name: cincinnati, lat: "39.099485", lon: "-84.504250", known: "39.09879,-84.50643" }
+          - { name: pittsburgh-west, lat: "40.437906", lon: "-80.013689", known: "" }
+          - { name: pittsburgh-1457, lat: "40.44474", lon: "-80.00073", known: "" }
+          - { name: pittsburgh-1125, lat: "40.494217", lon: "-79.943085", known: "" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          path: lab
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          ref: ${{ env.BASE }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          ref: ${{ env.HEAD }}
+          path: head
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7
+        with:
+          python-version: "3.12"
+      - name: Dependencies
+        run: |
+          cmp base/server/requirements.txt head/server/requirements.txt
+          python -m pip install -r head/server/requirements.txt
+          python -m pip freeze
+      - name: The machine, and what the server makes of it
+        run: |
+          mkdir -p results
+          { nproc; lscpu | grep 'Model name'; free -h; df -h "$RUNNER_TEMP" .; } | tee results/machine.txt
+          for side in base head; do
+            (cd "$side/server" && python -c 'import budget, fast; print("RAM", budget.total_gb(), "GB, tier", budget.tier(), ", the server at most", budget.limit_mb(), "MB, native", fast._ef.__file__)')
+          done | tee -a results/machine.txt
+      - name: Capture both, and judge
+        timeout-minutes: 105    # (the steps after it still run)
+        env:
+          LAT: ${{ matrix.lat }}
+          LON: ${{ matrix.lon }}
+          KNOWN: ${{ matrix.known }}
+        run: >-
+          python lab/tools/worldlab/trial.py run "$LAT" "$LON" "--known=$KNOWN" --base base --head head
+          --work "$RUNNER_TEMP/trial" --out results
+      - name: Disk and memory at the end
+        if: always()
+        run: |
+          { free -h; df -h "$RUNNER_TEMP" .; du -sh "$RUNNER_TEMP"/trial/* || true; } | tee -a results/machine.txt
+      # (no captures, caches or map data: those are in RUNNER_TEMP. Only these kinds of file)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7
+        if: always()
+        with:
+          name: worldlab-trial-${{ matrix.name }}
+          path: |
+            results/**/*.json
+            results/**/*.txt
+            results/**/*.log
+            results/**/*.png
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Verdict (0 pass, 1 new fault, 2 could not judge)
+        if: always()
+        shell: bash
+        run: |
+          python lab/tools/worldlab/trial.py summary --out results | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
