@@ -3,6 +3,7 @@
 Only the eight standard configurations listed below are read. The generated
 TSStatic shapes belong in the player's temporary VFS, never in the mod tree.
 """
+from functools import cache
 from pathlib import Path
 import hashlib
 import json
@@ -19,6 +20,14 @@ ARCHIVE = 'content/vehicles/simple_traffic.zip'
 PREFIX = 'vehicles/simple_traffic/'
 CACHE = 'temp/beamngEarth/shapes/ambient_stock'
 RECIPE = 2
+
+
+@cache
+def _traffic_fast():
+    # Standalone model readers may start outside the launcher's server path.
+    # Cache the module only. Each binding still checks its own ABI.
+    import apppaths
+    return apppaths._fast()
 
 
 def read(z, name, limit=4_000_000, prefix=PREFIX):
@@ -352,6 +361,12 @@ def write_car(root, manifest, key, known, complete, body, axles, info):
     manifest['cars'][key] = info
 
 
+def _traffic_json():
+    fast = _traffic_fast()
+    fast.require_abi("TRAFFIC_JSON_ABI", 1, "traffic cache JSON")
+    return fast._ef
+
+
 def generate(archive, root, diagnostic):
     import cdae
     import earthfast
@@ -361,8 +376,9 @@ def generate(archive, root, diagnostic):
                    if i.filename.startswith(PREFIX) and i.filename.endswith(('.jbeam','.pc','.dae','.materials.json'))]
         if len(members)>3000 or sum(i[1] for i in members)>1_000_000_000:
             raise ValueError('unexpectedly large traffic archive')
-        stamp = sha(json.dumps([RECIPE, earthfast.VERSION, cdae.VERSION_WORD, CARS,
-                                sorted(members)]).encode())
+        native_json = _traffic_json()
+        stamp = sha(native_json.traffic_stock_stamp(
+            RECIPE, earthfast.VERSION, cdae.VERSION_WORD, CARS, sorted(members)))
         if intact(root,marker,stamp):
             return 'cached'
         diagnostic('Earth traffic: preparing local vehicle shapes for the first drive or after an update...')
@@ -378,7 +394,7 @@ def generate(archive, root, diagnostic):
         for key in CARS:
             complete,body,axles,info = collect(z,db,key,{})
             write_car(root, manifest, key, known, complete, body, axles, info)
-        atomic(marker,json.dumps(manifest,sort_keys=True,indent=2).encode())
+        atomic(marker, native_json.traffic_manifest(manifest, stock=True))
         diagnostic(f'Earth traffic: {len(CARS)} stock configurations ready in {time.monotonic()-started:.1f} s.')
         return 'built'
 

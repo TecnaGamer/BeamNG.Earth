@@ -30,6 +30,8 @@ pub mod console;
 pub mod crash;
 #[cfg(feature = "app")]
 pub mod entry;
+pub mod fleet_json;
+pub mod json_number;
 #[cfg(feature = "app")]
 pub mod experiment;
 #[cfg(feature = "app")]
