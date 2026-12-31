@@ -387,7 +387,7 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   background, slower while you drive and never while the world around you loads, and carry on after a restart.
   Pre-cached areas (Places panel) show their progress, can be paused or deleted, and their data is kept when the cache
   is full or cleared. Tick **Build the world too** (areas and routes up to 155 square miles) to have the roads,
-  sidewalks, bridges, buildings and street furniture built ahead as well, so they load at once when you arrive;
+  sidewalks, bridges, buildings, street furniture, trees and the skyline built ahead as well, so they load at once when you arrive;
   otherwise the world itself is built when you get there. Tick **Fast** (or press **Fast** on a pre-cached area in the
   Places panel) to have it done in minutes instead: the game pauses and the download and building get every CPU core
   until it is done (each map host's own limits still apply); the game goes on by itself when it ends, or press

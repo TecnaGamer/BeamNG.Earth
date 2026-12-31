@@ -3916,6 +3916,36 @@ class Server:
             wait_gaps=fast is not None, de_junctions=designsmod.enabled(self.dej_on),
             towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self)), timeout)
 
+    SCENERY_TIMEOUT_S = 900.0       # s a map cell's trees or far tiles built ahead may take
+
+    def _prebuild_scenery(self, fn, *args):
+        """One of areascenery's jobs in a road process, as prebuild_geo's."""
+        fast = self.fast_pool
+        submit = fast.submit if fast is not None else getattr(self.road_pool, "submit_low", self.road_pool.submit)
+        return poolsmod.result_running(submit(fn, *args), self.SCENERY_TIMEOUT_S)
+
+    def prebuild_trees(self, x, y):
+        """Saved areas' scenery phase: the trees geotiles of map cell (x, y) (z14) built into the revisit cache, in the
+        form and at the DEM zoom build_veg_geo has them. -> [revisit key or None (not complete)]."""
+        import areascenery
+        import geotiles
+        lat, lon = geotiles.centre(x, y, areascenery.CELL_Z)
+        flat = all(getattr(c, "veg_flat", True) for c in list(self.connections) if c.active is not None)
+        return self._prebuild_scenery(areascenery.trees_job, -1 - (x << 14 | y), lat, lon,
+                                      demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM), x, y,
+                                      os.path.join(self.root, "areas_scenery"), flat)
+
+    def prebuild_far(self, kind, z, x, y):
+        """Saved areas' scenery phase: the far geotiles of kind under tile (z, x, y) built into the revisit cache, with
+        build_far_geo's rules. -> [revisit key or None (not complete)]."""
+        import areascenery
+        tz = blockworker.far_geo_zoom(kind)
+        tiles = []
+        for gx, gy in areascenery.under(z, x, y, tz):
+            _lh, _mph, _buried, lamps, _country, gzoom = self.geo_rules(gx, gy, tz)
+            tiles.append((gx, gy, gzoom, lamps))
+        return self._prebuild_scenery(areascenery.far_job, kind, tiles, os.path.join(self.root, "areas_scenery"))
+
     LATE_TIMEOUT_S = 1200.0         # s a late build may take (its process waits for the lidar it lacks itself)
 
     def start_late(self, pool):
@@ -12570,6 +12600,8 @@ class Connection:
                  "pixel error %s", self.lod_scale, self.veg.send_m, self.bldfar.send_m, self.s.base_px,
                  "to the horizon" if self.view_cap is None else f"{self.view_cap / 1000:.0f} km",
                  f"{self.lod_px_now():g} px" if self.lod_px_now() > 0 else "off")
+        if self.s.areas is not None:
+            self.s.areas.set_far_scale(self.building_scale)
         if far and self.active is not None:
             self.update_far()
 
