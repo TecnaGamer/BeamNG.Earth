@@ -13985,7 +13985,7 @@ class Connection:
         # during the render is news, not taken in as the state the block then waits with)
         before, ready = s.base_pending.get(key), key not in s.base_skipped
         pick = {"mark": getattr(s.base_stale, "marks", {}).get(key), "px": getattr(s, "base_px", None),
-                "procs": _base_procs(s), "info": s.hm.get(key)}
+                "procs": _base_procs(s), "info": s.hm.get(key), "snow": getattr(s, "snow_gen", 0)}
 
         async def run():
             try:
@@ -14051,12 +14051,21 @@ class Connection:
                 s.base_skipped.discard(key)
             except Exception:
                 log.exception("base photo refresh %s", key)
-                s.base_stale.discard(key)
                 s.base_skipped.discard(key)
-                getattr(s, "base_backoff", {}).pop(key, None)
                 rec, info = getattr(s, "photo_shown", {}).get(key), s.hm.get(key)
                 if rec is not None and rec.owed and info is not None:
-                    info["baseRetryAt"] = _base_clock() + 5.0       # (listed again at the next tick, _base_owe: not at once)
+                    # (another is owed for its snow: it stays on the list, and a try that failed is no progress: the same
+                    # growing wait. Taken off the list by this render before it failed: its new mark is no news)
+                    if key not in s.base_stale:
+                        e, was = getattr(s, "base_backoff", {}).get(key), pick["mark"]
+                        s.base_stale.add(key)
+                        pick["mark"] = getattr(s.base_stale, "marks", {}).get(key)
+                        if e is not None and e["mark"] == was:
+                            e["mark"] = pick["mark"]
+                    Connection._base_backoff_after(self, key, anchor, info, True, pick["snow"], pick)
+                else:
+                    s.base_stale.discard(key)
+                    getattr(s, "base_backoff", {}).pop(key, None)
             finally:
                 self.base_busy = False
         self.spawn(run())
