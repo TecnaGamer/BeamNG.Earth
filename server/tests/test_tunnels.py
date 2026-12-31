@@ -2071,6 +2071,53 @@ class RampInTheLanes(unittest.TestCase):
             self.assertLess(seen[end], roads.LOW_HOLE_M)        # (the lid's piece is shorter than the band)
             self.assertEqual(got[end], got[None], (end, got))
 
+    @staticmethod
+    def _lidded(lines, ground, at, low=4.1):
+        """[(length m, mouths, height)] per part id of tunnels (lines) under ground(x), with a lid low m high where at(key, x)."""
+        from test_roads import features, FRAME
+        f = features(lines, ["primary"] * len(lines), flags=[(n, "is_tunnel") for n in range(len(lines))])
+
+        def lid(_self, k, _spec, xy, _s, _floor, kinds, *_a):
+            on = at(str(k[0]), np.asarray(xy)[:, 0])
+            return (np.where(on, 1, kinds), np.where(on, low, np.nan)) if on.any() else (None, None)
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, lambda la, lo: ground(
+            np.asarray(FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)[0])))
+        out = {}
+        with mock.patch.object(roads.TunnelProfiles, "_open_at_ramps", lid):
+            for p in tp.parts([f], (-300.0, -64.0, 300.0, 64.0)):
+                out.setdefault(next(q for q in ("id000", "id001") if q in str(p[0])), []).append((round(float(np.hypot(*np.diff(p[2][:, :2], axis=0).T).sum()), 1),
+                                                           tp.mouths.get(p[0]), tp.heights.get(p[0])))
+        return out
+
+    def test_a_short_low_tunnel_with_its_last_metre_under_a_street_is_one_low_tube(self):
+        """A low tunnel 24 m long, its last metres covered only for the street there: one tube of the lid's height with
+        both its mouths. As without the lid the street broke off into its open end (GitHub #201); with a section of their own
+        the tube had no mouth at that end."""
+        ground = lambda x: 30.0 + 5.2 * (np.abs(x) < 11.9)      # noqa: E731
+        got = self._lidded([[(-12, 0), (-10, 0), (10, 0), (12, 0)]], ground, lambda _k, x: x > 11.0)
+        self.assertEqual(len(got["id000"]), 1, got)
+        long, mouths, high = got["id000"][0]
+        self.assertAlmostEqual(long, 24.0, delta=0.2)
+        self.assertEqual((mouths, round(high, 2)), ((True, True), 3.6))     # (4.1 m, half a metre of roof)
+
+    def test_a_short_lid_at_a_joint_inside_the_hill_opens_nothing(self):
+        """Two tunnels that go on in each other: the second one's first metres under a lid. There is no portal there, so
+        nothing is opened (it stood open in the hill, its ground uncut)."""
+        def hill(dip):
+            return lambda x: 30.0 + 12.0 * (np.abs(x) < 249.0) - dip * ((x > -0.5) & (x < 2.5))
+        lines = [[(-250, 0), (0, 0)], [(0, 0), (2, 0), (250, 0)]]
+        seen = []
+
+        def at(k, x):
+            on = (k == "id001") & (x < 2.5)
+            seen.append(int(on.sum()))
+            return on
+        plain = self._lidded(lines, hill(0.0), lambda _k, x: x > 1e9)["id001"]
+        got = self._lidded(lines, hill(12.0), at)["id001"]      # (a dip down to the road: open there without the lid)
+        self.assertGreater(max(seen), 1)
+        self.assertAlmostEqual(sum(v[0] for v in got), sum(v[0] for v in plain), delta=0.1, msg=got)     # (covered all along)
+        self.assertEqual((got[0][1][0], got[-1][1][1]), (False, True), got)      # (its one mouth is the far one)
+
 
 class PortalsUnderALid(unittest.TestCase):
     """A tunnel whose mapped end lies under its lid in the elevation, at joints and under crossing streets (Perth's

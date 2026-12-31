@@ -178,6 +178,7 @@ mod tunnelside;
 mod tunnelbeside;
 mod tunnelstreet;
 mod tunnelsill;
+mod tunnellid;
 mod decktube;
 mod tunnelwhole;
 mod tunnelramp;
@@ -6530,6 +6531,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_askew, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_open_in_lanes, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnellid::tunnel_end_lids, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
     bakepack::register(m)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
