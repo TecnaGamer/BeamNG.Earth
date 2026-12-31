@@ -1,0 +1,176 @@
+# Tests GitHub does not run, and the skips and expected failures that are known there. Read by tools/ci_tests.py.
+#
+#   KIND OS TEST | REASON      KIND: notrun, skip or xfail    OS: linux, windows or any    TEST: module[.Class[.test]]
+#
+# notrun: not started there (local data, live network, the game, a GPU, timing). Every run prints these lines.
+# skip:   may skip itself there. A skip that is not listed fails the run.
+# xfail:  a registered @expectedFailure, as in the local gate's pgate_verdict.py. Another one fails the run.
+
+notrun any test_integration_drive.TerrainDriveTest | timing: a drive against the clock with its own server, and real elevation tiles from the network; our PC's gate drives it
+notrun any test_integration_drive.MeshDriveTest | timing and network, as TerrainDriveTest
+notrun any test_integration_drive.MeshDrive64Test | timing and network, as TerrainDriveTest
+notrun any test_integration_drive.MeshDrive64Block2048Test | timing and network, as TerrainDriveTest
+notrun any test_integration_drive.FollowDrive512Test | timing: follows the car at 134 and 200 m/s in real time
+notrun any test_fargeo.RealDataTest | local data: a filled map data cache (~/.cache/beamng-earth)
+notrun any test_roadgeo.RealDataTest | local data: a filled map data cache (~/.cache/beamng-earth)
+notrun any test_imagery.NetworkImageryTest | live network: photo tiles of USGS and EOX
+notrun any test_e2e.EndToEndTest | live network: elevation tiles into an empty cache
+notrun any test_farglobal.RebaseTest | live network: elevation tiles (as noted in quality_gate.py)
+notrun any test_far_mask_sidecar.ServerSidecarTest | live network: elevation tiles (as noted in quality_gate.py)
+notrun any test_far_mask_sidecar.PieceMemoKeyTest | live network: elevation tiles (as noted in quality_gate.py)
+notrun any test_far_pads_key.OneSnapshotPerRenderTest | unsure: same server set-up as test_far_mask_sidecar's, so probably live elevation tiles
+notrun any test_rule_k.RetextureTest | unsure: same server set-up as test_far_mask_sidecar's, so probably live elevation tiles
+notrun any test_rule_k.PieceMemoTest | unsure: same server set-up as test_far_mask_sidecar's, so probably live elevation tiles
+notrun any test_rule_k.AdversarialTest | unsure: same server set-up as test_far_mask_sidecar's, so probably live elevation tiles
+notrun any test_rule_k2.GridTest | unsure: same server set-up as test_far_mask_sidecar's, so probably live elevation tiles
+notrun any test_rule_k2.SiblingTokenTest | unsure: same server set-up as test_far_mask_sidecar's, so probably live elevation tiles
+notrun any test_colormatch.FieldScaleTest | timing: a limit of 10 ms per tile, over it on our mini PC under load
+notrun any test_colormatch.DetectTest | GPU, as noted for our mini PC (unsure: the class itself has no GPU check)
+notrun linux test_cache_pruning_attack.GrewTest | a sparse file of 1 << 50 bytes: ext4 refuses it
+notrun linux test_cache_pruning_attack.ReattackGrewTest | a sparse file of 1 << 50 bytes: ext4 refuses it
+notrun any test_snowground_build | needs the snowground_build program: the job "earthfast unit tests" builds it and runs this file
+
+xfail any test_railprofile.RailTunnelCopiesTest.test_the_bed_is_the_same_whichever_part_is_laid_first | the rail tunnel bed kept is the first part's laid (tq265)
+xfail any test_cache_pruning_attack.FolderChangeTest.test_h12_republished_with_the_walked_mtime_is_not_the_walked_entry | #1660 witness h12
+xfail any test_cache_pruning_attack.FolderChangeTest.test_h16_path_walk_through_a_swapped_prefix_inflates_the_total | #1660 witness h16
+xfail any test_cache_pruning_attack.SizeTest.test_h17_sparse_payload_does_not_evict_the_real_entries | #1660 witness h17
+xfail any test_cache_pruning_attack.SwapTest.test_h6_fd_tree_moved_out_of_the_mirror_mid_eviction_is_left_alone | #1660 witness h6
+xfail any test_cache_pruning_attack.SwapTest.test_h7_path_entry_swapped_for_a_link_at_the_unlink_unpinned | #1660 witness h7
+xfail any test_cache_pruning_attack.SwapTest.test_h8_path_publish_at_the_unlink_of_ok_unpinned | #1660 witness h8
+xfail any test_airportgrade.TunnelCoverClampTest.test_airport_ground_kept_over_a_covered_section | #1588 G: airport ground over a covered section is not built
+xfail any test_otto_bridge.OttoBridgeTest.test_girders_clear_the_full_width_of_otto_road | 5.82 m at the uphill edge of Otto Road, known since November (tq507)
+
+skip any test_ambientagent.AgentTraffic.test_installed_models | optional local Agent Traffic archive
+skip any test_ambientstock.StockVehicles.test_installed_vehicle_cache | optional local game archive
+skip windows test_apppaths.InsideTest.test_through_a_link | links need rights there
+skip windows test_apppaths.PickTest | Linux dialog programs
+skip windows test_bmplaunch.ElsewhereInHome.test_one_folder_down | Linux launcher discovery
+skip windows test_bmplaunch.LinuxBuild.test_system_too_old | Linux launcher discovery
+skip windows test_bmplaunch.RenamedAside.test_backup_folders_ignored | Linux launcher discovery
+skip windows test_bmplaunch.StopTiedTest.test_tie_without_windows_is_false | Windows: the real job object
+skip linux test_bnwt_stac.RealBundleOffTest.test_bundle_off_same_bytes | real Overture data: set BNGE_BNWT_REAL=1
+skip linux test_build_station_tags.BuildTest | osmium not installed
+skip linux test_buildings.ElsewhereParityTest | no origin/dev buildings.py to compare with
+skip linux test_cache.ThreadTest.test_background_io_on_windows | Windows' I/O priority
+skip linux test_cache_pruning.MirrorPruneFixTest.test_windows_delete_while_mapped | delete-while-mapped is a Windows question (F6)
+skip linux test_cache_pruning.MirrorWindowsTest | Windows: a real mapping, junctions and the directory pin (the Windows PC)
+skip windows test_container.EntrypointTest | the entrypoint is a POSIX shell script
+skip windows test_cpupin.BoostTest.test_pin_tree_keeps_this_process | Linux
+skip windows test_cpupin.EntryOrderTest.test_main_splits_first | Linux
+skip windows test_cpupin.Round3FailFirstTest.test_topology_read_once | Linux
+skip windows test_cpupin.StartMatrixTest.test_linux_every_read_result | Linux
+skip linux test_de_dom_tiles.GridTest | tifffile
+skip linux test_de_dom_tiles.WcsTest | tifffile
+skip linux test_de_sign_shards.FirstPassTest.test_extra_keys_survive_pass_one | pyosmium (the data repo's builder) not installed
+skip windows test_dem_mirror_port.PruneTest.test_a_folder_that_refuses | folder permissions
+skip linux test_deshadow.TimingTest.test_per_tile_cost | timing: set DESHADOW_TIMING=1
+skip any test_enginepatch.FindHook.test_local_game_build | no Windows build of the game here
+skip linux test_gasstations.RealSpotsTest | set BNGE_GAS_REAL=1 to lay out real stations (Pittsburgh area, Nagambie, Tokyo) from the Overture data
+skip linux test_gcpatch_sigs.LinuxSignatures | needs gcc and BeamNG.drive.x64 (Linux)
+skip any test_gpu_service.IntegerMipsTest.test_the_cpu_and_the_gpu_paths_share_the_mips | no GPU here
+skip any test_gpu_service.LogTest.test_last_call_counters | no GPU here
+skip any test_grading.DirtEndsTest.test_short_part_ends_untouched_and_level | BNE_DIRT_BUMP 0
+skip any test_grading.DirtTest.test_a_dirt_road_leans_to_one_side | BNE_DIRT_BANK 0
+skip any test_grading.DirtTest.test_a_forest_track_is_the_worst | BNE_DIRT_BUMP 0
+skip any test_grading.DirtTest.test_a_main_dirt_road_is_softer_than_a_lane | BNE_DIRT_BUMP 0
+skip any test_grading.DirtTest.test_damage_does_not_sink_the_road | BNE_DIRT_BUMP 0
+skip any test_grading.DirtTest.test_damage_is_independent_of_the_natural_grade | BNE_DIRT_BUMP 0
+skip any test_grading.DirtTest.test_damage_step_limit_uses_the_sample_distance | BNE_DIRT_BUMP 0
+skip any test_grading.DirtTest.test_everyday_cars_can_drive_it | BNE_DIRT_BUMP 0
+skip any test_grading.DirtTest.test_random_lean_is_bounded_in_metres_for_wide_roads_too | BNE_DIRT_BANK 0
+skip any test_grading.DirtTest.test_smoothing_extensions_do_not_change_the_damage | BNE_DIRT_BUMP 0
+skip any test_grading.DirtTest.test_the_ends_meet_their_junctions | BNE_DIRT_BUMP 0
+skip any test_grading.DirtTest.test_the_lean_fades_out_at_the_ends | BNE_DIRT_BANK 0
+skip linux test_gravity.RealEgm2008Test | set BNGE_GRAVITY_REAL=1 for the full EGM2008 checks (74 MB download once)
+skip windows test_host_package.ContainerFilesTest.test_the_listed_files_pack_the_client_mod | the container's build runs on Linux
+skip windows test_install.RunningGameReload.test_pipe_without_a_reader_does_not_block | a FIFO
+skip windows test_installer_kernels.InstallerKernelsTest.test_a_folder_the_encoder_cannot_name | file names that are not UTF-8
+skip windows test_installer_kernels.InstallerKernelsTest.test_folders_and_versions | Linux user folders
+skip windows test_jobworker.ChannelTest.test_no_stderr_at_the_start | a shell that closes a descriptor
+skip windows test_jobworker.LifeTest.test_a_killed_host_and_ctrl_c | signals
+skip windows test_launcher_lifecycle.InstallIdentityTest.test_one_folder_on_every_route | the Linux start: POSIX paths
+skip windows test_launcher_lifecycle.ParentDeathSpawnTest | Linux PR_SET_PDEATHSIG
+skip windows test_launcher_lifecycle.ParentDeathTest.test_disarm_failure_keeps_the_handler_and_says_so | arm_parent_death is Linux only (PR_SET_PDEATHSIG, SIGUSR2, pthread_sigmask)
+skip windows test_launcher_lifecycle.ParentDeathTest.test_disarm_turns_the_signal_off_before_the_handler_goes | arm_parent_death is Linux only (PR_SET_PDEATHSIG, SIGUSR2, pthread_sigmask)
+skip windows test_launcher_lifecycle.ParentDeathTest.test_inherited_blocked_mask_is_put_back | arm_parent_death is Linux only (PR_SET_PDEATHSIG, SIGUSR2, pthread_sigmask)
+skip windows test_launcher_lifecycle.ParentDeathTest.test_launcher_gone_before_arming_stops_at_once | arm_parent_death is Linux only (PR_SET_PDEATHSIG, SIGUSR2, pthread_sigmask)
+skip windows test_launcher_lifecycle.ParentDeathTest.test_launcher_gone_stops_the_group | arm_parent_death is Linux only (PR_SET_PDEATHSIG, SIGUSR2, pthread_sigmask)
+skip windows test_launcher_lifecycle.ParentDeathTest.test_launcher_thread_ending_is_not_the_launcher | arm_parent_death is Linux only (PR_SET_PDEATHSIG, SIGUSR2, pthread_sigmask)
+skip windows test_launcher_lifecycle.ParentDeathTest.test_no_launcher_pid_arms_nothing | arm_parent_death is Linux only (PR_SET_PDEATHSIG, SIGUSR2, pthread_sigmask)
+skip windows test_launcher_lifecycle.ParentDeathTest.test_prctl_refused_puts_the_handler_back | arm_parent_death is Linux only (PR_SET_PDEATHSIG, SIGUSR2, pthread_sigmask)
+skip windows test_launcher_lifecycle.Round8ReapRaceTest | POSIX process groups
+skip windows test_launcher_lifecycle.RunFlagTest | the Linux start: POSIX paths
+skip windows test_launcher_lifecycle.SpawnedChildTest.test_process_gone_probe | os.kill's probe: not Windows (the handle wait there)
+skip windows test_launcher_linux.CaCerts | Linux: ensure_ca_certs leaves Windows alone
+skip windows test_launcher_linux.ContainerHome | Linux: the launcher's Windows paths (LOCALAPPDATA, USERPROFILE) ignore HOME
+skip windows test_launcher_linux.DirectStartAdoptsOptionsTest.test_userpath_reaches_the_game | the Linux start: POSIX paths (Windows CI turns /u into \\u)
+skip windows test_launcher_linux.FlatpakSteam | Linux: the launcher's Windows paths (LOCALAPPDATA, USERPROFILE) ignore HOME
+skip windows test_launcher_linux.GamePreloadRoutesTest | the Linux start: POSIX paths
+skip windows test_launcher_linux.ShaderFlagRoutesTest | the Linux start: POSIX paths
+skip windows test_launcher_linux.ShaderStoreTest | the native Linux start only
+skip windows test_launcher_linux.SteamReadsAreDevsTest.test_big_library_list_read_whole | game_install_dir: Windows asks windows_game_dir
+skip windows test_launcher_registry.InstallationRegistryTest.test_absent_registry | no Windows registry on this platform
+skip linux test_launcher_registry.InstallationRegistryTest.test_enumerate_like_winreg | requires Windows
+skip windows test_launchwaits_port.ShaderQuestionTest | the shader store's check is native Linux only (shaderstamp.rs is cfg(unix))
+skip linux test_lod2_classify.BuilderTest.test_a_mixed_or_other_roof_type_gets_its_shape_from_the_faces | reading a model needs lxml
+skip linux test_lod2_classify.BuilderTest.test_a_mixed_roof_the_faces_say_nothing_clear_about_stays_mixed | reading a model needs lxml
+skip linux test_lod2_classify.BuilderTest.test_a_row_does_not_depend_on_the_faces_order | reading a model needs lxml
+skip linux test_lod2_classify.BuilderTest.test_a_shapeless_roof_with_one_level_face_stays_shapeless | reading a model needs lxml
+skip linux test_lod2_classify.BuilderTest.test_an_estonian_building_gets_its_shape_from_the_faces | reading a model needs lxml
+skip linux test_lod2_classify.BuilderTest.test_foundations_and_ruins_are_left_out | reading a model needs lxml
+skip linux test_lod2_classify.BuilderTest.test_the_convergence_of_every_sources_grid | a real grid needs pyproj
+skip linux test_lod2_classify.BuilderTest.test_validate_leaves_the_models_shapeless_codes_be | reading a model needs lxml
+skip linux test_maptiles.TileFilesTest.test_sweep_junctions_on_windows | Windows junctions
+skip linux test_nycmassing.BandsTest.test_courtyard_cut_open_and_no_setback_dropped | shapely (the builder's) not installed
+skip linux test_nycmassing.BandsTest.test_stacked_bands | shapely (the builder's) not installed
+skip linux test_osm_building_colours.ColourParseTest.test_css_names_complete | matplotlib not installed
+skip linux test_osm_building_colours.PlanetReadTest.test_three_passes | pyosmium not installed (the data repo's job has it)
+skip linux test_osm_road_areas.Osmium.test_an_extract_end_to_end | pyosmium
+skip any test_plan_neutral.CorpusTest.test_plans_and_facts_identical | builds the corpus once per listed switch (minutes): set PLAN_NEUTRAL_CORPUS=1
+skip windows test_pools.HungDumpTest.test_a_forked_child_has_a_dump_thread_of_its_own | fork
+skip windows test_pools.HungDumpTest.test_a_process_whose_gil_is_held | a libc call that keeps the GIL
+skip windows test_pools.HungDumpTest.test_without_a_temporary_file | resource limits
+skip windows test_pools.KillTest.test_a_reused_pid_is_never_signalled_on_any_path | a fake sentinel here is a POSIX pipe fd (Windows sentinels are process handles)
+skip windows test_pools.KillTest.test_an_exit_collected_while_the_handle_is_taken_signals_nothing | Linux pidfd
+skip windows test_pools.KillTest.test_an_invalid_sentinel_select_calls_ready_is_never_ended | a fake sentinel here is a POSIX pipe fd (Windows sentinels are process handles)
+skip windows test_pools.KillTest.test_an_orphans_retry_never_signals_a_reused_pid | a fake sentinel here is a POSIX pipe fd (Windows sentinels are process handles)
+skip windows test_pools.KillTest.test_every_descriptor_is_proven_before_it_is_looked_at | a fake sentinel here is a POSIX pipe fd (Windows sentinels are process handles)
+skip windows test_pools.KillTest.test_every_poll_answer_and_failure | a fake sentinel here is a POSIX pipe fd (Windows sentinels are process handles)
+skip windows test_pools.KillTest.test_the_posix_look_on_real_descriptors | a fake sentinel here is a POSIX pipe fd (Windows sentinels are process handles)
+skip windows test_pools.NameTest.test_workers_are_named_after_their_pool | process names: Linux /proc
+skip linux test_process_lifecycle.ProcessLifecycleTest | Windows process-handle and taskkill integration
+skip windows test_protocol_agreement.ConstantsTest.test_default_err_and_exact_level_in_lua | luajit not installed
+skip linux test_railtags.SignNodesTest.test_the_builders_records | build_lane_tags: No module named 'osmium'
+skip linux test_railxing_corridor.CorridorParityTest.test_capture | BNGE_RAILXING_CAPTURE not set
+skip windows test_rangeread.MappedBlocksTest.test_a_mapped_block_s_file_is_never_cut_or_written_in_place | Windows refuses to remove or replace a mapped file
+skip windows test_revisitpack.PackTest.test_forked_child_writes_its_own_pack | no fork
+skip windows test_revisitpack.PackTest.test_writer_starts_a_new_pack_when_its_file_is_removed | a held pack cannot be removed on Windows
+skip windows test_selfupdate.DownloadTest.test_a_renamed_appimage_is_replaced_in_place | the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)
+skip windows test_selfupdate.DownloadTest.test_a_shared_folder_is_not_updated_unattended | the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)
+skip windows test_selfupdate.DownloadTest.test_part_is_never_executable_and_leftovers_are_cleaned | the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)
+skip windows test_selfupdate.DownloadTest.test_temp_file_swap_and_target_swap_are_caught | the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)
+skip windows test_selfupdate.DownloadTest.test_untrusted_path_inputs | the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)
+skip windows test_selfupdate.DownloadTest.test_unwritable_folder_says_so | the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)
+skip windows test_selfupdate.DownloadTest.test_user_private_group_folders_are_accepted | the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)
+skip linux test_sharedmem.OnlyOnX86.test_this_machine_answers | Windows only
+skip linux test_sharedmem.SharedMem | Windows only
+skip windows test_species.InputLayerTest.test_a1_broadcast_rejected_before_any_copy | ru_maxrss in KiB: Linux
+skip any test_species.SpeciesAbortTest | BNGE_EARTHFAST_DEBUG unset: the abort cases need a debug cdylib (debug assertions and overflow checks: the slice's impl note has the build c
+skip linux test_store_closure.Mutations.test_gates_bypassed_fail | T1 only
+skip linux test_store_closure.ShortSideLiterals.test_literals | T1 only: the short side's literals exist from C1 on
+skip linux test_store_closure.StoreClosure.test_matrix | BNGE_CLOSURE=t0 (record) or t1 (assert): see the file's header
+skip any test_surface.ElsewhereParityTest | commit 5efcc20b0 not here to compare with
+skip any test_surface.RollbackTest | commit 5efcc20b0 not here to compare with
+skip linux test_tail_trace.UpvalueTest.test_update_upvalues_not_over_the_limit | luac missing
+skip windows test_terrainprefill.CoverageTest.test_every_look_covered | luajit
+skip windows test_terrainprefill.CoverageTest.test_parse_matches_lua | luajit
+skip windows test_terrainprefill.CoverageTest.test_wet_sources_from_evaluated_lua | luajit
+skip windows test_terrainprefill.SnowLookTest.test_the_look_is_covered | luajit
+skip linux test_threedmr.DedupTrisTest.test_dragon_bridge_has_no_z_fighting_pair | 3dmr.eu id 22 GLB not downloaded (BNGE_3DMR_TEST_GLB_22)
+skip linux test_through_signs.BuilderTest.test_binary_import_and_spatial_query_preserve_destinations_and_relation_direction | pyosmium (the data repo's builder) not installed
+skip linux test_twig_lods.TestTwigLods | BeamNG.drive not installed (the stock tree shapes)
+skip linux test_vegetation.ElsewhereParityTest | no 5efcc20b0 vegetation.py to compare with
+skip windows test_worldlab.CaptureTest.test_usage_counts_workers_of_any_thread_and_ended_ones | Linux only
+skip windows test_worldlab.PrTest.test_a_stopped_run_lets_its_capture_clean_up | signals
+skip windows test_worldlab.PrTest.test_one_that_does_not_stop_is_ended_with_its_server | signals
+skip linux test_xproc_local.LocalLockTest.test_put_off_releases_never_starve_the_held_locks | reads xproc's own tables (_PENDING, _guard_path) by the work paths it takes; with local locks they are keyed by the local file. The heartbea
