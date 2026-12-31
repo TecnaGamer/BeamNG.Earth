@@ -78,6 +78,9 @@ impl<T: Copy, const N: usize> Grid<T> for [[T; N]; N] {
     }
 }
 
+#[path = "../../earthfast/src/rockgrid/core.rs"]
+pub mod rockgrid;
+
 const HOLE: u8 = 255;
 
 /// Torque v9 writer. Validate all metadata before opening a destination.

@@ -248,18 +248,12 @@ def chart(pos, tris, normals, lat, lon, z, offset):
 
 def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=None, until=None):
     import cliffcolors
-    if np.count_nonzero(keep) < 24:
+    native = _grid_native()
+    grid = native.rock_grid(np.require(h, requirements="CA"), np.require(keep, bool, "CA"))
+    if grid is None:
         return None
-    j, i = np.nonzero(keep)
+    used, tris = grid
     width = h.shape[1]
-    ids = j * width + i
-    used, idx = _compact((ids[:, None] + [0, 1, width + 1, width]).ravel())
-    # On a saddle, take the higher diagonal. The lower one cuts through
-    # the terrain and can expose a long sliver of the underlying photo.
-    q = idx.reshape(-1, 4)
-    vals = h.ravel()[used][q]
-    high = vals[:, 0] + vals[:, 2] >= vals[:, 1] + vals[:, 3]
-    tris = np.where(high[:, None], q[:, [0, 1, 2, 0, 2, 3]], q[:, [0, 1, 3, 1, 2, 3]]).reshape(-1, 3)
     grid_lat, grid_lon = lat, lon
     lat, lon, z = lat.ravel()[used], lon.ravel()[used], h.ravel()[used]
     pos = np.column_stack(tile.frame.geodetic_to_enu(lat, lon, z))
@@ -300,7 +294,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=N
                          np.nan_to_num(np.maximum(np.abs(across), np.abs(along))), foot.ravel()[used])
     # Invisible primitives can still write depth on the translucent path,
     # and a triangle between border vertices alone lies under the ground.
-    tris = tris[np.any((weight[tris] > 0.) & (lift[tris] > 0.), axis=1)]
+    tris = native.rock_visible(tris, weight, lift)
     if not len(tris):
         return None
     _photo_wait(missing, waiting, until)
@@ -323,7 +317,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=N
     # The centre rows of the ramp are identical. Store the unshifted grid address in
     # its low bits, within .001 of the centre row. Float32 stores this
     # exactly even after the CDAE V flip. UV chart splits share an address.
-    fade = np.column_stack((.5 * weight, .5 - used / 1048576.))
+    fade = native.rock_fade(used, weight)
     return dict(positions=pos[vtx], tris=out, normals=normals[vtx],
                 uvs=uv, uvs2=fade[vtx], colors=colors[vtx], material=MATERIAL, close=False)
 
@@ -345,18 +339,18 @@ def stream_shape(mesh):
     if not 0 < count <= 4 * (CELLS + 1) * (CELLS + 1):
         return cdae.pack(raw), None
     uv = np.frombuffer(raw, "<f4", count=2 * count, offset=at).reshape(count, 2)
-    j, i = np.divmod(((uv[uv[:, 0] > 0, 1] - .5) * 1048576).astype(np.int32), CELLS + 1)
-    # Only request updates on sides and corners within the blend band.
-    # Bit order matches cliffedge.lua. Grid j grows north, tile y south.
     band = 6
-    w, e, s, n = i < band, i > CELLS - band, j < band, j > CELLS - band
-    # A wall ending naturally short of the border already fades. The
-    # corners can still meet the exposed side of an adjacent wall.
-    sides = (i == 0, i == CELLS, j == 0, j == CELLS, w & s, e & s, w & n, e & n)
-    mask = sum(1 << k for k, side in enumerate(sides) if side.any())
+    mask = _grid_native().rock_edge_mask(np.require(uv, requirements="CA"), CELLS, band)
     if not mask:
         return cdae.pack(raw), None
     return raw, [at, count, CELLS, band, mask]
+
+
+def _grid_native():
+    import fast
+    fast.require(742, "detailed rock grid")
+    fast.require_abi("ROCK_GRID_ABI", 1, "detailed rock grid")
+    return fast._ef
 
 
 def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None, until=None):
