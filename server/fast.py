@@ -109,6 +109,8 @@ MIN_VERSION = 747 # (747: the geotiles' owners and nearby search, the local road
 # 747: geotiles.py: GEO_OWNERSHIP_ABI 1 (PR #2523) and TILE_SEARCH_ABI 1 (PR #2524); roadstate.py: ROAD_DISPLAY_ABI 1 (PR #2525),
 # ROAD_SITES_ABI 1 (PR #2526), ROAD_LEVELS_ABI 1 (PR #2527), ROAD_REVISION_ABI 1 (PR #2531) and ROAD_DELIVERY_ABI 1 (PR #2532);
 # snow.py: ROAD_FORCING_ABI 1 (PR #2530).
+# 747 also holds roadsys prof.rs and square.rs, one height for a bridge and its ramps (PR #2540: BNE_ROADSYS 36, QP_FORMAT 19,
+# SQ_FORMAT 16; the four roadsys guards ask for it, an older module would give the old heights without a word).
 # 745: roads.py, roadmesh.py and grading.py: the fifth tunnel batch (PR #2389), TUNNEL_SHAPE_ABI 2 (ROAD_ABIS). PR #2503's
 # shared level rules have no new name. farcliffs.py, cliffcolors.py: CLIFF_WEIGHT_ABI 2 and CLIFF_TONE_ABI 2, new arguments
 # (later commits of PRs #2497 and #2502); farcliffs.py: CLIFF_JOIN_ABI 1 (PR #2504); ambientstock.py: AMBIENT_MESH_ABI 1 (PR #2508).
