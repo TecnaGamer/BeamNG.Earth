@@ -14435,8 +14435,14 @@ class Connection:
                 drop(info)
             else:
                 s.hm[key] = info
+                rec = getattr(s, "photo_shown", {}).get(key)
                 if staged_as[key]:      # (none: the mod keeps the photo it has)
                     s.note_base(key, staged_as[key])
+                if rec is not None and rec is not was[key][0] and rec.name != staged_as[key]:
+                    # (the mod was sent another photo of the block during the swap: this one's own, late, that its entry
+                    # does not name, or a refresh of the older block's, which took this one's imagery mark off the list
+                    # by the key. Painted once more, tq 886)
+                    s.base_stale.add(key)
                 s.hm_sent.append(key)
                 # (the older block's own files: once the mod no longer needs them for a rollback)
                 s.retire_terrain(block_files(old))
