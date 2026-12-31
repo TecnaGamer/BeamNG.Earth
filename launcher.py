@@ -648,6 +648,16 @@ def start_settings(user_dir):
         return {}, False, "{}"
 
 
+def hybrid_traffic_on(settings):
+    """Hybrid road traffic switched on in the saved settings (start_settings' dict)? Only then are the stock cars converted
+    for it (ambientstock.py): it is off by default, and a missing or unreadable file is off too."""
+    try:
+        import experimental
+        return experimental.saved_bool(settings.get("ghostTraffic")) is True
+    except Exception:
+        return False
+
+
 def ground_square_setting(user_dir, settings=None):
     """The terrain block's square the player's settings page chose (cpupin.player_settings' ground_square: "2" for
     the lighter ground of the Low and Medium presets), or None (1 m, the server's default). Read at every server start:
@@ -3326,6 +3336,10 @@ def run(args):
         # served folder's, tq259 round 7, design review r259g F2)
         first_read, plan_env = first_start(user_dir, served)     # (one cliff freeze with it: round 16, r259t P3-3)
         status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running, env=plan_env)
+        if not running and hybrid_traffic_on(first_read[0]):
+            import ambientstock
+            chosen = getattr(getattr(launch, "install", None), "root", None)
+            ambientstock.prepare(chosen or game_install_dir, user_dir, say)
         # the game read its mod list without this copy: its Lua is reloaded once the server runs (install.py)
         reload_game = running and status in ("updated", "installed", "enabled")
         row(t("launcher.label.mod"), {"current": t("launcher.mod.current"), "enabled": t("launcher.mod.enabled"), "updated": t("launcher.mod.updated"),
@@ -3464,8 +3478,9 @@ def run(args):
             # off with BNGEARTH_TERFAST_WIN=0 or BNGEARTH_TERFAST_OFF=1)
             try:
                 import enginepatch_terfast
-                threading.Thread(target=enginepatch_terfast.attach, args=(user_dir,), kwargs={"log": say},
-                                 name="enginepatch-terfast", daemon=True).start()
+                threading.Thread(target=enginepatch_terfast.attach, args=(user_dir,),
+                                 kwargs={"log": say, "stop": patch_stop}, name="enginepatch-terfast",
+                                 daemon=True).start()
             except Exception as e:
                 say(f"(engine patches, terfast: {e})")
         if early:

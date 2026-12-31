@@ -1,6 +1,6 @@
 //! Numeric inputs to road specs, including width repair before choosing the
 //! longest rule. Retain original rule order and f32 span arithmetic.
-use super::attributes::Row;
+use super::{attributes::Row, dimensions::widest};
 
 #[derive(Clone, Copy, Default)]
 pub struct Lanes {
@@ -120,12 +120,6 @@ fn valid(value: f64, low: f64, high: f64) -> f64 {
     }
 }
 
-// Factor, lane widths and shoulder from dev's default road rules.
-fn limit(class: &str, lanes: u8) -> f64 {
-    let lane = super::dimensions::lane_width(class);
-    1.6 * f64::from(lanes) * lane + 2. * 3.
-}
-
 // Reuse one winner buffer across all three tables. A full sort would
 // additionally allocate a permutation and spans for every row.
 pub(super) fn select<T: Copy>(
@@ -195,7 +189,7 @@ impl Rules<'_> {
         if repair {
             // Test the widest source on each feature against the smallest
             // plausible width. No per-row lookups into neighbouring cells.
-            let mut widest: Vec<_> = features
+            let mut limits: Vec<_> = features
                 .iter()
                 .map(|f| {
                     if f.osm_width.is_finite() {
@@ -206,7 +200,7 @@ impl Rules<'_> {
                 })
                 .collect();
             for r in self.widths {
-                let w = widest
+                let w = limits
                     .get_mut(r.feature)
                     .ok_or("road rule feature outside layer")?;
                 if r.value.is_finite() {
@@ -214,32 +208,34 @@ impl Rules<'_> {
                 }
             }
             // Reuse the maxima as thresholds for the final mask.
-            for (i, (f, w)) in features.iter().zip(&mut widest).enumerate() {
+            for (i, (f, w)) in features.iter().zip(&mut limits).enumerate() {
                 let max = *w;
                 *w = f64::INFINITY;
                 let Some(class) = f.class else { continue };
                 let one = values[i].oneway.is_some();
-                if max <= limit(class, if one { 1 } else { 2 }) {
+                let limit = |lanes| widest(class, lanes, one, f.link).unwrap_or(f64::INFINITY);
+                if max <= limit(Some(1)) {
                     continue;
                 }
                 let evidence = lanes(i)?;
-                if one {
+                // A divided road's half is mapped as wide as its roadway. Only
+                // a ramp's width is compared with its own lanes.
+                if one && !(f.link && evidence.is_some()) {
                     continue;
                 }
-                let count = match evidence {
-                    Some(k @ 1..=12) => k.max(2),
-                    None if class == "trunk" && !f.link => 2,
+                *w = match evidence {
+                    Some(1..=12) => limit(evidence),
+                    None if class == "trunk" && !f.link => limit(None),
                     None => continue,
                     _ => return Err("invalid lane evidence"),
                 };
-                *w = limit(class, count);
                 if f.osm_width.is_finite() && f.osm_width > *w {
                     rejected_osm[i] = true;
                     values[i].osm_width = f64::NAN;
                 }
             }
             for (r, bad) in self.widths.iter().zip(&mut rejected_rules) {
-                *bad = r.value.is_finite() && r.value > widest[r.feature];
+                *bad = r.value.is_finite() && r.value > limits[r.feature];
             }
         }
         select(&mut winners, self.widths, &rejected_rules, |i, v| {
@@ -256,6 +252,9 @@ impl Rules<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn limit(class: &str, lanes: u8) -> f64 {
+        widest(class, Some(lanes), false, false).unwrap()
+    }
     fn road(class: &str, osm_width: f64) -> Feature<'_> {
         Feature {
             class: Some(class),
@@ -366,6 +365,49 @@ mod tests {
         }
         .resolve(&[], false, |_| panic!())
         .is_err());
+    }
+
+    #[test]
+    fn a_oneway_ramp_with_lanes_loses_a_right_of_way_width() {
+        // Boston's Bowker Overpass: ramps mapped 33.5 m wide (110 ft).
+        let street = road("primary", 33.5);
+        let ramp = Feature {
+            link: true,
+            ..street
+        };
+        let flags = [0, 1, 2, 3].map(|feature| Rule {
+            feature,
+            ..rule(1., 1.)
+        });
+        let wide = [0, 1, 2, 3].map(|feature| Rule {
+            feature,
+            ..rule(33.5, 1.)
+        });
+        let rules = Rules {
+            widths: &wide,
+            oneway: &flags,
+            ..Default::default()
+        };
+        // Two lanes: 1.6 * 2 * 3.3 m and two shoulders of 3 m. Seven lanes
+        // could be this wide. Without lanes a one-way ramp keeps its width.
+        let count = [Some(2), Some(7), None, Some(2)];
+        let got = rules
+            .resolve(&[ramp, ramp, ramp, street], true, |i| Ok(count[i]))
+            .unwrap();
+        assert_eq!(got.rejected_osm, [true, false, false, false]);
+        assert_eq!(got.rejected_rules, [true, false, false, false]);
+        assert_eq!(got.values[0].width, None);
+        // One lane is enough for a one-way ramp, a two-way one has two.
+        let bound: f64 = 1.6 * 3.3 + 6.;
+        let ramps = [bound, bound.next_up()].map(|osm_width| Feature { osm_width, ..ramp });
+        let rules = Rules {
+            oneway: &flags[..2],
+            ..Default::default()
+        };
+        let got = rules.resolve(&ramps, true, |_| Ok(Some(1))).unwrap();
+        assert_eq!(got.rejected_osm, [false, true]);
+        let got = Rules::default().resolve(&ramps, true, |_| panic!());
+        assert_eq!(got.unwrap().rejected_osm, [false; 2]);
     }
 
     #[test]

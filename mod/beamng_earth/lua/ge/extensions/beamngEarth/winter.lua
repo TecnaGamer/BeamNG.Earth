@@ -21,9 +21,10 @@
 -- car through it beyond ~0.15 m (probe P6 on Windows): models any mesh uses stay at MESH_DEPTH_MAX.
 local M = {}
 local i18n = require('beamngEarth/i18n')
+local city = require('beamngEarth/wintercity')
 
 M.INTERVAL_S = 1.0          -- the check (class, reload, apply): once a second
-M.CLASS_DWELL_S = 5.0       -- a new road class holds this long before the slots follow it
+M.CLASS_DWELL_S = 2.0       -- a new road class holds this long before the slots follow it (a road crossed does not)
 M.STALE_S = 60.0            -- after a new server hello, no snowstate this long: back to stock grip
 M.MESH_DEPTH_MAX = 0.12     -- m (0.15 held, 0.20 fell through on a mesh: P6)
 M.TERRAIN_DEPTH_MAX = 0.20  -- m (held on terrain: P6)
@@ -44,19 +45,27 @@ M.SLOTS = {
   wet        = { 0.80, 0.55, 0.2, 5.0, 0.0012, 'ASPHALT_WET' },
   salt_wet   = { 0.72, 0.50, 0.2, 5.0, 0.0012, 'ASPHALT_WET' },
   frost      = { 0.35, 0.28, 0.1, 1.5, 0, 'ICE' },
-  black_ice  = { 0.18, 0.14, 0.1, 1.0, 0, 'ICE' },     -- (0.15 / 0.11 until grip pass 2b: 0.10 g, under VTI's 0.15-0.30)
+  black_ice  = { 0.21, 0.175, 0.1, 1.0, 0, 'ICE' },         -- (VTI: 0.15-0.30; more in hard frost: M.COLD_GAIN)
   ice        = { 0.14, 0.11, 0.1, 1.0, 0, 'ICE' },          -- (by temperature: M.iceFriction)
   wet_ice    = { 0.13, 0.10, 0.2, 2.0, 0, 'ICE' },          -- (GitHub #1668: 0.07/0.05 stalled cars on gentle hills)
   slush      = { 0.40, 0.33, 0.6, 2.5, 0.002, 'SNOW', true },
   dusting    = { 0.42, 0.40, 0.4, 2.5, 0, 'SNOW' },
   loose      = { 0.38, 0.33, 0.6, 2.5, 0, 'SNOW', true },
-  packed     = { 0.27, 0.24, 0.55, 2.0, 0, 'SNOW' },
-  packed_icy = { 0.17, 0.13, 0.3, 1.0, 0, 'ICE' },
+  packed     = { 0.31, 0.27, 0.55, 2.0, 0, 'SNOW' },
+  packed_icy = { 0.21, 0.175, 0.3, 1.0, 0, 'ICE' },
 }
+-- Packed snow and the icy slots (and M.ICE_* below) by measured stops (Lu 1994 and 1995, Fairbanks, cars with ABS from
+-- 25 mph; Tables 5, 11 and 15 of Scheibe 2002, WSDOT WA-RD 551.1; mean friction = v^2 / 2gd, a slot gives ~0.9 of its
+-- static value):
+--                 studless winter tyres   studded        all-season
+--   packed snow   0.31-0.38               0.27-0.33      0.23-0.33    no gain in the cold: one value
+--   ice, 0 degC   0.18                    0.20           0.16
+--   ice, -18 degC and under  0.26         0.24-0.25      0.19
 M.GRIT = { 0.25, 0.22 }      -- gritted ice / packed ice: at least this (Nordic minor roads)
 M.GRIT_COND = { ice = true, black_ice = true, wet_ice = true, frost = true, packed_icy = true, packed = true }
 M.TRACK_BONUS = { wet_ice = { 0.04, 0.03 }, ice = { 0.02, 0.02 }, packed_icy = { 0.02, 0.02 } }
-M.ICE_WARM, M.ICE_COLD = { -1, 0.14 }, { -15, 0.22 }    -- ice by pavement temperature: most slippery near 0 degC
+M.ICE_WARM, M.ICE_COLD = { -1, 0.17 }, { -15, 0.27 }    -- ice by pavement temperature: most slippery near 0 degC
+M.COLD_GAIN = { black_ice = 1.4, packed_icy = 1.25 }    -- the other ice: x this at ICE_COLD's temperature, 1 at ICE_WARM's
 -- CALIBRATION (2026-11-24, PC, stock pickup, its own tyres (all-season class), full ABS stops, the run's distance
 -- scaled to the exact speed; ~/bnge-tests/winter/w1/calib_runs.jsonl). Terrain carriageway (ASPHALT_OLD), W Colter St,
 -- Glendale AZ, flat; median of 3 (2 for the rest), m (ft):
@@ -70,6 +79,7 @@ M.ICE_WARM, M.ICE_COLD = { -1, 0.14 }, { -15, 0.22 }    -- ice by pavement tempe
 -- Bridge deck (ASPHALT mesh, Mill Ave Tempe, from the crest down a ~6 % grade both ways): dry 11.4, wet 14.6, packed
 -- 44.7, ice ~250 m; corrected for the grade (mu = v^2 / 2gd + grade) within ~15 % of the terrain's. Wheel contact ids
 -- followed the slot on both (ASPHALT 10, ASPHALT_WET 11, SNOW 22, ICE 21).
+-- (All runs here had packed snow at 0.27, ice at 0.14-0.22, black ice at 0.15-0.18 and icy packed snow at 0.17.)
 -- AI soak (8 traffic cars, 6 min each, W Camelback Rd, the player parked off the road; crash = a car's damage up by
 -- 1000+): dry 0 crashes, median 39 mph; ice without the AI margins 13 crashes, 15.5 mph; with them (AI_MARGIN 0.75)
 -- 4, 3.6 mph; (1.0) 5, 9.2 mph; packed snow without 16, 19.1 mph; with (0.75) 7, 16.6 mph.
@@ -149,11 +159,16 @@ function M.classOf(drivability, posted)
   return 4
 end
 
+-- Pure: how far pavement temperature tc (degC; nil: warm) is from ICE_WARM's (0) to ICE_COLD's (1): meltwater
+-- lubricates ice near 0 degC, none does in hard frost.
+local function coldShare(tc)
+  local w, c = M.ICE_WARM[1], M.ICE_COLD[1]
+  return (math.max(c, math.min(w, tonumber(tc) or w)) - w) / (c - w)
+end
+
 -- Pure: ice friction (static, sliding) at pavement temperature tc (degC).
 function M.iceFriction(tc)
-  local w, c = M.ICE_WARM, M.ICE_COLD
-  local t = math.max(c[1], math.min(w[1], tonumber(tc) or w[1]))
-  local s = w[2] + (c[2] - w[2]) * (t - w[1]) / (c[1] - w[1])
+  local s = M.ICE_WARM[2] + (M.ICE_COLD[2] - M.ICE_WARM[2]) * coldShare(tc)
   return s, 0.8 * s
 end
 
@@ -166,6 +181,10 @@ function M.roadValues(row, cap)
   if not s then return nil end
   local st, sl = s[1], s[2]
   if cond == 'ice' then st, sl = M.iceFriction(row[3]) end
+  if M.COLD_GAIN[cond] then
+    local k = 1 + (M.COLD_GAIN[cond] - 1) * coldShare(row[3])
+    st, sl = st * k, sl * k
+  end
   local tb = M.TRACK_BONUS[cond]
   if tb then
     local tr = math.max(0, math.min(1, tonumber(row[7]) or 0))
@@ -323,6 +342,7 @@ local function rows()
     road = M.stableRow(state.roads, cls)
     deck = type(state.bridges) == 'table' and M.stableRow(state.bridges, cls) or nil
     if not M.serverWet() then road, deck = M.dryFilm(road), M.dryFilm(deck) end
+    if city.city then road, deck = city.treat(road), city.treat(deck) end
   end
   if shown then
     road = M.mergeShown(road, shown)
@@ -644,6 +664,7 @@ function M.place() return place end
 -- 17fb1d0e: a 5-25 km teleport's dry destination kept the origin's place and dried slowly from its wet road).
 function M.onTeleport()
   teleported = true
+  city.reset()
   if state == nil then return end
   state = nil                     -- (W3's road materials keep their look until the destination's: winterroad.lua)
   if shown or forced then
@@ -719,12 +740,15 @@ function M.setShown(cond)
 end
 function M.shown() return shown end
 
-local function roadClassUnderCar()
-  local ng = package.loaded['beamngEarth/navgraph']
+local function carPosition()
   local id = be and be.getPlayerVehicleID and be:getPlayerVehicleID(0) or -1
   local obj = id and id >= 0 and getObjectByID(id) or nil
-  if not (ng and ng.speedProfileAt and obj) then return nil end
-  local p = obj:getPosition()
+  return obj and obj:getPosition() or nil
+end
+
+local function roadClassAt(p)
+  local ng = package.loaded['beamngEarth/navgraph']
+  if not (ng and ng.speedProfileAt and p) then return nil end
   local ok, r = pcall(ng.speedProfileAt, p.x, p.y, p.z)
   if not ok or type(r) ~= 'table' or (r.distance or 99) > 12 then return nil end
   return M.classOf(r.drivability, r.posted or r.target)
@@ -755,7 +779,9 @@ function M.update(dt)
     applied, keep = {}, {}
   end
   if not (state or forced or shown or next(applied) or M._road) then return end   -- (loaded, nothing to do: dry)
-  local c = state and roadClassUnderCar() or nil     -- (the shown weather's row is the same on every class)
+  local p = state and carPosition() or nil
+  local c = roadClassAt(p)                           -- (the shown weather's row is the same on every class)
+  if p then city.update(state, p.x, p.y, clock) end
   if c and c ~= cls then
     if c ~= clsCand then clsCand, clsSince = c, clock end
     if clock - clsSince >= M.CLASS_DWELL_S then cls, clsCand = c, nil end
@@ -776,6 +802,7 @@ function M.reset()
   state, forced, shown, pendingSince, readoutText = nil, nil, nil, nil, ''
   gmTable, gmProbe, cls, clsCand = nil, nil, 2, nil
   placeAt = nil
+  city.reset()
 end
 
 function M._state() return state, cls, applied end     -- (tests)

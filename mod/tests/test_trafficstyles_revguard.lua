@@ -55,6 +55,8 @@ mapmgr = { getObjects = function()
 end, mapData = { graph = { far1 = { x = 1, y = 1 }, far2 = {}, far3 = {} }, positions = { far1 = vec(500, 500) }, radius = { far1 = 3 } } }
 
 local G = require('beamngEarth/trafficstyles/revGuard')
+-- held where it stands: on the parking brake (the brake pedal of a standing car is its reverse throttle, arcade gearbox)
+local function parked() return inputs.parkingbrake == 1 and inputs.brake == 0 and inputs.throttle == 0 end
 local function frame()
   simT = simT + 0.05
   inputs = {}
@@ -71,7 +73,7 @@ check('going forward: no brakes from the guard', inputs.brake == nil and #geCall
 -- the three-point turn's reverse leg, a car 3 m behind its rear bumper
 twt.state, twt.dirState[1] = 1, -1
 frame()
-check('backing up, a car 2.95 m behind: brakes on', inputs.brake == 1 and inputs.throttle == 0)
+check('backing up, a car 2.95 m behind: brakes on', parked())
 check('the mod told: held, by which car', geCalls[1] and geCalls[1]:find('_revHold(1, true, 2, ', 1, true), geCalls[1])
 frame()
 check('told once only', #geCalls == 1)
@@ -82,7 +84,7 @@ check('8 m clear behind: no brakes, the mod told it is over', inputs.brake == ni
 -- 8 m back but coming up at 2 m/s: within GAP_M + 2 s of closing
 others[2].vel = vec(0, 2)
 frame()
-check('8 m back, closing at 2 m/s: brakes on', inputs.brake == 1)
+check('8 m back, closing at 2 m/s: brakes on', parked())
 others[2].vel = vec(0, 0)
 -- a car beside, in the next lane over (4.5 m to the side): not in the way
 others[2].pos = vec(4.5, -7)
@@ -97,7 +99,7 @@ twt.state, twt.dirState[1] = 0, 0
 others[2].pos = vec(0, -7.5)
 me.vel = vec(0, -0.6)
 frame()
-check('rolling back at 0.6 m/s, car behind: brakes on', inputs.brake == 1)
+check('rolling back at 0.6 m/s, car behind: brakes on', parked())
 me.vel = vec(0, 0)
 -- another AI mode (a police chase): left alone
 ai.mode = 'chase'
@@ -123,14 +125,14 @@ twt.state, twt.dirState[1] = 1, -1
 geCalls = {}
 simT = simT + 1
 frame()
-check('on a junction, nobody behind: backing up gets the brakes', inputs.brake == 1 and inputs.throttle == 0)
+check('on a junction, nobody behind: backing up gets the brakes', parked())
 check('the mod told why: the junction', geCalls[1] and geCalls[1]:find('"junction"', 1, true), geCalls[1])
 check('sent out of the turn forward (the stock way out)', twt.state == 0 and internalState.egoForceGoFrontTime == 2)
 -- the AI back at the same turn right away: held, no second fix yet
 twt.state, twt.dirState[1] = 1, -1
 internalState.egoForceGoFrontTime = 0
 frame()
-check('back at the turn at once: brakes, not sent forward yet', inputs.brake == 1 and internalState.egoForceGoFrontTime == 0)
+check('back at the turn at once: brakes, not sent forward yet', parked() and internalState.egoForceGoFrontTime == 0)
 for _ = 1, 62 do twt.state, twt.dirState[1] = 1, -1 frame() end
 check('still at it 3 s on: sent forward', internalState.egoForceGoFrontTime == 2)
 -- the junction node 20 m away: off the junction, the turn may back up again (nobody behind)
@@ -153,7 +155,7 @@ twt.state, twt.dirState[1] = 1, 1          -- (the forward swing)
 geCalls = {}
 simT = simT + 5
 frame()
-check('fast road, the forward swing of the turn: brakes on', inputs.brake == 1 and inputs.throttle == 0)
+check('fast road, the forward swing of the turn: brakes on', parked())
 check('the mod told why: the road', geCalls[1] and geCalls[1]:find('"road"', 1, true), geCalls[1])
 check('the route planned again from here (reRoute), its blocked timer cleared, the turn ended',
   currentRoute.plan.reRoute == true and trafficStates.block.timer == 0 and twt.state == 0)
@@ -166,7 +168,7 @@ frame()
 check('the scan of the turn begun at 20 m/s: no full brakes from the guard', inputs.brake == nil)
 me.vel = vec(0, 2)
 frame()
-check('... at 2 m/s: brakes on', inputs.brake == 1)
+check('... at 2 m/s, rolling forward: the foot brake', inputs.brake == 1 and inputs.parkingbrake == 0)
 me.vel = vec(0, 0)
 twt.sampleCounter = 0
 -- a 50 km/h two-lane road: the stock turn left be (nobody behind)
@@ -180,13 +182,13 @@ mapmgr.mapData.graph.h1.h2.lanes = '++-'
 twt.state, twt.dirState[1] = 1, -1
 simT = simT + 5
 frame()
-check('two lanes one way: no turning round', inputs.brake == 1)
+check('two lanes one way: no turning round', parked())
 -- a one-way road
 mapmgr.mapData.graph.h1.h2.lanes, mapmgr.mapData.graph.h1.h2.oneWay = '+', true
 twt.state, twt.dirState[1] = 1, -1
 simT = simT + 5
 frame()
-check('a one-way road: no turning round', inputs.brake == 1)
+check('a one-way road: no turning round', parked())
 -- the road far off (over 15 m): not the car's
 mapmgr.findClosestRoad = function() return 'h1', 'h2', 30 end
 twt.state, twt.dirState[1] = 1, -1
@@ -206,6 +208,27 @@ beamngEarth_trafficstyles_turnLanes.apply = function() error('boom') end
 frame()
 check('a turn lanes error kept on them, the guard goes on', beamngEarth_trafficstyles_turnLanes.err ~= nil and G.err == nil)
 beamngEarth_trafficstyles_turnLanes = nil
+
+-- another ai.lua swapped in (Earth's winter one) and back
+do
+  local stock, n1, n2 = ai, 0, 0
+  local stockUpd = function() n1 = n1 + 1 end
+  ai.updateGFX = stockUpd
+  frame()
+  local twt = { state = 0, reset = function() n2 = n2 + 1 end }
+  local currentRoute = { plan = {} }
+  local other = 0
+  ai = { mode = 'traffic', updateGFX = function() other = other + 1 return twt.state end, reset = function() end, dumpCurrentRoute = function() return currentRoute end }
+  frame()
+  check('swapped: the other ai runs, the first has its own update back', other == 1 and stock.updateGFX == stockUpd)
+  check('swapped: planned again on its route, its turn ended', G.replan() and currentRoute.plan.reRoute == true and n2 == 1)
+  ai = stock
+  local was = n1
+  frame()
+  check('swapped back: the stock one runs, once a frame', n1 == was + 1 and other == 1)
+  ai.updateGFX = again
+  frame()
+end
 
 -- unloaded: the AI's own update back
 G.onExtensionUnloaded()

@@ -1,19 +1,23 @@
 //! Far-field overlap adapters. Borrow the server's grids for the duration
 //! of the computation, releasing the GIL for both terrain and swap workers.
-mod core;
+pub(crate) mod core;
 use self::core::{Bounds, Tile};
 use numpy::{PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
 type Grid<'py> = PyReadonlyArray2<'py, f64>;
 type Candidate<'py> = (Py<PyAny>, Bounds, Grid<'py>);
-type Mesh<'py> = (Bounds, f64, Grid<'py>);
+type Mesh<'py, T> = (Bounds, f64, PyReadonlyArray2<'py, T>);
 
 fn invalid() -> PyErr {
     PyValueError::new_err("invalid far coverage grid or spacing")
 }
 
-fn tile<'a>(bb: Bounds, size: f64, grid: &'a Grid<'_>) -> PyResult<Tile<'a>> {
+fn tile<'a, T: numpy::Element>(
+    bb: Bounds,
+    size: f64,
+    grid: &'a PyReadonlyArray2<'_, T>,
+) -> PyResult<Tile<'a, T>> {
     let n = grid.shape()[0];
     if grid.shape()[1] != n || !grid.is_c_contiguous() {
         return Err(invalid());
@@ -101,25 +105,44 @@ fn far_cover_block<'py>(
     Ok(out)
 }
 
-fn meshes<'a>(side: &'a [Mesh<'_>]) -> PyResult<Vec<Tile<'a>>> {
+fn meshes<'a, T: numpy::Element>(side: &'a [Mesh<'_, T>]) -> PyResult<Vec<Tile<'a, T>>> {
     side.iter()
         .map(|(bb, size, grid)| tile(*bb, *size, grid))
         .collect()
 }
 
+fn compare<T: numpy::Element + Copy + Into<f64> + Sync>(
+    py: Python<'_>,
+    adds: Vec<Mesh<'_, T>>,
+    removes: Vec<Mesh<'_, T>>,
+) -> PyResult<(f64, f64)> {
+    let (adds, removes) = (meshes(&adds)?, meshes(&removes)?);
+    py.detach(|| core::group_deltas(&adds, &removes))
+        .ok_or_else(invalid)
+}
+
 #[pyfunction]
 fn far_group_deltas(
     py: Python<'_>,
-    adds: Vec<Mesh<'_>>,
-    removes: Vec<Mesh<'_>>,
+    adds: Vec<Mesh<'_, f64>>,
+    removes: Vec<Mesh<'_, f64>>,
 ) -> PyResult<(f64, f64)> {
-    let (adds, removes) = (meshes(&adds)?, meshes(&removes)?);
-    py.detach(|| core::deltas(&adds, &removes, crate::farglobal::surface_at))
-        .ok_or_else(invalid)
+    compare(py, adds, removes)
+}
+
+#[pyfunction]
+fn far_group_deltas_f32(
+    py: Python<'_>,
+    adds: Vec<Mesh<'_, f32>>,
+    removes: Vec<Mesh<'_, f32>>,
+) -> PyResult<(f64, f64)> {
+    compare(py, adds, removes)
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("FAR_COVER_ABI", 1)?;
+    m.add("FAR_DELTA_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(far_group_deltas_f32, m)?)?;
     m.add_function(wrap_pyfunction!(far_cover_partials, m)?)?;
     m.add_function(wrap_pyfunction!(far_cover_sink, m)?)?;
     m.add_function(wrap_pyfunction!(far_cover_block, m)?)?;

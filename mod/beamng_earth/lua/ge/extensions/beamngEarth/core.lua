@@ -3788,7 +3788,9 @@ local function onUpdate(dtReal, dtSim)
   gov:setFarCap(governor.FAR_CAP_MS)    -- (PR #1128's far cap; FAR_CAP_MS 0: off, the old behaviour as a whole)
   gov:setLoading(cover or st.slowFor > SLOW_S)
   gov:setCover(cover and M._cover.GOV)   -- (governor.lua: the cover's budget, frame cap and heavy slots)
-  gov:beginFrame(farfield.hasWork() or roads.hasWork() or M._trafficvisuals.hasWork() or M._rimPending)
+  local hybrid = st.inOurLevel and rawget(_G, 'beamngEarth_ghosttraffic')
+  if hybrid and not hybrid.wantsFrame() then hybrid = nil end
+  gov:beginFrame(farfield.hasWork() or roads.hasWork() or M._trafficvisuals.hasWork() or M._rimPending or (st.active and hybrid ~= nil))
   gov:chargeEngine(engineTickMs())     -- what the engine spent on last frame's new tiles (governor.lua)
   -- The server's messages, in order, up to a budget a frame (NET_BUDGET_MS; NET_BUSY_MS while NET_BUSY_N or more wait;
   -- none while loading), at least one: a burst was handled in one frame, 40-170 ms "net" hitches on a 120 mph drive,
@@ -3893,6 +3895,10 @@ local function onUpdate(dtReal, dtSim)
       if c and pl and pl.active() then pl.update(dtReal, c.x, c.y, c.z) end
     end
     t = mark('roads', t)
+    if hybrid then
+      hybrid.advanceFrame(dtReal, dtSim, gov)
+      t = mark('hybridTraffic', t)
+    end
     local rebasePending = st.rebasing ~= nil or (st.pending ~= nil and st.pending.purpose ~= 'teleport')
     farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)
     t = mark('far', t)

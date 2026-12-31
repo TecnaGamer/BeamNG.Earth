@@ -6,6 +6,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import earthd  # noqa: E402
@@ -45,6 +46,76 @@ class QuickOnceTest(unittest.TestCase):
             earthd.Server._quick_once(s, anchor, 0.0, 0.0, lambda: (_ for _ in ()).throw(ValueError("x")))
         self.assertEqual(s.quick_made, {})
         self.assertEqual(s.quick_running, {})
+
+    def test_a_failure_reaches_those_waiting_as_none(self):
+        """The first caller gets its own error, the two waiting for it nothing; the next call makes the photo."""
+        s, anchor = self.server(), types.SimpleNamespace(id=3)
+        begun, fail, waiting, got = threading.Event(), threading.Event(), threading.Semaphore(0), {}
+
+        class Running(dict):                # (says when a caller has found the photo being made)
+            def get(self, key, default=None):
+                found = super().get(key, default)
+                if found is not None:
+                    waiting.release()
+                return found
+        s.quick_running = Running()
+
+        def make():
+            begun.set()
+            fail.wait(10)
+            raise ValueError("no photo")
+
+        def ask(name, make):
+            try:
+                got[name] = earthd.Server._quick_once(s, anchor, 1.0, 2.0, make)
+            except ValueError as error:
+                got[name] = str(error)
+        first = threading.Thread(target=ask, args=("first", make))
+        first.start()
+        self.assertTrue(begun.wait(10))
+        others = [threading.Thread(target=ask, args=(n, lambda: self.fail("made twice"))) for n in (1, 2)]
+        for t in others:
+            t.start()
+        for _ in others:
+            self.assertTrue(waiting.acquire(timeout=10))
+        self.assertEqual(got, {}, "all three are still waiting")
+        fail.set()
+        for t in (first, *others):
+            t.join(10)
+        self.assertEqual(got, {"first": "no photo", 1: None, 2: None})
+        self.assertEqual((s.quick_made, dict(s.quick_running)), ({}, {}))
+        self.assertEqual(earthd.Server._quick_once(s, anchor, 1.0, 2.0, lambda: "q.png"), "q.png")
+        self.assertEqual(s.quick_made, {(3, 1.0, 2.0): "q.png"})
+
+    def test_a_caller_waits_only_so_long(self):
+        """Past QUICK_SHARE_WAIT_S a waiting caller goes without; the photo being made is still kept for the next."""
+        s, anchor = self.server(), types.SimpleNamespace(id=3)
+        begun, go, got = threading.Event(), threading.Event(), []
+
+        def make():
+            begun.set()
+            go.wait(10)
+            open(os.path.join(s.out_dir, "q.png"), "w").close()
+            return "q.png"
+        first = threading.Thread(target=lambda: got.append(earthd.Server._quick_once(s, anchor, 1.0, 2.0, make)))
+        first.start()
+        self.assertTrue(begun.wait(10))
+        try:
+            with mock.patch.object(earthd, "QUICK_SHARE_WAIT_S", 0.05):
+                self.assertIsNone(earthd.Server._quick_once(s, anchor, 1.0, 2.0, lambda: self.fail("made twice")))
+            self.assertEqual((got, len(s.quick_running)), ([], 1), "the first caller is still at it")
+        finally:
+            go.set()
+            first.join(10)
+        self.assertEqual(got, ["q.png"])
+        self.assertEqual(earthd.Server._quick_once(s, anchor, 1.0, 2.0, lambda: self.fail("made twice")), "q.png")
+
+    def test_the_names_kept_are_limited(self):
+        s, anchor = self.server(), types.SimpleNamespace(id=3)
+        with mock.patch.object(earthd, "QUICK_MADE_KEPT", 2):
+            for n in range(3):
+                earthd.Server._quick_once(s, anchor, float(n), 0.0, lambda: f"{n}.png")
+        self.assertEqual(s.quick_made, {(3, 2.0, 0.0): "2.png"}, "emptied at the limit, then the new one")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,14 @@ use super::{
     levels::Ring,
     widths::Values,
 };
-use std::collections::HashMap;
+
+// The Python server's own rules.
+#[rustfmt::skip]
+#[path = "../../../../earthfast/src/specs/lanes.rs"]
+mod shared;
+
+/// roads.py's RAMP_JOIN_DEG, about a metre.
+const JOIN_DEG: f64 = 1e-5;
 
 #[derive(Clone, Copy)]
 pub struct Road<'a> {
@@ -44,97 +51,19 @@ impl<'a> Road<'a> {
         }
     }
 
-    fn fallback(self) -> Option<u8> {
-        if self.ring {
-            None
-        } else if self.link {
-            Some(if self.oneway { 1 } else { 2 })
-        } else {
-            self.highway.then_some(2)
+    fn rules(&self, fixed: Option<u8>) -> shared::Road {
+        shared::Road {
+            highway: self.highway,
+            link: self.link,
+            ring: self.ring,
+            oneway: self.oneway,
+            count: fixed.or(self.count).map(i64::from),
         }
     }
 
-    fn ends(self) -> Option<[Key; 2]> {
-        (self.highway && self.first.len() >= 2).then(|| {
-            [self.first[0], self.first[self.first.len() - 1]]
-                .map(|point| point.map(|q| (q / 1e-5).round_ties_even() as i64))
-        })
+    fn ends(&self) -> Option<[[f64; 2]; 2]> {
+        (self.first.len() >= 2).then(|| [self.first[0], self.first[self.first.len() - 1]])
     }
-}
-
-type Key = [i64; 2];
-
-// All we need from a bucket is a ramp and a through road distinct from
-// the query. A loop whose ends share a key still counts as one road.
-#[derive(Default)]
-struct Bucket {
-    link: bool,
-    first: Option<usize>,
-    multiple: bool,
-}
-
-#[derive(Default)]
-struct Index(HashMap<Key, Bucket>);
-
-impl Index {
-    fn new(roads: &[Road<'_>]) -> Self {
-        let mut index = Self::default();
-        if !roads
-            .iter()
-            .any(|r| r.link && r.highway && r.first.len() >= 2)
-        {
-            return index;
-        }
-        for (i, r) in roads.iter().enumerate() {
-            let Some(ends) = r.ends() else { continue };
-            for key in ends {
-                let node = index.0.entry(key).or_default();
-                if r.link {
-                    node.link = true;
-                } else if *node.first.get_or_insert(i) != i {
-                    node.multiple = true;
-                }
-            }
-        }
-        index
-    }
-
-    fn meets(&self, i: usize, r: Road<'_>) -> bool {
-        if self.0.is_empty() || r.link {
-            return false;
-        }
-        let Some(ends) = r.ends() else { return false };
-        for [x, y] in ends {
-            let (mut ramp, mut other) = (false, false);
-            // Orthogonal neighbours only. Both witnesses must touch
-            // the same end, but can be in different adjacent buckets.
-            for key in [
-                [x, y],
-                [x.wrapping_add(1), y],
-                [x.wrapping_sub(1), y],
-                [x, y.wrapping_add(1)],
-                [x, y.wrapping_sub(1)],
-            ] {
-                if let Some(node) = self.0.get(&key) {
-                    ramp |= node.link;
-                    other |= node.multiple || node.first.is_some_and(|j| i != j);
-                    if ramp && other {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-}
-
-pub fn ramp_junction(roads: &[Road<'_>]) -> Vec<bool> {
-    let index = Index::new(roads);
-    roads
-        .iter()
-        .enumerate()
-        .map(|(i, &r)| index.meets(i, r))
-        .collect()
 }
 
 /// Return one count per selected index in caller order, preserving
@@ -152,12 +81,24 @@ pub fn lane_counts<T: AsRef<[Correction]>>(
     if selected.iter().any(|&i| i >= roads.len()) {
         return Err("lane feature outside road layer");
     }
-    let ramps = segments.iter().any(|s| s.check_ramp);
-    let mut index = None;
-    let mut wants_flow = |i: usize| {
-        let r = roads[i];
-        !r.highway || index.get_or_insert_with(|| Index::new(roads)).meets(i, r)
+    let mut solve = Some(solve);
+    let mut solve = || {
+        let solved = (solve.take().ok_or("lane flow solved twice")?)()?;
+        if solved.as_ref().len() != roads.len() {
+            return Err("lane flow must match road layer");
+        }
+        Ok(solved)
     };
+    let ramps = if segments.iter().any(|s| s.check_ramp) {
+        Some(solve()?)
+    } else {
+        None
+    };
+    let rules: Vec<_> = roads
+        .iter()
+        .enumerate()
+        .map(|(i, r)| r.rules(ramps.as_ref().and_then(|v| v.as_ref()[i].ramp)))
+        .collect();
     // The dev callback tests for an unresolved counted road anywhere in
     // the layer, including roads outside the selected bridge/ground subset.
     let maybe = || {
@@ -166,40 +107,29 @@ pub fn lane_counts<T: AsRef<[Correction]>>(
             .zip(segments)
             .any(|(r, s)| r.count.is_none() && s.direction != 0 && s.ends.is_some())
     };
-    let corrections = if ramps
-        || (maybe()
-            && selected
-                .iter()
-                .any(|&i| roads[i].count.is_none() && wants_flow(i)))
-    {
-        let values = solve()?;
-        if values.as_ref().len() != roads.len() {
-            return Err("lane flow must match road layer");
-        }
-        Some(values)
-    } else {
-        None
+    let flow = || -> Result<_, &'static str> {
+        let solved = match ramps {
+            Some(v) => Some(v),
+            None if maybe() => Some(solve()?),
+            None => None,
+        };
+        Ok(move |i: usize| solved.as_ref()?.as_ref()[i].flow.map(i64::from))
     };
-    Ok(selected
-        .iter()
-        .map(|&i| {
-            let r = roads[i];
-            let solved = corrections
-                .as_ref()
-                .map(|v| v.as_ref()[i])
-                .unwrap_or_default();
-            let fixed = if ramps { solved.ramp } else { None };
-            fixed
-                .or(r.count)
-                .or_else(|| solved.flow.filter(|_| wants_flow(i)))
-                .or_else(|| r.fallback())
-        })
-        .collect())
+    let ends = |i: usize| roads[i].ends();
+    let counts = shared::lane_counts(&rules, selected, ends, JOIN_DEG, flow)?;
+    Ok(counts.into_iter().map(|k| k.map(|k| k as u8)).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ramp_junction(roads: &[Road<'_>]) -> Vec<bool> {
+        let rules: Vec<_> = roads.iter().map(|r| r.rules(None)).collect();
+        let ends = shared::Ends::new(&rules, |i| roads[i].ends(), JOIN_DEG);
+        let at = rules.iter().enumerate();
+        at.map(|(i, &r)| ends.junction(i, r)).collect()
+    }
 
     const ZERO: [f64; 2] = [0., 0.];
     const MAIN: Road<'static> = Road {

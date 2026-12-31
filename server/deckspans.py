@@ -26,6 +26,7 @@ import numpy as np
 
 import dmath
 import dnp
+import fast
 
 log = logging.getLogger("earthd.deckspans")
 
@@ -124,126 +125,56 @@ def cell_pieces(feats, frame):
     return out
 
 
-def _end(xy, i):
-    p = xy[i]
-    return (int(round(float(p[0]) / JOIN_Q)), int(round(float(p[1]) / JOIN_Q)))
+def require_spans():
+    import fast
+    fast.require(743, "deck spans")
+    fast.require_abi("DECK_SPANS_ABI", 1, "deck spans")
+    names = ("deck_chains", "deck_indices", "deck_line_dist", "deck_message")
+    if not all(callable(getattr(fast._ef, name, None)) for name in names):
+        raise fast.NativeMissing(f"Missing deck spans kernels. {fast.REBUILD}")
+    return fast._ef
 
 
 def chains(pieces):
-    """[(xy (k, 2), abut bits)] of pieces [(fid, xy)] joined end to end where exactly two pieces' ends meet (a long
-    bridge mapped as several segments: one span from abutment to abutment). abut bit 1: the first end is no other
-    piece's end (the ground), bit 2: the last. Pure; the same pieces in the same order give the same chains."""
-    ends = {}
-    for k, (_fid, xy) in enumerate(pieces):
-        for side, i in ((0, 0), (1, len(xy) - 1)):
-            ends.setdefault(_end(xy, i), []).append((k, side))
-    used = [False] * len(pieces)
-
-    def other(node, k):
-        at = ends.get(node, ())
-        if len(at) != 2:
-            return None
-        a, b = at
-        nxt = b if a[0] == k else a
-        return None if nxt[0] == k or used[nxt[0]] else nxt
-
-    out = []
-    for k0, (_fid, xy0) in enumerate(pieces):
-        if used[k0]:
-            continue
-        used[k0] = True
-        pts = [p for p in np.asarray(xy0, np.float64)]
-        # forwards from the last end, then backwards from the first
-        for forward in (True, False):
-            k = k0
-            while True:
-                node = _end(np.asarray(pts), len(pts) - 1 if forward else 0)
-                nxt = other(node, k)
-                if nxt is None:
-                    break
-                k, side = nxt
-                used[k] = True
-                xy = np.asarray(pieces[k][1], np.float64)
-                seq = list(xy) if side == 0 else list(xy[::-1])     # (from the shared end on)
-                if forward:
-                    pts.extend(seq[1:])
-                else:
-                    pts[:0] = seq[::-1][:-1]
-        arr = np.asarray(pts, np.float64)
-        bits = (1 if len(ends.get(_end(arr, 0), ())) == 1 else 0) | (2 if len(ends.get(_end(arr, len(arr) - 1), ()))
-                                                                          == 1 else 0)
-        out.append((arr, bits))
-    return out
+    """Join where exactly two ends meet. Bit 1 marks a free first end and bit 2 a free last end."""
+    return require_spans().deck_chains([np.asarray(xy, np.float64) for _, xy in pieces], JOIN_Q)
 
 
 def thin(xy, n=MAX_PTS):
-    """xy with at most n points: evenly picked, both ends kept."""
-    if len(xy) <= n:
-        return xy
-    idx = np.unique(np.round(np.linspace(0, len(xy) - 1, n)).astype(np.int64))
-    return xy[idx]
+    """xy with at most n evenly picked points, keeping both ends."""
+    idx = require_spans().deck_indices(len(xy), n)
+    return xy if idx is None else xy[idx]
 
 
 def line_dist(xy, x, y):
-    """m from (x, y) to the polyline xy (k >= 2, 2)."""
-    a, b = xy[:-1], xy[1:]
-    ab = b - a
-    L2 = np.maximum((ab * ab).sum(1), 1e-12)
-    t = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / L2, 0.0, 1.0)
-    return float(np.min(dnp.hypot(a[:, 0] + t * ab[:, 0] - x, a[:, 1] + t * ab[:, 1] - y)))
+    """Metres from (x, y) to the polyline xy (k >= 2, 2)."""
+    return require_spans().deck_line_dist(xy, x, y)
 
 
 def message(aid, x, y, pieces, radius=RADIUS_M):
-    """The deck_spans message for the car at (x, y) of anchor aid from the pieces [(fid, xy)] round it: the chains
-    that come within radius, nearest first (MAX_SPANS of them), coordinates rounded to 0.1 m."""
-    seen, uniq = set(), []
-    for fid, xy in sorted(pieces, key=lambda p: (p[0], float(p[1][0][0]), float(p[1][0][1]))):
-        key = (fid, tuple(np.round(xy[0], 2)), tuple(np.round(xy[-1], 2)), len(xy))
-        if key in seen:                 # (a feature listed by several cells: once)
-            continue
-        seen.add(key)
-        uniq.append((fid, xy))
-    near = []
-    for xy, bits in chains(uniq):
-        d = line_dist(xy, x, y)
-        if d <= radius:
-            near.append((d, len(near), xy, bits))
-    near.sort(key=lambda t: (t[0], t[1]))
-    spans, abut = [], []
-    for _d, _k, xy, bits in near[:MAX_SPANS]:
-        xy = thin(xy)
-        spans.append([round(float(v), 1) for v in xy.reshape(-1)])
-        abut.append(int(bits))
-    return {"type": "deck_spans", "anchorId": int(aid), "cx": round(float(x), 1), "cy": round(float(y), 1),
+    """Nearest bridge chains within radius, with coordinates rounded to 0.1 m."""
+    cx, cy, spans, abut = require_spans().deck_message(pieces, (x, y), radius, JOIN_Q, MAX_SPANS, MAX_PTS)
+    return {"type": "deck_spans", "anchorId": int(aid), "cx": cx, "cy": cy,
             "r": float(radius), "spans": spans, "abut": abut}
 
 
 def bridge_tiles(frame, pieces):
     """{(gx, gy): (n, 4) steps x0, y0, x1, y1} of the pieces [(fid, xy)] (frame's world), cut into LANE_STEP_M steps,
     each listed by the road geotile (geotiles.Z) its middle is in. Pure."""
-    import geotiles
-    segs = []
-    for _fid, xy in pieces:
-        xy = np.asarray(xy, np.float64)
-        for i in range(len(xy) - 1):
-            a, b = xy[i], xy[i + 1]
-            n = max(1, int(math.ceil(dmath.hypot(float(b[0] - a[0]), float(b[1] - a[1])) / LANE_STEP_M)))
-            t = np.arange(n + 1, dtype=np.float64) / n
-            p = a[None, :] + t[:, None] * (b - a)[None, :]
-            segs.append(np.concatenate([p[:-1], p[1:]], 1))
-    if not segs:
+    lines = [np.asarray(xy, np.float64) for _, xy in pieces if len(xy) >= 2]
+    if not lines:
         return {}
-    segs = np.concatenate(segs, 0)
-    mid = np.zeros((len(segs), 3))
-    mid[:, 0] = (segs[:, 0] + segs[:, 2]) * 0.5
-    mid[:, 1] = (segs[:, 1] + segs[:, 3]) * 0.5
-    lla = geotiles.world_to_geodetic(frame, mid)
-    gx, gy = geotiles.tile_of(np.asarray(lla[0], np.float64), np.asarray(lla[1], np.float64))
-    out = {}
-    for k in sorted(set(zip(np.asarray(gx).tolist(), np.asarray(gy).tolist()))):
-        m = (np.asarray(gx) == k[0]) & (np.asarray(gy) == k[1])
-        out[(int(k[0]), int(k[1]))] = segs[m]
-    return out
+    import geotiles
+    return require_steps().bridge_step_tiles(float(frame.lat0), float(frame.lon0), geotiles.Z, LANE_STEP_M, lines)
+
+
+def require_steps():
+    import fast
+    fast.require(743, "bridge tiles")
+    fast.require_abi("BRIDGE_STEPS_ABI", 1, "bridge tiles")
+    if not callable(getattr(fast._ef, "bridge_step_tiles", None)):
+        raise fast.NativeMissing(f"Missing bridge tiles kernel. {fast.REBUILD}")
+    return fast._ef
 
 
 def _on_path(segs, path):
@@ -251,38 +182,15 @@ def _on_path(segs, path):
     along it (|cos| >= PATH_ALIGN against its nearest leg) and is reached within LANE_S (the time at its foot on that
     leg, linear between the leg's ends): the bridge's own time to reach, not its tile's (a long tile met early can hold
     a bridge farther on, Codex r304 P3)."""
-    a, b = path[:-1, :2], path[1:, :2]
-    ea, eb = path[:-1, 2], path[1:, 2]
-    ab = b - a
-    L = dnp.hypot(ab[:, 0], ab[:, 1])
-    ok = L > 1e-6
-    if not ok.any():
-        return False
-    a, ab, L, ea, eb = a[ok], ab[ok], L[ok], ea[ok], eb[ok]
-    # (only the legs whose box comes within PATH_TOL_M of the steps' box: a few of the path's ~100-160)
-    lo = np.minimum(segs[:, 0:2].min(0), segs[:, 2:4].min(0)) - PATH_TOL_M
-    hi = np.maximum(segs[:, 0:2].max(0), segs[:, 2:4].max(0)) + PATH_TOL_M
-    e = a + ab
-    ok = (np.maximum(a[:, 0], e[:, 0]) >= lo[0]) & (np.minimum(a[:, 0], e[:, 0]) <= hi[0]) & \
-        (np.maximum(a[:, 1], e[:, 1]) >= lo[1]) & (np.minimum(a[:, 1], e[:, 1]) <= hi[1])
-    if not ok.any():
-        return False
-    a, ab, L, ea, eb = a[ok], ab[ok], L[ok], ea[ok], eb[ok]
-    mx = (segs[:, 0] + segs[:, 2]) * 0.5
-    my = (segs[:, 1] + segs[:, 3]) * 0.5
-    t = np.clip(((mx[:, None] - a[None, :, 0]) * ab[None, :, 0] + (my[:, None] - a[None, :, 1]) * ab[None, :, 1])
-                / (L * L)[None, :], 0.0, 1.0)
-    d = dnp.hypot(a[None, :, 0] + t * ab[None, :, 0] - mx[:, None], a[None, :, 1] + t * ab[None, :, 1] - my[:, None])
-    j = np.argmin(d, 1)                         # each step's nearest path leg
-    n = np.arange(len(segs))
-    near = d[n, j] <= PATH_TOL_M
-    if not near.any():
-        return False
-    sx, sy = segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1]
-    sl = np.maximum(dnp.hypot(sx, sy), 1e-9)
-    cos = np.abs((sx * ab[j, 0] + sy * ab[j, 1]) / (sl * L[j]))
-    eta = ea[j] + t[n, j] * (eb[j] - ea[j])
-    return bool((near & (cos >= PATH_ALIGN) & (eta <= LANE_S)).any())
+    return require_lane().bridge_on_path(segs, path, PATH_TOL_M, PATH_ALIGN, LANE_S)
+
+
+def require_lane():
+    fast.require(743, "bridge lane")
+    fast.require_abi("BRIDGE_LANE_ABI", 1, "bridge lane")
+    if not all(callable(getattr(fast._ef, name, None)) for name in ("bridge_lane_pick", "bridge_on_path")):
+        raise fast.NativeMissing(f"Missing bridge lane kernels. {fast.REBUILD}")
+    return fast._ef
 
 
 def lane_path(tree, x, y, vx, vy, reach_m):
@@ -395,27 +303,12 @@ def lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, ground_busy, now, i
         car = car()
     if not car:
         return None, []
-    reach_m = LANE_S * v
     sent, building = getattr(tr, "sent", ()), getattr(tr, "building", ())
     retry = getattr(tr, "retry", None) or {}
-    capped = inflight >= LANE_MAX
-    order = sorted((float(d), k) for k, d in ((k, car.get(k)) for k in bridges)
-                   if d is not None and float(d) <= reach_m and k not in sent)
-    plan, promote = [], None
-    for _d, k in order[:LANE_TESTS]:    # (nearest first; the path test only until both answers are known)
-        if len(plan) >= LANE_MAX and (promote is not None or capped):
-            break
-        segs = bridges[k]
-        ahead = ((segs[:, 0] - x) * vx + (segs[:, 1] - y) * vy >= 0.0) | \
-            ((segs[:, 2] - x) * vx + (segs[:, 3] - y) * vy >= 0.0)
-        if not (ahead.any() and _on_path(segs[ahead], path)):
-            continue
-        if len(plan) < LANE_MAX:
-            plan.append(k)
-        # (cooling down after a failure: never the guard's one immediate retry, roads.GeoTracker.on_pose)
-        if promote is None and not capped and k not in building and retry.get(k, 0.0) <= now:
-            promote = k
-    return promote, plan
+    rows = [(k, float(d), k in building, retry.get(k, 0.0), steps)
+            for k, steps in bridges.items() if (d := car.get(k)) is not None and k not in sent]
+    return require_lane().bridge_lane_pick(path, rows, (x, y, vx, vy, v),
+                                           (PATH_TOL_M, PATH_ALIGN, LANE_S, LANE_TESTS, LANE_MAX), now, inflight)
 
 
 class Spans:

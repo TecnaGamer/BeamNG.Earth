@@ -14,6 +14,7 @@ MC.ABOVE_M = 400         -- spawned this high above the player
 MC.CHECK_S = 2           -- still up there this long after the teleport: tried again ...
 MC.TRIES = 3             -- ... this many times, then deleted
 MC.UP_M = 150
+MC.WAKE_S = 3            -- a resting one (one too many for now, trafficstyles.lua M._modCarRest) woken this long after the last
 -- BeamNG.Earth's respawn launch spins the tyres up in one physics step (beamngEarth_spawnMotion: a push on every node
 -- of the wheel within 0.35-1.6 of its radius), made for the simple traffic cars. A full mod car came out of every respawn
 -- with 190-330 damage and stopped dead within 3 s, standing in the lane until respawned again (an Audi A7, three times
@@ -43,27 +44,102 @@ MC.GEAR_LOAD = '\nif not beamngEarth_trafficstyles_launchGear and extensions and
 -- ... and the warm engine (warmEngine.lua: no vapour from a cold exhaust in winter), in every car the same way
 MC.WARM_LOAD = '\nif not beamngEarth_trafficstyles_warmEngine and extensions and extensions.load then '
   .. 'pcall(extensions.load, "beamngEarth_trafficstyles_warmEngine") end'
-local function softPush(cap)
+-- ... and the simplified cars' power at speed (topSpeed.lua: nothing in any other car)
+MC.TOP_LOAD = '\nif not beamngEarth_trafficstyles_topSpeed and extensions and extensions.load then '
+  .. 'pcall(extensions.load, "beamngEarth_trafficstyles_topSpeed") end'
+-- ... and a mod car's push goes on after it, softly, to the speed asked for (modPush.lua: left at 50 km/h, or not launched
+-- at all, it crawled away in front of everyone)
+MC.MOD_LOAD = '\nif not beamngEarth_trafficstyles_modPush and extensions and extensions.load then '
+  .. 'pcall(extensions.load, "beamngEarth_trafficstyles_modPush") end'
+-- ... and a car with a post-crash brake is pushed no harder than SOFT_MS2: it takes 50 m/s2 for a crash, and braked to a
+-- stop on an empty road right after its launch
+MC.SOFT_MS2 = 20
+MC.SOFT_FOR = 'if controller and controller.getControllersByType then '
+  .. 'local _ok, _c = pcall(controller.getControllersByType, "braking/postCrashBrake") '
+  .. 'if _ok and type(_c) == "table" and next(_c) then local _okL, _l = pcall(function() return vel:length() end) '
+  .. 'if _okL and _l then dt = math.max(dt, _l / ' .. MC.SOFT_MS2 .. ') end end end '
+local function softPush(cap, secs, ms2)
+  secs = secs or MC.PUSH_S
   return MC.NO_SPIN .. '\nif thrusters and type(thrusters.applyVelocity) == "function" and not _tdsSoftPush2 then '
     .. '_tdsSoftPush2 = _tdsSoftPush or thrusters.applyVelocity; thrusters.applyVelocity = function(vel, dt, node) '
-    .. 'if not dt or dt < ' .. MC.PUSH_S .. ' then dt = ' .. MC.PUSH_S .. ' end '
+    .. 'if not dt or dt < ' .. secs .. ' then dt = ' .. secs .. ' end '
     .. 'local _m = ' .. (cap or 1e9) .. ' if type(_tdsPushCap) == "number" and _tdsPushCap < _m then _m = _tdsPushCap end '
-    .. 'if _m < 1e9 then local _ok, _l = pcall(function() return vel:length() end) '
-    .. 'if _ok and _l and _l > _m then if _m <= 0 then return end vel = vel * (_m / _l) end end '
+    .. 'local _ask if _m < 1e9 then local _ok, _l = pcall(function() return vel:length() end) '
+    .. 'if _ok and _l and _l > _m then if _m <= 0 then return end vel = vel * (_m / _l) _ask = _l end end '
+    .. MC.SOFT_FOR
+    .. (cap and 'if beamngEarth_trafficstyles_modPush then if _ask and type(_tdsPushCap) == "number" then _ask = math.min(_ask, _tdsPushCap) end '
+      .. 'if _ask and _ask <= _m then _ask = nil end pcall(beamngEarth_trafficstyles_modPush.start, _ask, dt, ' .. (ms2 or 4) .. ') end ' or '')
     .. 'local _r = _tdsSoftPush2(vel, dt, node) '
     .. 'if beamngEarth_trafficstyles_launchGear then pcall(beamngEarth_trafficstyles_launchGear.arm, dt) end return _r end end'
-    .. MC.GEAR_LOAD .. MC.WARM_LOAD
+    .. MC.GEAR_LOAD .. MC.WARM_LOAD .. MC.TOP_LOAD .. (cap and MC.MOD_LOAD or '')
 end
 MC.NO_LAUNCH = softPush(MC.PUSH_MAX_MS)       -- a mod car
 MC.SOFT_LAUNCH = softPush(nil)                -- a stock traffic car
+
+-- Semis from hwTraffic: its one-vehicle light semi (the
+-- tractor and a 53 ft box hinged at the kingpin, vehicles/us_semi/hwt_articulated*.pc in ITS zip), spawned out of the
+-- installed hwTraffic into the game's traffic the way the mod cars are. Nothing of it is in this mod: without hwTraffic
+-- installed there are none. With the dry van's own look when hwTraffic has made those meshes on this PC (hwt_dryvan.dae).
+MC.SEMI_MODEL = 'us_semi'
+MC.SEMI_DIR = '/vehicles/us_semi/'
+MC.SEMI_SETTLE_S = 10      -- the files first seen this long ago (hwTraffic writing the meshes reloads every us_semi)
+MC.SEMI_PUSH_MS = 22       -- a respawned one brought to 80 km/h at most ...
+MC.SEMI_PUSH_S = 1.5       -- ... over this long (21 m and 13 t: 0.5 s would jerk the hinge)
+MC.SEMI_ROAD_MS = 16.4     -- on roads of 60 km/h and up, or two lanes one way: a 21 m unit gets stuck in the side streets
+MC.SEMI_OFF_S = 15         -- on a smaller one this long (not a ramp), unseen: sent elsewhere ...
+MC.SEMI_MOVE_S = 10        -- ... again this long after ...
+MC.SEMI_MOVES = 3          -- ... this many times, then taken away until the player is on a bigger road
+MC.SEMI_GO_MS2 = 2         -- ... and on from there this softly
+MC.SEMI_LAUNCH = softPush(MC.SEMI_PUSH_MS, MC.SEMI_PUSH_S, MC.SEMI_GO_MS2)
+-- Pure: the configuration to spawn, exists(path) -> bool. -> name | nil (no hwTraffic, or one without the semi)
+function MC.semiConfig(exists)
+  local function has(f)
+    local ok, r = pcall(exists, MC.SEMI_DIR .. f)
+    return ok and r and true or false
+  end
+  if has('hwt_articulated_dv.pc') and has('hwt_dryvan.dae') then return 'hwt_articulated_dv' end
+  if has('hwt_articulated.pc') then return 'hwt_articulated' end
+  return nil
+end
+-- Pure: a road for one (e: the road graph's edge)?
+function MC.semiRoad(e)
+  if type(e) ~= 'table' then return false end
+  if (tonumber(e.speedLimit) or 0) >= MC.SEMI_ROAD_MS then return true end
+  return e.oneWay and type(e.lanes) == 'string' and #e.lanes >= 2 or false
+end
+-- Pure: which kind to spawn next: 'semi' | 'car' | nil. nCar, nSemi on the road, wantCar, wantSemi at most, rnd() -> [0, 1)
+function MC.nextKind(nCar, wantCar, nSemi, wantSemi, rnd)
+  local car, semi = nCar < wantCar, nSemi < wantSemi
+  if car and semi then return (nSemi / wantSemi < nCar / wantCar or (nSemi == nCar and rnd() < 0.5)) and 'semi' or 'car' end
+  return semi and 'semi' or car and 'car' or nil
+end
+-- What a mod car's entry (modCars.ids[id]) gets at once, for the cars put down behind it
+function MC.pushMax(m) return type(m) == 'table' and m.semi and MC.SEMI_PUSH_MS or MC.PUSH_MAX_MS end
+MC.PUSHED_MS = 5           -- a mod car this fast after its respawn has had its push
+function MC.launchCode(m)
+  if not m then return MC.SOFT_LAUNCH end
+  return type(m) == 'table' and m.semi and MC.SEMI_LAUNCH or MC.NO_LAUNCH
+end
+-- Long vehicles: a position is one point (the semi's just behind its nose, its tail 18 m behind that), and every distance
+-- here is measured to it. A vehicle this long gets points down its body every TAIL_STEP_M (trafficDriverStyles othersIn).
+MC.LONG_M = 15
+MC.TAIL_STEP_M = 6
+MC.NOSE_M = 2.5            -- (its position this far behind its nose)
+-- Pure: how far its tail is behind its position (0: a car, a bus). len: its length
+function MC.tail(model, len)
+  len = tonumber(len) or 0
+  return model == MC.SEMI_MODEL and len >= MC.LONG_M and len - MC.NOSE_M or 0
+end
 -- Both taken out again (the car given back to the game or over to hwTraffic, the styles switched off or unloaded):
 -- thrusters.applyVelocity and beamngEarth_spawnMotion as they were before, no push cap left, the gear helper
--- (launchGear.lua) and the warm engine (warmEngine.lua) unloaded.
+-- (launchGear.lua), the mod car's push on (modPush.lua), the warm engine (warmEngine.lua) and the power at speed (topSpeed.lua) unloaded.
 MC.UNPATCH = 'if _tdsSoftPush2 and thrusters then thrusters.applyVelocity = _tdsSoftPush2 end _tdsSoftPush2 = nil '
   .. 'if _tdsSpawnMotion0 ~= nil then beamngEarth_spawnMotion = _tdsSpawnMotion0 or nil _tdsSpawnMotion0 = nil end '
   .. '_tdsPushCap = nil '
   .. 'if beamngEarth_trafficstyles_launchGear and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_launchGear") end '
-  .. 'if beamngEarth_trafficstyles_warmEngine and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_warmEngine") end'
+  .. 'if beamngEarth_trafficstyles_warmEngine and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_warmEngine") end '
+  .. 'if beamngEarth_trafficstyles_modPush and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_modPush") end '
+  .. 'if beamngEarth_trafficstyles_topSpeed and extensions and extensions.unload then pcall(extensions.unload, "beamngEarth_trafficstyles_topSpeed") end'
 -- (should one break all the same:) a mod car standing still STUCK_S (active, its own driving, no car within STUCK_AHEAD_M ahead, no junction near) is
 -- broken all the same: taken away like a respawn, seen or not (standing in the lane, it was run into, the player too).
 MC.STUCK_S = 12

@@ -69,6 +69,7 @@ mod pyin;   // (species.rs' validated-input layer: the only reader of its caller
 mod devctx;
 mod reach;
 mod imagerymask;
+mod mapscreen;
 mod devraster;
 mod cog;
 mod roofs;
@@ -264,6 +265,7 @@ mod beammp;
 mod railfit;
 mod gridinterp;
 mod imageryprep;
+mod photobudget;
 mod dejunction;
 mod streetlabels;
 mod highwayroutes;
@@ -435,6 +437,7 @@ mod tilecuts;
 mod bldclear;
 mod modelfit;
 mod tilepacks;
+mod tilevotes;
 mod bnwt;
 mod cip;
 mod routemarker;
@@ -3769,72 +3772,8 @@ fn bilinear_grid<'py>(
     Ok(out.into_pyarray(py))
 }
 
-/// Python's math.dhypot(x, y), exactly (CPython's vector_norm: the squares summed losslessly after scaling by a power of
-/// two, one differential correction): libm's hypot differs from it in the last bit for ~13 % of inputs, enough to change
-/// a building's oriented box (2026-10-26). For ports of Python code that calls math.hypot.
-pub fn py_hypot(x: f64, y: f64) -> f64 {
-    let (ax, ay) = (x.abs(), y.abs());
-    if ax.is_infinite() || ay.is_infinite() {
-        return f64::INFINITY;
-    }
-    if ax.is_nan() || ay.is_nan() {
-        return f64::NAN;
-    }
-    let max = ax.max(ay);
-    if max == 0.0 {
-        return max;
-    }
-    let max_e = frexp_exp(max);
-    if max_e < -1023 {
-        return f64::MIN_POSITIVE * py_hypot(ax / f64::MIN_POSITIVE, ay / f64::MIN_POSITIVE);
-    }
-    let scale = ldexp1(-max_e);
-    let dl_mul = |a: f64, b: f64| { let z = a * b; (z, a.dmul_add(b, -z)) };
-    let dl_fast_sum = |a: f64, b: f64| { let s = a + b; let z = s - a; (s, b - z) };
-    let (mut csum, mut frac1, mut frac2) = (1.0f64, 0.0f64, 0.0f64);
-    for v in [ax, ay] {
-        let x = v * scale;
-        let (hi, lo) = dl_mul(x, x);
-        let (s, e) = dl_fast_sum(csum, hi);
-        csum = s;
-        frac1 += lo;
-        frac2 += e;
-    }
-    let mut h = (csum - 1.0 + (frac1 + frac2)).sqrt();
-    let (hi, lo) = dl_mul(-h, h);
-    let (s, e) = dl_fast_sum(csum, hi);
-    csum = s;
-    frac1 += lo;
-    frac2 += e;
-    let x = csum - 1.0 + (frac1 + frac2);
-    h += x / (2.0 * h);
-    h / scale
-}
-
-/// frexp's exponent: x = m * 2^e with 0.5 <= m < 1 (x finite, > 0).
-fn frexp_exp(x: f64) -> i32 {
-    let bits = x.to_bits();
-    let e = ((bits >> 52) & 0x7ff) as i32;
-    if e == 0 {
-        // subnormal: normalise first
-        let y = x * f64::from_bits(0x4350000000000000);  // 2^54
-        return frexp_exp(y) - 54;
-    }
-    e - 1022
-}
-
-/// ldexp(1.0, e) for the exponents vector_norm uses (-1022 ..= 1024).
-fn ldexp1(e: i32) -> f64 {
-    if e >= -1022 && e <= 1023 {
-        f64::from_bits(((e + 1023) as u64) << 52)
-    } else if e > 1023 {
-        f64::INFINITY
-    } else if e >= -1074 {
-        f64::from_bits(1u64 << (e + 1074))          // (subnormal: 2^-1024 for a max near f64::MAX)
-    } else {
-        0.0
-    }
-}
+mod norm;
+pub use norm::py_hypot;
 
 #[pyfunction]
 fn py_hypot_test<'py>(py: Python<'py>, x: PyReadonlyArray1<'py, f64>, y: PyReadonlyArray1<'py, f64>) -> Bound<'py, PyArray1<f64>> {
@@ -7294,6 +7233,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(layerfold::layer_fold, m)?)?;
     // 221: the stations' small geometry (busstations.contains / dist_to_path, railstations._crossings): stationgeom (that branch's 222)
     imagerymask::register(m)?;
+    mapscreen::register(m)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_contains, m)?)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_path_dist, m)?)?;
     m.add_function(wrap_pyfunction!(stationgeom::station_crossings, m)?)?;
@@ -7413,6 +7353,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mapcells::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_cell, m)?)?;
     imageryprep::register(m)?;
+    photobudget::register(m)?;
         // 259: tunnel entrances (portal: portal_mesh, tunnel_cover_mesh, portal_style)
     m.add_function(wrap_pyfunction!(portal::portal_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::tunnel_cover_mesh, m)?)?;
@@ -8314,6 +8255,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
     // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
     tilepacks::register(m)?;
+    tilevotes::register(m)?;
     roadstate::py::register(m)?;
     // 675: the finished road deck partitioned into bounded collision-only pieces.
     m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
@@ -8432,6 +8374,31 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // pins and the manifest files (PR #2430) wait and write in Python: MANIFEST_ABI 2 and SESSION_PINS_ABI 2.
     // The baked packs' and the turbine index's files (PRs #2431 and #2433) are listed, locked, read and written in
     // Python: BAKE_PACK_ABI 3 and WIND_TURBINE_ABI 3.
-    m.add("VERSION", 742)?;  // (742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 743: three more waits moved out from under a Rust frame. The private cliff assets (PR #2434), STOCK_ASSETS_ABI 2:
+    // stock_cached, stock_publish, stock_models, stock_index, stock_slots, stock_maps and stock_check_dds in place of
+    // stock_prepare. The provisional terrain and the shared photo (PR #2436), PROVISIONAL_ABI 1: provisional.rs only decides,
+    // earthd waits (provisional_running / _graded / _first / _build / _rebuild / _refresh / _publish and standin_once are gone).
+    // The deadline scheduler (PR #2437), SCHED_ABI 1: SchedCore in place of Sched and Lane, whose threads and futures are
+    // server/v2host.py's. The far field: the bulk restore's waits, cache reads and loop callbacks in farrestore.py (PR #2438),
+    // FAR_RESTORE_ABI 1 (FarRestorePlan in place of restore_batches / _publish / _finished); the swap groups' heights compared as
+    // they are, single precision too (PR #2441), FAR_DELTA_ABI 1 (far_group_deltas_f32); the horizon's distance, extent and
+    // radius (PR #2442), FAR_SIGHT_ABI 1; the build pump's calls into the server in earthd.py (PR #2447), FAR_PUMP_ABI 1
+    // (FarState.pump is set from there); the rebase cover's boxes indexed (PR #2448, the same results, no new name);
+    // the far ground's cut mixes each source row once (cut_ground, PR #2446, the same bytes, no new name); the far textures'
+    // sizes and the viewing square's highest ground (PR #2456), FAR_SIZING_ABI 1 (far_pvs_region_top); the far visibility's
+    // camera decisions (PR #2457), FAR_CAMERA_ABI 1 (far_pvs_region, far_pvs_class, far_pvs_ppr); the far
+    // visibility's rays (PR #2455), FAR_RAYS_ABI 1 (far_pvs_misses; far_pvs borrows its height planes); the photos'
+    // zoom and pixels (PR #2459), PHOTO_BUDGET_ABI 1 (photo_ground_res, photo_zoom_for, photo_request, photo_pixels); the
+    // players' votes on a far tile's width (PR #2476), TILE_VOTES_ABI 1 (TileVotes). The pose's decisions
+    // (PR #2454), POSE_FLOW_ABI 1 (pose_motion, _hold, _behind, _check, _priority, _moving, _release, _map, _zoom, _pause,
+    // _ready, _visible) in place of connection_pose, tracker_pose and traffic_pose; posehost.py calls the services. The
+    // mod's bridge decks (deckspans.py's numpy, the same results): BRIDGE_STEPS_ABI 1 (bridge_step_tiles, PR #2452),
+    // DECK_SPANS_ABI 1 (deck_chains, deck_indices, deck_line_dist, deck_message, PR #2450) and BRIDGE_LANE_ABI 1
+    // (bridge_lane_pick, bridge_on_path, PR #2449).
+    // Also in 743: the map's and the high flight's texture widths (PR #2478), MAP_SCREEN_ABI 1; the far visibility's
+    // snapshots, taken before the texture services are asked (PR #2479), FAR_REVEAL_ABI 1; the finished far tiles' claims and
+    // send order (PR #2480), FAR_COLLECT_ABI 1; the live retextures' schedule, terrain jobs asked outside the state lock (PR
+    // #2481), FAR_JOBS_ABI 1.
+    m.add("VERSION", 743)?;  // (743: the cliff assets, the provisional terrain, the scheduler and the far field without waits, the bridge decks' kernels, note above; 742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

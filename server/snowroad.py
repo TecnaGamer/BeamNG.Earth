@@ -31,7 +31,8 @@ NATIVE = 640
 _W = os.environ.get("BNE_WINTER", "").strip().lower()
 ON = _W in ("on", "1", "yes", "true", "real", "light", "heavy", "ice") \
     and os.environ.get("BNE_WINTER_ROADS", "on").strip().lower() not in ("off", "0", "no", "false")
-VERSION = 1                 # the skins' winter part (bump with any change of what the skin draws from it)
+VERSION = 2                 # the skins' winter part (bump with any change of what the skin draws from it; 2: a road that
+                            # is a bridge or a tunnel from end to end has its own class)
 CLASSES = 5
 # the paint and the deck asphalt that get winter copies per class (winterroad.lua makes them from the stock ones)
 MARK_MATERIALS = ("line_white", "line_yellow", "crossing_white")
@@ -62,7 +63,7 @@ def _ef():
     return fast._ef
 
 
-RS_VERSION = 3              # the level materials' skins (bump with any change of what the levels draw)
+RS_VERSION = 4              # the level materials' skins (bump with any change of what the levels draw; 4: as VERSION 2)
 RS_LEVELS = 3
 
 
@@ -144,11 +145,12 @@ def wear_snow(look):
 # ---------------------------------------------------------------------------------------------------------------------
 # The lane sheet from the map's road features
 
-def road_lines(feats_list, frame, urban=None, widths=None, ground_only=True, bounds=None, bridges=False):
+def road_lines(feats_list, frame, urban=None, widths=None, ground_only=True, bounds=None, bridges=False, whole=False):
     """The roads of feats_list as a line set in frame m: (pts (n, 2), off (L + 1,) int64, hw (L,), cls (L,) uint8,
     lanes (L,) uint8, oneway (L,) bool, fids [L]); ground_only: their ground parts (no deck, no tunnel; the banks'),
     else every part (any point's class); bridges: their bridge parts alone (the banks' cut lines). bounds (x0, y0,
-    x1, y1): lines whose box, grown by their half width, misses it are left out. Each feature once (its first copy)."""
+    x1, y1): lines whose box, grown by their half width, misses it are left out. Each feature once (its first copy).
+    whole: with the roads that are a bridge or a tunnel from end to end (road_specs has none of them)."""
     import mapgeom
     import roads as roadsmod
     pts, off, hw, names, lanes, oneway, fids = [], [0], [], [], [], [], []
@@ -157,6 +159,8 @@ def road_lines(feats_list, frame, urban=None, widths=None, ground_only=True, bou
         if feats is None or len(feats) == 0:
             continue
         specs = roadsmod.road_specs(feats, urban, widths)
+        if whole:
+            specs = [a or b or c for a, b, c in zip(specs, roadsmod.bridge_specs(feats), roadsmod.tunnel_specs(feats))]
         ids = feats.ids.tolist()
         for i in range(len(feats)):
             sp = specs[i]
@@ -207,16 +211,16 @@ def photo_mask(frame, x0, y0, size, px, surface, widths=None, pads=None):
     """The ground photo's road mask (px x px uint8: 0 none, 1 + zone * 5 + class) of [x0, x0 + size]^2: the painted
     carriageways (surface._road_segments: the same segments the photo's asphalt is painted with) by the class, lanes and
     one-way of the nearest mapped road and the zone across it; parking lots, pads and corners the paved mask's (P2
-    lanes). None: no surface, texels coarser than surface.ROAD_MASK_MAX_TEXEL, no roads. pads: the pads drawn
+    lanes). None: no surface, texels too coarse (surface.snow_texels), no roads. pads: the pads drawn
     (snowcover.masks'; None: the surface's own)."""
     import surface as surfacemod
-    if surface is None or not surfacemod.mask_texels(size, px):
+    if surface is None or not surfacemod.snow_texels(size, px):
         return None
     feats = surfacemod._square_roads(frame, x0, y0, size, surface)
     # (the junctions' curb corners too where the texels are fine (a block's photo): left out, every corner of a plowed
     # junction was a white wedge; a far tile's coarser texels go without them, their time)
     paved = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=size / max(px, 1) <= CORNER_TEXEL_M,
-                                 pads=pads)
+                                 pads=pads, max_texel=surfacemod.PHOTO_ROADS_MAX_TEXEL)
     code = None
     if feats:
         roads_of = []
@@ -260,10 +264,11 @@ def _chunk_mid(c):
     return a[len(a) // 2, :2] if len(a) % 2 else 0.5 * (a[len(a) // 2 - 1, :2] + a[len(a) // 2, :2])
 
 
-def remap_chunks(chunks, lines, snow=None):
+def remap_chunks(chunks, lines, snow=None, decks=None):
     """The skin's chunks with the paint and the deck asphalt on their winter copies per class (new dicts where
     changed; the class of the nearest road; none found: P2). snow in the local road state's form (rs): on the level
-    materials of the tile's levels for that class (level 0: the stock material kept)."""
+    materials of the tile's levels for that class (level 0: the stock material kept). decks: the bridges' own line set
+    (road_lines bridges=True): a deck's asphalt takes its class there first, not from the street it crosses."""
     rs = rs_of(snow)
     idx, mids = [], []
     for i, c in enumerate(chunks):
@@ -276,6 +281,10 @@ def remap_chunks(chunks, lines, snow=None):
     if not idx:
         return chunks
     _li, cls, _s = class_at(np.asarray(mids), lines)
+    if decks is not None:
+        _li, own, _s = class_at(np.asarray(mids), decks)
+        deck = np.array([bool(chunks[i].get("deck")) for i in idx], bool)
+        cls = np.where(deck & (np.asarray(own) != 255), own, cls)
     out = list(chunks)
     lay = rs_layout() if rs is not None else None
     for i, k in zip(idx, np.asarray(cls).tolist()):

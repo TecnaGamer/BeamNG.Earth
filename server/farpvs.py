@@ -114,6 +114,15 @@ def _visibility():
     return fast._ef
 
 
+def require_rays():
+    native = _visibility()
+    fast.require(743, "far visibility rays")
+    fast.require_abi("FAR_RAYS_ABI", 1, "far visibility rays")
+    if not callable(getattr(native, "far_pvs_misses", None)):
+        raise fast.NativeMissing(f"Missing far visibility rays kernel. {fast.REBUILD}")
+    return native
+
+
 class Rings:
     """The elevation rings of one anchor (heights above sea level): [(lo, hi, x0, y0, cell)], nested, square, centred
     on the anchor's origin; reach: the last one's half-size."""
@@ -141,13 +150,8 @@ class Rings:
 
     def region_top(self, cx, cy, half):
         """The highest ground of a square (the finest ring holding it)."""
-        for lo, hi, x0, y0, cell in self.rings:
-            n = hi.shape[0]
-            i0, j0 = int(math.floor((cx - half - x0) / cell)), int(math.floor((cy - half - y0) / cell))
-            i1, j1 = int(math.floor((cx + half - x0) / cell)), int(math.floor((cy + half - y0) / cell))
-            if i0 >= 0 and j0 >= 0 and i1 < n and j1 < n:
-                return float(hi[j0:j1 + 1, i0:i1 + 1].max())
-        return None
+        return require_sizing().far_pvs_region_top(
+            [(hi, x0, y0, cell) for _lo, hi, x0, y0, cell in self.rings], cx, cy, half)
 
     def ground_hi(self, x, y):
         """The highest ground near (x, y) (the finest ring holding it), or None outside them all."""
@@ -187,18 +191,17 @@ class Field:
                     out[q] = got
                 else:
                     todo.append(q)
-        views, at = [], []
-        for q in todo:
-            x, y = keys[q][0] * VP_STEP, keys[q][1] * VP_STEP
-            g = self.rings.ground_hi(x, y)
-            if g is not None:
-                views.append((x, y, g + EYE_CLASSES[eye_class]))
-                at.append(q)
-        if views:
-            vis = _visibility().far_pvs(self.rings.rings, np.array(views, np.float64), AZIMUTHS, GRAN, D0,
-                                        self.rings.reach * 3.0, R_OCC, R_TGT, packed=True)
+        if not todo:
+            return out
+        # Trace outside both cache locks. An index is relative to the misses,
+        # including repeated keys and viewpoints outside every ring.
+        at, vis = require_rays().far_pvs_misses(
+            self.rings.rings, [keys[q] for q in todo], VP_STEP, EYE_CLASSES, eye_class,
+            (AZIMUTHS, GRAN, D0, self.rings.reach * 3.0, R_OCC, R_TGT))
+        if at:
             with self.lock:
-                for k, q in enumerate(at):
+                for k, index in enumerate(at):
+                    q = todo[index]
                     # Give each LRU entry independent storage. A single surviving
                     # view must not retain the entire miss batch.
                     got = [v[k, 0].copy() for v in vis]
@@ -213,12 +216,15 @@ class Field:
 def region(px, py, vx, vy):
     """(centre x, y on the viewpoint grid, half-size) of the square of viewpoints for a player at (px, py) moving at
     (vx, vy) m/s."""
-    v = math.hypot(vx, vy)
-    half = min(HALF_MAX, max(HALF_MIN, v * LEAD_S))
-    # (centred ahead, at most halfway to where the set stops holding: re-centred on the 500 m grid as the player goes)
-    lead = min((half - MARGIN_M) / 2, v * LEAD_S / 2) / v if v > 0.5 else 0.0
-    cx, cy = px + vx * lead, py + vy * lead
-    return round(cx / VP_STEP) * VP_STEP, round(cy / VP_STEP) * VP_STEP, math.ceil(half / VP_STEP) * VP_STEP
+    return fast._ef.far_pvs_region(px, py, vx, vy, (HALF_MIN, HALF_MAX, LEAD_S, MARGIN_M, VP_STEP))
+
+
+def require_sizing():
+    fast.require(743, "far texture sizing")
+    fast.require_abi("FAR_SIZING_ABI", 1, "far texture sizing")
+    if not callable(getattr(fast._ef, "far_pvs_region_top", None)):
+        raise fast.NativeMissing(f"Missing far texture sizing kernel. {fast.REBUILD}")
+    return fast._ef
 
 
 def available():
@@ -314,9 +320,14 @@ class Set:
         return h
 
 
-def eye_class_for(clear):
-    """The smallest eye class holding a camera clear m above the ground's highest near it, or None (higher)."""
-    for k, e in enumerate(EYE_CLASSES):
-        if clear <= e - EYE_MARGIN_M:
-            return k
-    return None
+def eye_class_for(clear, previous=None):
+    """Eye class above the local ground, retaining an applicable previous class during small camera movements."""
+    return fast._ef.far_pvs_class(clear, EYE_CLASSES, EYE_MARGIN_M, previous)
+
+
+def require_camera():
+    fast.require(743, "far visibility camera")
+    fast.require_abi("FAR_CAMERA_ABI", 1, "far visibility camera")
+    for name in ("far_pvs_region", "far_pvs_class", "far_pvs_ppr"):
+        if not callable(getattr(fast._ef, name, None)):
+            raise fast.NativeMissing(f"Missing far visibility camera kernel {name}. {fast.REBUILD}")

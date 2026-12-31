@@ -5,7 +5,9 @@ from Rust, the packaged app's Python 3.12 left 3 s late, and crashed (SIGABRT, S
 (PRs 2160 and 2145, 2026-12-27). The map cells, elevations and manifests that other ports asked their callers' functions
 for wait the same way (PRs 2147, 2167, 2171, 2207, 2209, 2210, 2123, 2124, 2125 and 2133: CALLBACKS), and so do the
 datasets' manifests and session pins (PR 2430: PINS) and the locks of the baked packs' list and of the turbine index
-(PRs 2431 and 2433: LOCKS). Each case is a child process whose request is still open when its main thread ends.
+(PRs 2431 and 2433: LOCKS), the archives and encoders of the private cliff assets (PR 2434: STOCK), the provisional
+blocks' workers and the shared stand-in photo (PR 2436: PROVISIONAL) and the deadline scheduler's jobs and waits (PR
+2437: SCHEDULER). Each case is a child process whose request is still open when its main thread ends.
 Python 3.14 registers no hook, so the child runs it itself there: the wait shows the frames on every version."""
 import os
 import subprocess
@@ -273,7 +275,98 @@ CHILD = textwrap.dedent("""
         windturbines._index_lock = Held()
         return lambda: windturbines.near(41.0, -106.0, 42.0, -104.0)
 
+    def stock(slow, kind="models"):     # (the private cliff assets prepared from a small game folder, slow at one step)
+        import types
+        import zipfile
+        import numpy as np
+        sys.path.insert(0, os.path.dirname({server!r}))
+        import cdae
+        import cliffstock
+        game, user = os.path.join(cache, "game"), os.path.join(cache, "user")
+        corners = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0]])
+        plain = cdae.encode(corners, [[0, 1, 2]], material="utah_rocks_b", packed=False)
+        files = {{"content/levels/" + level + ".zip": {{"levels/" + level + "/art/shapes/rocks/" + name + ".cdae": plain
+                                                      for name in names}}
+                 for level, names in cliffstock.MODEL_SOURCES.items()}}
+        ends = [*cliffstock.COPIES, "_h.png", "_b.png"]
+        files["content/assets/materials/terrain.zip"] = {{cliffstock.PREFIX + end: b"DDS " for end in ends}}
+        for path, members in files.items():
+            path = os.path.join(game, path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with zipfile.ZipFile(path, "w") as z:
+                for name, data in members.items():
+                    z.writestr(name, data)
+        encoder = types.SimpleNamespace(TEXDDS_ID="test", cdae_unpack=lambda data: data, cliff_contact_maps=ask,
+                                        cliff_contact_color_factor=ask)
+        prepare = dict(models=cliffstock.prepare_models, contact=cliffstock.prepare)[kind]
+        said = []
+
+        def run():
+            return prepare(game, user, enabled=True, native=encoder, diagnostic=said.append)
+
+        if slow == "check":             # (a cache hit: the members are only read for their CRC)
+            if run() is None:
+                sys.exit(said[-1])
+            zipfile.ZipFile.open = ask
+        elif slow == "read":
+            zipfile.ZipFile.read = ask
+        elif slow == "open":
+            zipfile.ZipFile.__init__ = ask
+            zipfile.ZipFile.__del__ = lambda self: None
+        elif kind == "models":
+            encoder.cdae_unpack = ask
+        return run
+
+    def late(**more):           # (a future whose result takes as long as a request)
+        import types
+        return types.SimpleNamespace(result=ask, done=lambda: False, **more)
+
+    def provisional(name, *more):       # (its worker process builds)
+        import contextlib
+        import types
+        import earthd
+        earthd.PROVISIONAL_ELSEWHERE = True
+        s = types.SimpleNamespace(
+            photo_pool=types.SimpleNamespace(submit=lambda *args, **kw: late()), block_pools=None, near_visual="fast",
+            imagery=None, dem=None, layout=types.SimpleNamespace(block=1024), out_dir=cache, anchor_q=lambda a: 1.0,
+            writing_block=lambda key: contextlib.nullcontext(("a.ter", "a.png")))
+        anchor = types.SimpleNamespace(id=1, lat=40.0, lon=-75.0, hm_zoom=14)
+        return lambda: getattr(earthd.Server, name)(s, anchor, 0.0, 0.0, *more)
+
+    def photo(running):         # (a block's stand-in photo: made here, or being made by another thread)
+        import types
+        import earthd
+        s = types.SimpleNamespace(out_dir=cache, quick_lock=threading.Lock(), quick_made={{}}, quick_running=running)
+        return lambda: earthd.Server._quick_once(s, types.SimpleNamespace(id=1), 0.0, 0.0, ask)
+
+    def scheduler():            # (kept in a global, as v2host's: dropped only when the modules are cleared)
+        import pools
+        global host
+        host = fast._ef.Sched("test", pools.Abandoned, 2, 4)
+        return host
+
+    def sched_job():
+        s = scheduler()
+        lane = s.lane("a", 1)
+        return lambda: s.submit(lane, 1, None, None, None, ask)
+
+    def sched_wait():
+        s = scheduler()
+        return lambda: s.wait(late(), None)
+
     callbacks = {{
+        "stock_open": lambda: stock("open"),
+        "stock_read": lambda: stock("read"),
+        "stock_check": lambda: stock("check"),
+        "stock_unpack": lambda: stock("encoder"),
+        "stock_maps": lambda: stock("encoder", "contact"),
+        "prov_first": lambda: provisional("make_provisional", None),
+        "prov_follow": lambda: provisional("make_provisional_follow"),
+        "prov_again": lambda: provisional("remake_provisional"),
+        "photo_make": lambda: photo({{}}),
+        "photo_wait": lambda: photo({{(1, 0.0, 0.0): late()}}),
+        "sched_job": sched_job,
+        "sched_wait": sched_wait,
         "pack_lock": pack_lock,
         "turbine_lock": turbine_lock,
         "manifest_first": manifest_first,
@@ -347,6 +440,9 @@ CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "
              "warm_next", "session_files", "map_pick", "cog_sample", "horizon")
 PINS = ("manifest_first", "manifest_second", "manifest_refresh", "pin_wait")
 LOCKS = ("pack_lock", "turbine_lock")
+STOCK = ("stock_open", "stock_read", "stock_check", "stock_unpack", "stock_maps")
+PROVISIONAL = ("prov_first", "prov_follow", "prov_again", "photo_make", "photo_wait")
+SCHEDULER = ("sched_job", "sched_wait")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")
@@ -388,6 +484,30 @@ class ExitDuringARequestTest(unittest.TestCase):
                 self.assertLess(self.run_child(case, 30.0), fast.EXIT_WAIT_S - 0.5)
             with self.subTest(case=case, ends="just after the exit's wait"):
                 self.run_child(case, 3.31)
+
+    def no_wait(self, cases, just_after):
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertLess(self.run_child(case, 30.0), fast.EXIT_WAIT_S - 0.5)
+        with self.subTest(case=just_after, ends="just after the exit's wait"):
+            self.run_child(just_after, 3.31)
+
+    @unittest.skipUnless(getattr(fast._ef, "STOCK_ASSETS_ABI", None) == 2,
+                         "needs an earthfast with STOCK_ASSETS_ABI 2 (743)")
+    def test_the_exit_does_not_wait_for_a_stock_archive(self):
+        """With the preparation run by Rust, every child left 3 s late (module 739)."""
+        self.no_wait(STOCK, "stock_read")
+
+    @unittest.skipUnless(getattr(fast._ef, "PROVISIONAL_ABI", None) == 1,
+                         "needs an earthfast with PROVISIONAL_ABI 1 (743)")
+    def test_the_exit_does_not_wait_for_a_provisional_block_or_its_photo(self):
+        """With the waits made by Rust, every child left 3 s late (module 739)."""
+        self.no_wait(PROVISIONAL, "photo_wait")
+
+    @unittest.skipUnless(getattr(fast._ef, "SCHED_ABI", None) == 1, "needs an earthfast with SCHED_ABI 1 (743)")
+    def test_the_exit_does_not_wait_for_the_scheduler(self):
+        """With the workers and the wait in Rust, both children left 3 s late (module 739)."""
+        self.no_wait(SCHEDULER, "sched_job")
 
     def test_a_request_ending_just_after_the_exit_wait(self):
         """The answer 3.31 s after the question: the first two were found crashing on 3.12."""
