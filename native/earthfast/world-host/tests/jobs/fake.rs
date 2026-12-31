@@ -237,12 +237,13 @@ fn main() {
             "spin" => loop {
                 std::hint::spin_loop();
             },
-            "left" => {
+            "left" | "left without files" => {
                 // As a build does it: given up once its anchor is on the list.
                 while fs::read_to_string(&list).unwrap_or_default().is_empty() {
                     thread::sleep(Duration::from_millis(5));
                 }
-                answer = fault(n, "cancelled");
+                let asked = word != "left";
+                answer = fault(n, if asked { "supply" } else { "cancelled" });
             }
             "cut" => {
                 send(&bytes(&answer)[..50]);

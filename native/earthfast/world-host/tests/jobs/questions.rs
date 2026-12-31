@@ -136,6 +136,23 @@ fn a_cancelled_job_leaves_its_questions() {
 }
 
 #[test]
+fn a_worker_whose_job_was_cancelled_while_it_asked_is_replaced() {
+    for (word, workers) in [("left", 1), ("left without files", 2)] {
+        let (mut b, _) = bench(&[word, "good"], Reply::Ready, SOON);
+        let begun = b.top.join("jobs");
+        let control = Control {
+            cancelled: &move || begun.exists(),
+            waiting: &never,
+            stop: &never,
+        };
+        let fault = b.build(&BLOCK, &control).unwrap_err();
+        assert_eq!(fault.kind, Kind::Cancelled);
+        b.good();
+        assert_eq!(b.counts(), (workers, 2), "{word}");
+    }
+}
+
+#[test]
 fn a_worker_that_dies_while_it_waits_is_replaced() {
     let (mut b, source) = bench(&["ask and die", "ask 1"], Reply::Ready, SOON);
     b.good();

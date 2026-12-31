@@ -128,7 +128,10 @@ class Lost(Exception):
 
 
 class Questions:
-    """What the running job asks the host for, from any of its threads. No limit of time: the host ends the wait."""
+    """What the running job asks the host for, from any of its threads. No limit of time: the host ends the wait.
+
+    Once a cell was given up here, the process is spoilt (lost: why). Some of the server's code goes on without what it
+    could not read, and what it makes then is short: such a process keeps no road plans and does no job more."""
 
     KEYS, OPEN = 64, 16         # the most in one question, and the most questions at once
     LOOK_S = 0.25               # between two looks whether the job is still wanted
@@ -136,14 +139,16 @@ class Questions:
     def __init__(self, f):
         self.f, self.turn = f, threading.Condition()
         self.n, self.count, self.open = None, 0, {}     # open: {number: [its answer or None]}, as the host counts them
-        self.lost = None                                # why the running job lacks a cell
+        self.lost = None
 
     def begin(self, n):
         with self.turn:
-            self.n, self.lost = n, None
+            self.n = n
+            self.turn.notify_all()
 
     def end(self, data):
-        """The job's last frame. A thread that it left behind asks no more: the host would take it for a fault."""
+        """The job's last frame. Its open questions end with it. A thread that still waits asks again in the next job:
+        between two jobs the host would take a question for a fault."""
         with self.turn:
             self.n = None
             self.open.clear()
@@ -151,37 +156,41 @@ class Questions:
             _send(self.f, data)
 
     def lose(self, why):
-        """-> what to raise when a cell cannot be had. The job is given up like one that a teleport left: any other
-        error would be taken for a source that failed, and roads planned without the cell would stay in the caches."""
+        """Give up. -> what to raise: the job ends like one that a teleport left. Any other error would be taken for a
+        source that failed, and roads planned without the cell would stay in the caches."""
         import pools
         with self.turn:
             self.lost = self.lost or why
             self.turn.notify_all()
         return pools.Abandoned(why)
 
+    def _wait(self):
+        import pools
+        import xproc
+        self.turn.wait(self.LOOK_S)
+        if self.lost is not None:
+            raise pools.Abandoned()
+        try:
+            xproc.check_cancel()
+        except pools.Abandoned:
+            raise self.lose("the job was given up") from None
+
     def files(self, archive, keys):
         """Return once the cache has a file for each of keys [(zoom, x, y)], 64 at most. Else pools.Abandoned."""
         import pools
-        import xproc
+        keys, wait = [list(v) for v in keys], [None]
         with self.turn:
-            n = self.n
-
-            def wanted():
-                xproc.check_cancel()
-                if n is None or self.n != n or self.lost is not None:
-                    raise pools.Abandoned()
-            wanted()
-            while len(self.open) >= self.OPEN:
-                self.turn.wait(self.LOOK_S)
-                wanted()
-            self.count += 1
-            k, wait = self.count, [None]
-            self.open[k] = wait         # (until its answer comes, also when nobody waits for it any more)
-            _send(self.f, pack({"n": n, "ask": k, "what": "files", "archive": archive, "keys": [list(v) for v in keys]}))
+            if self.lost is not None:
+                raise pools.Abandoned()
             while wait[0] is None:
-                self.turn.wait(self.LOOK_S)
-                if wait[0] is None:
-                    wanted()
+                while self.n is None or len(self.open) >= self.OPEN:
+                    self._wait()
+                n = self.n
+                self.count += 1
+                self.open[self.count] = wait        # (until its answer comes, also when nobody waits for it any more)
+                _send(self.f, pack({"n": n, "ask": self.count, "what": "files", "archive": archive, "keys": keys}))
+                while wait[0] is None and self.n == n:
+                    self._wait()
         if wait[0] is not True:
             raise self.lose(wait[0])
 
@@ -445,6 +454,8 @@ def _ask_for_cells():
     import cip
     import fast
     import netfetch
+    import plancache
+    import pools
     plain_bytes, plain_section, plain_decode = cip.Reader._cell_bytes, cip.Reader.has_section, cip.decode_cell
     brought, sound = set(), set()       # cells that the host has seen to, and those read whole here
 
@@ -463,7 +474,7 @@ def _ask_for_cells():
             brought.update(some)
             for sq in some:
                 if not there(arch, sq):
-                    raise _questions.lose(f"cell {sq[1]}/{sq[2]} is not in the cache")
+                    raise _questions.lose("a map cell is not in the cache")
         stats["tiles"] += len(squares)
         stats["fetched"] += len(want)
         stats["requests"] += bool(want)
@@ -473,23 +484,23 @@ def _ask_for_cells():
     def damaged(key, e):
         """Its file is dropped, so that the host brings it again."""
         import logging
-        logging.getLogger("earthd.jobworker").warning("cell %s: damaged: %s", key, e)
+        logging.getLogger("earthd.jobworker").warning("a damaged map cell: %s", e)
         try:
             os.remove(cip.any_reader().archive()._tile_path(cip.ZOOM, key.x, key.y))
         except OSError:
             pass
-        return _questions.lose(f"cell {key.x}/{key.y} is damaged")
+        return _questions.lose("a map cell is damaged")
 
     def cell_bytes(reader, key, kind):
         arch, sq = reader.archive().open(kind), (cip.ZOOM, key.x, key.y)
         if key.z != cip.ZOOM or not arch.covers_xy(sq):
             return plain_bytes(reader, key, kind)       # (not in the build: its error)
-        if sq not in sound and not there(arch, sq):
-            reader.fetch_squares(arch, [sq], kind)
+        while sq not in sound and not there(arch, sq):
+            reader.fetch_squares(arch, [sq], kind)      # (it may only have waited for another thread's)
         try:
             b = plain_bytes(reader, key, kind)
         except (bnwt.Unavailable, netfetch.FetchError) as e:
-            raise _questions.lose(f"cell {key.x}/{key.y} cannot be read") from e
+            raise _questions.lose("a map cell cannot be read") from e
         if b and sq not in sound:
             try:
                 fast._ef.cip_cell_info(b)
@@ -507,6 +518,16 @@ def _ask_for_cells():
             return plain_decode(key, cell, names)
         except ValueError as e:
             raise damaged(key, e) from e
+
+    def kept(store):
+        """Plans for the session's next workers, unless something was given up here: they may be short of it."""
+        def guarded(*args, **kw):
+            if _questions.lost is not None:
+                raise pools.Abandoned()
+            return store(*args, **kw)
+        return guarded
+    plancache.PlanCache.store = kept(plancache.PlanCache.store)
+    plancache.PlanCache.stage_store = kept(plancache.PlanCache.stage_store)
     cip.Reader._read_squares, cip.Reader._cell_bytes, cip.Reader.has_section = read, cell_bytes, has_section
     cip.decode_cell = decode_cell
 
@@ -669,6 +690,8 @@ def _job(head, session):
     if type(head["kind"]) is not str or head["kind"] not in KINDS:
         raise Refused(f"kind: {head['kind']!r:.80} is not one of {', '.join(sorted(KINDS))}")
     import pools
+    if _questions.lost is not None:
+        raise Lost(_questions.lost)
     try:
         done = pools._call(KINDS[head["kind"]], (head["args"], session), {})
     except Exception as e:
@@ -717,6 +740,7 @@ def main():
         while True:
             head = frames.jobs.get()
             if head["kind"] == "bye":
+                questions.lose("the process ends")      # (the interpreter waits for the pools' threads)
                 break
             questions.begin(head["n"])
             _done, data = answer(head["n"], lambda: _job(head, session))

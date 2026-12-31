@@ -610,6 +610,13 @@ impl Owner {
                 let waited = self.waited.as_secs_f64();
                 spent += &format!(", {asked} questions for files, waited {waited:.1} s");
             }
+            if let Err(Fault {
+                kind: Kind::Supply, ..
+            }) = result
+            {
+                // What it made without the files must not come into another block.
+                self.leave("map data that a job needed did not come");
+            }
             let fault = match result {
                 Ok(done) => {
                     say(&format!("{what}: done ({spent})"));
@@ -628,8 +635,6 @@ impl Owner {
                 // Nobody asked for this: the worker has read an old list.
                 Kind::Cancelled => self.shared.left.renew(),
                 Kind::Memory => self.leave("out of memory"),
-                // What it made without the files must not come into the next block.
-                Kind::Supply => self.leave("map data that its job needed did not come"),
                 _ => {}
             }
             if last {

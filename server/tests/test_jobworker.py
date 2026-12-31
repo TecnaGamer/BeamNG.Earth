@@ -495,15 +495,18 @@ jobworker.KINDS.update(ask=ask, late=late)
         for k in (1, 2, 3):
             self.question(w, 1, k)
         self.reply(w, 3)
-        self.reply(w, 1, ok=False, why="HTTP 503")
-        self.reply(w, 1)                                        # (too late: nobody waits for it)
+        self.reply(w, 1)
+        self.reply(w, 1, ok=False, why="late")                  # (nobody waits for it)
         self.reply(w, 2)
-        got = w.read()                                          # (whatever the job says: it is given up)
-        self.assertEqual((got["n"], got["fault"]["kind"], got["fault"]["text"]), (1, "supply", "HTTP 503"))
+        self.assertEqual(w.read()["ok"], {"out": ["there"] * 3})
         w.ask("ask", n=1)                                       # (the number goes on in the next job)
         self.question(w, 2, 4)
-        self.reply(w, 4)
-        self.assertEqual(w.read()["ok"], {"out": ["there"]})
+        self.reply(w, 4, ok=False, why="HTTP 503")
+        for n in (2, 3):                                        # (whatever the job says, and it does no other one)
+            got = w.read()
+            self.assertEqual((got["n"], got["fault"]["kind"], got["fault"]["text"]), (n, "supply", "HTTP 503"))
+            if n == 2:
+                w.ask("ask", n=1)
         self.assertEqual(w.bye()[0], 0)
 
     def test_sixteen_at_once(self):
@@ -517,31 +520,38 @@ jobworker.KINDS.update(ask=ask, late=late)
             self.reply(w, k)
         self.assertEqual(w.read()["ok"], {"out": ["there"] * 17})
 
-    def test_the_end_of_the_job_ends_its_questions(self):
+    def test_questions_that_outlive_their_job_are_asked_again_in_the_next(self):
         w = self.worker(script(self.ASK))
         w.ask("ask", n=2, wait=0, until=2)
         got = [w.read() for _ in range(3)]
         self.assertEqual(sum("ask" in g for g in got[:2]), 2)   # (both before the job's own answer)
         self.assertEqual(got[2]["ok"], {"out": [None, None]})
         self.reply(w, 1)                                        # (crosses it)
-        w.ask("late", again=True)                               # (its threads have ended)
-        self.question(w, 2, 3)
+        time.sleep(1.0)
+        w.ask("late", again=True)                               # (it waits for them, then asks for itself)
+        self.assertEqual({self.question(w, 2, k) for k in (3, 4)}, {0, 1})
         self.reply(w, 2, n=1)
         self.reply(w, 3)
+        self.reply(w, 4)
+        self.question(w, 2, 5)
+        self.reply(w, 5)
         self.assertEqual(w.read()["ok"], {"out": ["there"]})
+        w.ask("ask", n=2, wait=0, until=2)
+        [w.read() for _ in range(3)]
+        self.assertEqual(w.bye()[0], 0)                         # (its end does not wait for them)
 
     def test_a_cancelled_job_waits_no_longer(self):
         w = self.worker(script(self.ASK))
         w.ask("ask", n=1, cancel=True)
         self.question(w, 1, 1)
-        self.assertEqual(w.read()["ok"], {"out": ["Abandoned: "]})
+        self.assertEqual(w.read()["fault"]["text"], "the job was given up")
 
     def test_a_cancelled_job_does_not_ask_on(self):
         w = self.worker(script(self.ASK))
         w.ask("ask", n=30, cancel=True)                         # (16 ask, and nobody after them)
         for k in range(1, 17):
             self.question(w, 1, k)
-        self.assertEqual(w.read()["ok"], {"out": ["Abandoned: "] * 30})
+        self.assertEqual(w.read()["fault"]["kind"], "supply")
 
     def test_a_wrong_answer_ends_the_process(self):
         right = {"n": 1, "answer": 1, "ok": True}
@@ -664,11 +674,14 @@ class CellTest(Case):
                 self.assertEqual(set(self.finish(w, self.bringing)[1]) & set(asked), set())
 
     def given_up(self, w, answer, said):
-        """The job ends in a fault with this reason, and a later worker of the same session builds the block whole."""
+        """The job ends in a fault with this reason, and the session's next worker builds the block whole."""
         got, asked = self.finish(w, answer)
         self.assertEqual((got["fault"]["kind"], got["fault"]["type"]), ("supply", "Lost"), got)
         self.assertRegex(got["fault"]["text"], said)
-        w.close()
+        w.ask("build", **job(2, 256.0))                         # (this one builds no more)
+        self.assertEqual(self.finish(w, None)[0]["fault"]["kind"], "supply")
+        self.assertEqual(w.bye()[0], 0)
+        self.assertEqual([p.name for p in Path(self.at[0]).rglob("*.short")], [])       # (no plans made without it)
         w = self.next_worker(w.hello["ok"]["run"])
         w.ask("build", **job(1))
         got, again = self.finish(w, self.bringing)
@@ -679,7 +692,7 @@ class CellTest(Case):
     def test_without_one_of_its_cells_there_is_no_block(self):
         middle = sorted(self.cells)[len(self.cells) // 2]
         for name, answer, said in (("none", lambda _: {"ok": False, "why": "HTTP 503"}, "^HTTP 503$"),
-                                   ("wrong", lambda _: {"ok": True}, "^cell .* is not in the cache$")):
+                                   ("wrong", lambda _: {"ok": True}, "^a map cell is not in the cache$")):
             with self.subTest(name):
                 w = self.cell_worker([k for k in self.cells if k != middle])
                 w.ask("build", **job(0))
@@ -703,15 +716,43 @@ class CellTest(Case):
         w.ask("build", **job(1))
         self.assertEqual(self.finish(w, None)[1], [])
 
-    def test_a_damaged_cell_is_asked_for_again(self):
+    def test_a_cancelled_job_leaves_nothing_short(self):
         middle = sorted(self.cells)[len(self.cells) // 2]
-        good = self.cells[middle]
-        for name, bad in (("table", good[:9]), ("body", good[:-400] + bytes(400))):
+        listed = lambda w: Path(w.out, "abandoned_anchors.json")        # noqa: E731
+        w = self.cell_worker([k for k in self.cells if k != middle])
+
+        def leave(_keys):
+            listed(w).write_text("[1]", encoding="utf-8")
+            time.sleep(1.5)
+            listed(w).unlink()
+            return {"ok": True}
+        w.ask("build", **job(0))
+        self.assertEqual(self.given_up(w, leave, "^the job was given up$"), ([middle], [middle]))
+
+    def test_a_damaged_cell_is_asked_for_again(self):
+        import cip
+        import mapcells
+        middle = sorted(self.cells)[len(self.cells) // 2]
+        good, key = self.cells[middle], mapcells.CellKey(*middle)
+
+        def readable(bad, section):
+            try:
+                return section in cip.decode_cell(key, bad, [section])
+            except ValueError:
+                return False
+        roads, houses = (next(n for n, *_ in cip.cell_sections(good) if n.split(".")[0] == f"m:{layer}")
+                         for layer in ("roads", "buildings"))
+        junk = cip.encode_cell(key, {**cip.decode_cell(key, good), houses: b"junk"})
+        at = junk.index(bytes([len(houses)]) + houses.encode()) + 1 + len(houses)       # (the letter of its codec)
+        self.assertEqual(junk[at:at + 1], b"B")
+        bad = junk[:at] + b"A" + junk[at + 1:]          # (roads are planned before anybody sees it)
+        self.assertEqual((readable(bad, roads), readable(bad, houses)), (True, False))
+        for name, bytes_ in (("table", good[:9]), ("body", good[:-400] + bytes(400)), ("houses", bad)):
             with self.subTest(name):
                 w = self.cell_worker(self.cells)
-                self.cell_file(middle).write_bytes(bad)
+                self.cell_file(middle).write_bytes(bytes_)
                 w.ask("build", **job(0))
-                self.assertEqual(self.given_up(w, None, "^cell .* is damaged$"), ([], [middle]))
+                self.assertEqual(self.given_up(w, None, "^a map cell is damaged$"), ([], [middle]))
 
     def test_a_build_of_other_code_is_refused(self):
         inputs = {**self.index["inputs"], "code": {**self.index["inputs"]["code"], "pipeline": -1}}
