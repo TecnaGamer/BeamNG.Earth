@@ -10,6 +10,12 @@ Status: **in use** = used by the current main branch; **branch** = on a feature 
 yet; **planned** = in the roadmap, not used yet; **reference** = consulted for research or tuning
 only, nothing redistributed. Licence notes marked *(verify)* must be re-checked before any release.
 
+## Hybrid road traffic
+
+Hybrid road traffic reads the player's installed BeamNG.drive simple_traffic assets (© BeamNG GmbH, BeamNG.drive EULA) for use inside the game. Local derivatives stay in the player's temporary folder. The source distribution includes Earth’s model preparation code and original fallback silhouettes only.
+
+Agent Traffic Mod by AgentMooshroom5 and contributors is an optional local dependency. Vehicle models, materials and configurations remain with their respective creators. Earth reads the installed ZIP locally for in-game use. No Agent Traffic content is bundled.
+
 ## Interface translations
 
 These are BeamNG.Earth translations contributed in PR #1484 and PR #1607, based on the mod's English text.
@@ -619,6 +625,13 @@ Built in from the add-on Traffic Driver Styles by yungdmize (PR #1620; docs/TRAF
 | What | Source | Used for | Licence | Attribution | Status |
 |---|---|---|---|---|---|
 | OpenStreetMap speed cameras in Russia (`highway=speed_camera`), one Overpass API export (2026-11-29) kept as `mod/beamng_earth/lua/ge/extensions/beamngEarth/trafficstyles/data/cameras_ru.csv` (lat, lon, maxspeed, direction) with the query of the maintainer tool `tools/update_cameras.py`; [notice](mod/beamng_earth/lua/ge/extensions/beamngEarth/trafficstyles/data/NOTICE.md) | OpenStreetMap contributors | traffic slowing for speed cameras, the player's camera warning (`trafficstyles/cameras.lua`; read offline, no requests while playing) | ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/, https://www.openstreetmap.org/copyright): `cameras_ru.csv` is a derived database of OpenStreetMap and is itself available under the ODbL | "© OpenStreetMap contributors" (the styles window, next to the cameras) | branch |
+
+## Winter road details (bundled, off by default)
+
+Built in from the add-on Winter Road Grip by yungdmize (docs/WINTER_ROAD_DETAILS.md). Its textures
+(`mod/beamng_earth/art/beamngEarth/wintergrip/*.png`) are procedural, made by `tools/make_wintergrip_textures.py`; the game's own
+decal textures are used from the player's install, none is copied. Friction figures: Lu 1994 and 1995 and VTI, as tabled in
+Scheibe 2002, WSDOT report WA-RD 551.1.
 
 ## JPEG encoding in the companion server
 

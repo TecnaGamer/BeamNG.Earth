@@ -56,6 +56,25 @@ class NeverRan(BrokenProcessPool):
     """A job its broken pool ended before any process took it (BrokenProcessPool: one that may have run): not its fault."""
 
 
+def skip_main_reimport():
+    """The processes started from here on (spawn) do not run the server's own script again. multiprocessing imports the
+    parent's __main__ in every child before its first job; ours is earthd.py, whose modules no worker job reads (each
+    job is a function of blockworker or another imported module). The packaged app never did it: multiprocessing
+    leaves the main module out in a frozen Windows program."""
+    from multiprocessing import spawn
+    made = spawn.get_preparation_data
+    if getattr(made, "skips_main", False):
+        return
+
+    def data(name):
+        d = made(name)
+        d.pop("init_main_from_name", None)
+        d.pop("init_main_from_path", None)
+        return d
+    data.skips_main = True
+    spawn.get_preparation_data = data
+
+
 class Abandoned(Exception):
     """A queued job its caller no longer wants (result_running's abandon: a teleport left its place), cancelled."""
 

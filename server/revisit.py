@@ -494,6 +494,48 @@ def source_id(here):
     return h.hexdigest()
 
 
+SOURCE_ENV = "BNGE_SOURCE_ID"    # "stamp:source_id" the server's main process hands its workers (share_source_id)
+
+
+def _source_stamp(here):
+    """What tells this folder's sources apart without reading them: the name, size and write time of every .py and
+    earthfast* file in it."""
+    rows = []
+    with os.scandir(here) as it:
+        for e in it:
+            if e.name.endswith(".py") or e.name.startswith("earthfast"):
+                st = e.stat()
+                rows.append((e.name, st.st_size, st.st_mtime_ns))
+    return hashlib.sha1(repr((os.path.normcase(here), sorted(rows))).encode()).hexdigest()
+
+
+def known_source_id(here):
+    """source_id(here), taken from SOURCE_ENV when the main process made it from the very same files (their stamp),
+    else made now. Reading and hashing every source and the native module took ~0.5 s of CPU in each worker process."""
+    stamp, _, sid = os.environ.get(SOURCE_ENV, "").partition(":")
+    try:
+        if len(sid) == 40 and stamp == _source_stamp(here):
+            return sid
+    except OSError:
+        pass
+    return source_id(here)
+
+
+def share_source_id():
+    """Make this process's source_id known to the processes it starts from here on (SOURCE_ENV, inherited). Files that
+    changed while they were read are not shared: each worker then makes its own, as before."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        if not any(n.endswith(".py") for n in os.listdir(here)):
+            return
+        stamp = _source_stamp(here)
+        sid = source_id(here)
+        if stamp == _source_stamp(here):
+            os.environ[SOURCE_ENV] = f"{stamp}:{sid}"
+    except OSError:
+        pass
+
+
 def all_source_id(here):
     """A fingerprint of every server source (server/*.py; CRLF read as LF: a Windows checkout is the same code): a
     packaged app's CODE_ID (tools/build_app.py), which blockcache's code id reads where no earthd.py is beside it.
@@ -1073,7 +1115,7 @@ def code_key():
                 except OSError:
                     pass
             if got is None or any(n.endswith(".py") for n in os.listdir(here)):
-                got = source_id(here).encode()      # (from the sources beside it: a dev tree, a source install)
+                got = known_source_id(here).encode()      # (from the sources beside it: a dev tree, a source install)
             h.update(got)
             for k in sorted(os.environ):                # (the build switches: BNE_*, OUTPUT_ENV)
                 if keyed_env(k):

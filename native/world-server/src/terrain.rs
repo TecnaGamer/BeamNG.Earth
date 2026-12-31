@@ -1,18 +1,39 @@
 //! Physics terrain on the global height lattice. Rows start in the south.
 //! The caller owns staging, atomic publication and Windows retry policy.
+#[path = "../../earthfast/src/host/farstate/delivery.rs"]
+pub mod far_delivery;
 use std::io::{self, Write};
 pub mod anchor;
+#[path = "../../earthfast/src/farpvs/camera.rs"]
+pub mod camera;
 pub mod cover;
+#[path = "../../earthfast/src/farcover/core.rs"]
+pub mod far_overlap;
 pub mod fold;
+#[path = "../../earthfast/src/mapscreen/core.rs"]
+pub mod mapscreen;
 pub mod lattice;
+#[path = "../../earthfast/src/tilevotes/core.rs"]
+pub mod tilevotes;
 pub mod read;
 #[path = "../../earthfast/src/relief/core.rs"]
 pub mod relief;
+#[path = "../../earthfast/src/host/farstate/jobs.rs"]
+pub mod far_jobs;
 pub mod resident;
+#[path = "../../earthfast/src/photobudget/core.rs"]
+pub mod photobudget;
 pub mod roads;
+#[path = "../../earthfast/src/farhorizon/sight.rs"]
+pub mod sight;
 pub mod slope;
 pub mod surface;
+#[path = "../../earthfast/src/farpvs/prepare/core.rs"]
+pub mod visibility;
 pub mod zoom;
+
+#[path = "../../earthfast/src/farpvs/sizing.rs"]
+pub mod sizing;
 
 #[derive(Clone, Copy)]
 pub struct Quantizer {

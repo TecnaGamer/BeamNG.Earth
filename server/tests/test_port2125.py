@@ -466,6 +466,30 @@ class Port2125Test(unittest.TestCase):
         sides = ([tile(0.0, 0.0, 512.0, 17)], [tile(256.0 * i, 256.0 * j, 256.0, 17) for i in (0, 1) for j in (0, 1)])
         self.assertEqual(farfield.group_deltas(sides), old_group_deltas(sides))
 
+    @unittest.skipIf(getattr(fast._ef, "VERSION", 0) < 743, "needs an earthfast with FAR_DELTA_ABI 1 (743)")
+    def test_deltas_of_single_precision_grids(self):
+        """PR #2441: the swap worker's float32 grids go to Rust as they are, each vertex widened before the subtraction."""
+        self.assertEqual(getattr(fast._ef, "FAR_DELTA_ABI", None), 1)
+        rng = np.random.default_rng(2441)
+
+        def tile(x, y, size, n, dtype=np.float32):
+            return (types.SimpleNamespace(bbox=(x, y, x + size, y + size), size=size),
+                    (900.0 + rng.uniform(0, 50, (n, n))).astype(dtype))
+
+        def quarters(n, dtype=np.float32):
+            return [tile(256.0 * i, 256.0 * j, 256.0, n, dtype) for i in (0, 1) for j in (0, 1)]
+        finer = 0
+        for n in (17, 9, 33) * 4:
+            for sides in (([tile(0.0, 0.0, 512.0, 17)], quarters(n)), (quarters(n), [tile(0.0, 0.0, 512.0, 17)]),
+                          ([tile(0.0, 0.0, 512.0, 17)], quarters(n, np.float64)),     # (mixed: both widened)
+                          ([tile(0.0, 0.0, 512.0, 17, np.float64)], quarters(n))):
+                want = old_group_deltas(sides)
+                self.assertEqual([v.hex() for v in farfield.group_deltas(sides)], [v.hex() for v in want])
+                self.assertGreater(min(want), 0.0)
+                finer += any(float(np.float32(v)) != v for v in want)
+        # (the witness: sums in single precision could not give these answers)
+        self.assertGreater(finer, 10)
+
     def test_slope_rings(self):
         a = np.random.default_rng(4).uniform(-50, 900, (40, 40)).astype(np.float32)
         cell, pad = 90.0, 12.5

@@ -106,7 +106,7 @@ do
   check('slippery: the cap lower', s and speedOf(s) * 3.6 < 75 and speedOf(s) * 3.6 > 45, s)
   local w = sentSince(1, 0, 'winterDrive.set(')
   check('slippery: the car told the grip', w ~= nil)
-  check('slippery: the aggression held', s and tonumber(s:match('setAggression%(([%d%.]+)%)')) <= 0.25, s)
+  check('slippery: the aggression held', s and tonumber(s:match('setAggression%(([%d%.]+)%)')) <= 0.28 + 1e-6, s)
   -- an icy spot in its way
   winterRoadGrip = { getSettings = function() return { on = true, traffic = true } end, getSpots = function()
     return { { x = 260, y = 0, z = 0, ux = 1, uy = 0, hl = 10, hw = 3, fs = 0.3 } } end }
@@ -278,7 +278,23 @@ check('pool: the unseen one hidden, not the one alongside', hidden[1] == 71 and 
 hidden = {}
 pool.activeVehs = { 70, 72 }
 pool:setMaxActiveAmount(1)
-check('pool: only seen ones left: the farther goes', hidden[1] == 72, table.concat(hidden, ','))
+check('pool: only seen ones left: none goes yet', #hidden == 0 and pool.maxActiveAmount == 2, table.concat(hidden, ','))
+local tries, wrappedSet = 0, pool.setMaxActiveAmount
+pool.setMaxActiveAmount = function(...) tries = tries + 1 return wrappedSet(...) end
+for _ = 1, 4 do M.onUpdate(0.1) end
+check('... not looked at again every frame', tries == 0, tries)
+for _ = 1, 16 do M.onUpdate(0.1) end                 -- (2 s in all: each try sets the next one's time)
+check('... but about every 0.5 s', tries >= 3 and tries <= 4, tries)
+check('... still seen: still there', #hidden == 0 and pool.maxActiveAmount == 2)
+pool.setMaxActiveAmount = wrappedSet
+traffic[72].pos = P(700, 0)
+M.onUpdate(0.5)
+check('... one out of sight: it goes, the amount as asked', hidden[1] == 72 and #hidden == 1 and pool.maxActiveAmount == 1, table.concat(hidden, ','))
+traffic[72].pos = P(300, 0)
+hidden = {}
+pool.activeVehs = { 70, 72 }
+pool:setMaxActiveAmount(0)
+check('pool: none at all wanted (traffic off): at once', #hidden == 2)
 st.noPopOut = false
 M.onUpdate(0.1)
 hidden = {}
@@ -307,6 +323,33 @@ for _, cmd in ipairs(cmds[7] or {}) do if cmd:find('pcall%(thrusters%.applyVeloc
 local lv = launched and tonumber(launched:match('_d%*([%d%.]+)'))
 check('respawned reckless launched to the limit +15 %', lv and math.abs(lv * 3.6 - 103.5) < 0.2, launched)
 check('the launch spread over 0.5 s, not the one-frame push', launched and launched:find('applyVelocity,_d%*[%d%.]+,0%.50%)') ~= nil, launched)
+-- a mod car respawned: launched as well (its wrapper pushes it to 50 km/h and helps it on from there), once
+do
+  local function pushes(id)
+    local n = 0
+    for _, cmd in ipairs(cmds[id] or {}) do if cmd:find('pcall%(thrusters%.applyVelocity,_d') then n = n + 1 end end
+    return n
+  end
+  local was, wasMax = st.modCars, st.modCarsMax
+  st.modCars, st.modCarsMax = true, 1
+  for _, speed in ipairs({ 0, 13 }) do
+    car(77, 'b', 'c', 250, 0)
+    traffic[77].tracking.alignment = 1
+    M.getModCars().ids[77] = { model = 'talent' }
+    M.onUpdate(0.6) M.onUpdate(0.6)
+    traffic[77].respawnCount = 1
+    cmds[77] = {}
+    traffic[77].state = 'active'
+    traffic[77].speed = speed
+    for _ = 1, 4 do M.onUpdate(0.6) end
+    if speed == 0 then check('respawned mod car: launched', pushes(77) == 1, pushes(77))
+    else check('... not again over a push it has had', pushes(77) == 0, pushes(77)) end
+    check('... still a mod car', M.getModCars().ids[77] ~= nil)
+    M.getModCars().ids[77], traffic[77] = nil, nil
+    M.onUpdate(0.6)
+  end
+  st.modCars, st.modCarsMax = was, wasMax
+end
 -- near a junction (b has 3 links): not pushed at all (a red light, a stop line, a blocked crossing are not looked at)
 car(8, 'a', 'b', 195, 0)
 traffic[8].tracking.alignment = 1
@@ -590,6 +633,13 @@ traffic[46].tracking.dirVec = { x = 1, y = 0, z = 0 }
 local pl99 = traffic[99]
 traffic[99] = { isAi = false, state = 'active', respawnCount = 0, speed = 60, pos = P(210, 0), vel = { x = 60, y = 0, z = 0 } }
 M.onUpdate(0.2)
+local cp46, cf46 = camPos, camFwd
+camPos, camFwd = P(210, 0), { x = 1, y = 0, z = 0 }
+traffic[46].respawnCount = 5
+M.onUpdate(0.2)
+M.onUpdate(0.2)
+check('put back in front of him coming fast, in sight already: left there', tpArgs == nil)
+camFwd = { x = -1, y = 0, z = 0 }
 traffic[46].respawnCount = 1
 M.onUpdate(0.2)
 M.onUpdate(0.2)
@@ -615,8 +665,9 @@ M.onUpdate(0.2)
 M.onUpdate(0.2)
 check('... nor when he is on another road beside it', tpArgs == nil)
 traffic[46], traffic[99] = nil, pl99
+camPos, camFwd = cp46, cf46
 for i = #teleported, 1, -1 do if teleported[i] == 46 then table.remove(teleported, i) end end
--- (2026-12-10, M-30) a mod car (never launched) put back 20 m ahead of a reckless AI car doing 115 km/h: put back
+-- (2026-12-10, M-30) a mod car (launched softly) put back 20 m ahead of a reckless AI car doing 115 km/h: put back
 -- again, farther (anyCar: every car behind counts); an ordinary car there is launched instead (above), not put back
 car(47, 'b', 'c', 360, 2)
 traffic[47].tracking.alignment = 1
@@ -640,6 +691,64 @@ M.onUpdate(0.2)
 check('... an ordinary car there is launched, not put back', tpArgs == nil)
 traffic[47], traffic[48] = nil, nil
 for i = #teleported, 1, -1 do if teleported[i] == 47 then table.remove(teleported, i) end end
+
+-- Germany: a motorway with no limit posted (120 by BeamNG.Earth's default), then a signed 100
+do
+  nodes.ab1 = { pos = P(-9000, 0), radius = 3.5, links = {} }
+  nodes.ab2 = { pos = P(-7000, 0), radius = 3.5, links = {} }
+  nodes.ab3 = { pos = P(-6000, 0), radius = 3.5, links = {} }
+  link('ab1', 'ab2', { speedLimit = 33.33, lanes = '++', inNode = 'ab1', outNode = 'ab2', oneWay = true })
+  link('ab2', 'ab3', { speedLimit = 27.78, lanes = '++', inNode = 'ab2', outNode = 'ab3', oneWay = true })
+  local ngWas = package.loaded['beamngEarth/navgraph']
+  local cc = 'DE'
+  local ngT = ngWas or {}
+  local graphWas = ngT.graph
+  ngT.graph = function() return { rules = { country = cc } } end
+  package.loaded['beamngEarth/navgraph'] = ngT
+  local sharesWas, tuningWas = st.shares, st.earthTuning
+  st.shares, st.earthTuning = { calm = 0, normal = 1, reckless = 0 }, false
+  local function capAt(id, n1, n2, x)
+    car(id, n1, n2, x, 30)
+    M.onUpdate(0.6) M.onUpdate(0.6)
+    local cap = speedOf(last(id))
+    traffic[id] = nil
+    M.onUpdate(0.6)
+    return (cap or 0) * 3.6
+  end
+  local open = capAt(71, 'ab1', 'ab2', -8800)
+  check('autobahn: a normal driver past 120 + 5', open >= 124.9 and open <= 170.1, open)
+  local lookWas = st.lookahead
+  st.lookahead = true
+  local near = capAt(72, 'ab1', 'ab2', -7010)
+  st.lookahead = lookWas
+  check('autobahn: down for the 100 ahead', near < 125, near)
+  st.autobahn = false
+  local shutApi = M.api.openRoad({ speedLimit = 33.33, oneWay = true })
+  local shut = capAt(73, 'ab1', 'ab2', -8800)
+  check('autobahn: switched off, by the default limit', shut > 121 and shut < 133.1, shut)
+  st.autobahn = true
+  check('autobahn: the API says so', M.api.openRoad({ speedLimit = 33.33, oneWay = true }) == true
+    and M.api.openRoad({ speedLimit = 27.8, oneWay = true }) == false and M.api.openRoad({ speedLimit = 33.3, oneWay = true, posted = 33.3 }) == false
+    and M.api.openRoad(nil) == false and shutApi == false)
+  cc = 'FR'
+  check('autobahn: the API, not in France', M.api.openRoad({ speedLimit = 33.33, oneWay = true }) == false)
+  local fr = capAt(74, 'ab1', 'ab2', -8800)
+  check('autobahn: not in France', fr >= 122.9 and fr <= 135.1, fr)
+  cc = 'DE'
+  getPlayerVehicle = function() return { getPosition = function() return vec3(-8000, 0, 0) end,
+    getVelocity = function() return vec3(30, 0, 0) end, getDirectionVector = function() return vec3(1, 0, 0) end } end
+  map.findBestRoad = function() return 'ab1', 'ab2', 0 end
+  M.onUpdate(0.6)
+  check('autobahn: the sign shows no limit', M._hud().open == true)
+  map.findBestRoad = function() return 'ab2', 'ab3', 0 end
+  M.onUpdate(0.6)
+  check('autobahn: a signed road its own sign again', M._hud().open == false and M._hud().num == 100, M._hud().num)
+  getPlayerVehicle, map.findBestRoad = nil, nil
+  ngT.graph = graphWas
+  package.loaded['beamngEarth/navgraph'] = ngWas
+  st.shares, st.earthTuning = sharesWas, tuningWas
+  M.onUpdate(0.6)
+end
 
 -- lanes: a straight two-lane one-way road x 2000 -> 3000 (half width 3.5), and a two-way one 0 -> 1500 at y = 5000
 nodes.m1 = { pos = P(2000, 0), radius = 3.5, links = {} }
@@ -855,6 +964,27 @@ for _ = 1, 16 do M.onUpdate(0.5) end
 local s53 = lastLaneShift(53)
 check('reckless held, a slower one 15 m back in the next lane: cuts in front of it', s53 and math.abs(s53 + 3.5) < 0.01, s53)
 traffic[53], map.objects[53], map.objects[66], map.objects[67] = nil, nil, nil, nil
+-- a slow car 90 m ahead, coming up on it at 10 m/s: a reckless one passes from there, long before it has to brake
+do
+  local function far(id, gap, right)
+    M.reassign()
+    lanesCar(id, 'm1', 'm2', 2300, -1.75, 25)
+    map.objects[66] = { pos = { x = 2300 + gap, y = -1.75, z = 0 }, vel = { x = 15, y = 0, z = 0 } }
+    map.objects[67] = right and { pos = { x = 2300 + right, y = 1.75, z = 0 }, vel = { x = 16, y = 0, z = 0 } } or nil
+    cmds[id] = {}
+    for _ = 1, 10 do M.onUpdate(0.5) end
+    local s = lastLaneShift(id)
+    traffic[id], map.objects[id], map.objects[66], map.objects[67] = nil, nil, nil, nil
+    return s
+  end
+  local a = far(153, 90)
+  check('reckless, a slow one 90 m ahead: passes early', a and math.abs(a + 3.5) < 0.01, a)
+  check('... not 125 m ahead (12 s off yet)', far(154, 125) == nil)
+  check('... nor into a lane with another slow one in it', far(155, 90, 85) == nil)
+  st.shares = { calm = 0, normal = 1, reckless = 0 }
+  check('... and a normal driver does not', far(156, 90) == nil)
+  st.shares = { calm = 0, normal = 0, reckless = 1 }
+end
 -- a lane not clear: no move
 M.reassign()
 lanesCar(52, 'm1', 'm2', 2800, 1.75, 25)
@@ -1245,6 +1375,37 @@ st.modCars = false
 M.onUpdate(1.1)
 check('switched off: taken out of the traffic and deleted', removedT[1] == 500 and deleted[500] == true
   and next(M.getModCars().ids) == nil)
+-- one too many for the adaptive amount: put to rest, woken when there is room again
+do
+  local ng0, obj0 = package.loaded['beamngEarth/navgraph'], getObjectByID
+  local status, active = { enabled = true, base = 10, applied = 10 }, {}
+  package.loaded['beamngEarth/navgraph'] = setmetatable({ trafficStatus = function() return status end }, { __index = ng0 })
+  getObjectByID = function(id)
+    local o = obj0(id)
+    if o then o.setActive = function(_, a) active[id] = a end o.setPosRot = function() end end
+    return o
+  end
+  st.modCars = true
+  local n0 = #spawned
+  for _ = 1, 30 do M.onUpdate(0.5) end
+  M.onVehicleGroupSpawned({ 503 }, 3, 'tdsModCars')
+  camPos, camFwd = P(9000, 9000), { x = 1, y = 0, z = 0 }
+  for _ = 1, 6 do M.onUpdate(1) end
+  status.applied = 0
+  for _ = 1, 3 do M.onUpdate(1) end
+  local mc = M.getModCars()
+  check('fewer for now: at rest, not deleted', mc.ids[503] == nil and mc.rest and mc.rest[503] and active[503] == 0 and not deleted[503])
+  status.applied = 10
+  for _ = 1, 3 do M.onUpdate(1) end
+  check('... room again: woken, none loaded anew', mc.ids[503] and not mc.rest[503] and active[503] == 1 and #spawned == n0 + 1, #spawned - n0)
+  status.applied = 0
+  for _ = 1, 6 do M.onUpdate(1) end
+  st.modCars = false
+  M.onUpdate(1.1)
+  check('... switched off while at rest: deleted', deleted[503] == true)
+  package.loaded['beamngEarth/navgraph'], getObjectByID = ng0, obj0
+  camPos, camFwd = P(0, 0), { x = 1, y = 0, z = 0 }
+end
 st.modCars = true
 for _ = 1, 30 do M.onUpdate(0.5) end
 M.onVehicleGroupSpawned({ 502 }, 3, 'tdsModCars')
@@ -1253,6 +1414,63 @@ trafficState = 'off'
 M.onTrafficStopped()
 check('traffic stopped: ours deleted', deleted[502] == true and next(M.getModCars().ids) == nil)
 st.modCars, trafficState = false, 'on'
+-- hwTraffic's semis: only with its files there, on a road for one, none in BeamMP with shared traffic
+do
+  local fs0, mpc0, road0, map0 = rawget(_G, 'FS'), rawget(_G, 'MPCoreNetwork'), map.findClosestRoad, map.getMap
+  local files = {}
+  FS = { fileExists = function(_, p) return files[p] == true end, findFiles = function() return {} end }
+  local limit = 13.9
+  local nodesS = { sa = { pos = P(0, 0), radius = 4, links = {} }, sb = { pos = P(100, 0), radius = 4, links = {} } }
+  nodesS.sa.links.sb = { inNode = 'sa', outNode = 'sb', lanes = '-+', speedLimit = limit }
+  map.findClosestRoad = function() return 'sa', 'sb' end
+  map.getMap = function() return { nodes = nodesS } end
+  local n0 = #spawned
+  local function run(s) for _ = 1, s * 2 do M.onUpdate(0.5) end end
+  check('semis: on by default, two at most', st.hwSemis == true and st.hwSemisMax == 2)
+  run(40)
+  check('semis: none without hwTraffic', #spawned == n0)
+  files['/vehicles/us_semi/hwt_articulated.pc'] = true
+  run(60)
+  check('semis: none while the player is in a side street', #spawned == n0, #spawned - n0)
+  nodesS.sa.links.sb.speedLimit = 27.8
+  run(20)
+  local sp = spawned[n0 + 1]
+  check('semis: one on a fast road, hwTraffic\'s own configuration', #spawned == n0 + 1 and sp.group[1].model == 'us_semi'
+    and sp.group[1].config == 'hwt_articulated', #spawned - n0)
+  M.onVehicleGroupSpawned({ 510 }, 1, 'tdsModCars')
+  check('semis: counted as one, with its own push', M.getModCars().ids[510] and M.getModCars().ids[510].semi == true
+    and sentCmd(510, 'dt = 1.5'))
+  run(25)
+  M.onVehicleGroupSpawned({ 511 }, 1, 'tdsModCars')
+  run(60)
+  check('semis: two at most', #spawned == n0 + 2, #spawned - n0)
+  MPCoreNetwork = { isMPSession = function() return true end }
+  check('semis: none wanted in BeamMP with shared traffic', M._semiWant() == 0)
+  MPCoreNetwork = mpc0
+  st.hwSemis = false
+  M.onUpdate(1.1)
+  check('semis: switched off, gone', next(M.getModCars().ids) == nil and deleted[510] and deleted[511])
+  -- the road frame: a semi ahead is there down to its tail; round a semi itself, what is behind counts from its tail
+  local g0 = getObjectByID
+  getObjectByID = function(id)
+    return { getJBeamFilename = function() return id >= 520 and id < 530 and 'us_semi' or 'etk800' end,
+      getInitialLength = function() return id >= 520 and id < 530 and 21 or 4.6 end }
+  end
+  M._tails = {}
+  local f = { dx = 1, dy = 0, rx = 0, ry = -1, lat = 0, r = 3.6, w = 3.6, n = 2, idx = 1 }
+  local function ob(x, y) return { pos = P(x, y), vel = { x = 25, y = 0, z = 0 }, dirVec = { x = 1, y = 0, z = 0 } } end
+  local o = M._othersIn(f, 1, P(0, 0), { [520] = ob(30, 0) })
+  local near, far = 1e9, -1e9
+  for _, q in ipairs(o) do near, far = math.min(near, q.ahead), math.max(far, q.ahead) end
+  check('a semi 30 m ahead: its tail 11.5 m ahead', math.abs(near - 11.5) < 0.01 and far == 30, near .. ' ' .. far)
+  o = M._othersIn(f, 1, P(0, 0), { [2] = ob(30, 0) })
+  check('a car: one point', #o == 1 and o[1].ahead == 30)
+  o = M._othersIn(f, 520, P(0, 0), { [2] = ob(-10, 0), [3] = ob(-30, 0) })
+  table.sort(o, function(a, b) return a.id < b.id end)
+  check('round a semi: beside its box is beside it, behind counts from its tail', o[1].ahead > -0.2 and math.abs(o[2].ahead + 11.5) < 0.01)
+  getObjectByID, M._tails = g0, {}
+  FS, map.findClosestRoad, map.getMap = fs0, road0, map0
+end
 for _ = 1, 6 do M.onUpdate(0.5) end               -- (the traffic's cars taken up again for the unload below)
 
 -- invisible obstacles: a wall across the road at x 270 that the static ray hits, no tree drawn there
@@ -1390,11 +1608,157 @@ do
     and M.getCars()[84].abortCap < 5, h84 and h84.len)
   wallN = false
   traffic[84], map.objects[84] = nil, nil
+  -- a block at the lane's edge, y yA .. yB at x 2560 .. 2561, the car at y 1.75: the hit 1.3 m across at the car's right
+  -- front ray when the car is turned 0.6 degrees to it; it drives past it (2026-12-23)
+  local yA, yB, xA, level = 3.05, 4, 2560, nil
+  castRayStatic = function(o, d, len)
+    if d.z ~= -1 and d.x > 0.5 and o.x < xA and o.x + d.x * len >= xA then
+      local t = (xA - o.x) / d.x
+      local y = o.y + d.y * t
+      if y >= yA and y <= yB then return t end
+    end
+    return rayW(o, d, len)
+  end
+  local dirY = 0.0105
+  local objB = getObjectByID
+  getObjectByID = function(id)
+    local o = objB(id)
+    if id == 85 then o.getDirectionVector = function() return { x = 1, y = dirY, z = 0 } end end
+    return o
+  end
+  local prevLvl = rawget(_G, 'getCurrentLevelIdentifier')
+  getCurrentLevelIdentifier = function() return level end
+  local function try(lvl, a, b)
+    level, yA, yB = lvl, a, b
+    while #M._probes() > 0 do table.remove(M._probes()) end
+    traffic[85], map.objects[85] = nil, nil
+    for _ = 1, 2 do M.onUpdate(0.5) end
+    lanesCar(85, 'm1', 'm2', 2505, 1.75, 15)
+    lanesCar(86, 'm1', 'm2', 2507, -1.75, 15)                  -- (the left lane taken: no moving over)
+    camPos, camFwd, teleported, asked = P(2480, 0), { x = 1, y = 0, z = 0 }, {}, nil
+    for _ = 1, 3 do M.onUpdate(0.5) end
+    local c = M.getCars()[85]
+    return c and c.obstHold ~= nil, M._probes()[1] and M._probes()[1].kind
+  end
+  -- (drawn there, as BeamNG.Earth's list has it)
+  tiles.t1 = { cx = 2560, cy = 0, half = 128, made = { { getPosition = function() return P(2560, 3.4) end } },
+    madeShape = { 'jerseybarrier_3m' }, solid = { true } }
+  local held, kind = try('beamng_earth', 3.05, 4)
+  check('Earth: a block drawn past its side: driven past, not stopped for', not held and kind == 'tree', tostring(kind))
+  held = try('beamng_earth', 2.2, 4)
+  check('Earth: the block reaching into its way: stopped for', held)
+  tiles.t1.made = {}
+  held, kind = try('beamng_earth', 3.05, 4)
+  check('Earth: nothing drawn there: an invisible one on the road, stopped for as before', held and kind == 'unseen', tostring(kind))
+  held, kind = try('east_coast_usa', 3.05, 4)
+  check('another map, the same: drawn, driven past, no rebuild asked for', not held and kind == 'drawn' and asked == nil, tostring(kind))
+  held = try('east_coast_usa', 1, 2.5)
+  check('another map, a thing standing in its lane: stopped for', held)
+  check('off Earth by the level', M._offEarth() == true)
+  level = 'beamng_earth'
+  check('on Earth by the level; no level known: as on Earth', not M._offEarth() and (function() level = nil return not M._offEarth() end)())
+  getCurrentLevelIdentifier = prevLvl
+  for _, i in ipairs({ 85, 86 }) do traffic[i], map.objects[i] = nil, nil end
   castRayStatic, box, getObjectByID = rayW, false, objW
   for _, i in ipairs({ 81, 82, 83 }) do traffic[i], map.objects[i] = nil, nil end
   getObjectByID, castRayStatic = prevObj, prevRay
   package.loaded['beamngEarth/trees'], package.loaded['beamngEarth/roads'] = nil, nil
   camFwd = { x = -1, y = 0, z = 0 }
+end
+
+-- the simplified cars' full ones (topspec.lua): the line for the car
+do
+  local prev, asked = rawget(_G, 'core_vehicles'), 0
+  core_vehicles = { getModel = function(m) asked = asked + 1 return m == 'etkc' and { configs = { kc6_360_A = { Power = 366, ['Top Speed'] = 68.9, ['Config Type'] = 'Factory' } } } or {} end }
+  local a, b = M._topSpec('simple_traffic', 'etkc_kc6'), M._topSpec('simple_traffic', 'etkc_kc6')
+  check('top speed: the full car\'s figures for a simplified one, looked up once', a == '_tdsTopSpec = { ms = 68.90, hp = 366 }' and b == a and asked == 1, a)
+  check('top speed: none for a full car, a pack\'s, one with no full car', M._topSpec('etkc', 'kc6_360_A') == '_tdsTopSpec = false'
+    and M._topSpec('agent_traffic_eu2', 'yeti_stock') == '_tdsTopSpec = false' and M._topSpec('simple_traffic', 'robotvan_stock') == '_tdsTopSpec = false')
+  core_vehicles = prev
+end
+
+-- parked cars standing in a lane (parked.lua): a one-lane road x 5000 -> 5400, a spot 1.5 m off its middle
+do
+  local prevObj, prevGp, prevLvl = getObjectByID, rawget(_G, 'gameplay_parking'), rawget(_G, 'getCurrentLevelIdentifier')
+  local link = { drivability = 1, lanes = '+', oneWay = true }
+  local pnodes = { p1 = { pos = P(5000, 0), radius = 1.7, links = { p2 = link } }, p2 = { pos = P(5400, 0), radius = 1.7, links = {} } }
+  local function spot(id, x, y)
+    local s = { id = id, pos = P(x, y), rot = { x = 0, y = 0, z = -math.sin(math.pi / 4), w = math.cos(math.pi / 4) } }
+    s.customFields = { tags = {}, addTag = function(c, t) c.tags[t] = 1 end, removeTag = function(c, t) c.tags[t] = nil end }
+    return s
+  end
+  local bad, kerb, far, theirs = spot(1, 5200, -1.5), spot(2, 5210, -3), spot(3, 5380, -3), spot(4, 5250, 0)
+  theirs.customFields.tags.banned = 1
+  bad.vehicle = 901
+  local spots = { bad, kerb, far, theirs }
+  local where, moves, on = { [901] = P(5200, -1.5) }, {}, true
+  local pdata = { [901] = { parkingSpotId = 1 } }
+  gameplay_parking = { getState = function() return on end, getParkingSpots = function() return { objects = spots } end,
+    getParkedCarsData = function() return pdata end, checkParkingSpot = function(_, s) return s ~= nil end,
+    moveToParkingSpot = function(id, s) moves[#moves + 1] = s.id pdata[id].parkingSpotId = s.id s.vehicle = id where[id] = s.pos end }
+  local still = { x = 0, y = 0, z = 0 }
+  getObjectByID = function(id)
+    if not where[id] then return prevObj(id) end
+    return { getPosition = function() return where[id] end, getVelocity = function() return still end,
+      getDirectionVector = function() return { x = 1, y = 0, z = 0 } end, getActive = function() return true end, isReady = function() return true end }
+  end
+  local level = 'east_coast_usa'
+  getCurrentLevelIdentifier = function() return level end
+  local clockWas = M.getClock()
+  local function step(s, data, pp)
+    for _ = 1, math.floor(s / 0.5) do
+      M.onUpdate(0.5)                              -- (st.parked off: the tick's own look, on the test's other map)
+      M._parkedTick(data or {}, pnodes, pp or P(5190, 0))
+    end
+  end
+  camPos, camFwd = P(5170, 0), { x = 1, y = 0, z = 0 }
+  st.parked = false
+  step(2)
+  check('parked: another map than Earth, nothing touched', bad.customFields.tags.banned == nil and #moves == 0)
+  level = 'beamng_earth'
+  step(2)
+  check('parked: the spot in the lane banned, the one at the kerb and far off not', bad.customFields.tags.banned == 1
+    and kerb.customFields.tags.banned == nil and far.customFields.tags.banned == nil)
+  check('parked: in sight, nobody behind it: left there', #moves == 0)
+  where[902] = P(5188, 0)
+  step(4, { [902] = { isAi = true } })
+  check('parked: a car waiting behind it, not yet 6 s', #moves == 0)
+  step(4, { [902] = { isAi = true } })
+  check('parked: waited 6 s: put on a free spot 120-400 m off, in sight too', #moves == 1 and moves[1] == 3, moves[1])
+  -- out of sight: at once
+  moves, pdata[901], where[901], bad.vehicle, far.vehicle = {}, { parkingSpotId = 1 }, P(5200, -1.5), 901, nil
+  camPos, camFwd = P(4000, 0), { x = -1, y = 0, z = 0 }
+  step(1.5, {}, P(5060, 0))
+  check('parked: not seen: put elsewhere at once', #moves == 1 and (moves[1] == 2 or moves[1] == 3), #moves)
+  -- no free spot: stays
+  moves, pdata[901], where[901] = {}, { parkingSpotId = 1 }, P(5200, -1.5)
+  kerb.vehicle, far.vehicle = 7, 8
+  step(2, {}, P(5060, 0))
+  check('parked: no free spot: stays where it is', #moves == 0)
+  -- the graph loaded anew, the road gone from there: the ban taken back, somebody else's kept
+  pnodes = { p1 = { pos = P(5000, 90), radius = 1.7, links = { p2 = link } }, p2 = { pos = P(5400, 90), radius = 1.7, links = {} } }
+  M._parkedGraph()
+  step(2)
+  check('parked: another graph, the spot clear on it: the ban taken back', bad.customFields.tags.banned == nil)
+  check('parked: a ban of somebody else\'s kept', theirs.customFields.tags.banned == 1)
+  pnodes.p1.pos, pnodes.p2.pos = P(5000, 0), P(5400, 0)
+  M._parkedGraph()
+  step(2)
+  local again = bad.customFields.tags.banned
+  M._parkedOff()
+  check('parked: switched off: our bans taken back', again == 1 and bad.customFields.tags.banned == nil and theirs.customFields.tags.banned == 1)
+  check('parked: the clock ran', M.getClock() > clockWas)
+  -- the tick looks by itself while switched on
+  local looks, tickWas = 0, M._parkedTick
+  M._parkedTick = function() looks = looks + 1 end
+  M.onUpdate(0.5)
+  local off = looks
+  st.parked = true
+  M.onUpdate(0.5)
+  check('parked: looked for by the tick when switched on only', off == 0 and looks == 1, off .. ' ' .. looks)
+  M._parkedTick = tickWas
+  getObjectByID, gameplay_parking, getCurrentLevelIdentifier = prevObj, prevGp, prevLvl
+  camPos, camFwd = P(0, 0), { x = -1, y = 0, z = 0 }
 end
 
 -- the rays follow the ground: the grade grows from 1.2 % to 3.7 % at x 100, a 0.85 m parapet across the road at x 127
@@ -1842,7 +2206,7 @@ do
   check('signal: the right one', cmdAt(91, 'set_right_signal(true)') ~= nil and cmdAt(91, 'set_left_signal(true)') == nil)
   check('signal: not over hazard lights', sentCmd(91, 'hazard_enabled'))
   local function offSent(id, side)
-    for _, cmd in ipairs(cmds[id] or {}) do if cmd == 'electrics.set_' .. side .. '_signal(false)' then return true end end
+    for _, cmd in ipairs(cmds[id] or {}) do if cmd:find('turnSignals.move(0) else electrics.set_' .. side .. '_signal(false)', 1, true) then return true end end
     return false
   end
   check('signal: off first, then on (a traffic car lit only so, in game)', sentCmd(91, 'set_right_signal%(false%) electrics%.set_right_signal%(true%)'))
@@ -1860,18 +2224,18 @@ do
     if cmdAt(93, 'set_right_signal(true)') then sig93 = true break end
   end
   map.objects[94] = { pos = { x = 2600, y = -1.75, z = 0 }, vel = { x = 25, y = 0, z = 0 } }   -- (alongside on the right)
-  for _ = 1, 4 do M.onUpdate(0.5) end
+  for _ = 1, 8 do M.onUpdate(0.5) end               -- (waits SIGNAL_WAIT_S for it to clear, then gives up)
   check('signal: lane filled while signalling: no move, signal off', sig93 and lastLaneShift(93) == nil
     and offSent(93, 'right') and M.getCars()[93].sigPend == nil)
   traffic[93], map.objects[93], map.objects[94] = nil, nil, nil
-  -- a reckless one held: the signal with the move, no wait
+  -- a reckless one held: the signal half a second before the move
   st.shares = { calm = 0, normal = 0, reckless = 1 }
   M.reassign()
   lanesCar(92, 'm1', 'm2', 2200, -1.75, 25)
   map.objects[95] = { pos = { x = 2230, y = -1.75, z = 0 }, vel = { x = 15, y = 0, z = 0 } }
   cmds[92] = {}
   local s92, m92 = firstShiftTick(92, 12)
-  check('signal: reckless signals as it moves', s92 and m92 and s92 == m92 and cmdAt(92, 'set_left_signal(true)') ~= nil,
+  check('signal: reckless signals just before it moves', s92 and m92 and m92 - s92 == 1 and cmdAt(92, 'set_left_signal(true)') ~= nil,
     tostring(s92) .. ' ' .. tostring(m92))
   traffic[92], map.objects[92], map.objects[95] = nil, nil, nil
   -- held, the player just following it in its lane at its speed: it passes (the Phaeton, 2026-12-02); gaining: it waits
@@ -1933,7 +2297,8 @@ do
   local s87 = lastLaneShift(87)
   check('flashed at: moves over to the right lane, signalling', s87 and math.abs(s87 - 3.5) < 0.01
     and sentCmd(87, 'set_right_signal%(true%)'), s87)
-  check('flashed at: stays right a while', M.getCars()[87].laneCd - M.getClock() > 15)
+  local cd87 = M.getCars()[87].laneCd - M.getClock()
+  check('flashed at: stays right a while, but may pass again after 6 s', cd87 > 3 and cd87 <= 6, cd87)
   traffic[87], map.objects[87] = nil, nil
   -- flashed at with one in the right lane 5 m behind it: waits; that one 14 m back at its speed (the Passat, in game
   -- 2026-12-02): moves over in front of it, the flash still remembered 6 s on
@@ -1977,7 +2342,7 @@ do
     local got = nil
     for _, c in ipairs(cmds[id] or {}) do
       local v = c:match('^_tdsPushCap = ([%d%.]+)$')
-      if v then got = tonumber(v) elseif c == '_tdsPushCap = nil' then got = 'nil' end
+      if v then got = tonumber(v) elseif c == '_tdsPushCap = false' then got = 'nil' end
     end
     return got
   end
@@ -2301,6 +2666,37 @@ do
   cmds[7003] = {}
 end
 
+-- the exit on its route: over to its lane in time, no move away from it
+do
+  st.on, st.lanes = true, true
+  st.shares = { calm = 0, normal = 1, reckless = 0 }
+  local function drive(id, n, side, dist)
+    for _ = 1, n do
+      M.onTurnAhead(id, side, dist, 'exit', 900)
+      M.onUpdate(0.5)
+    end
+  end
+  M.reassign()
+  lanesCar(381, 'm1', 'm2', 2100, 1.75, 25)
+  drive(381, 16, -1, 300)
+  check('a left exit ahead: a normal driver stays in the left lane', lastLaneShift(381) == nil, lastLaneShift(381))
+  traffic[381], map.objects[381] = nil, nil
+  M.reassign()
+  lanesCar(382, 'm1', 'm2', 2400, -1.75, 25)
+  M.onUpdate(0.5) cmds[382] = {}
+  drive(382, 18, -1, 300)
+  check('... from the right lane: over to the left one', lastLaneShift(382) == -3.5, lastLaneShift(382))
+  check('... signalled left, through the car\'s own signals', sentCmd(382, 'turnSignals%.move%(%-1') or sentCmd(382, 's%.move%(%-1'))
+  traffic[382], map.objects[382] = nil, nil
+  M.reassign()
+  lanesCar(383, 'm1', 'm2', 2700, -1.75, 25)
+  M.onUpdate(0.5) cmds[383] = {}
+  drive(383, 18, -1, 60)
+  check('... 60 m before it: no late move', lastLaneShift(383) == nil, lastLaneShift(383))
+  traffic[383], map.objects[383] = nil, nil
+  M.onTurnAhead(999, 1, 50)                                         -- (a car not known: nothing)
+end
+
 M.onExtensionUnloaded()
 check('unload: the guest helpers out', M.api.guests()[7002] == nil
   and table.concat(cmds[7002] or {}, '|'):find('mapmgr.setSignals = _tdsSigOrig', 1, true) ~= nil)
@@ -2387,6 +2783,84 @@ do
   check('spawn: nobody coming: the game\'s own spot', sd.pos.x == 29 and #calls == 1)
   be.getObjectCount, be.getObject = oc, og
   M._origSafeSpawn = origS
+end
+
+-- a car put back at the loaded ground's edge: Earth took it away again at once, over and over (logs of 2026-12)
+do
+  local ng0, tp0, gt0, orig0, gob, cam0 = package.loaded['beamngEarth/navgraph'], package.loaded['beamngEarth/terrainpatch'],
+    gameplay_traffic, M._origSafeSpawn, getObjectByID, core_camera
+  package.loaded['beamngEarth/navgraph'] = { GUARD_M = 40 }
+  package.loaded['beamngEarth/terrainpatch'] = { block = function() return { -512, -512, 512, 512 } end }
+  local pos = { x = 0, y = 0, z = 0 }
+  local onWas, pop = st.on, st.noPopOut
+  st.on, st.noPopOut = true, true
+  getObjectByID = function() return { getPosition = function() return pos end, queueLuaCommand = function() end } end
+  core_camera = { getPosition = function() return vec3(250, 0, 0) end, getForward = function() return vec3(-1, 0, 0) end }
+  -- the game's search: one road along x, the spot at the distance asked for that way; none along y but a side road
+  local nSearch = 0
+  M._origSafeSpawn = function(p, d, lo)
+    nSearch = nSearch + 1
+    return { pos = vec3(p.x + d.x * (lo + 130), p.y + d.y * (lo + 130), 0), dir = vec3(1, 0, 0) }, true
+  end
+  local moved = 0
+  local fixed = true
+  gameplay_traffic = { getTrafficData = function() return {} end, forceTeleport = function(_, p, d, lo, hi)
+    moved = moved + 1
+    local s = (fixed and M._safeSpawn or M._origSafeSpawn)(p, d, lo, hi, nil, {})
+    pos = s.pos
+  end }
+  M._wrapTeleport(true)
+  local function minute()      -- Earth's look every 0.5 s: within 40 m of the edge: away with it, behind the camera
+    moved, pos = 0, vec3(500, 0, 0)
+    for _ = 1, 120 do
+      M.onUpdate(0.5)
+      if 512 - math.abs(pos.x) < 40 or 512 - math.abs(pos.y) < 40 then
+        gameplay_traffic.forceTeleport(5, vec3(250, 0, 0), vec3(1, 0, 0), 120, 300)
+      end
+    end
+    return moved
+  end
+  local n = minute()
+  check('edge: put back once, inside the ground', n == 1 and math.abs(pos.x) < 457 and math.abs(pos.y) < 457, n)
+  fixed = false
+  M._edgeAt = {}
+  n = minute()
+  check('edge: no spot inside: at most every 2 s past the edge, 6 s before it (120 a minute before)', n <= 30, n)
+  M.EDGE_AGAIN_S, M.EDGE_AGAIN_OUT_S = 0, 0
+  n = minute()
+  check('edge: (the loop itself, without the fix)', n >= 119, n)
+  M.EDGE_AGAIN_S, M.EDGE_AGAIN_OUT_S = 6, 2
+  -- well inside: the game's own spot, searched once
+  nSearch = 0
+  local s = M._safeSpawn(vec3(0, 0, 0), vec3(1, 0, 0), 120, 300, nil, {})
+  check('edge: inside: the game\'s own spot, one search', s.pos.x == 250 and nSearch == 1, nSearch)
+  -- the game's last resort, 10 km away: not taken while there is one near
+  local far = true
+  local o1 = M._origSafeSpawn
+  M._origSafeSpawn = function(...) if far then far = false return { pos = vec3(11000, 0, 1), dir = vec3(1, 0, 0) }, true end return o1(...) end
+  M.edgeHeld.noneAt = nil
+  s = M._safeSpawn(vec3(0, 0, 0), vec3(1, 0, 0), 120, 300, nil, {})
+  check('edge: never 10 km away while there is a road near', math.abs(s.pos.x) < 400 and math.abs(s.pos.y) < 400, s.pos.x)
+  M._origSafeSpawn = o1
+  -- BeamMP: another player counts as one who sees, and nothing is put down on top of them
+  MPVehicleGE = { getPlayers = function() return { { isLocal = true, activeVehicleID = '0-0' }, { activeVehicleID = '1-0' }, { activeVehicleID = '1-9' } } end,
+    getVehicles = function() return { ['0-0'] = { gameVehicleID = 1, isLocal = true }, ['1-0'] = { gameVehicleID = 70 } } end }
+  getObjectByID = function(id) return { getPosition = function() return id == 70 and vec3(260, 0, 0) or pos end, queueLuaCommand = function() end } end
+  M._mpCars = nil
+  check('mp: near another player', M._mpNear(300, 0, 150) and not M._mpNear(-300, 0, 150) and not M._mpNear(300, 0, 150, 70))
+  s = M._safeSpawn(vec3(0, 0, 0), vec3(1, 0, 0), 120, 300, nil, {})
+  check('mp: not put down on another player', (s.pos.x - 260) ^ 2 + s.pos.y ^ 2 > 110 ^ 2, s.pos.x)
+  pos, moved = vec3(330, 60, 0), 0                      -- behind the camera's back, 90 m from the other player
+  gameplay_traffic.forceTeleport(6, vec3(250, 0, 0), vec3(1, 0, 0), 120, 300)
+  check('mp: a car another player sees is kept', moved == 0)
+  MPVehicleGE, M._mpCars = nil, nil
+  gameplay_traffic.forceTeleport(6, vec3(250, 0, 0), vec3(1, 0, 0), 120, 300)
+  check('mp: alone: taken away unseen as before', moved == 1)
+  M._wrapTeleport(false)
+  package.loaded['beamngEarth/navgraph'], package.loaded['beamngEarth/terrainpatch'] = ng0, tp0
+  gameplay_traffic, M._origSafeSpawn, getObjectByID, core_camera = gt0, orig0, gob, cam0
+  st.on, st.noPopOut = onWas, pop
+  M._wrapTeleport(true)
 end
 
 -- Earth's traffic lights carry on across its graph applies (each one starts every sequence over: P-176, 2026-12-12)

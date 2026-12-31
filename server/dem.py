@@ -66,6 +66,7 @@ from mtrelease import COVERAGE_URL, MT_RELEASE, mapterhorn_cache_prefix, pinned_
 import netfetch
 import polardem
 import revisit
+import sharedmem
 import staging
 import xproc
 
@@ -707,6 +708,24 @@ def _tile_xy(lat, lon, z):
     """Web-Mercator tile (x, y) holding (lat, lon) at zoom z."""
     fast.require(565, "DEM tile coordinates")
     return fast._ef.dem_xy(lat, lon, z, MAX_LAT)
+
+
+def _unpack_tile(path):
+    with open(path, "rb") as fh:
+        return fast._ef.f32_unpack(fh.read())
+
+
+def _shared_tile(path):
+    """The packed mirror's tile at path in memory the server's processes share (sharedmem.py), or None."""
+    if not sharedmem.blocks():
+        return None
+
+    with open(path, "rb") as fh:        # (its name and its bytes from one handle: sharedmem.file_name)
+        def make():
+            a = fast._ef.f32_unpack(fh.read())
+            return a if a.dtype == np.float32 and a.size == TILE * TILE else None   # (damaged: the caller's own read)
+        a = sharedmem.take("dem|" + sharedmem.file_name(path, fh), TILE * TILE * 4, make)
+    return None if a is None else a.view(np.float32).reshape(TILE, TILE)
 
 
 def _stale(marks):
@@ -1750,9 +1769,10 @@ class Dem:
         try:
             if time.time() - os.path.getmtime(path) > MIRROR_MAX_AGE_S:
                 return None
-            if MIRROR_ZSTD:             # (packed: this process's own array, not a shared mapping)
-                with open(path, "rb") as fh:
-                    a = fast._ef.f32_unpack(fh.read()).reshape(TILE, TILE)
+            if MIRROR_ZSTD:             # (packed: unpacked by the first process that asks, one copy for them all)
+                a = _shared_tile(path)
+                if a is None:           # (nothing shared here: this process's own array)
+                    a = _unpack_tile(path).reshape(TILE, TILE)
             else:
                 a = np.asarray(np.load(path, mmap_mode="r", allow_pickle=False))
         except (OSError, ValueError, EOFError):
@@ -1797,9 +1817,10 @@ class Dem:
         import multiprocessing
         if prune and multiprocessing.current_process().name == "MainProcess":
             threading.Thread(target=self._mirror_prune, daemon=True, name="dem-mirror-prune").start()
-        if MIRROR_ZSTD:                 # (its own array either way: not read back)
+        if MIRROR_ZSTD and not sharedmem.blocks():      # (its own array either way: not read back)
             return np.ascontiguousarray(a, np.float32)
-        return self._mirror_get(key, readback=True)
+        got = self._mirror_get(key, readback=True)      # (shared: what the file holds now, another process's or this)
+        return np.ascontiguousarray(a, np.float32) if got is None and MIRROR_ZSTD else got
 
     # (a process's first write prunes: the count of a session's own writes alone never reached the threshold when
     # each run wrote less, and the mirror grew past MIRROR_MB across sessions: 6.3 GB on a Steam Deck, 2026-10-23)

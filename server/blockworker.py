@@ -3765,7 +3765,7 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
             feats.append(f)
     surf = getattr(_s, "surface", None)
     return snowroad.road_lines(feats, frame, getattr(surf, "urban", None), getattr(_s, "widths", None), ground_only,
-                               (x0 - m, y0 - m, x1 + m, y1 + m), bridges)
+                               (x0 - m, y0 - m, x1 + m, y1 + m), bridges, whole=not ground_only or bridges)
 
 
 def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None, seat=None, input_dir=None):
@@ -3809,10 +3809,10 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     mark("map")
     import snowroad
     snow = snowroad.snow_of(wear)       # (winter W3: the paint, decks and sidewalks on their winter copies, the banks)
-    snow_lines = None
+    snow_lines = snow_decks = None
     if snow is not None:
-        snow_lines = _snow_lines(frame, bbox)
-        chunks = snowroad.remap_chunks(chunks, snow_lines, snow)
+        snow_lines, snow_decks = _snow_lines(frame, bbox), _snow_lines(frame, bbox, bridges=True)
+        chunks = snowroad.remap_chunks(chunks, snow_lines, snow, snow_decks)
         mark("snow")
     mesh = roadmeshmod.build(frame, chunks, elev, origin, lift, clip=bbox, follow=True, q=q, drawn=drawn,
                              context=ctx, clip_poly=quad)
@@ -3830,7 +3830,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     if snow is not None:
         bm = snowroad.bank_mesh(snow, _snow_lines(frame, bbox, True), snowroad.crossing_cuts(chunks), bbox,
                                 lambda xy: roadmeshmod.drawn_ground(frame, drawn, xy, q), origin,
-                                _snow_lines(frame, bbox, bridges=True))
+                                snow_decks)
         bm = _clip_mesh(bm, origin, quad) if bm is not None else None
         if bm is not None:
             cdae.write(os.path.join(out_dir, names["bank"]), bm[0], bm[1], uvs=bm[2], material=bm[3],

@@ -9,6 +9,7 @@ use pyo3::types::{PyDict, PyList, PyString};
 
 use super::pyobj::{items, lower_is, py_str, py_strip};
 use super::pyobj::CArr1;
+use super::regional::tagged_share;
 
 /// Python's str.lower() of s: ASCII by itself, anything else by CPython's own (its Unicode tables and special
 /// casing: the token is an output, Spec.surf).
@@ -508,21 +509,6 @@ pub fn regional_tagged_share<'py>(layers: Vec<(Vec<String>, Vec<String>, Vec<Opt
         }
     }
     Ok(tagged_share(rows.into_iter()))
-}
-
-fn tagged_share<'a>(rows: impl Iterator<Item = (&'a str, bool, f64)>) -> Option<f64> {
-    let mut seen = std::collections::HashSet::new();
-    let (mut tagged, mut all) = (0.0, 0.0);
-    for (id, has, len) in rows {
-        if !len.is_finite() || !seen.insert(id) {
-            continue;
-        }
-        all += len;
-        if has {
-            tagged += len;
-        }
-    }
-    (all > 0.0).then(|| tagged / all)
 }
 
 #[cfg(test)]

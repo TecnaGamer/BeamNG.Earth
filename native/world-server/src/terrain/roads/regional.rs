@@ -7,11 +7,17 @@ use super::{
 };
 use std::collections::HashSet;
 
+// The Python server's own formula.
+#[rustfmt::skip]
+#[path = "../../../../earthfast/src/roadnet/regional.rs"]
+mod formula;
+
 const N: usize = REGIONAL_CLASSES.len();
 const MIN_ROADS: usize = 3;
 const MIN_M: f64 = 3000.;
 const POOL_M: f64 = 1500.;
 const SHARE: f64 = 0.75;
+const US_TAGGED: f64 = 0.35;
 
 #[derive(Clone, Copy)]
 pub struct Road<'a> {
@@ -38,6 +44,24 @@ fn index(class: &str) -> Option<usize> {
 impl Decision {
     pub fn is_unpaved(&self, class: &str) -> bool {
         index(class).is_some_and(|i| self.unpaved[i])
+    }
+
+    /// Mappers in the US tag the gravel roads and leave the paved ones
+    /// without a surface. Where most have none, the vote says little.
+    /// Service roads do not count: driveways are seldom tagged anywhere.
+    /// roads: all that voted, the neighbours' too.
+    pub fn in_us(self, roads: &[Road<'_>]) -> Self {
+        let sample = roads
+            .iter()
+            .filter(|r| r.class != "service" && index(r.class).is_some())
+            .map(|r| (r.id, r.surface.is_some(), r.length_m));
+        if formula::tagged_share(sample).is_some_and(|share| share < US_TAGGED) {
+            return Self {
+                unpaved: [false; N],
+                ..self
+            };
+        }
+        self
     }
 }
 
@@ -229,6 +253,34 @@ mod tests {
         assert!(vote.complete && vote.is_unpaved("service"));
         let partial = resolve(&home, || Err("offline"));
         assert!(!partial.complete && !partial.is_unpaved("service"));
+    }
+
+    #[test]
+    fn us_vote_needs_enough_roads_with_a_surface() {
+        let with = |untagged| {
+            let mut roads = vec![road("a", 1400.), road("b", 1400.), road("c", 1400.)];
+            roads.iter_mut().for_each(|r| r.class = "residential");
+            // An untagged driveway does not count.
+            for (id, class, length_m) in [("d", "residential", untagged), ("e", "service", 90000.)]
+            {
+                roads.push(Road {
+                    class,
+                    surface: None,
+                    ..road(id, length_m)
+                });
+            }
+            roads
+        };
+        for (untagged, gravel) in [(7800., true), (7801., false)] {
+            let roads = with(untagged);
+            let vote = resolve(&roads, || Ok(vec![]));
+            assert!(vote.is_unpaved("residential") && vote.is_unpaved("service"));
+            assert_eq!(vote.in_us(&roads).is_unpaved("residential"), gravel);
+            assert_eq!(vote.in_us(&roads).is_unpaved("service"), gravel);
+        }
+        assert!(resolve(&with(7800.)[..3], || Ok(vec![]))
+            .in_us(&[])
+            .is_unpaved("residential"));
     }
 
     #[test]

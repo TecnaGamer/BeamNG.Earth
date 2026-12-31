@@ -118,7 +118,7 @@ M.LANE_GRACE_MS = 4.0      -- ... a mid lane this far ahead of its share still r
 -- 'roadSurf' / 'roadCol' / 'roadDrive' / 'roadFar' (roads.lua walkKind): a road tile's drawn surfaces, its lean collision
 -- meshes, its decks and tunnels, the far geotiles' parts, each its own estimate ('roadWalk': the rest, drawn buildings,
 -- rails, wires), started at roadWalk's guess.
-M.PRIOR = { cdae = 3.0, dae = 8.0, reveal = 0.05, delete = 0.3, cdaeTex = 3.0, material = 0.3, matDelete = 0.2, cdaeTex128 = 3.9, cdaeTex256 = 4.0, cdaeTex512 = 4.2, retex = 1.0, roadChunk = 0.5, roadDelete = 0.05, roadWalk = 3.0, roadSurf = 3.0, roadCol = 3.0, roadDrive = 3.0, roadFar = 3.0, fuel = 3.0, rim = 3.0 }
+M.PRIOR = { cdae = 3.0, dae = 8.0, reveal = 0.05, delete = 0.3, cdaeTex = 3.0, material = 0.3, matDelete = 0.2, cdaeTex128 = 3.9, cdaeTex256 = 4.0, cdaeTex512 = 4.2, retex = 1.0, roadChunk = 0.5, roadDelete = 0.05, roadWalk = 3.0, roadSurf = 3.0, roadCol = 3.0, roadDrive = 3.0, roadFar = 3.0, fuel = 3.0, rim = 3.0, hybridTraffic = 0.5, hybridSetup = 1.0 }
 -- Due work (setDue / reserve; 2026-11-14, Steam Deck 45 mph drives in Fells Point and Des Moines: the road surface was
 -- missing under the car in 23 % of checks with its tile's data in, parts drawn a median 4.3 s after their data; the
 -- road meshes waited on the bucket in 98 % of the frames they waited at all - 2 ms a frame, the far tiles' 4 ms units

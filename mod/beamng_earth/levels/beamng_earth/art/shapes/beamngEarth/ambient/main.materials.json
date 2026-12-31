@@ -1,0 +1,151 @@
+{
+  "bne_auto_body": {
+    "name": "bne_auto_body",
+    "mapTo": "bne_auto_body",
+    "version": 1.5,
+    "doubleSided": true,
+    "persistentId": "4cbe9075-6c1b-5449-bf5c-d5f9a1e465e5",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "roughnessFactor": 0.45,
+        "metallicFactor": 0.15,
+        "instanceDiffuse": true
+      },
+      {},
+      {},
+      {}
+    ],
+    "class": "Material"
+  },
+  "bne_auto_glass": {
+    "name": "bne_auto_glass",
+    "mapTo": "bne_auto_glass",
+    "version": 1.5,
+    "doubleSided": true,
+    "persistentId": "ba4695fe-ea1d-5ccb-b267-c7f35557c302",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.065,
+          0.11,
+          0.16,
+          1
+        ],
+        "roughnessFactor": 0.45,
+        "metallicFactor": 0.15
+      },
+      {},
+      {},
+      {}
+    ],
+    "class": "Material"
+  },
+  "bne_auto_trim": {
+    "name": "bne_auto_trim",
+    "mapTo": "bne_auto_trim",
+    "version": 1.5,
+    "doubleSided": true,
+    "persistentId": "987bcdfc-41dc-57ce-867e-3b177778679d",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.035,
+          0.04,
+          0.046,
+          1
+        ],
+        "roughnessFactor": 0.45,
+        "metallicFactor": 0.15
+      },
+      {},
+      {},
+      {}
+    ],
+    "class": "Material"
+  },
+  "bne_auto_alloy": {
+    "name": "bne_auto_alloy",
+    "mapTo": "bne_auto_alloy",
+    "version": 1.5,
+    "doubleSided": true,
+    "persistentId": "acdfb2d1-ed0b-5c75-a7b8-ab503bbe5675",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.54,
+          0.56,
+          0.58,
+          1
+        ],
+        "roughnessFactor": 0.45,
+        "metallicFactor": 0.15
+      },
+      {},
+      {},
+      {}
+    ],
+    "class": "Material"
+  },
+  "bne_auto_white": {
+    "name": "bne_auto_white",
+    "mapTo": "bne_auto_white",
+    "version": 1.5,
+    "doubleSided": true,
+    "persistentId": "ebf14feb-001c-5d92-b733-597598b1f9fd",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.94,
+          0.94,
+          0.87,
+          1
+        ],
+        "roughnessFactor": 0.45,
+        "metallicFactor": 0.15,
+        "emissiveFactor": [
+          0.94,
+          0.94,
+          0.87
+        ]
+      },
+      {},
+      {},
+      {}
+    ],
+    "class": "Material"
+  },
+  "bne_auto_tail": {
+    "name": "bne_auto_tail",
+    "mapTo": "bne_auto_tail",
+    "version": 1.5,
+    "doubleSided": true,
+    "persistentId": "34989b4d-6ecf-58ca-9d89-b0b997d39259",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.81,
+          0.026,
+          0.008,
+          1
+        ],
+        "roughnessFactor": 0.45,
+        "metallicFactor": 0.15,
+        "emissiveFactor": [
+          0.81,
+          0.026,
+          0.008
+        ]
+      },
+      {},
+      {},
+      {}
+    ],
+    "class": "Material"
+  }
+}
