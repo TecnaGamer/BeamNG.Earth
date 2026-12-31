@@ -224,44 +224,29 @@ def geometry(built, frame, terrain_uv, terrain_uv2, terrain_material, surface=No
 PROJECTED = 'bne_sheer_ground'
 
 
+def _weight_inputs(built, up):
+    import fast
+    fast.require(742, "distant cliff weights")
+    fast.require_abi("CLIFF_WEIGHT_ABI", 1, "distant cliff weights")
+    return fast._ef, np.require(built.planar, float, "CA"), np.require(up, float, "CA")
+
+
 def _wall_weight(built, step, up):
     import colormatch
-    # Reuse the full-resolution slopes from far_local_mesh, even on
-    # simplified tiles. The apron and feather are in metres across LODs.
-    x, y = np.rint(built.planar * (len(built.grid) - 1)).astype(np.intp).T
-    core = np.zeros(built.grid.shape, bool)
-    steep = up < .38
-    core[y[steep], x[steep]] = True
-    apron = colormatch.dilate(core, max(1, round(22. / step)))
-    field = colormatch.dt_blur(apron[:, :, None], max(1., 12. / step))
-    coverage = np.clip((field[y, x, 0] - .045) / .82, 0., 1.)
-    # Neighbouring tiles can have different interiors and grid steps.
-    # At the shared edge trust the slope itself, then ease into the apron.
-    edge = np.minimum(built.planar, 1 - built.planar).min(axis=1) * built.size
-    blend = np.clip(edge / 22., 0., 1.)
-    # Keep the same 2x stretch threshold as the streamed rock, including
-    # narrow ledges too small to survive the blurred coverage mask alone.
-    wall = np.clip((.89 - up) / .39, 0., 1.)
-    coverage = np.maximum(coverage, np.clip((.66 - up) / .16, 0., 1.))
-    return (wall + blend * (coverage - wall)) * np.clip((.99 - up) / .22, 0., 1.)
+    ef, xy, slope = _weight_inputs(built, up)
+    core, radius, sigma = ef.cliff_apron(xy, slope, built.grid.shape, step)
+    # Keep the blur's pacing loop outside both native calls.
+    apron = colormatch.dilate(core, radius)
+    field = colormatch.dt_blur(apron[:, :, None], sigma)
+    return ef.cliff_wall_weights(xy, slope, built.size, field[:, :, 0])
 
 
 def _ledge_weight(built, step, up):
     """Recover short outcrops missed by averaged normals on the two finest grids."""
     import sheerrock
-    # The near detector tests the steepest corner, so opposite sides
-    # of a narrow fold do not cancel. Require several cells at 2x stretch.
+    ef, xy, slope = _weight_inputs(built, up)
     rise = sheerrock._rise_squared(built.grid)
-    if np.count_nonzero(rise >= 3. * step * step) < 8:
-        return None
-    # Like the near skin, share the strongest incident slope at each
-    # vertex. Work on the small grid before gathering the mesh indices.
-    z = np.pad(rise, 1)
-    peak = np.maximum.reduce((z[:-1, :-1], z[1:, :-1], z[:-1, 1:], z[1:, 1:]))
-    x, y = np.rint(built.planar * (len(built.grid) - 1)).astype(np.intp).T
-    corner = step / np.sqrt(step * step + peak[y, x])
-    # Protect level shelves and the roadway at the lip of a cutting.
-    return np.clip((.99 - up) / .21, 0., 1.) * np.clip((.61 - corner) / .11, 0., 1.)
+    return ef.cliff_ledge_weights(xy, slope, step, np.require(rise, requirements="CA"))
 
 
 ROCK_FACTOR = 1.6      # the far rock layer's baseColorFactor (cliffmaterials.lua); the near wall's is 1

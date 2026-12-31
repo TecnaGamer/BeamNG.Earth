@@ -57,6 +57,7 @@ MODULES = (
     "test_check_locales_tool", "test_i18n_readable",
     "test_rock_mask",
     "test_species", "test_bridgerailings",
+    "test_cliff_weight",
     "test_hklamps",
     "test_hkbuildings",
     "test_worldlab",
