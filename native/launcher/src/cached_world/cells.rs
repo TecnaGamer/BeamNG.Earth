@@ -7,10 +7,11 @@ use super::{elevation::Mode, invalid, layout};
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
     cells::{
-        fetch::{Cells, Ticket},
+        fetch::{Cells, Ticket, COVER_URL},
+        index::Index,
         near,
         source::{Build, Source},
-        supply::ForJobs,
+        supply::{ForJobs, Patience},
         switch::{self, Env},
     },
     elevation::fetch::Transport,
@@ -31,6 +32,8 @@ const OVERTURE: &str = env!("EARTH_OVERTURE_RELEASE");
 /// overturepick.SWITCH_URL.
 const SWITCH: &str = "https://raw.githubusercontent.com/TecnaGamer/BeamNG.Earth-data/main/cdn.json";
 pub(super) const TILES: &str = "https://tiles.tgforever.net";
+/// Another address of the ground cover, for tests.
+const COVER: &str = "BNGEARTH_WORLDCOVER_URL";
 /// To connect, and for each read. The start waits less for the small files.
 const PATIENCE: Duration = Duration::from_secs(15);
 
@@ -48,7 +51,8 @@ pub(super) fn mode(plan: &Plan, get: impl Fn(&str) -> Option<OsString>) -> io::R
     Ok(if offline { Mode::Disk } else { Mode::Download })
 }
 
-type Way = Option<(String, Arc<dyn Transport>)>;
+type Host = (String, Arc<dyn Transport>);
+type Way = Option<Host>;
 
 /// Blocks of one player whose cells are still wanted: as many as can be built.
 const BLOCKS: usize = 3;
@@ -129,19 +133,6 @@ impl Start {
         for_worker(build, build.is_some() && self.tiles.is_some())
     }
 
-    /// The build's name.
-    pub(super) fn build(&self) -> String {
-        self.build
-            .as_ref()
-            .map_or_else(String::new, |b| b.name.to_string())
-    }
-
-    /// The downloads. None: no cells, or no request.
-    pub(super) fn fetch(self, cache: &Path) -> Option<Cells> {
-        let (base, way) = self.tiles?;
-        Some(Cells::new(cache, self.build?, Some((&base, way))))
-    }
-
     /// The environment, with the release that was chosen here. A later answer
     /// may replace the switch file while the server starts.
     pub(super) fn pinned<'a>(
@@ -155,22 +146,98 @@ impl Start {
     }
 }
 
+/// And where the files are that no build has.
+pub(super) struct Begun {
+    start: Start,
+    /// The host of the second archives and their indexes, if this session reads them.
+    second: Option<(Host, Vec<(&'static str, Index)>)>,
+    /// The host of the ground cover, if it may be asked.
+    cover: Way,
+}
+
+impl std::ops::Deref for Begun {
+    type Target = Start;
+    fn deref(&self) -> &Start {
+        &self.start
+    }
+}
+
+impl Begun {
+    /// For the worker's environment, in place of what is there.
+    pub(super) fn worker(&self, mode: Mode) -> Vec<(&'static str, String)> {
+        let mut out = self.start.worker(mode);
+        // A worker that does not ask finds what it has on disk by itself.
+        if self.start.build.is_some() && self.start.tiles.is_some() {
+            let second = self.second.as_ref().map_or("off", |((base, _), _)| base);
+            out.push(("BNGE_BNWT_URL", second.to_owned()));
+        }
+        out
+    }
+
+    /// The downloads. None: no cells, or no request.
+    pub(super) fn fetch(self, cache: &Path) -> Option<Downloads> {
+        let ((base, way), build) = (self.start.tiles?, self.start.build?);
+        let second = self.second.map(|((base, way), indexes)| {
+            Cells::second(cache, &build.overture, indexes, (&base, way))
+        });
+        Some(Downloads {
+            second: second.unwrap_or_default(),
+            cover: (self.cover).map(|(base, way)| Cells::cover(cache, (&base, way))),
+            build: build.name.clone(),
+            cells: Cells::new(cache, build, Some((&base, way))),
+        })
+    }
+}
+
+/// All that this server downloads for the map.
+pub(super) struct Downloads {
+    pub cells: Cells,
+    build: String,
+    second: Vec<(&'static str, Cells)>,
+    cover: Option<Cells>,
+}
+
+impl Downloads {
+    /// For the worker: it asks for all of them.
+    pub(super) fn supply(&self) -> ForJobs {
+        let (cells, build) = (self.cells.clone(), self.build.clone());
+        let jobs = ForJobs::new(cells, build, Patience::default());
+        let jobs = jobs.and_second(self.second.clone());
+        match &self.cover {
+            Some(cover) => jobs.and_cover(cover.clone()),
+            None => jobs,
+        }
+    }
+
+    pub(super) fn stop(&self) {
+        self.cells.stop();
+        self.second.iter().for_each(|(_, cells)| cells.stop());
+        self.cover.iter().for_each(Cells::stop);
+    }
+}
+
 /// `connect` makes the way to an address, or says what is wrong with it.
 pub(super) fn open(
     cache: &Path,
     [cells, elevation]: [Mode; 2],
     env: impl Fn(&str) -> Option<OsString>,
     connect: impl Fn(&str, &str, Duration) -> io::Result<(String, Arc<dyn Transport>)>,
-) -> io::Result<Start> {
-    let mut start = Start {
+) -> io::Result<Begun> {
+    let start = Start {
         elevation: None,
         build: None,
         tiles: None,
         notes: Vec::new(),
     };
+    let mut begun = Begun {
+        start,
+        second: None,
+        cover: None,
+    };
+    let start = &mut begun.start;
     let pinned = env("BNGE_DEM_CDN").is_some();
     if cells == Mode::Off && (elevation != Mode::Download || pinned) {
-        return Ok(start);
+        return Ok(begun);
     }
     let text = |key: &str| {
         let value = env(key).unwrap_or_default().into_string();
@@ -209,7 +276,7 @@ pub(super) fn open(
             start.notes = source.notes();
             let why = "no elevation release is known";
             start.notes.push(format!("map cells: not used: {why}"));
-            return Ok(start);
+            return Ok(begun);
         }
     };
     if cells != Mode::Off {
@@ -241,10 +308,25 @@ pub(super) fn open(
             }
         });
         start.build = build.ok();
+        // Only for a worker that asks: nothing else reads them yet.
+        let worker = env("BNGEARTH_JOB_WORKER").is_some_and(|set| !set.is_empty());
+        if start.build.is_some() && download && worker {
+            let by_hand = text("BNGE_BNWT_URL")?;
+            if switch::second(&by_hand, &switch, overture) {
+                let way = way(true, "BNGE_BNWT_URL", host)?.expect("wanted");
+                match source.second(Some(&way), overture) {
+                    Ok(indexes) => begun.second = Some((way, indexes)),
+                    Err(why) => start
+                        .notes
+                        .push(format!("map cells: no second archives: {why}")),
+                }
+            }
+            begun.cover = way(true, COVER, COVER_URL)?;
+        }
     }
     start.notes.splice(..0, source.notes());
     start.elevation = Some(release);
-    Ok(start)
+    Ok(begun)
 }
 
 #[cfg(test)]

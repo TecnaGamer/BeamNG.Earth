@@ -27,7 +27,6 @@ use earth_launcher::{player::Performance, server_env::Environment};
 use earth_transport::{Options, StartError};
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
-    cells::supply::{ForJobs, Patience},
     elevation::{aside::Aside, mirror},
     jobs::Shared,
     map_store::Store,
@@ -278,10 +277,10 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         let _ = writeln!(io::stderr(), "earthd: {note}");
     }
     let (root, download) = elevation::open(cache, fetch, start.pinned(|key| env::var_os(key)))?;
-    let (for_worker, build) = (start.worker(cells_mode), start.build());
+    let for_worker = start.worker(cells_mode);
     let ahead = start.fetch(cache);
-    let supply = ahead.clone().filter(|_| program.is_some());
-    let supply = supply.map(|cells| Arc::new(ForJobs::new(cells, build, Patience::default())));
+    let supply = ahead.as_ref().filter(|_| program.is_some());
+    let supply = supply.map(|downloads| Arc::new(downloads.supply()));
     let roads = roads(cache, live, |k| env::var_os(k))?;
     let Some(Value::Path(profile)) = plan.get("--user-dir") else {
         return Err(invalid("--user-dir"));
@@ -510,7 +509,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         pool.enable_window();
     }
     if let Some(cells) = &ahead {
-        pool.watch(Box::new(cells::Ahead::new(cells.clone(), supply)));
+        pool.watch(Box::new(cells::Ahead::new(cells.cells.clone(), supply)));
     }
     let service = Cached {
         winter: preset,
