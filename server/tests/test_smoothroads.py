@@ -182,7 +182,7 @@ class SettingTest(unittest.TestCase):
         self.assertEqual(env[smoothroads.ENV], "on")
         self.assertEqual({k: env[k] for k in smoothroads.BUILD}, {**smoothroads.BUILD, "BNE_GRADE_MAJOR": "60"}, "one set by hand stays")
         self.assertTrue(revisit.keyed_env(smoothroads.ENV) and all(revisit.keyed_env(k) for k in smoothroads.BUILD))
-        self.assertEqual(revisit.keyed_value(smoothroads.ENV, "on"), "BNE_SMOOTH_ROADS=on@v2")
+        self.assertEqual(revisit.keyed_value(smoothroads.ENV, "on"), "BNE_SMOOTH_ROADS=on@v3")
 
     def test_not_by_hand_off_nor_with_the_revamped_roads(self):
         self.assertNotIn("BNE_GRADE_MAJOR", self.applied({"smoothRoads": True}, BNE_SMOOTH_ROADS="off"))

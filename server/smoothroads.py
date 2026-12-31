@@ -129,7 +129,11 @@ ENV = "BNE_SMOOTH_ROADS"        # the build switch it stands for: in every cache
 # The build switches the rules below were measured with, set together with ENV (one set by hand is kept)
 BUILD = {"BNE_GRADE_MAJOR": "90",       # m: big roads smoothed over a longer stretch (Earth's 40)
          "BNE_NEIGHBOURS": "1", "BNE_COARSE_EASE": "1", "BNE_INTERCHANGE": "1", "BNE_CW_GROUND": "1",
-         "BNE_UNDERPASS_ANY": "off", "BNE_GRADESEP": "off"}
+         "BNE_UNDERPASS_ANY": "off", "BNE_GRADESEP": "off",
+         # (roads._open_at_ramps ends a tunnel where a ramp in its lanes is below its roof, asked of the planned ground and of the
+         # finished one. With the streets beside it down at the tunnel (10.) the two said otherwise: 34 m of a trunk road's tunnel
+         # open under ground nobody took away, a step of 3.9 m (48.8776, 2.2796))
+         "BNE_TUNNEL_RAMP_CUTS": "off"}
 REVAMP = ("BNE_ROADSYS", "BNE_ROADSHAPE", "BNE_ROADSURF_V3")    # the revamped roads build theirs their own way: no smooth roads with them
 
 
