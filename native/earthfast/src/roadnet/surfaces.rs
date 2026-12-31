@@ -10,7 +10,7 @@ use pyo3::types::{PyDict, PyList, PyString};
 use super::pyobj::{items, py_str, py_strip};
 use super::pyobj::CArr1;
 use super::regional::{self, tagged_share, Limits};
-use super::words::{self, missing, photo_surface, token, Host, Kind, List, Table, Tokens};
+use super::words::{self, missing, photo_surface, token, Host, List, Table, Tokens};
 
 /// This Python's own str.lower() and sum().
 struct Python<'py>(pyo3::Python<'py>);

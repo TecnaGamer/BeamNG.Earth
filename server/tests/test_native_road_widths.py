@@ -95,23 +95,35 @@ class NativeRoadWordsTest(unittest.TestCase):
         return re.sub(r"//[^\n]*", "", ((ROOT / SOURCE).parent / name).read_text(encoding="utf-8"))
 
     def words(self, text):
-        return re.findall(r'"(\w+)"', text)
+        return re.findall(r'"([^"]*)"', text)
 
     def test_surfaces(self):
         text = self.source("surfaces.rs")
         table = re.search(r"fn list\(.*?match token \{(.*?)_ => return None", text, re.S)[1]
-        native = {name: self.words(names) for names, name in re.findall(r"([^=>]*)=>\s*\{?\s*List::(\w+)", table)}
+        arms = re.findall(r"([^=>]*)=>\s*\{?\s*List::(\w+)", table)
         python = {"Paved": roads.PAVED, "Cobble": roads.COBBLE | roads.COBBLE_ALIASES, "Gravel": roads.GRAVEL,
                   "Unpaved": roads.UNPAVED}
-        self.assertEqual({k: sorted(v) for k, v in native.items()}, {k: sorted(v) for k, v in python.items()})
-        # (one arm a word: the sets are asked in this order)
-        self.assertEqual(len({w for v in native.values() for w in v}), sum(map(len, native.values())))
+        self.assertEqual([(name, sorted(self.words(names))) for names, name in arms],
+                         [(name, sorted(words)) for name, words in python.items()])
+        # (nothing else in the table: no guard, no other result)
+        self.assertRegex(re.sub(r'"[^"]*"|\s', "", table), r"^(\|*=>\{?List::\w+[,}]?)+$")
         dirt = re.search(r'fn paved\(.*?class != Some\("(\w+)"\)', text, re.S)[1]
         self.assertEqual({dirt}, {c for c, style in roads.STYLE.items() if not style[1]})
         regional = re.search(r"const REGIONAL_CLASSES: [^=]*= \[(.*?)\];", text, re.S)[1]
         self.assertEqual(sorted(self.words(regional)), sorted(roads.REGIONAL_CLASSES))
-        ground = re.findall(r"matches!\(token, ([^)]*)\)", self.source("surfaces/merged.rs"))
-        self.assertEqual([set(self.words(v)) for v in ground], [set(roads.ROCKISH), set(roads.GRASSY)])
+        ground = re.findall(r"fn (\w+)\(&self, token: &str\) -> bool \{\s*matches!\(token, ([^)]*)\)",
+                            self.source("surfaces/merged.rs"))
+        self.assertEqual({name: set(self.words(v)) for name, v in ground},
+                         {"rockish": set(roads.ROCKISH), "grassy": set(roads.GRASSY)})
+
+    def test_the_words_both_servers_share(self):
+        text = (ROOT / "native/earthfast/src/roadnet/words.rs").read_text(encoding="utf-8")
+        code = {name: re.search(rf"pub fn {name}\(.*?\n\}}", text, re.S)[0] for name in ("sidewalk", "ring", "smooth")}
+        sides = re.findall(r"is\(&\[(.*?)\]\) \{\s*Some\((\d)\)", code["sidewalk"])
+        self.assertEqual({w: roads._SIDES_OF[int(k)] for names, k in sides for w in self.words(names)},
+                         roads.SIDEWALK_TAG)
+        self.assertEqual(set(self.words(code["ring"])), set(roads.RING_JUNCTIONS))
+        self.assertEqual(set(self.words(code["smooth"])), set(roads.GOOD_SMOOTHNESS))
 
     def test_regional_limits(self):
         text = self.source("regional.rs")
@@ -127,7 +139,7 @@ class NativeRoadWordsTest(unittest.TestCase):
     def test_places(self):
         text = self.source("locations.rs")
         outline = re.search(r"const SWEDEN: [^=]*= &\[(.*?)\n\];", text, re.S)[1]
-        native = [[float(x), float(y)] for x, y in re.findall(r"\[([\d.]+), ([\d.]+)\]", outline)]
+        native = [[float(x), float(y)] for x, y in re.findall(r"\[([^,\]]+), ([^,\]]+)\]", outline)]
         self.assertEqual(native, sweden.OUTLINE.tolist())
         # the quick test before it: nothing of the outline is past the box
         box = re.search(r"\(([\d.]+)\.\.=([\d.]+)\)\.contains\(&x\) \|\| !\(([\d.]+)\.\.=([\d.]+)\)", text).groups()

@@ -86,7 +86,7 @@ pub fn vote<'a, K: Eq + Hash + Copy, E>(rows: impl Iterator<Item = (&'a str, usi
         && pooled.len() >= limits.min_roads;
     Ok((0..classes).map(|c| {
         let ((length, roads), (unpaved_m, unpaved_roads)) = (all.of(c), unpaved.of(c));
-        if length >= limits.min_m && roads >= limits.min_roads {
+        if roads > 0 && length >= limits.min_m && roads >= limits.min_roads {
             !(unpaved_m < limits.share * length) && (unpaved_roads >= limits.min_roads || pooled)
         } else {
             pooled

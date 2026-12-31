@@ -53,7 +53,7 @@ pub fn py_float_strict(v: &Bound<'_, PyAny>) -> PyResult<f64> {
     v.py().get_type::<PyFloat>().call1((v,))?.extract::<f64>()
 }
 
-pub use super::words::{isspace as py_isspace, lower_is, strip as py_strip};
+pub use super::words::{lower_is, strip as py_strip};
 
 /// Python's unpacking of x into exactly n names (`a, b, c = x`, `for a, b, c in ...`): its values; ValueError unless it
 /// holds n (its iterator asked for at most n + 1, as CPython's unpacking does), a non-iterable's TypeError.
