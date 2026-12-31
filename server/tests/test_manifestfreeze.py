@@ -125,10 +125,13 @@ class SessionCase(unittest.TestCase):
             return p.apply(fn, args)
 
     def wait_pinned(self, name, built, s=5.0):
+        """Until name's stale pin is built's. Opened only once its time is new: on Windows a file held open refuses the
+        rename over it, and pagesdata.write_atomic then keeps the old pin (this loop's own reads held it so)."""
+        path = os.path.join(self.cache, "pagesdata", name, "manifest.json")
         t0 = time.time()
         while time.time() - t0 < s:
             try:
-                if pinned(self.cache, name) == built:
+                if time.time() - os.path.getmtime(path) < STALE / 2 and pinned(self.cache, name) == built:
                     return
             except (OSError, ValueError, KeyError):
                 pass
