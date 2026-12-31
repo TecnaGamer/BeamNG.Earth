@@ -93,6 +93,7 @@ PASS_RETRY_S = 1800.0
 # ... at most this many passes in a row: then the items still failing count as unavailable and the area is done
 # (GitHub #917: a tile no host has failed every pass, so the area stood at 99 % all night, retried every half hour)
 MAX_FAILED_PASSES = 4
+PIN_TRIES, PIN_WAIT_S = 12, 0.05     # the pinned archive blocks' list, held open by somebody: written again so often
 DEFER_NOTE_TRIES = 3        # a step refused this many times in a row: the area's note says which host it waits for
 STATUS_S = 2.0              # the 'areas' message at most this often while one runs
 PIN_EVERY_S = 600.0         # the pinned bytes counted again after this (and after an area is added or removed)
@@ -559,7 +560,8 @@ class Areas:
     def recheck(self):
         """Done areas whose stamp (validity) is not this server's: queued again, to be walked, their imagery squares'
         list (<id>.done) dropped (a square is looked at again: its tiles on disk are counted, the rest fetched), their
-        failed passes started again; the note says why. An area whose stamp is not decided yet is left for the next
+        failed passes started again; the note says why. In a run the player asked for (--cache-areas) one
+        done but for unavailable items gets one more pass. An area whose stamp is not decided yet is left for the next
         call. True when every done area has been looked at (the download thread calls it until then, lazily: before
         it picks an area, not at the server's start alone)."""
         with self.lock:
@@ -571,7 +573,17 @@ class Areas:
                 if v is None or a not in self.areas:
                     continue
                 a["_checked"] = True
-                if not a["complete"] or a.get("valid") == v:
+                if not a["complete"]:
+                    continue
+                if a.get("valid") == v:
+                    # (what no server had is asked for again when the player starts a run without the game: one more
+                    # pass. Not at every start: a held area would never be done, and every close would start a run)
+                    if a["unavailable"] and self.only is not None and self.only.asked:
+                        a["complete"], a["retry_at"], a["unavailable"] = False, 0.0, 0
+                        a["failedPasses"] = MAX_FAILED_PASSES - 1
+                        if not a["paused"]:
+                            a["state"], a["msg"] = "queued", ""
+                        changed = True
                     continue
                 log.info("areas: %s was done with other cache formats or plan inputs (an update): checked again",
                          a["id"])
@@ -1345,6 +1357,7 @@ class Areas:
             a["state"] = "running"
         self._changed(force=True)
         self.current = a["id"]
+        self._pin_blocks([st[2:4] for st in todo if st[0] == "dec"])
         t_pass = time.monotonic()
         fast = self.is_fast(a)
         try:
@@ -1415,6 +1428,26 @@ class Areas:
             w = a.setdefault("_why", {})
             r = reason(err)
             w[r] = w.get(r, 0) + 1
+
+    def _pin_blocks(self, blocks):
+        """The z12 archive blocks a pass will ask for (decisions.region_block), pinned here one after the other. Each was
+        pinned by its own step, a read and a rewrite of one small file: fast mode's threads did so at once, on Windows
+        os.replace then failed for all but one ("[WinError 5] Access is denied": a failed item, and minutes until the
+        next pass) and a pin could get lost. A step finds its block's pin there and writes nothing."""
+        import decisions
+        vv = decisions.vkey(self.s.mapdata.versions()) if blocks else None
+        if vv is None:
+            return
+        for x, y in blocks:
+            for n in range(PIN_TRIES):
+                try:
+                    decisions.pin(self.s.cache_dir, vv[0], (x, y, x, y))
+                    break
+                except PermissionError:         # (somebody reads it at that moment)
+                    time.sleep(PIN_WAIT_S)
+                except OSError as e:            # (the step says so)
+                    log.debug("areas: pin %d_%d: %s", x, y, e)
+                    break
 
     def _run_fast(self, a, todo):
         """Fast mode's walk over the steps not on disk: each phase's steps (downloads, the road heights' lidar, then

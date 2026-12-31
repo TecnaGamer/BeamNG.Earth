@@ -31,10 +31,18 @@ SETTINGS = (("townSigns", "set_towns", (True, False)), ("germanJunctionSigns", "
             ("roadDetail", "set_road_wear", ("off", "basic", "full")))
 
 
+HELD = "held:"                  # before the mode: a run the launcher started for held areas, not the player
+
+
 def mode():
     """"full", "half" or None: a server with a game."""
-    v = os.environ.get(ENV, "")
+    v = os.environ.get(ENV, "").removeprefix(HELD)
     return v if v in MODES else None
+
+
+def asked():
+    """Did the player ask for this run (--cache-areas)?"""
+    return mode() is not None and not os.environ.get(ENV, "").startswith(HELD)
 
 
 def status_path():
@@ -71,6 +79,7 @@ class Runner:
     def __init__(self, areas, user_dir, status=None):
         self.areas, self.s, self.user_dir = areas, areas.s, user_dir
         self.status = status or status_path()
+        self.asked = asked()
         self.t0, self.began = time.monotonic(), time.time()
         self.ready = threading.Event()
         self.why = None                 # why nothing is built

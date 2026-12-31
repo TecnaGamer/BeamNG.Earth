@@ -2185,7 +2185,7 @@ class RunFlagTest(unittest.TestCase):
 
     def test_held_areas_after_the_game(self):
         self.run_launcher(held="half")
-        self.assertEqual(self.modes, [None, "half"])
+        self.assertEqual(self.modes, [None, "held:half"])
         self.assertEqual(self.order[0], "server", "the game's server is stopped first")
         self.assertEqual(self.order[-2:], ["areas", "server"])
         self.assertNotIn("BNGEARTH_CACHE_AREAS", os.environ)

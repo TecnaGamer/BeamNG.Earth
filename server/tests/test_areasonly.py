@@ -226,12 +226,14 @@ class OnlyTest(unittest.TestCase):
             self.assertFalse(areasonly.watch(types.SimpleNamespace(poll=lambda: next(n)), said.append, self.status))
 
     def test_off(self):
-        for v, want in ((None, None), ("", None), ("on", None), ("full", "full"), ("half", "half")):
+        for v, want in ((None, None), ("", None), ("on", None), ("full", "full"), ("half", "half"),
+                        ("held:half", "half"), ("held:", None)):
             env = {} if v is None else {areasonly.ENV: v}
             with mock.patch.dict(os.environ, env):
                 if v is None:
                     os.environ.pop(areasonly.ENV, None)
                 self.assertEqual(areasonly.mode(), want)
+                self.assertEqual(areasonly.asked(), want is not None and not v.startswith("held:"))
         import revisit
         self.assertFalse(revisit.keyed_env(areasonly.ENV), "no part of any cache key")
         self.assertNotIn("areasonly.py", revisit.source_closure(os.path.dirname(os.path.abspath(areasonly.__file__))))

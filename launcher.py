@@ -3598,7 +3598,7 @@ def run(args):
     names = held_areas(cache_given) if closed else []
     mode = offer_held(names) if names else None
     if mode:            # (a server of its own for them: areasonly.py; the restarts so far are not its)
-        server_env(os.environ, mode)
+        server_env(os.environ, "held:" + mode)
         limiter = _srvrestart().Limiter()
         server = RestartingServer(lambda: start_server(
             user_dir, extra, log_path, game_running=False, restart_times=limiter.times,
