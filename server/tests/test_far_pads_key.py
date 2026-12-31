@@ -200,7 +200,6 @@ class SnowMasksUseTheSnapshotTest(unittest.TestCase):
 
         def apply_kept(spec, rgb, *a):
             got.append(None if a[8] is None else np.asarray(a[8]).tobytes())
-            self.assertIs(a[10], self.DEM.sample)       # (the ground round a frozen lake: snowcover.lake_ground)
             return rgb
         with contextlib.ExitStack() as st:
             for p in self.patches(snowroad_on):

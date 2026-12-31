@@ -515,12 +515,6 @@ BASE_PROBE_S = 1.0          # s between looks at a waiting block's data (base_re
 # process is its own for SHORT_RETRY_S (60 s) anyway: a sooner try there finds it short again. Codex tq548 round 1.)
 
 
-# Server.snow_short_probe: how soon it looks for heights a texture was drawn without, and at most, while they do not come (s);
-# and how long one look may wait for heights before the rest of its textures takes only what is there
-GROUND_WAIT_S = (5.0, 60.0)
-GROUND_LOOK_S = 30.0
-
-
 def _base_clock():
     """(the clock of base_refresh's waits: tests hand in their own)"""
     return time.monotonic()
@@ -6330,7 +6324,6 @@ class Server:
             if name is not None:
                 Server._base_snow_note(self, name, gen0, snowcovermod.drawn(snow, kept=True))
                 return name, photo, time.perf_counter() - t1, snow
-        snow = Server.base_ground(self, snow, anchor, cx, cy)       # (the same snow, its key's: the render's heights)
         f0 = revisitmod.begin()             # (this photo's own faults: revisit.scope)
         try:
             ck = {"canopy_out": canopies} if genground.ON else {}
@@ -6400,27 +6393,6 @@ class Server:
         size = self.layout.block * heightmap.SQUARE
         return snowcovermod.spec_for_square(anchor.frame, cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M,
                                             size)
-
-    def snow_ground(self, snow, frame, foot, px=None, fetch=False):
-        """snow (a spec, None: none) with the ground round its lakes, for a texture about to be made over the square foot
-        (x0, y0, size) of frame: a far tile's of px texels, with its gutter, or a block's photo (px None). Heights not
-        there at once: a short one, and snow_short_probe is told to look for them soon. fetch: that probe's own ask, which
-        waits for them (snowcover.with_ground). Called as Server.snow_ground(self, ...)."""
-        if snow is None or not getattr(snow, "woods", False):
-            return snow
-        photo = foot if px is None else imagerymod.gutter_square(*foot, px)
-        got = snowcovermod.with_ground(snow, frame, foot, photo, getattr(self, "dem", None), fetch)
-        if got.short and not snow.short and not fetch and self.__dict__.get("_snow_ground_at", math.inf) == math.inf:
-            self._snow_ground_at = time.monotonic() + self.__dict__.get("_snow_ground_wait", GROUND_WAIT_S[0])
-        return got
-
-    def base_ground(self, snow, anchor, cx, cy, fetch=False):
-        """snow_ground of block (cx, cy)'s base photo (base_snow's square). Called as Server.base_ground(self, ...)."""
-        if snow is None or not getattr(snow, "woods", False):
-            return snow
-        size = self.layout.block * heightmap.SQUARE
-        return Server.snow_ground(self, snow, anchor.frame, (cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M,
-                                                             size), fetch=fetch)
 
     def snow_changed(self, fields=None, cells=None):
         """(event loop) The snow state changed (W1's state, a preset set live: snow_mode): the far tiles with a texture
@@ -6601,13 +6573,10 @@ class Server:
         drawn as the sea stayed until the next change of the weather. The specs are made in a worker thread (the packs
         are read there, and a part that failed is asked for again after winterpacks.RETRY_S, which is how often this
         looks), one look at a time. While the part stays away nothing is listed and nothing drawn: no loop.
-        The heights round a lake that were not there (snow_ground) are a part too: this look fetches them, GROUND_WAIT_S
-        after a texture was drawn without, those that failed before last, and holds them for the render.
         Called as Server.snow_short_probe(self)."""
         import winterpacks
-        at = self.__dict__.get("_snow_probe_at", 0.0)
-        if not snowcovermod.ON or self.loop is None or self.loop.is_closed() or at == math.inf \
-                or time.monotonic() < min(at, self.__dict__.get("_snow_ground_at", math.inf)):
+        if not snowcovermod.ON or self.loop is None or self.loop.is_closed() \
+                or time.monotonic() < self.__dict__.get("_snow_probe_at", 0.0):
             return
         # (a global tile's square is every anchor's: tile_where; another's tile whose anchor is gone is on its way out)
         of = lambda aid: next(iter(self.anchors.values()), None) if aid == GLOBAL_AID else self.anchors.get(aid)
@@ -6618,57 +6587,24 @@ class Server:
         if not tiles and not blocks:
             return
         self._snow_probe_at = math.inf      # (one look at a time)
-        self._snow_ground_at = math.inf     # (a texture drawn without its heights from here on asks for another)
-        failed = self.__dict__.get("_snow_no_ground", {})
-        now_failed = {}
 
-        def whole(key, until, ground, spec, *a):
+        def whole(spec, *a):
             try:
-                snow = spec(self, *a)
-                if getattr(snow, "short", False):
-                    return False
-                if getattr(ground(snow, time.monotonic() < until), "short", False):
-                    now_failed[key] = failed.get(key, 0) + 1
-                    return False
-                return True
+                return not getattr(spec(self, *a), "short", False)
             except Exception as e:          # (not known: still short)
                 log.debug("snow: a short texture's spec: %s: %s", type(e).__name__, e)
                 return False
 
         def look():         # (a worker thread, the loop's own: the tile pool is the far writers', farowner)
-            until = time.monotonic() + GROUND_LOOK_S
-
-            def far_whole(ck, info, anchor):
-                tile = info.tile if getattr(info, "tile", None) is not None else farfield.tile_of(ck[1])
-                px = getattr(info, "tex_px", 0) or None
-
-                def ground(snow, fetch):
-                    if px is None or not getattr(snow, "woods", False):
-                        return snow
-                    frame, *foot = Server.tile_where(self, anchor, tile)
-                    return Server.snow_ground(self, snow, frame, tuple(foot), px, fetch=fetch)
-                return whole(ck, until, ground, Server.far_snow, anchor, tile, px)
-
-            def base_whole(k, rec, anchor):
-                return whole(k, until, lambda snow, fetch: Server.base_ground(self, snow, anchor, k[1], k[2], fetch),
-                             Server.base_snow, anchor, k[1], k[2])
-            jobs = [(k, base_whole, (k, rec, a), 1) for k, rec, a in blocks] + \
-                [(ck, far_whole, (ck, info, a), 0) for ck, info, a in tiles]
-            jobs.sort(key=lambda j: failed.get(j[0], 0))
-            got = ([], [])
             with revisitmod.scope():    # (a read that fails again is this look's fault, not every running build's)
-                for _k, ask, args, to in jobs:
-                    if ask(*args):
-                        got[to].append(args[:2])
-            return got
+                return ([(ck, info) for ck, info, anchor in tiles
+                         if whole(Server.far_snow, anchor, info.tile if getattr(info, "tile", None) is not None
+                                  else farfield.tile_of(ck[1]), getattr(info, "tex_px", 0) or None)],
+                        [(k, rec) for k, rec, anchor in blocks
+                         if whole(Server.base_snow, anchor, k[1], k[2])])
 
         def done(fut):
             self._snow_probe_at = time.monotonic() + winterpacks.RETRY_S
-            self._snow_no_ground = now_failed
-            wait = self.__dict__.get("_snow_ground_wait", GROUND_WAIT_S[0])
-            self._snow_ground_wait = min(2.0 * wait, GROUND_WAIT_S[1]) if now_failed else GROUND_WAIT_S[0]
-            if now_failed:
-                self._snow_ground_at = time.monotonic() + self._snow_ground_wait
             if fut.cancelled() or fut.exception() is not None:
                 return
             far, base = fut.result()
@@ -6682,8 +6618,8 @@ class Server:
                     Server._base_snow_list(self, k, rec)
                     n += 1
             if far or n:
-                log.info("snow: %d far textures and %d block photos drawn without a part of a winter pack or "
-                         "the heights round a lake are drawn again: they are had now", len(far), n)
+                log.info("snow: %d far textures and %d block photos drawn without a part of a winter pack are drawn "
+                         "again: it is had now", len(far), n)
                 self._retex_pump()
         try:
             self.loop.run_in_executor(None, look).add_done_callback(done)
@@ -6803,7 +6739,10 @@ class Server:
         water = near if px is None else Server._snow_draws_water(tile, px)
         # (a global tile's level is its zoom: its own size is its latitude's)
         level = snowcovermod.EQUATOR_M / 2 ** tile.z if isinstance(tile, farfield.GTile) else size
-        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=roads, water=water, level_m=level)
+        # (the mapped lakes are carved into a near tile's heights; a render without a water mask knows them by that alone)
+        carved = near and not water and self.sea is not None and tile.level <= seacarvemod.CARVE_MAX_LEVEL
+        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=roads, water=water, level_m=level, dem=not near,
+                                            sunk=seacarvemod.LAKE_DEPTH_CAP if carved else 0.0)
 
     def _base_pad_digest(self, anchor, cx, cy):
         """The gas station / frontage pads a block's photo is painted with (block_fuel_pads' box: surface.pad_digest,
@@ -7672,7 +7611,7 @@ class Server:
                                                      self.surface if roadsmod.ROADS_IN_GROUND else None,
                                                      self.road_widths, self.mapdata)
                 rgb = snowcovermod.apply_kept(snow, rgb, anchor.frame, x0, y0, size, U, xs[0], ys[0], step, road,
-                                              water, snowcovermod.sampler(self))
+                                              water)
             return rgb
 
         fast.require(564, "terrain base rendering")
@@ -8665,9 +8604,6 @@ class Server:
         ck = self.far_ck(anchor.id, tile.key)
         path = os.path.join(self.out_dir, self.tile_name(*ck))
         snow = self.far_snow(anchor, tile, px_t)   # (one spec: the texture's key and its render, here or in the worker)
-        if getattr(snow, "woods", False):
-            frame_s, *foot_s = self.tile_where(anchor, tile)
-            snow = Server.snow_ground(self, snow, frame_s, tuple(foot_s), px_t)
         pads_snap = []          # (the pads round the node's square, taken once when a render needs them: tile_pads)
 
         def tile_pads():        # (one snapshot per render, here and in the worker alike: its keys and paint, tq276)
@@ -9186,11 +9122,10 @@ class Server:
         masks = [] if masks is None else masks
         path = os.path.join(self.out_dir, texture)
         pads = self._pad_rings(pads)
-        heights = snowcovermod.sampler(self)       # (the ground round a frozen lake)
         if isinstance(photo, imagerymod.FarPhoto):
             frame, x0, y0, size = self.tile_where(anchor, tile)
             rock = rockfacemod.tile_inputs(frame, x0, y0, size, px, grid)
-            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow, pads), heights)
+            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow, pads))
             if isinstance(tile, farfield.GTile):
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not surfacemod.far_photo_roads(size, px):
@@ -9224,7 +9159,7 @@ class Server:
             g = None if grid is None else rockfacemod.tile_grid(grid, size, generated)
             rgb = snowcovermod.apply_kept(snow, rgb, frame, *sq, g, x0, y0,
                                           size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0,
-                                          *self.snow_masks(anchor, tile, px, snow, pads), heights)
+                                          *self.snow_masks(anchor, tile, px, snow, pads))
         return genground.write_far_dds(path, rgb, imagerymod.FAR_SRGB)
 
     def rock_faces(self, anchor, tile, px, rgb, grid):
@@ -9420,9 +9355,6 @@ class Server:
             self.far_ck(anchor.id, tile.key), 0))
         pending = set()
         snow = self.far_snow(anchor, tile, px)     # (one spec: the texture and its key)
-        if getattr(snow, "woods", False):
-            frame_s, *foot_s = self.tile_where(anchor, tile)
-            snow = Server.snow_ground(self, snow, frame_s, tuple(foot_s), px)
         # (one pad snapshot for the render, wherever it is made, and its key: tq276; a global tile paints none)
         pads = None if isinstance(tile, farfield.GTile) else \
             self.tile_pads(anchor, tile.base if isinstance(tile, farfield.Piece) else tile, px)
@@ -14098,9 +14030,6 @@ class Connection:
                 kept = name is not None
                 # (each step's own faults, in the thread it runs in: revisit.scoped_call)
                 bk, f0 = (s.base_revisit_key(anchor, key[1], key[2], snow=snow) if not kept else None), []
-                if not kept and getattr(snow, "woods", False):
-                    snow = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                        Server.base_ground, s, snow, anchor, key[1], key[2]))
                 if pool is not None and not kept:
                     # (in the block process: from the finished tiles with the analyses on; they were all rendered
                     # here, 121 of a warm 8 min drive at 150 mph, beside the event loop, 2026-11-04)

@@ -77,7 +77,7 @@ def texture(sc, world, frame, square, px, nodes, relief, level_m=None):
     heights = lambda la, lo, zoom=None: world.ground(la, lo, relief)
     grid = heightmap.surface_u(frame, heights, x0 + np.linspace(0, size, nodes), y0 + np.linspace(0, size, nodes))
     spec = sc.spec_for_square(frame, x0, y0, size, roads=False, water=False, level_m=level_m)
-    look = sc.look_from_rock(spec, frame, rockface.tile_inputs(frame, x0, y0, size, px, grid), heights=heights)
+    look = sc.look_from_rock(spec, frame, rockface.tile_inputs(frame, x0, y0, size, px, grid))
     gx, gy, side = imagery.gutter_square(x0, y0, size, px)
     t = side / px
     x, y = np.meshgrid(gx + (np.arange(px) + 0.5) * t, gy + side - (np.arange(px) + 0.5) * t)
@@ -192,8 +192,7 @@ def block_pairs(sc, world, block, px, generated, relief, rng, n=1):
             img[(v + 16.0) % 128.0 < 16.0] = WOOD
         for v in (x, y):
             img[(v + 8.0) % 128.0 < 4.0] = WATER
-        return sc.apply(spec, img, frame, x0, y0, block, heightmap.surface_u(frame, heights, xs, ys), xs[0], ys[0], step,
-                        heights=heights)
+        return sc.apply(spec, img, frame, x0, y0, block, heightmap.surface_u(frame, heights, xs, ys), xs[0], ys[0], step)
     out = []
     near = world.shores[np.abs(world.shores - world.SIDE // 2).max(1) < 40]     # (a block lies near its anchor)
     for _ in range(n):

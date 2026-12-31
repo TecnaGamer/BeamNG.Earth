@@ -179,8 +179,7 @@ def main():
                                                         None if water is None else
                                                         {int(v): int((water == v).sum()) for v in (1, 2, 3)}))
     t1 = time.perf_counter()
-    snow = snowcover.apply(spec, photo, frame, x0, y0, a.size, U, x0, y0, a.size / (nn - 1), road, water,
-                           dem.sample)
+    snow = snowcover.apply(spec, photo, frame, x0, y0, a.size, U, x0, y0, a.size / (nn - 1), road, water)
     print("snow %.0f ms, spec %s perm %s" % (1000 * (time.perf_counter() - t1), spec and spec.sig, spec and spec.perm))
     Image.fromarray(np.asarray(photo, np.uint8)).save(os.path.join(a.out, f"{a.name}_photo.png"))
     Image.fromarray(np.asarray(snow, np.uint8)).save(os.path.join(a.out, f"{a.name}_snow.png"))

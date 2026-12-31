@@ -1816,7 +1816,7 @@ position; vehicles see water they drive into, but not water that appears around 
   be: no texture is without the window its neighbour has. The widest any asks for is 1968 cells, the most 390 x 1508
   (`WATER_WIDE_MAX` is past that; `test_no_texture_is_without_its_window` asks for every level, zoom and latitude). It is
   read and summed a part at a time (`WATER_PART`), its rows cut to the pack's own, 80 north to the equator, before anything is
-  read; a texture past those has no window and reads nothing, no heights for its woods either. So north of 80 N a texture goes
+  read; a texture past those has no window and reads nothing. So north of 80 N a texture goes
   by the photo's own water, where it had "no data, so sea" before: an inland lake there can freeze. The first window of a
   global tile of zoom 4 can read up to 272 shards of the pack (430 ms and 48 MB on a made-up one), only for anchors very far
   north. Where a part cannot be read (no data there, as the sea has) the texture is drawn with all the ice there is and is not
@@ -1867,15 +1867,14 @@ position; vehicles see water they drive into, but not water that appears around 
   the crowns' rule's colour, the mean of 5 x 5. Such a texel is
   land, with the land's snow, whether the lake is frozen or open. A global tile's texels are measured in its own frame,
   so its snow is the same from every anchor and in a worker (`earthd.global_edge`, `Server.tile_where`).
-  The heights are a read of their own (`snowcover.lake_ground`, an array: elevations 30 to 60 m apart, as far past the
-  texture as the 235 m need, `ground_pad`), for a far tile's own nodes are up to 350 m apart and end at its edge. They
-  are on the nodes of the tile's own square, whatever its gutter (a terrain block's: of its photo's square, not of the wider
-  grid its rock and snow are drawn with, `rockface.block_axes`): two tiles of a frame ask the same points, two global
-  tiles, each in its own frame, about the same; the four a zoom finer can read closer points and a finer DEM zoom, so
-  their shores can differ a little from their parent's. A texture wider than 15.4 km has them farther apart; the rule
-  fades out from 60 m on, and one wider than 25.6 km (drawn beyond roughly 20 to 40 km) has none. They are read only for
-  a texture that can have a lake to draw, frozen or open, and no map mask (`Spec.woods`, told with the spec from the pack's
-  cells a render blends; not the sea). Where the rule cannot tell (no heights, low ground, no green)
+  The heights are the grid the texture is drawn over, as for its rock and snow, and nothing is read for them: its nodes
+  thinned to 60 m apart or less, as heights above the sea (`Ground::new`). Between 130 and 200 m the rule fades out, so
+  tiles of 4 to 8 km lose some narrow wooded islands and points to the lake, and those of 16 km all of them. Far tiles up
+  to level 2 have the mapped lakes carved in by up to 4 m (`seacarve`) and their textures no water mask: there the ground
+  has to stand that much higher over the lowest beside it (`Spec.sunk`), or the water along the shore were land. Told only
+  for a texture that can have a lake to draw, frozen or open, and no map mask (`Spec.woods`, from the pack's cells a
+  render blends; not the sea); a global tile's signature then names the elevation (`spec_for_square`), as the other
+  textures' keys do. Where the rule cannot tell (nodes too far apart, low ground, no green)
   the texel stays ice.
   **Across longitude 180:** `box_of` gives west > east there, and every window is cut from that box: the water share
   pack is read on both sides and joined, the leaf pack's and the snow field's columns wrap, and `look` counts its

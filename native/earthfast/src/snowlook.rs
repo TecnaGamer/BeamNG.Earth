@@ -28,9 +28,9 @@ mod sheet;
 pub use sheet::{near_ice_points, NEAR_ICE_ABI};
 pub use check::{snow_water_grids, snowlook_selftest};
 
-/// SnowLook's interface as snowcover.py calls it (fast.SNOWLOOK_ABI; the lake ice branch built more than one 713): 4: its
-/// last argument, the ground a lake's woods are told by, is the heights themselves; snow_lakes_in has four answers.
-pub const ABI: u32 = 4;
+/// SnowLook's interface as snowcover.py calls it (fast.SNOWLOOK_ABI; the lake ice branch built more than one 713): 5: its
+/// last argument, woods, says how deep lakes are sunk in its height grid; snow_lakes_in has four answers.
+pub const ABI: u32 = 5;
 
 pub const ROWS: usize = 8;          // band rows per table at most (W2's tables)
 /// The local weather S1 tables (snowfield.rs, BNE_LOCAL_WEATHER=snowfield): rows on the absolute 150 m grid where
@@ -119,15 +119,17 @@ const PACK_FULL: (f64, f64) = (0.90, 0.96);
 /// not as level as water (WOOD_LEVEL, m between the highest and the lowest of the 3 x 3 heights: a lake above a dam), and
 /// the photo greener than red (G - R) and hardly bluer than green (G - B, 0..1), and all that over WOOD_SHARE of the block of
 /// texels there (Woods; coarse texels: of the texel itself, by the colour the crown rule reads).
-/// Told from heights up to WOOD_NODES apart (less and less, the farther), and from none coarser: there a steep shore's
-/// height reaches out over the lake. (Lakes are flat to 0.1 to 0.35 m in the DEM, the woods beside
+/// Told from the texture's own height grid, its nodes thinned to at most WOOD_STEP_M apart (WOOD_LEVEL is a difference over
+/// 3 x 3 of them); from WOOD_NODES on less and less, the farther apart, and from none coarser: there a steep shore's height
+/// reaches out over the lake. (Lakes are flat to 0.1 to 0.35 m in the DEM, the woods beside
 /// them 3 to 20 m up; ten lakes tuned on, six held out.)
 const WOOD_RISE: (f64, f64) = (2.0, 4.0);
 const WOOD_LOW_M: f64 = 235.0;
 const WOOD_LEVEL: (f64, f64) = (0.4, 1.0);
 const WOOD_GR: (f64, f64) = (0.02, 0.04);
 const WOOD_GB: (f64, f64) = (-0.045, -0.025);
-const WOOD_NODES: (f64, f64) = (60.0, 120.0);
+const WOOD_STEP_M: f64 = 60.0;
+const WOOD_NODES: (f64, f64) = (130.0, 200.0);
 const WOOD_SHARE: (f64, f64) = (0.25, 0.75);
 /// A wood's blocks: at most this wide (m), of 8 texels or of 4, and no wider than what a far texture has past its tile's edge
 /// (imagery.gutter: 8 texels, 4 at 128 px; so that edge cuts none); coarser texels need none, the crown rule's colour is the
@@ -1411,24 +1413,36 @@ pub struct SnowLook {
     trees: Option<PackGrid>,        // ... and its tree cover (a stand the photo cannot show: a leaf-off photo's forest)
     wsh: Option<WaterShare>,        // the water share pack (JRC GSW: lakes and rivers the photo cannot tell)
     water: Option<Array2<u8>>,      // the mapped water per texel (WATER_*), when known
-    ground: Option<Ground>,         // the ground's own heights, for the woods in a lake
+    ground: Option<Ground>,         // how far the ground of u stands out of the lakes, for the woods in them
 }
 
-/// The ground under a texture, told from heights (m above the sea, not the frame's z: that falls away with the distance) at
-/// nodes [j north from y0, i east from x0], step m apart, WOOD_LOW_M past all its texels: how far each lies above the lowest
-/// round it (above_lowest), and how much that says at this step (0..1).
+/// The ground under a texture, told from its height grid at nodes [j north from y0, i east from x0], step m apart: how far
+/// each lies above the lowest round it (above_lowest), and how much that says at this step (0..1). sunk: how deep (m) the
+/// mapped lakes are at most carved into the grid (seacarve.LAKE_DEPTH_CAP; 0: not): water by the shore lies up to that much
+/// above the lake's floor, and is no ground for it.
 struct Ground {
     rise: Array2<f64>,
     known: f64,
+    sunk: f64,
     x0: f64,
     y0: f64,
     step: f64,
 }
 
 impl Ground {
-    fn new(h: &Array2<f64>, x0: f64, y0: f64, step: f64) -> Ground {
-        let rise = above_lowest(h, ((WOOD_LOW_M / step).round() as usize).max(1));
-        Ground { rise, known: 1.0 - smooth(step, WOOD_NODES.0, WOOD_NODES.1), x0, y0, step }
+    /// u: heights (frame z) at (x0, y0, spacing); zoff(x, y): the height above the sea of the frame's z 0 there (the frame's z
+    /// falls away with the distance: a far lake would be a slope).
+    fn new(u: &Array2<f64>, (x0, y0, step): (f64, f64, f64), sunk: f64, zoff: impl Fn(f64, f64) -> f64) -> Ground {
+        let (nj, ni) = u.dim();
+        let mut k = 1;
+        while (2 * k) as f64 * step <= WOOD_STEP_M && 2 * k < nj.min(ni) {
+            k *= 2;
+        }
+        let step = k as f64 * step;
+        let h = Array2::from_shape_fn(((nj - 1) / k + 1, (ni - 1) / k + 1),
+                                      |(j, i)| u[(j * k, i * k)] + zoff(x0 + i as f64 * step, y0 + j as f64 * step));
+        let rise = above_lowest(&h, ((WOOD_LOW_M / step).round() as usize).max(1));
+        Ground { rise, known: 1.0 - smooth(step, WOOD_NODES.0, WOOD_NODES.1), sunk, x0, y0, step }
     }
 
     /// How far the ground at a frame point stands out of the water round it (m).
@@ -1436,10 +1450,15 @@ impl Ground {
         bil(&self.rise.view(), (y - self.y0) / self.step, (x - self.x0) / self.step)
     }
 
+    /// ... as land does, 0..1.
+    fn risen(&self, x: f64, y: f64) -> f64 {
+        smooth(self.rise_at(x, y) - self.sunk, WOOD_RISE.0, WOOD_RISE.1)
+    }
+
     /// How far what stands at a frame point is out of the water, whatever its colour, 0..1 (a bare islet in a lake's full
     /// cells).
     fn out_of_water(&self, x: f64, y: f64) -> f64 {
-        if self.known <= 0.0 { 0.0 } else { self.known * smooth(self.rise_at(x, y), WOOD_RISE.0, WOOD_RISE.1) }
+        if self.known <= 0.0 { 0.0 } else { self.known * self.risen(x, y) }
     }
 
     /// How far a texel of a lake (its frame point, the photo's colour there) is a wood on an island or a shore, 0..1:
@@ -1447,7 +1466,7 @@ impl Ground {
     /// it is green.
     fn wood(&self, x: f64, y: f64, (r, g, b): (f64, f64, f64)) -> f64 {
         let green = smooth((g - r) / 255.0, WOOD_GR.0, WOOD_GR.1) * smooth((g - b) / 255.0, WOOD_GB.0, WOOD_GB.1);
-        if green <= 0.0 { 0.0 } else { green * smooth(self.rise_at(x, y), WOOD_RISE.0, WOOD_RISE.1) }
+        if green <= 0.0 { 0.0 } else { green * self.risen(x, y) }
     }
 }
 
@@ -2205,10 +2224,10 @@ impl SnowLook {
     /// square (row 0 north, corner to corner); field: None or (res, ci0, cj0, idx (nj, ni) int32, tables (n, 8, 4)
     /// int32 (S1's (n, rows, 8)), counts (n, 17) int32: rows, then the road shares of the 15 (zone, class) slots in
     /// eighths, then lake ice (S1's is in its rows)); params: snowcover.PARAMS; road: the texture's road slot per texel (px x px uint8: 0 none, 1 + zone * 5 +
-    /// class), or None. ground: (heights, x0, y0, spacing) (Ground), or None: no wood is told from a frozen lake.
+    /// class), or None. woods: None: no wood is told from a lake, else by u (Ground), the lakes sunk in it that deep (m).
     #[new]
     #[pyo3(signature = (area, origin, u, uarea, geo, field, params, road=None, water=None, leaf=None, wsh=None,
-                        trees=None, ground=None))]
+                        trees=None, woods=None))]
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn new(area: (f64, f64, f64), origin: (f64, f64), u: PyReadonlyArray2<'_, f64>, uarea: (f64, f64, f64),
            geo: (PyReadonlyArray2<'_, f64>, PyReadonlyArray2<'_, f64>, PyReadonlyArray2<'_, f64>,
@@ -2217,7 +2236,7 @@ impl SnowLook {
            params: PyReadonlyArray1<'_, f64>, road: Option<PyReadonlyArray2<'_, u8>>,
            water: Option<PyReadonlyArray2<'_, u8>>, leaf: Option<PackGridArg<'_>>,
            wsh: Option<PackGridArg<'_>>, trees: Option<PackGridArg<'_>>,
-           ground: Option<(PyReadonlyArray2<'_, f64>, f64, f64, f64)>) -> PyResult<Self> {
+           woods: Option<f64>) -> PyResult<Self> {
         let p = SnowParams::from_slice(params.as_slice()?)?;
         let u = u.as_array().to_owned();
         let g = [geo.0.as_array().to_owned(), geo.1.as_array().to_owned(), geo.2.as_array().to_owned(),
@@ -2235,12 +2254,10 @@ impl SnowLook {
         let road = road.map(|r| r.as_array().to_owned());
         let water = water.map(|r| r.as_array().to_owned());
         let (leaf, wsh, trees) = (pack_grid(leaf)?, pack_grid(wsh)?.map(WaterShare::new), pack_grid(trees)?);
-        let ground = match ground {
-            Some((h, x0, y0, step)) if h.as_array().dim().0 >= 2 && h.as_array().dim().1 >= 2 && step > 0.0 =>
-                Some(Ground::new(&h.as_array().to_owned(), x0, y0, step)),
-            Some(_) => return Err(PyValueError::new_err("SnowLook: the ground: a 2 x 2 grid of heights or larger, spacing > 0")),
-            None => None,
-        };
+        let gn = (g[2].shape()[0] - 1) as f64;
+        let ground = woods.map(|sunk| Ground::new(&u, uarea, sunk, |x, y| {
+            bil(&g[2].view(), (area.1 + area.2 - y) / area.2 * gn, (x - area.0) / area.2 * gn)
+        }));
         Ok(SnowLook { area, origin, u, gx, gy, uarea, geo: g, field, p, road, water, leaf, wsh, trees, ground })
     }
 

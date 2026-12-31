@@ -40,12 +40,12 @@ pub(super) fn country(p: SnowParams, size: f64, v: Array2<u8>, ice: (i32, i32), 
     }
 }
 
-/// The ground under country()'s square, WOOD_LOW_M and more past it: heights of (x east, y north) m from its middle, about
+/// The ground under country()'s square and 240 m past it: heights of (x east, y north) m from its middle, about
 /// `step` m apart.
 fn ground(size: f64, step: f64, height: impl Fn(f64, f64) -> f64) -> Ground {
     let n = ((size + 480.0) / step).ceil() as usize + 1;
     let at = |k: usize| -0.5 * size - 240.0 + k as f64 * step;
-    Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| height(at(i), at(j))), at(0), at(0), step)
+    Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| height(at(i), at(j))), (at(0), at(0), step), 0.0, |_, _| 0.0)
 }
 
 /// The pack cell (row, column) of a grid of dim cells in which texel (i, j) of a px texture of country() lies.
@@ -897,7 +897,7 @@ mod tests {
             // (the same nodes, those round its own quarter alone)
             let all = ground(6000.0, 45.0, h);
             let (at, n) = (all.x0 + 60.0 * all.step, 50);
-            Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| h(at + i as f64 * 45.0, at + j as f64 * 45.0)), at, at, 45.0)
+            Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| h(at + i as f64 * 45.0, at + j as f64 * 45.0)), (at, at, 45.0), 0.0, |_, _| 0.0)
         });
         let (mut r, mut woods) = (Random(8), 0);
         for _ in 0..4000 {
@@ -911,7 +911,58 @@ mod tests {
         }
         assert!(woods > 50, "{woods}");
         assert!(whole.wood(-100.0, 60.0, colour(WOOD)) == 1.0 && whole.wood(700.0, 700.0, colour(WOOD)) == 0.0);
-        assert_eq!(ground(6000.0, 120.0, h).known, 0.0, "heights too far apart to tell");
+        assert_eq!(ground(6000.0, 200.0, h).known, 0.0, "heights too far apart to tell");
+    }
+
+    #[test]
+    fn the_ground_is_told_at_the_same_nodes_from_any_grid() {
+        let islands = [(-100.0, 60.0, 260.0, 7.0), (500.0, 340.0, 180.0, 5.0)];
+        let made = |step: f64| {
+            let n = (2048.0 / step) as usize + 1;
+            let at = |k: usize| k as f64 * step - 1024.0;
+            Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| 120.0 + island_height(&islands, at(i), at(j))),
+                        (-1024.0, -1024.0, step), 0.0, |_, _| 0.0)
+        };
+        let all = [made(8.0), made(16.0), made(32.0)];
+        for g in &all {
+            assert_eq!((g.step, g.known, g.rise.dim()), (32.0, 1.0, (65, 65)));
+            assert!(g.rise == all[0].rise && g.rise.iter().any(|&r| r > 4.0));
+        }
+        assert_eq!((made(64.0).step, made(128.0).known, made(256.0).known), (64.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn a_far_lake_is_level() {
+        // 60 km from the anchor the frame's z of a lake falls by 9 m a km: by its height above the sea nothing of it rises
+        let drop = |x: f64, y: f64| (x * x + y * y) / (2.0 * 6371000.0);
+        let (x0, y0) = (60000.0, 1000.0);
+        let u = Array2::from_shape_fn((65, 65), |(j, i)| 100.0 - drop(x0 + i as f64 * 64.0, y0 + j as f64 * 64.0));
+        let most = |g: Ground| g.rise.iter().fold(0.0, |m: f64, &r| m.max(r));
+        assert_eq!(most(Ground::new(&u, (x0, y0, 64.0), 0.0, drop)), 0.0);
+        assert!(most(Ground::new(&u, (x0, y0, 64.0), 0.0, |_, _| 0.0)) > 0.4);
+    }
+
+    #[test]
+    fn water_by_a_carved_shore_is_no_land() {
+        // the far tiles' mapped lakes are carved into the grid (seacarve: 0.15 a m from the shore, 4 m at most): the strip
+        // by the shore lies above the lake's floor, and is water all the same; the land behind it is land
+        for step in [8.0, 16.0, 32.0] {
+            for shift in [0.0, 5.0, 11.0, 27.0] {
+                let n = (2048.0 / step) as usize + 1;
+                let x0 = -1024.0 - shift;
+                let h = |x: f64| if x < 0.0 { 100.0 - (-x * 0.15).min(4.0) } else { 100.0 + 0.1 * x };
+                let u = Array2::from_shape_fn((n, n), |(_, i)| h(x0 + i as f64 * step));
+                let made = |sunk: f64| Ground::new(&u, (x0, -1024.0, step), sunk, |_, _| 0.0);
+                let (told, not) = (made(4.0), made(0.0));
+                let strip = (1..60).map(|k| -(k as f64));
+                for x in strip.clone() {
+                    assert_eq!(told.out_of_water(x, 3.0), 0.0, "{x} {step} {shift}");
+                    assert_eq!(told.wood(x, 3.0, (WOOD[0] as f64, WOOD[1] as f64, WOOD[2] as f64)), 0.0);
+                }
+                assert!(strip.map(|x| not.out_of_water(x, 3.0)).fold(0.0, f64::max) > 0.3, "{step} {shift}: the strip is there");
+                assert!((60..200).all(|x| told.out_of_water(x as f64, 3.0) > 0.99));
+            }
+        }
     }
 
     #[test]
