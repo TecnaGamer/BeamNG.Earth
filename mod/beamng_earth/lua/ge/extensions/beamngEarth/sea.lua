@@ -89,7 +89,12 @@ local segments, fluidDirty = {}, false
 -- dev's every-frame passes did), and a pass that found every wanted tile and river made (none missing) records the
 -- setVer it started from as settledVer. Equal: the passes are skipped. (M.riversVersion: bumped first the same way.)
 local setVer, settledVer = 0, -1
-local function bump() setVer = setVer + 1 end
+-- Lake ice near the car (icesheet.lua): loaded by the first 'sea_ice' message with a frozen tile, else nil and one test a
+-- frame. iceRows: { anchorId, rows = key -> { r, g, b }, carried }, the state the made blocks are brought to; icePending:
+-- one for an anchor whose 'sea' has not come. iceVer: the setVer the blocks agreed with iceRows at (-1: they do not).
+local ice, iceRows, icePending, iceVer, iceChanged = nil, nil, nil, -1, false
+local openShores = nil  -- M.shores without the frozen ones, kept until the blocks or their ice change
+local function bump() setVer = setVer + 1; openShores = nil end
 M.riversVersion = 0      -- counts changes of want's rivers (ambience.lua's river sounds follow them)
 local made = {}         -- key -> { id, t }
 local madeRivers = {}   -- key -> id
@@ -114,6 +119,13 @@ local function exists(p)
   return not FS or FS:fileExists(p)
 end
 
+-- A made block's object goes, its ice sheet first (either delete can throw: the record then says what is left).
+local function deleteBlock(m)
+  if m.sheet or m.covered then ice.uncover(m) end
+  local o = m.id and scenetree.findObjectById(m.id)
+  if o then o:delete() end
+end
+
 local function removePhys()
   if phys then
     local o = scenetree.findObjectById(phys.id)
@@ -124,10 +136,7 @@ end
 
 local function removeAll()
   bump()                    -- (first: a failing delete below leaves made as it was, still to reconcile)
-  for _, m in pairs(made) do
-    local o = m.id and scenetree.findObjectById(m.id)
-    if o then o:delete() end
-  end
+  for _, m in pairs(made) do deleteBlock(m) end
   for _, id in pairs(madeRivers) do
     local o = scenetree.findObjectById(id)
     if o then o:delete() end
@@ -277,7 +286,7 @@ local function replan(protectionChanged)
   -- survive until after the new tunnel collision has been published, even when creations span many frames.
   for key, m in pairs(made) do
     if not sameTile(m.t, want.tiles[key]) then
-      local o = m.id and scenetree.findObjectById(m.id); if o then o:delete() end
+      deleteBlock(m)
       made[key] = nil
       fluidDirty = true
     end
@@ -357,7 +366,71 @@ function M.onMessage(msg)
     end
   end
   rawWant = { anchorId = msg.anchorId, tiles = tiles, rivers = rivers, shores = shores }
+  -- (a tile's key names its place in the anchor's frame: rows of another frame, or carried over a rebase, could name the
+  -- wrong lake here; the server sends this set's own after it)
+  if icePending and icePending.anchorId == msg.anchorId then
+    iceRows, icePending, iceVer = icePending, nil, -1
+  elseif iceRows and (iceRows.carried or iceRows.anchorId ~= msg.anchorId) then
+    iceRows, iceVer = nil, -1
+  end
   replan(false)
+end
+
+-- A 'sea_ice' message: { v = 1, anchorId, tiles = { { key, r, g, b }, ... } }: the 'sea' tiles that are frozen whole and
+-- their ice's colour (sRGB bytes); a tile not named is open water. Never sent by an older server.
+function M.onIce(msg)
+  if tonumber(msg.v) ~= 1 or type(msg.tiles) ~= 'table' then return end
+  local rows = {}
+  for _, r in ipairs(msg.tiles) do
+    local c = type(r) == 'table' and r[1] ~= nil and { tonumber(r[2]), tonumber(r[3]), tonumber(r[4]) }
+    if c and c[1] and c[2] and c[3] then
+      for i = 1, 3 do c[i] = math.max(0, math.min(255, c[i])) end
+      rows[tostring(r[1])] = c
+    end
+  end
+  if not next(rows) then
+    if #msg.tiles > 0 then return end           -- (nothing readable in it: not the same as no ice)
+    if not ice then return end
+  end
+  ice = ice or require('beamngEarth/icesheet')
+  local set = { anchorId = msg.anchorId, rows = rows }
+  if want and want.anchorId == msg.anchorId then
+    iceRows, icePending = set, nil
+    ice.retry(made)
+    iceVer = -1
+  else
+    icePending = set
+  end
+end
+
+-- A new connection: the last server's ice goes, a few sheets a frame.
+function M.forgetIce()
+  iceRows, icePending, iceVer = nil, nil, -1
+  if ice then ice.retry(made) end
+end
+
+-- The ice's colour on block key: its server tile's (a tile split at a tunnel is key .. 'q0' .. 'q3', and so on down:
+-- waterguard.blocks), or nil.
+local function iceColour(key)
+  local rows = iceRows and iceRows.rows
+  while rows and key do
+    if rows[key] then return rows[key] end
+    key = key:match('^(.+)q[0-3]$')
+  end
+end
+
+-- A few blocks a frame, until every made one agrees with iceRows and none is still to be made.
+local function iceStep()
+  local ver = setVer
+  local again, changed = ice.step(made, iceColour, tilt)
+  iceChanged = iceChanged or changed
+  if not again and settledVer == ver then
+    iceVer = ver
+    if iceChanged then          -- (the shore sound asks again: M.shores)
+      iceChanged, openShores = false, nil
+      M.riversVersion = M.riversVersion + 1
+    end
+  end
 end
 
 -- The highest water surface over (x, y) of the server's set for anchorId (sea and lake tiles, rivers), or nil: none
@@ -394,9 +467,34 @@ function M.rivers()
   if want then return want.rivers, want.anchorId end
 end
 
--- The server's shorelines (key -> { kind = 'sea' | 'lake', nodes = { {x, y, z}, ... } }) and their anchor, or nil.
+-- A lake's shoreline beside ice: of its first, middle and last node, at least one lies in a covered block and none in an
+-- open one of a lake.
+local function frozenShore(sh)
+  if sh.kind ~= 'lake' then return false end
+  local n, frozen = #sh.nodes, false
+  for _, i in ipairs({ 1, math.ceil(n / 2), n }) do
+    local p = { x = sh.nodes[i][1], y = sh.nodes[i][2] }
+    for key, m in pairs(made) do
+      if m.id and key:sub(1, 1) == 'L' and inside(m.t, p) then
+        if not m.covered then return false end
+        frozen = true
+      end
+    end
+  end
+  return frozen
+end
+
+-- The server's shorelines (key -> { kind = 'sea' | 'lake', nodes = { {x, y, z}, ... } }) and their anchor, or nil:
+-- where waves are heard, so without a frozen lake's.
 function M.shores()
-  if want then return want.shores or {}, want.anchorId end
+  if not want then return end
+  local all = want.shores or {}
+  if not (iceRows and next(iceRows.rows)) then return all, want.anchorId end
+  if not openShores then
+    openShores = {}
+    for key, sh in pairs(all) do if not frozenShore(sh) then openShores[key] = sh end end
+  end
+  return openShores, want.anchorId
 end
 
 -- Every frame: the tiles of the server's set for the current anchor exist, the others are gone.
@@ -455,8 +553,7 @@ function M.update(anchorId, player)
     local missing, ver = false, setVer
     for key, m in pairs(made) do
       if not want.tiles[key] then
-        local o = m.id and scenetree.findObjectById(m.id)
-        if o then o:delete() end
+        deleteBlock(m)
         made[key] = nil
       end
     end
@@ -495,6 +592,7 @@ function M.update(anchorId, player)
     end
     if not missing then settledVer = ver end
   end
+  if ice and iceVer ~= setVer then iceStep() end
   if player then
     local t = tileAt(player)
     if not t then
@@ -558,6 +656,7 @@ function M.transform(xf, newAnchorId, anchor)
       for _, n in ipairs(r.nodes) do n[1], n[2], n[3] = xf:apply(n[1], n[2], n[3]) end
     end
     want.anchorId = newAnchorId
+    if iceRows then iceRows.anchorId, iceRows.carried = newAnchorId, true end   -- (its sheets move with their blocks)
   end
   for key, m in pairs(made) do
     if m.t ~= (want and want.tiles or {})[key] then mapTile(m.t) end   -- (the same table as want's: mapped above)
@@ -567,6 +666,7 @@ function M.transform(xf, newAnchorId, anchor)
       tilt(o, t)
       o:setPosition(vec3(t.x, t.y, t.z))
     end
+    if m.sheet then ice.move(m, tilt) end
   end
   for _, id in pairs(madeRivers) do
     local o = scenetree.findObjectById(id)
@@ -604,7 +704,7 @@ end
 -- Disconnect, a new server session, mod unload: no tiles until the server says so again.
 function M.clear()
   M.riversVersion = M.riversVersion + 1
-  want, rawWant = nil, nil
+  want, rawWant, iceRows, icePending = nil, nil, nil, nil
   removeAll()               -- (bumps setVer first)
 end
 
@@ -615,6 +715,7 @@ function M.reset()
   want, rawWant, made, madeRivers, riverData, madeAnchor, phys, physStale = nil, nil, {}, {}, {}, nil, nil, false
   guardOwners, guardRecords, segments, fluidDirty = {}, {}, {}, false
   riverBox, riverHidden = {}, {}
+  iceRows, icePending, iceVer, iceChanged = nil, nil, -1, false       -- (the sheets are the level's objects too)
 end
 
 function M.status()
@@ -629,16 +730,16 @@ function M.status()
   for _ in pairs(guardOwners) do owners = owners + 1 end
   return { tiles = n, want = w, guards = guards, guardOwners = owners, created = M.created, nudges = M.nudges, physMade = M.physMade,
     phys = phys and phys.z or nil, rivers = rv, riversMade = M.riversMade, riverErrors = M.riverErrors,
-    riversHidden = M.riversHidden }
+    riversHidden = M.riversHidden, ice = ice and ice.status(made) or nil }
 end
 
--- A reloaded module (extensions.reload) deletes the tiles (and the old WaterPlane) the old one left.
+-- A reloaded module (extensions.reload) deletes the tiles (and the old WaterPlane) the old one left, and their ice.
 do
   if scenetree and scenetree.findClassObjects then
-    for _, cls in ipairs({ 'WaterBlock', 'WaterPlane', 'River' }) do
+    for _, cls in ipairs({ 'TSStatic', 'WaterBlock', 'WaterPlane', 'River' }) do
       for _, name in ipairs(scenetree.findClassObjects(cls) or {}) do
         if tostring(name):sub(1, #M.PREFIX) == M.PREFIX or name == 'bngEarthSea' or name == M.PHYS_NAME
-            or tostring(name):sub(1, #M.RIVER_PREFIX) == M.RIVER_PREFIX then
+            or tostring(name):sub(1, #M.RIVER_PREFIX) == M.RIVER_PREFIX or tostring(name):sub(1, 12) == 'bngEarthIce_' then
           local o = scenetree.findObject(name)
           if o then o:delete() end
         end
