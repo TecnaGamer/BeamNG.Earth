@@ -53,6 +53,7 @@ fn rock_compact<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (tris, axes, normals, lat, lon, height, offset, repeat, height_is_f32=false))]
 fn rock_chart<'py>(
     py: Python<'py>,
     tris: PyReadonlyArray2<'py, i64>,
@@ -63,6 +64,7 @@ fn rock_chart<'py>(
     height: PyReadonlyArray1<'py, f64>,
     offset: PyReadonlyArray2<'py, f64>,
     repeat: f64,
+    height_is_f32: bool,
 ) -> PyResult<Layout<'py>> {
     let surface = core::Surface {
         lat: lat.as_slice()?,
@@ -70,6 +72,7 @@ fn rock_chart<'py>(
         height: height.as_slice()?,
         offset: triples(&offset)?,
         repeat,
+        height_is_f32,
     };
     let tris = triples(&tris)?;
     let axes = axes.as_slice()?;
@@ -89,7 +92,7 @@ fn rock_chart<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("ROCK_UV_ABI", 1)?;
+    m.add("ROCK_UV_ABI", 2)?;
     m.add_function(wrap_pyfunction!(rock_compact, m)?)?;
     m.add_function(wrap_pyfunction!(rock_chart, m)?)?;
     Ok(())

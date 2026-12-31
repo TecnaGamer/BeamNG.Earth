@@ -12,6 +12,16 @@ import sheerrock
 
 
 class RockChartTest(unittest.TestCase):
+    def test_height_product_keeps_source_precision(self):
+        pos = np.array([[0., 0., 0.], [1., 0., 2.], [0., 1., 0.]])
+        tris = np.array([[0, 1, 2]], np.int32)
+        a = np.zeros(3)
+        for dtype, expected in [(np.float32, "0x1.e254ef61512eap-4"),
+                                (np.float64, "0x1.e254f07a2f896p-4")]:
+            z = np.array([123., 20., 3.], dtype)
+            _, _, uv = sheerrock.chart(pos, tris, pos * 0, a, a, z, pos * 0)
+            self.assertEqual(float(uv[0, 0]).hex(), expected)
+
     def test_sparse_strided_ids(self):
         ids = np.array([8, 97, 8, 90000000, 5], np.int32)[::-1]
         used, inverse = sheerrock._compact(ids)

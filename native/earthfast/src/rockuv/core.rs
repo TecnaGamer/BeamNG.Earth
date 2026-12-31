@@ -61,6 +61,7 @@ pub struct Surface<'a> {
     pub height: &'a [f64],
     pub offset: &'a [[f64; 3]],
     pub repeat: f64,
+    pub height_is_f32: bool,
 }
 
 impl Surface<'_> {
@@ -74,7 +75,14 @@ impl Surface<'_> {
         };
         let along = along * 111320.;
         let across = across * 111320. * scale + 0.47 * shift;
-        let u = (along + 0.14 * self.height[i]) / self.repeat;
+        // NumPy evaluates the height term before adding the float64 position.
+        // Only that product uses the DEM precision. Displacement below is f64.
+        let shift_u = if self.height_is_f32 {
+            f64::from(0.14_f32 * self.height[i] as f32)
+        } else {
+            0.14 * self.height[i]
+        };
+        let u = (along + shift_u) / self.repeat;
         let uphill = if chart < 2 { across } else { -across };
         let v = (0.94 * (self.height[i] + self.offset[i][2]) + uphill - 0.09 * along) / self.repeat;
         let a = along / self.repeat;
@@ -167,6 +175,7 @@ mod tests {
     }
     fn plane() -> Surface<'static> {
         Surface {
+            height_is_f32: false,
             lat: &[0.; 4],
             lon: &[0.; 4],
             height: &[0.; 4],

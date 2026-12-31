@@ -214,13 +214,14 @@ def chart(pos, tris, normals, lat, lon, z, offset):
     axes = farcliffs.projection_axes(pos, tris, np.zeros(len(tris), np.int8))
     return native.rock_chart(tris, axes, np.require(normals, requirements="CA"),
                              np.require(lat, np.float64, "CA"), np.require(lon, np.float64, "CA"),
-                             np.require(z, np.float64, "CA"), np.require(offset, np.float64, "CA"), REPEAT)
+                             np.require(z, np.float64, "CA"), np.require(offset, np.float64, "CA"),
+                             REPEAT, np.asarray(z).dtype == np.float32)
 
 
 def _chart_native():
     import fast
     fast.require(742, "rock texture coordinates")
-    fast.require_abi("ROCK_UV_ABI", 1, "rock texture coordinates")
+    fast.require_abi("ROCK_UV_ABI", 2, "rock texture coordinates")
     return fast._ef
 
 
