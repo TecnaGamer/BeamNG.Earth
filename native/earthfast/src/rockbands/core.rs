@@ -36,7 +36,7 @@ impl Sample {
             Double(x) => x,
         }
     }
-    fn dsin(self) -> Self {     // (libm's; the name tells it from the platform's sin, test_determinism)
+    fn libm_sine(self) -> Self {
         let s = libm::sin(self.value());
         match self {
             Single(_) => Single(s as f32),
@@ -89,9 +89,9 @@ impl<'a> Field<'a> {
         let x = self.lon.at(i) * 111320.0;
         let y = self.lat.at(i) * 111320.0;
         let z = self.height.at(i);
-        let fold = (x * 0.019 + y * 0.024 + z * 0.013).dsin();
-        let vein = (z * 0.034 + y * 0.008 + x * (-0.011) + fold * 1.8).dsin();
-        let patina = (y * 0.042 + x * (-0.037) + z * 0.017 + vein * 1.5).dsin();
+        let fold = Sample::libm_sine(x * 0.019 + y * 0.024 + z * 0.013);
+        let vein = Sample::libm_sine(z * 0.034 + y * 0.008 + x * (-0.011) + fold * 1.8);
+        let patina = Sample::libm_sine(y * 0.042 + x * (-0.037) + z * 0.017 + vein * 1.5);
         let gain = Single(1.0) + fold * 0.115 + vein * 0.085 + patina * 0.085;
         [gain, patina, vein]
     }
