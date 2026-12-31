@@ -5762,6 +5762,8 @@ class Server:
                 # (built again: the last build's deck seat, taken only where the ground is unchanged, blockworker._build)
                 kept = (getattr(self, "hm", {}).get(key) or {}).get("seatKept")
                 again = {"seat_kept": kept} if kept is not None and not st else {}
+                if terraincache.COMPACT_OUTPUT and base is not None:
+                    again["defer_ter"] = True
                 try:
                     for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
                         if late:
@@ -6644,6 +6646,8 @@ class Server:
             if hit is None:
                 return None
             blobs, _extra = hit
+            if "base.bc7x16" in blobs:
+                blobs["base.dds"] = terraincache.unpack_base(blobs.pop("base.bc7x16"), self.base_px)
             if "photo" not in blobs or (not terraincache.NO_PACK and "base.dds" not in blobs):
                 return None
             name = self.base_name((anchor.id, cx, cy), rev)
@@ -6725,7 +6729,7 @@ class Server:
                 blobs["photo"] = f.read()
             if not terraincache.NO_PACK:
                 with open(self._base_pack_path(name), "rb") as f:
-                    blobs["base.dds"] = f.read()
+                    terraincache.keep_pack(blobs, f.read(), self.base_px)
         except OSError:             # (gone with its block meanwhile, or held by another program: not kept)
             return
         if canopy is not None and np.shape(canopy[0]) == np.shape(canopy[1]):
@@ -6851,6 +6855,7 @@ class Server:
         more beside the far tiles' and the vegetation's, the edge guard holding the car at 130-175 mph, 2026-10-31)."""
         if any(getattr(c, "rim_skirt", False) for c in list(getattr(self, "connections", ()))):
             import cutbanks             # (its short banks' rock, drawn only with "Fill terrain gaps" on)
+            surfacemod.finish_terrain(self.out_dir, info)
             cutbanks.add(info, self.out_dir)
         if urgent and base is not None and not base.done():
             with urgencymod.urgent():
@@ -6883,6 +6888,8 @@ class Server:
             else:
                 base.add_done_callback(skip)
             base_wait = 0.0                 # (waited for already: the rest below at once)
+        if "_terrain" in info and (base is None or ground):
+            surfacemod.finish_terrain(self.out_dir, info)
         if base is not None:
             t1 = time.perf_counter()
             if not base.done():
@@ -6923,6 +6930,8 @@ class Server:
                 # the block goes now with a stand-in photo (below QUICK_SYNC_MAX_V made first: sent without one, the
                 # ground the last blocks had already shown went to the flat base until it came, "it flashes already
                 # painted ground", the user at 230 mph, 2026-10-30; faster, right after it) and its own when done
+                if "_terrain" in info:
+                    surfacemod.finish_terrain(self.out_dir, info)
                 info["base"] = quick
                 if not quick:
                     self.quick_pool.submit(self._quick_later, anchor, cx, cy)
@@ -6940,11 +6949,13 @@ class Server:
                 self.base_stale.add((anchor.id, cx, cy))
                 self.base_skipped.add((anchor.id, cx, cy))
                 self.quick_pool.submit(self._quick_later, anchor, cx, cy)
+            prepared = "_terrain" in info and surfacemod.finish_terrain(self.out_dir, info, photo[0] if photo else None)
             if photo and info.get("layers") and info.get("ter"):
-                try:                # lawns only where the photo is green (before the game reads the block)
-                    surfacemod.photo_lawns(self.out_dir, info["ter"], info["layers"], photo[0])
-                except Exception as e:
-                    log.info("photo lawns %s: %s", (anchor.id, cx, cy), e)
+                if not prepared:
+                    try:                # lawns only where the photo is green (before the game reads the block)
+                        surfacemod.photo_lawns(self.out_dir, info["ter"], info["layers"], photo[0])
+                    except Exception as e:
+                        log.info("photo lawns %s: %s", (anchor.id, cx, cy), e)
                 Server._snow_layers(self, anchor, cx, cy, info, got[3] if len(got) > 3 else None)
         elif (anchor.id, cx, cy) in self.base_skipped and self.near_visual == "detail" and self.imagery is not None:
             # a block built ahead (a fast player's prefetch, not waited on yet) gets its stand-in before it is ready:
@@ -7324,7 +7335,10 @@ class Server:
             # its block waits for: there it queued behind that process's blocks)
             pool = self.block_pools[LANE_PREFETCH][0] if (URGENT_ELSEWHERE and self.block_pools and
                                                           not bc7.gpu_ok() and not far_only) else None
-            if pool is not None:
+            # The first stand-in already runs on quick_early. Queueing its BC7 job behind
+            # the provisional block can keep the player waiting for both in series.
+            first = getattr(anchor, "first_base", None)
+            if pool is not None and not (terraincache.COMPACT_OUTPUT and first and first[0] == (cx, cy)):
                 pool.submit(blockworker.base_entry, *args).result()
             else:
                 terraincache.base_entry(*args)

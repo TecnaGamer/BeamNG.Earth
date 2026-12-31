@@ -73,6 +73,8 @@ def stored_png(rgb):
 # of a warm 8 min drive at 150 mph; this ~1.2 MB in 19 ms (the PNG 13 ms). BNGE_PHOTO_PNG=1: the PNG (A/B)
 PHOTO_PNG = os.environ.get("BNGE_PHOTO_PNG") == "1"
 PHOTO_QUALITY = 92
+# Opt-in also on servers where the map source falls back from CIP.
+COMPACT_OUTPUT = os.environ.get("BNGE_CIP_OUTPUT") == "1"
 PHOTO_EXT = ".png" if PHOTO_PNG else ".jpg"
 # (tests: BNGE_NO_BASE_PACK=1 writes no cache entry, so the game packs the photo file itself)
 NO_PACK = os.environ.get("BNGE_NO_BASE_PACK") == "1"
@@ -113,6 +115,31 @@ def write_photo(f, rgb):
     f.write(photo[:at])
     f.write(marker)
     f.write(memoryview(photo)[at:])
+
+
+def _bc7_bytes(px):
+    # DX10 DDS, one 16-byte block per 4x4 pixels, including the two smallest mips.
+    return 148 + 16 * sum(max(1, (px >> i) // 4) ** 2 for i in range(px.bit_length()))
+
+
+def keep_pack(blobs, data, px):
+    """Group equal byte positions of BC7 blocks for the revisit pack's existing zstd pass.
+    The game always gets its own normal DDS. Bound the extra working set at 2048 px."""
+    if (COMPACT_OUTPUT and px in (1024, 2048) and len(data) == _bc7_bytes(px)
+            and data.startswith(b"DDS ") and data[84:88] == b"DX10"):
+        blocks = np.frombuffer(data, np.uint8, offset=148).reshape(-1, 16)
+        blobs["base.bc7x16"] = data[:148] + np.ascontiguousarray(blocks.T).tobytes()
+    else:
+        blobs["base.dds"] = data
+
+
+def unpack_base(data, px):
+    """Read a compact base even after the output switch has been turned off."""
+    if (px not in (1024, 2048) or len(data) != _bc7_bytes(px)
+            or not data.startswith(b"DDS ") or data[84:88] != b"DX10"):
+        raise ValueError("invalid compact terrain texture")
+    lanes = np.frombuffer(data, np.uint8, offset=148).reshape(16, -1)
+    return data[:148] + np.ascontiguousarray(lanes.T).tobytes()
 
 
 def base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value, fade=None):

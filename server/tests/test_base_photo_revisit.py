@@ -80,6 +80,27 @@ class BasePhotoRevisitTest(unittest.TestCase):
                 with Image.open(out) as got, Image.open(io.BytesIO(original)) as before:
                     self.assertEqual(got.tobytes(), before.tobytes())
 
+    def test_compact_pack_restores_the_exact_dds_after_opt_out(self):
+        from pathlib import Path
+        srv = fake_server(self.tmp.name, 1024)
+        a = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        name = painted(srv, a, 0.0, 384.0, np.zeros((1024, 1024, 3), np.uint8))
+        data = bytearray(terraincache._bc7_bytes(1024))
+        data[:4], data[84:88] = b"DDS ", b"DX10"
+        data[148:] = bytes(range(16)) * ((len(data) - 148) // 16)
+        Path(srv._base_pack_path(name)).write_bytes(data)
+        bk = srv.base_revisit_key(a, 0.0, 384.0)
+        srv._base_kept(a, 0.0, 384.0, ())
+        with mock.patch.object(terraincache, "COMPACT_OUTPUT", True):
+            srv._base_keep(a, 0.0, 384.0, bk, name, (revisit.Build(),))
+        blobs, _ = revisit.load(srv.cache_dir, "basephoto", bk)
+        self.assertNotIn("base.dds", blobs)
+        with self.assertRaises(ValueError):
+            terraincache.unpack_base(blobs["base.bc7x16"][:-1], 1024)
+        with mock.patch.object(terraincache, "COMPACT_OUTPUT", False):
+            got = srv._base_revisited(a, 0.0, 384.0, bk, [], rev=1)
+        self.assertEqual(Path(srv._base_pack_path(got)).read_bytes(), data)
+
     def test_kept_and_taken_in_a_new_session(self):
         srv = fake_server(self.tmp.name, 1024)
         a1 = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])

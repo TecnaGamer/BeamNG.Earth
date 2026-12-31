@@ -1103,15 +1103,18 @@ def _take_pads(fuel_pads):
 
 
 def build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None, fuel_pads=None, provisional=False,
-          ground_at=(0.0, 0.0), seat_kept=None):
+          ground_at=(0.0, 0.0), seat_kept=None, defer_ter=False):
     """_build, given up (pools.Abandoned) once a teleport leaves anchor aid (_abandon_check)."""
     _BUILDING[0] += 1               # (the pool's one job thread: _warm_loop reads it)
     import revisit
     depth = revisit.depth()         # (the block cache's scope, blockcache.Build: closed if the build raised)
     try:
-        with _abandon_check(out_dir, aid):
-            return _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name, fuel_pads, provisional,
+        with _abandon_check(out_dir, aid), (surfacemod.defer_terrain() if defer_ter else contextlib.nullcontext()) as job:
+            info = _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name, fuel_pads, provisional,
                           ground_at, seat_kept)
+            if job and info is not None:
+                info.update(job)
+            return info
     finally:
         revisit.unwind(depth)
         _BUILDING[0] -= 1
