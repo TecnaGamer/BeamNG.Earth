@@ -215,6 +215,14 @@ class FarTexKeyTest(unittest.TestCase):
                 sp = sc.spec_for_box(40.8, -77.6, 40.9, -77.5)
                 self.assertNotEqual(earthd.Server.tex_key(srv, anchor, tile, 256, sp), november)
                 self.assertEqual(earthd.Server.tex_key(srv, anchor, tile, 256, None), november)
+                # the snow goes by the grid's heights: with --sea on a near level's have the water's floors carved in
+                near = SimpleNamespace(key=(2, 0, 0), level=2, size=1024.0, bbox=(0.0, 0.0, 1024.0, 1024.0))
+                keys = {}
+                for sea in (None, object()):
+                    srv.sea = sea
+                    keys[sea is None] = [earthd.Server.tex_key(srv, anchor, t, 256, s) for t in (near, tile) for s in (sp, None)]
+                self.assertEqual([a == b for a, b in zip(keys[True], keys[False])], [False, True, True, True],
+                                 "only a carved level's snow")
         finally:
             season.utc_today = real
 
