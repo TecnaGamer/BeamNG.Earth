@@ -123,8 +123,25 @@ fn configured_surface(
     spawn_ready(cmd)
 }
 
+/// Starts a program that a test may just have written. Linux refuses it as busy
+/// while a child that another test's thread forked meanwhile still holds the
+/// file open for writing, until that child runs its own program.
+fn when_not_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match start() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < end =>
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 fn spawn_ready(mut cmd: Command) -> (Server, u16, String) {
-    let mut server = Server(cmd.spawn().unwrap());
+    let mut server = Server(when_not_busy(|| cmd.spawn()));
     let stdout = server.0.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
     // Continue draining the pipe after readiness so logging cannot block exit.
@@ -1409,7 +1426,7 @@ fn missing_or_invalid_sources_and_unusable_mirror_never_replace_the_mod() {
     fs::create_dir_all(marker.parent().unwrap()).unwrap();
     fs::write(&marker, b"installed").unwrap();
     let refuses = |mut command: Command, message: &str| {
-        let out = command.output().unwrap();
+        let out = when_not_busy(|| command.output());
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(message), "{err}");
         assert!(out.stdout.is_empty());
