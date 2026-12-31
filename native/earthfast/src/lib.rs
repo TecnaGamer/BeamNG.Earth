@@ -15,6 +15,7 @@ mod busbays;
 mod climate;
 mod cliffsurface;
 mod cliffappearance;
+mod wallfield;
 mod cliffphoto;
 mod lifetime;
 mod cliffplacement;
@@ -7656,6 +7657,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_rock_tints, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_color_transfer, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_material_tints, m)?)?;
+    wallfield::register(m)?;
     m.add_function(wrap_pyfunction!(cliffphoto::cliff_photo_queries, m)?)?;
     m.add_function(wrap_pyfunction!(cliffphoto::cliff_photo_tints, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_base_seeds, m)?)?;

@@ -110,95 +110,42 @@ def _apron(keep, grade):
 def _edge_field(mask):
     """Vertex distance to uncovered ground, including holes and across tile
     borders. The extra cells are discarded only after measuring the fade."""
-    size = len(mask) - 2 * FEATHER + 1
-    steps = np.zeros((size, size), np.uint8)
-    # Erode by a half-cell each pass. Odd passes lie on grid vertices.
-    for radius in range(1, 2 * FEATHER):
-        mask = (mask[:-1, :-1] & mask[1:, :-1] & mask[:-1, 1:] & mask[1:, 1:])
-        if radius % 2:
-            pad = (len(mask) - size) // 2
-            steps += mask[pad:pad+size, pad:pad+size]
-    return steps
+    return _wall_native().wall_edge(np.require(mask, bool, "CA"), FEATHER)
 
 
 def _coverage(steps, up):
-    """Opacity of the skin: whole on every slope that lifts it off the ground, to its outer border. The skin stands
-    1.75 to 6 m over the terrain (_offset): let through there, on a skyline it is a glassy strip before the sky.
-    It fades only over nearly level ground, where it lies within GROUNDED of the terrain: flat shelves stay clear,
-    even inside a gap. A hollow at the foot is not evidence of flat ground: feeding the overhead photo back into
-    a tall triangle stretches it vertically. steps: kept in the signature for the border rule (_skin)."""
-    apron = np.clip((.985 - up) / SHELF, 0., 1.)
-    apron *= apron * (3. - 2. * apron)
-    # One-cell-wide vertical jumps can span hundreds of metres and have
-    # no interior vertices. Preserve their cover even at the last vertex.
-    vertical = np.clip((.17 - up) / .10, 0., 1.)
-    return np.maximum(apron, vertical)
+    """Skin opacity for a scalar or vector of slopes, before the border rule."""
+    values = _wall_native().wall_coverage(np.ascontiguousarray(up, np.float64), SHELF)
+    return values[0] if np.ndim(up) == 0 else values
 
 
 def _skin(steps, up, slope, full, sag, foot):
-    """(opacity, metres along the normal) of the skin's vertices: the face apart from its outer border.
-
-    On the face (steps > 0: every cell round the vertex is the skin's) the skin stands at its full clearance
-    and is opaque; where it fades (nearly level, _coverage) it lies within GROUNDED of the terrain. Its border
-    vertices (steps 0: crest, sides, holes) go below the terrain as opaque as the face, so the skin ends where
-    rock and ground intersect and nothing see-through stands before the sky. They go as deep as the terrain can
-    sag between two of them (sag: the larger second difference, metres), else a gap shows under the edge.
-    At a wall's foot (foot: _foot, 0 to 1) the border is clear and on the ground instead, and the vertices
-    one cell in stand at FOOT_LIFT of the clearance: the rock fades out over the last cell. Opaque and diving there,
-    a border in stairs shows as teeth of rock. A fade over more cells is see-through where the skin stands high.
-    A wall one cell wide has only border vertices: it keeps its clearance. slope: the up that the clearance
-    was taken with (lower at a sharp bend)."""
-    weight = _coverage(steps, slope)
-    face = np.where(weight < 1., np.minimum(full, GROUNDED * up), full)
-    vertical = np.clip((.17 - up) / .10, 0., 1.)
-    border = steps == 0
-    lift = np.where(border, vertical * face - (1. - vertical) * (DIVE + np.minimum(.125 * sag, DIVE_SAG)), face)
-    clear = np.where(border, np.minimum(vertical, weight), weight)
-    low = np.maximum(np.where(border, 0., np.where(steps == 1, FOOT_LIFT, 1.)), vertical) * face
-    return weight + foot * (clear - weight), lift + foot * (low - lift)
+    """Return opacity and metres along the normal for the skin's vertices."""
+    return _wall_native().wall_skin(
+        np.require(steps, np.uint8, "CA"),
+        *(np.require(a, np.float64, "CA") for a in (up, slope, full, sag, foot)),
+        (SHELF, GROUNDED, DIVE, DIVE_SAG, FOOT_LIFT))
 
 
 def _foot(mask, h, step):
-    """How far the skin's border near each vertex is a lower one: 0 (a crest, a side, no border within two cells)
-    to 1 (a wall's foot, or rock cut out by a road on the slope above it). Seen from below, solid ground lies behind
-    the skin there, not the sky. Two signs added up: the ground is steeper above the border than below it, and it
-    falls out of the skin. The mean over the border vertices near by: no step where the kinds meet.
-
-    mask: the skin's cells, 3 more than the tile's on each side; h: the heights of their corners and one more all
-    round; step: metres of a cell in each row of the corners inside the mask's edge. All of it is ground that both
-    tiles at a shared edge sample alike, so they find the same value on it."""
-    cells = mask.view(np.uint8)
-    count = cells[:-1, :-1] + cells[1:, :-1] + cells[:-1, 1:] + cells[1:, 1:]
-    border = ((count > 0) & (count < 4)).astype(float)
-    # Two cells each way: a border runs in stairs, and its corners must not take turns.
-    bend = h[2:-2, 4:] + h[2:-2, :-4] + h[4:, 2:-2] + h[:-4, 2:-2] - 4. * h[2:-2, 2:-2]
-    # The fall towards the bare side of the four cells.
-    signed = cells.view(np.int8)
-    east = signed[:-1, 1:] + signed[1:, 1:] - signed[:-1, :-1] - signed[1:, :-1]
-    north = signed[1:, :-1] + signed[1:, 1:] - signed[:-1, :-1] - signed[:-1, 1:]
-    fall = east * (h[2:-2, 3:-1] - h[2:-2, 1:-3]) + north * (h[3:-1, 2:-2] - h[1:-3, 2:-2])
-    # Bounded alike both ways, so that the stairs of a side cancel out in the mean.
-    foot = border * np.minimum(np.maximum((bend + .5 * fall) / (2. * step[:, None]), -1.), 1.)
-    if not np.isfinite(foot).all():
-        np.nan_to_num(foot, copy=False)
-    near, side, far = NEAR
-    for _ in range(2):
-        foot, border = ((near * a[2:-2] + side * (a[1:-3] + a[3:-1]) + far * (a[:-4] + a[4:])).T
-                        for a in (foot, border))
-    foot /= np.maximum(border, 1e-9)
-    return np.minimum(np.maximum((foot - FOOT[0]) / (FOOT[1] - FOOT[0]), 0.), 1.)
+    """Lower border strength on the shared height halo of neighbouring tiles."""
+    return _wall_native().wall_foot(np.require(mask, bool, "CA"), np.require(h, np.float64, "CA"),
+                                    np.require(step, np.float64, "CA"), NEAR, FOOT)
 
 
 def _offset(up, step):
     """Bound the visual skin's clearance in metres. Only steep
     terrain needs the extra half-cell to clear coarser terrain triangles."""
-    # Let the skin clear the finer ground at convex shoulders. Retain
-    # the same 1.75 m cap and return to zero clearance on level ground.
-    base = 1.75 * np.clip((1. - up) / .18, 0., 1.)
-    # A near-vertical fold can lose almost half a cell to the terrain
-    # between samples. Only those folds need the extra clearance.
-    limit = MAX_OFFSET - 1.75 - 1.1 * np.clip((up - .10) / .10, 0., 1.)
-    return base + np.clip((.62 - up) / .19, 0., 1.) * np.minimum(.5 * step, limit)
+    values = _wall_native().wall_offset(np.ascontiguousarray(up, np.float64),
+                                        np.ascontiguousarray(step, np.float64), MAX_OFFSET)
+    return values[0] if np.ndim(up) == 0 else values
+
+
+def _wall_native():
+    import fast
+    fast.require(742, "wall fields")
+    fast.require_abi("WALL_FIELD_ABI", 1, "wall fields")
+    return fast._ef
 
 
 def _compact(indices):

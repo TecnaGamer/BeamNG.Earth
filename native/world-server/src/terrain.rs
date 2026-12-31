@@ -189,6 +189,10 @@ impl<'a, H: Grid<u16>, L: Grid<u8>> Terrain<'a, H, L> {
     }
 }
 
+// Visual rock mesh fields shared with the detailed terrain builder.
+#[path = "../../earthfast/src/wallfield/core.rs"]
+pub mod wallfield;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -36,6 +36,7 @@ MODULES = (
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
     "test_apppaths", "test_env_keys",
+    "test_wall_field",
     "test_check_locales_tool", "test_i18n_readable",
     "test_species", "test_bridgerailings",
     "test_hklamps",
