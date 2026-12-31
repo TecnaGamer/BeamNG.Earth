@@ -80,6 +80,23 @@ class PartKeysTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not enough values"):
             roads.ground_ranges([(.1, .2)])
 
+    def test_a_bridge_too_short_to_build_leaves_no_hole(self):
+        """A bridge of up to MIN_PART of its segment (8 m of 10 km) is not built: the road goes on there on the ground."""
+        short = (.5, .5008, "bridge")
+        self.assertEqual(roads.ground_ranges([short]), [(0., 1.)])
+        self.assertEqual(roads.ground_ranges([short, (.7, .8, "bridge")]), [(0., .7), (.8, 1.)])
+        f = features([[(0., 0.), (10000., 0.)]], ["motorway"])
+        with mock.patch.object(roads, "level_ranges", lambda feats, i, _home=True: [short]):
+            self.assertEqual(roads._parts_by_level_new(f, 0, "bridge"), [])
+            ground, = roads._parts_by_level_new(f, 0, "ground")
+            self.assertEqual(len(roads._part_keys_new(f, 0, "ground")), 1)
+        self.assertEqual((tuple(ground[0]), tuple(ground[-1])), (tuple(f.parts(0)[0][0][0]), tuple(f.parts(0)[0][0][-1])))
+
+    def test_the_key_over_a_short_bridge_is_the_raw_ranges(self):
+        """The raw ranges keep the short bridge (native/world-server levels.rs has the same example)."""
+        short = [(.3, .3005, "bridge")]
+        self.assertEqual(keys(short, short, "ground"), [300500 * roads.PART_KEY_SUB])
+
 
 if __name__ == "__main__":
     unittest.main()

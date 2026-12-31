@@ -9,7 +9,8 @@ use super::{
     junctions,
     lanes::Generated,
     levels::{Ring, Span},
-    locations::{Location, Region},
+    locations::Location,
+    passes::{self, Base, Sp, Swedish},
     policy, regional,
     surfaces::{self, Kind, Material},
     urban,
@@ -88,7 +89,6 @@ pub struct Pairing<'a> {
     /// Results of europe::tertiary. None when details are disabled.
     pub european_tertiary: Option<&'a [bool]>,
     pub left_hand: bool,
-    pub street_overlap: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -96,13 +96,6 @@ pub struct Options<'a> {
     pub settings: Settings,
     pub pairing: Pairing<'a>,
     pub bends: bends::Options,
-}
-
-impl Values {
-    pub(super) fn raw_width(self) -> Option<f64> {
-        self.width
-            .or_else(|| self.osm_width.is_finite().then_some(self.osm_width))
-    }
 }
 
 impl<'a> Feature<'a> {
@@ -116,113 +109,67 @@ impl<'a> Feature<'a> {
             Some(_) => 1,
         }
     }
-    fn base(&self, lanes: Option<u8>, kind: Kind, urban: bool, region: Option<Region>) -> Spec<'a> {
-        let road = Road {
-            class: self.class,
-            kind,
-            urban,
+    fn base(&self, lanes: Option<u8>, kind: Kind) -> Base {
+        Base {
+            cls: passes::rules().widths.class_of(self.class),
+            kind: kind as i8,
+            surf: self.surface.surface.token,
             oneway: self.values.oneway.is_some(),
-            lanes,
+            dir: self.direction().into(),
+            lanes: lanes.map(i64::from),
             link: self.generated.link,
-        };
-        Spec {
-            road,
-            width: road.width(dimensions::mapped_width(self.values), region),
-            direction: self.direction(),
-            kmh: None,
-            gap: None,
-            median: None,
-            token: self.surface.surface.token,
-            sides: -1,
-            parking: true,
-            mountain: false,
+            mapped: self.values.mapped(),
         }
     }
 
-    fn swedish(&self, sp: &mut Spec<'_>, widths_only: bool) {
-        if !self.location.sweden {
-            return;
-        }
-        let mapped = sp.road.link || self.mapped();
-        sp.road.urban &= !sp.kmh.is_some_and(|v| v >= 70.);
-        sp.parking = false;
-        if !widths_only && sp.token < 0 {
-            if let Some(Material { kind, token }) = self.surface.swedish {
-                sp.road.kind = kind;
-                sp.token = token;
-            } else if !sp.road.urban
-                && matches!(self.class, "unclassified" | "service" | "unknown")
-                && sp.road.lanes.unwrap_or(0) == 0
-                && !mapped
-                && !self.surface.aisle
-            {
-                sp.road.kind = Kind::Gravel;
-            }
-        }
-        if !mapped && !matches!(self.class, "motorway" | "track") {
-            // Swedish town widths use the rural formula. Suppress extra
-            // edge strips for local streets regardless of road material.
-            let strips = !matches!(
-                self.class,
-                "residential" | "living_street" | "unclassified" | "service" | "unknown"
-            );
-            sp.width = Road {
-                kind: if strips { Kind::Paved } else { Kind::Dirt },
-                urban: false,
-                ..sp.road
-            }
-            .carriageway(None);
+    fn swedish(&self, sp: &mut Sp, widths_only: bool) {
+        if self.location.sweden {
+            let tag = self.surface.swedish.map(|m| (m.kind as i8, m.token));
+            let se = Swedish {
+                tag,
+                aisle: self.surface.aisle,
+                town_kmh: 70.,
+                widths_only,
+            };
+            sp.swedish(&passes::rules(), self.values.mapped(), se);
         }
     }
 
     fn ground(&self, vote: urban::Vote, lanes: Option<u8>, model: bool) -> Ground<'a> {
-        let mut sp = self.base(
-            lanes,
-            vote.kind,
-            vote.urban,
-            model.then_some(self.location.region),
-        );
-        sp.kmh = self.values.speed_kmh.filter(|k| *k > 0.).or_else(|| {
-            self.values
-                .osm_maxspeed
-                .is_finite()
-                .then_some(self.values.osm_maxspeed)
-        });
-        if self.connectors >= 2 && !self.geometry.length.is_nan() {
-            sp.gap = Some(self.geometry.length / ((self.connectors - 1) as f64));
-        }
+        let rules = passes::rules();
+        let table = model.then_some(&dimensions::rules().1);
+        let region = (table, dimensions::place(self.location.region));
+        let mut sp = self
+            .base(lanes, vote.kind)
+            .ground(&rules, vote.urban, region);
+        sp.kmh = passes::speed(self.values.speed_kmh, self.values.osm_maxspeed);
+        sp.gap = passes::junction_gap(self.connectors as i64, self.geometry.length);
         self.swedish(&mut sp, false);
-        if self.attributes.ring && matches!(sp.road.kind, Kind::Paved | Kind::Cobble) {
-            sp.width = sp
-                .road
-                .ring(dimensions::mapped_width(self.values), self.geometry.radius);
-            sp.road.urban = false;
+        if self.attributes.ring {
+            sp.ring(&rules, self.values.mapped(), self.geometry.radius);
         }
         Ground {
-            spec: sp,
+            spec: Spec::from_shared(self.class, sp),
             town: vote.urban,
             developed_both: vote.developed_both,
             frontage: vote.frontage,
         }
     }
 
-    fn structure(&self, lanes: Option<u8>, divided: Option<Divided>) -> Spec<'a> {
-        let mut sp = self.base(lanes, self.surface.surface.kind, false, None);
+    fn structure(
+        &self,
+        lanes: Option<u8>,
+        divided: Option<Divided>,
+        room: Option<f64>,
+    ) -> Spec<'a> {
+        let rules = passes::rules();
+        let base = self.base(lanes, self.surface.surface.kind);
+        let (mut sp, free) = base.structure(&rules, room);
         self.swedish(&mut sp, true);
         if let Some(d) = divided {
-            if !sp.road.oneway && !sp.road.link && dimensions::mapped_width(self.values).is_none() {
-                sp.width = Road {
-                    oneway: true,
-                    ..sp.road
-                }
-                .carriageway(None);
-            }
-            sp.road.oneway = true;
-            sp.direction = d.direction;
-            sp.median = Some(d.median);
-            sp.width = dimensions::dual_cap(d.median, sp.width, None, None);
+            sp.divided(&rules, free, d.median, d.direction.into(), f64::NAN);
         }
-        sp
+        Spec::from_shared(self.class, sp)
     }
 }
 
@@ -343,10 +290,10 @@ impl<'s, 'a> Layer<'s, 'a> {
         }
         for (f, g) in self.features.iter().zip(ground) {
             let Some(g) = g else { continue };
+            let mut shared = g.spec.shared();
+            shared.sidewalks(&passes::rules(), f.attributes.sides);
             let sp = &mut g.spec;
-            if matches!(sp.road.kind, Kind::Paved | Kind::Cobble) && f.attributes.sides >= 0 {
-                sp.sides = f.attributes.sides;
-            }
+            sp.sides = shared.sides;
             let bend = options.adjust(
                 sp.road,
                 &f.points[..f.first_ring_len],
@@ -368,7 +315,59 @@ impl<'s, 'a> Layer<'s, 'a> {
         divided: &[Option<Divided>],
         flow: impl FnOnce() -> Result<T, &'static str>,
     ) -> Result<Vec<Option<Spec<'a>>>, &'static str> {
-        if want.len() != self.features.len() || divided.len() != want.len() {
+        self.structures_with(want, divided, None, flow)
+    }
+
+    /// The bridges among them, each with the room it has beside the next
+    /// one-way bridge (Prepared::deck_rooms): a one-way street's deck has
+    /// a least width, a tunnel has none.
+    pub fn bridges<T: AsRef<[Correction]>>(
+        &self,
+        want: &[bool],
+        divided: &[Option<Divided>],
+        rooms: &[f64],
+        flow: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<Vec<Option<Spec<'a>>>, &'static str> {
+        self.structures_with(want, divided, Some(rooms), flow)
+    }
+
+    /// Every road's width as a structure, whose ranges are not yet known:
+    /// a deck by bridge (Prepared::on_bridge), else as a tunnel's.
+    pub fn deck_widths<T: AsRef<[Correction]>>(
+        &self,
+        bridge: &[bool],
+        rooms: &[f64],
+        flow: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<Vec<Option<f64>>, &'static str> {
+        if bridge.len() != self.features.len() || rooms.len() != bridge.len() {
+            return Err("deck count differs from layer");
+        }
+        let selected: Vec<_> = (self.features.iter().enumerate())
+            .filter_map(|(i, f)| f.attributes.eligible.then_some(i))
+            .collect();
+        let counts = junctions::lane_counts(&self.lanes, &selected, self.segments, flow)?;
+        let rules = passes::rules();
+        let mut out = vec![None; bridge.len()];
+        for (i, lanes) in selected.into_iter().zip(counts) {
+            let f = &self.features[i];
+            let base = f.base(lanes, f.surface.surface.kind);
+            let room = bridge[i].then_some(rooms[i]);
+            out[i] = Some(base.structure(&rules, room).0.width);
+        }
+        Ok(out)
+    }
+
+    fn structures_with<T: AsRef<[Correction]>>(
+        &self,
+        want: &[bool],
+        divided: &[Option<Divided>],
+        rooms: Option<&[f64]>,
+        flow: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<Vec<Option<Spec<'a>>>, &'static str> {
+        if want.len() != self.features.len()
+            || divided.len() != want.len()
+            || rooms.is_some_and(|r| r.len() != want.len())
+        {
             return Err("structure spec count differs from layer");
         }
         let selected: Vec<_> = self
@@ -380,7 +379,7 @@ impl<'s, 'a> Layer<'s, 'a> {
         let counts = junctions::lane_counts(&self.lanes, &selected, self.segments, flow)?;
         let mut out = vec![None; want.len()];
         for (i, lanes) in selected.into_iter().zip(counts) {
-            out[i] = Some(self.features[i].structure(lanes, divided[i]));
+            out[i] = Some(self.features[i].structure(lanes, divided[i], rooms.map(|r| r[i])));
         }
         Ok(out)
     }

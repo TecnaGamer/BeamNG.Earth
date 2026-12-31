@@ -32,7 +32,7 @@ earth-launcher --launch direct --game-dir "/absolute/path/to/BeamNG.drive" \
 
 This experimental path uses the effective server profile and the selected game copy for this session only. Omit `--keep-mod` to prepare the adjacent mod bundle before starting the server. The launcher checks for a running game before installation and again after the server has bound its port. Only then does it start the game. Windows runs the Bin64 game with the selected renderer. Linux runs BinLinux in a new session, using the adjacent sniper runtime when installed under steamapps/common. The game must remain open for at least 20 seconds. A later exit allows time for process replacement. Closing the supervisor stops the server and leaves the game running.
 
-The default game port is 47613. A different nonzero `--port` after the separator is passed through the game's `-bngeport` argument. Keep this port stable across server restarts. This mode does not import Steam options, change saved preferences, check for updates, start BeamMP or load engine patches. Use the manual server for a separately started game. Direct startup from Proton, Gamescope, sandboxed Steam or custom wrappers is outside this mode.
+The default game port is 47613. A different nonzero `--port` after the separator is passed through the game's `-bngeport` argument. Keep this port stable across server restarts. This mode does not import Steam options, change saved game preferences, check for updates, start BeamMP or load engine patches. Use the manual server for a separately started game. Direct startup from Proton, Gamescope, sandboxed Steam or custom wrappers is outside this mode.
 
 ### Linux hybrid graphics
 
@@ -44,7 +44,7 @@ The offline launcher applies the choice to the directly launched game and every 
 
 The game reports its user folder on the first connection. When a visible local directory differs from the server profile the native launcher sends that client a `user_dir_mismatch` warning with `saved: false`. The Lua adapter displays it through the game's warning and restart interfaces. Pass the indicated folder as `--user-dir` when relaunching. An explicit `--user-dir` after the separator takes precedence.
 
-The offline host leaves app.json alone. It never selects a write destination from a socket message. A matching path needs no filesystem lookup. An alternative absolute path requires a directory identity check at hello. Inaccessible paths, non-directories and Windows UNC and mapped network drives do not trigger a warning. This does not cover sandboxed profile translation.
+The server leaves app.json alone. Only the supervisor can save an explicit launcher cache choice. It never selects a write destination from a socket message. A matching path needs no filesystem lookup. An alternative absolute path requires a directory identity check at hello. Inaccessible paths, non-directories and Windows UNC and mapped network drives do not trigger a warning. This does not cover sandboxed profile translation.
 
 ## Offline first terrain
 
@@ -100,7 +100,9 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
   --surface off --airports off --imagery off
 ```
 
-Use the same cache layout as the direct server. The launcher reads saved app.json paths when omitted. Give any per-session cache override after the separator. This mode leaves saved preferences and the installed mod untouched. It does not install assets, choose a game, clear caches, check for updates, launch BeamMP or start the game. Options for changing saved paths or clearing the cache are rejected.
+Use the same cache layout as the direct server. The launcher reads saved app.json paths when omitted. Give any per-session cache override after the separator. The server option takes precedence and suppresses any launcher cache change. This mode leaves the installed mod untouched. It does not install assets, choose a game, clear caches, check for updates, launch BeamMP or start the game. The supervisor rejects cache deletion and changes to saved game paths.
+
+To remember a folder, move `--cache-dir PATH` before the separator. Use `--cache-dir default` there to forget it. Both manual and direct offline sessions apply this choice once, after validating the first child command and acquiring the supervisor log lock. Restarts read the current preference. The launcher never moves or deletes existing downloads. Use a Unicode path, relative to the launch directory or absolute. A leading `~/` expands to your home directory. Use absolute paths for other accounts. A failed read of an existing app.json, invalid settings or a document larger than 1 MiB stops the change and preserves the old file.
 
 The parent starts its own executable with the server arguments and the selected profile's settings. It relays the validated loopback address from the log, including the assigned port if you passed `--port 0`. The app data directory holds `logs/cached-server.log` and its lock. Only one supervisor per app directory can use this log. The parent waits for the child on shutdown. Linux accepts SIGTERM or SIGINT and Windows uses the existing named stop event. The child also watches for parent loss. Normal game startup, online services and production release packaging still require work.
 
@@ -340,7 +342,7 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
 ```
 
 - Without `--offline` the server needs all of these flags. The option does not go with `BNGE_PINNED_DEM`, `BNGEARTH_JOB_WORKER`, `BNGE_ROAD_RELEASE`, `BNGE_LIVE_WEATHER`, `BNGE_SLOPE_ONLY` and `BNGE_WORLDCOVER`, nor with two settings of the Python server that this one cannot follow: `BNGE_DEM_ARCHIVES=0` and `BNGE_MT_BINDINGS`. Anything else ends the start with an error.
-- `BNGE_DEM_CDN` names the release if the cache has no `cdn/cdn.json`. `BNGE_CDN_BASE` names another tile host. It needs https, except on this computer.
+- `BNGE_DEM_CDN` names the release. Without it the server reads the project's switch file (`cdn.json`) as the Python server does: from `cdn/cdn.json` in the cache if that is less than an hour old, else from the data repository (or from `BNGE_CDN_SWITCH`), else the old copy. It waits five seconds for it at most. `BNGE_CDN_BASE` names another tile host. It needs https, except on this computer.
 - With `--offline` the option sends no request. It lets the server read the downloaded file list, which shows that a place has no finer tiles than zoom 12. A cache that this server filled needs the option for that, also offline.
 - A lidar tile that does not come ends its block with an error, never with coarser heights. While an archive host hangs or sends a byte now and then, that takes about 20 to 65 seconds, and 90 at the most. Such a block keeps its worker, so with one worker (a computer with 16 GB) all other blocks and teleports wait too, and the waits of several players can add up. Blocks in Canada up to 62 degrees north and about 17 km south of its border, in Hong Kong and the polar areas, and at sea where Mapterhorn has no tile, fail without a line in the log. So does a place that the file list gives lidar without a size and checksum, but the log names its zoom 6 cell.
 - A host of the regional archives that failed gets no request for 30 seconds. The Python server waits 300 seconds and reads another source meanwhile. This server has no other source, and nearly all archives have only one host.
@@ -350,6 +352,19 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
 - The client uses no system proxy and no system certificates. A failed download leaves no partial file and no record of absence, and is tried again after ten seconds or when the host allows it.
 - Each request names a pack, so the tile host learns the area of the player: about 80 km wide at the equator. Requests for lidar name single tiles, so the archive hosts learn the place to a few hundred metres, as with the Python server.
 - Do not run two servers on the same cache with this option.
+
+## Downloading the published map cells
+
+`BNGEARTH_FETCH_CELLS=1` is the first step to a server that downloads its map data itself. For developers, and also only with the feature `elevation-http`. Put it in front of the command above: alone it does not make this server run. When the server starts, it finds the build of the map cells that fits it, reads the build's index (3 MB) and names both in the log. For each new block it then downloads the cells that the block touches and one ring around them, in the background. **Nothing in this server uses the cells yet.** They lie in the cache where the Python server looks for them.
+
+- The Overture release is `BNGE_OVERTURE_RELEASE`, else the switch file's, else the one of this version of the app. Unlike the Python server, it does not ask Overture's catalogue whether the release exists. It only uses a release together with an index that names it.
+- `BNE_V2_CIP`, `BNE_V2_CIP_BUILD` and `BNE_V2_CIP_URL` work as in the Python server, but the address must be https or on this computer. Without a build by name, the server asks the tile host for the release's `latest.json`. It keeps its own copy as `cdn/cip_latest_<release>.json`, which the Python server does not read.
+- The start waits for these files: five seconds at most for the switch file and for `latest.json`, and 60 for the index. The index is asked for only once, but one that does not fit the elevation release is asked for at each start.
+- An index is only kept and used if it is whole, if its build is named after what it was made from, and if it was made for the session's Overture and elevation release. Otherwise the log says what does not fit, and the server goes on without the cells. It cannot check the versions of the other rules that a build was made with.
+- An answer is only used if it has the asked size and place, the file size from the index and, if it names an ETag, the one of the file's directories. A cell must also start like one. If the ETag changes, the directories are read again; the cells that came before stay. The bodies have no checksum of their own: the index has one for each file, but only parts of a file are read. All that is so in the Python server, too, but for the check of a cell's start.
+- 9 to 36 cells for a block up to 71 degrees north or south, 100 at the most near the poles. In cities they have more than 25 MB. The cache grows without a limit, as this server never deletes anything from it.
+- Each request names the bytes of single cells, so the tile host learns the place of the player to a few kilometres, as with the Python server. The log names neither the file nor the cell of a failed download.
+- With `--offline` the option sends no request.
 
 ## Optional prebuilt textures for offline previews
 

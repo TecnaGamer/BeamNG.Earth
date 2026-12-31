@@ -241,7 +241,10 @@ impl Packs {
             let (mut bound, now) = (inner.bound(), inner.clock.now());
             let age = bound.now.as_ref().map(|(_, at)| now - at);
             let old = |age: f64| age >= AGE || changed;
-            if age.is_some_and(old) && now - bound.tried >= RETRY {
+            let due = age.is_some_and(old) && now - bound.tried >= RETRY;
+            // One on its way or just ended is used, without a request. That must
+            // not count as a try, or the next one waits for RETRY.
+            if due && Inner::began(inner, Want::Bindings) {
                 bound.tried = now;
             }
             match age {
@@ -960,6 +963,29 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_changes_right_after_the_bindings_came_does_not_wait_long() {
+        let s = set(1);
+        let keys = there(HOME);
+        assert_eq!(s.get(&keys[..1]), Ok(()));
+        s.quiet();
+        s.asked();
+        let new = "\"b\"";
+        *s.web.tag.lock().unwrap() = new;
+        for i in [1, 2] {
+            // The bindings are seconds old and would be used again: no request.
+            assert_eq!(s.get(&keys[i..=i]), Err(Refused::Failed));
+            assert!(!s.asked().contains("archives.json"));
+            s.quiet();
+        }
+        // That was no try, so the next one does not have to wait.
+        s.clock.sleep(HOLD);
+        *s.web.bindings.lock().unwrap() = bindings(&s.web.files, new);
+        assert_eq!(s.get(&keys[1..2]), Ok(()));
+        assert!(s.asked().starts_with("archives.json"));
+        s.quiet();
+    }
+
+    #[test]
     fn a_host_that_hangs_does_not_hold_back_old_bindings() {
         let s = &set(1);
         let keys = there(HOME);
@@ -978,8 +1004,17 @@ mod tests {
             }
         });
         assert_eq!(s.get(&keys[3..4]), Ok(()));
+        // Still on its way after ten minutes: nobody waits, and it is no new try.
+        s.clock.sleep(RETRY);
+        assert_eq!(s.get(&keys[4..5]), Ok(()));
         assert_eq!(s.asked().matches("archives.json").count(), 1);
+        s.fail("archives.json");
         s.hang("");
+        s.quiet();
+        s.fail("");
+        s.clock.sleep(HOLD);
+        assert_eq!(s.get(&keys[5..6]), Ok(()));
+        assert!(s.asked().starts_with("archives.json"));
         s.quiet();
     }
 

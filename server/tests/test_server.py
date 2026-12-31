@@ -144,7 +144,15 @@ class ServerHarness(unittest.TestCase):
         if self.server.imagery is not None:
             self.server.imagery.close()
         revisitpack.reset()
-        self.tmp.cleanup()
+        end = time.monotonic() + 10
+        while True:                         # (a photo still being fetched may write its tile meanwhile: imagery's close
+            try:                            # does not wait for it)
+                self.tmp.cleanup()
+                break
+            except OSError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.1)
 
     def conn(self):
         return next(iter(self.server.connections))

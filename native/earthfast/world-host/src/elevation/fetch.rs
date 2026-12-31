@@ -1,12 +1,12 @@
 //! Mapterhorn's tiles of one release, stored in the cache as the Python server
 //! stores them (server/dem.py): zoom 0-12 in packs from the project's tile host,
 //! the deeper ones from Mapterhorn's regional archives.
-mod client;
+pub(crate) mod client;
 mod lane;
 mod list;
 mod pack;
 mod region;
-mod store;
+pub(crate) mod store;
 
 use super::mirror::{Key, Refused, Supply};
 use client::{Client, Clock, System};
@@ -75,7 +75,8 @@ pub trait Transport: Send + Sync {
     fn get(&self, url: &str, limit: usize) -> Result<Answer, Lost>;
     /// These bytes, at least one, of the file with exactly this ETag. A host
     /// that ignores the range sends the whole file, up to 615 GB: never read a
-    /// body with another status than 206, nor more bytes than asked for.
+    /// body with another status than 206, nor more bytes than asked for. With an
+    /// empty `if_match` any version of the file will do.
     fn range(&self, _url: &str, _bytes: Range<u64>, _if_match: &str) -> Result<Part, Lost> {
         Err(Lost::Io("this transport reads no ranges".into()))
     }
@@ -391,17 +392,22 @@ impl Inner {
     }
 
     fn start(inner: &Arc<Self>, want: Want) {
+        Self::began(inner, want);
+    }
+
+    /// Whether this began a download. One on its way or just ended is used.
+    fn began(inner: &Arc<Self>, want: Want) -> bool {
         let now = inner.clock.now();
         let mut board = inner.board();
         let fresh = |end: &Option<(bool, f64)>| end.is_none_or(|(_, at)| now - at < HOLD);
         board.flights.retain(|_, end| fresh(end));
         if inner.stopped() || board.flights.contains_key(&want) {
-            return;
+            return false;
         }
         board.flights.insert(want, None);
         board.queue.push_back(want);
         if board.threads == THREADS {
-            return;
+            return true;
         }
         let own = Arc::clone(inner);
         let thread = thread::Builder::new().name("elevation".into());
@@ -411,7 +417,9 @@ impl Inner {
         } else if board.threads == 0 {
             board.queue.clear();
             board.flights.insert(want, Some((false, now)));
+            return false;
         }
+        true
     }
 
     fn work(&self) {
@@ -812,6 +820,10 @@ mod tests {
         let left = AtomicBool::new(false);
         let queue = || s.packs.0.board().queue.clone();
         let want = |key| Want::Pack(Pack::of(key));
+        // `next` below takes EAST out of the queue. If its assertion fails,
+        // nobody brings it, and the wait needs an end of its own.
+        let start = Instant::now();
+        let late = || start.elapsed() > Duration::from_secs(20);
         thread::scope(|scope| {
             // All threads hang, and the old place still wants one pack more.
             let old = (0..THREADS as i64)
@@ -820,13 +832,13 @@ mod tests {
             old.iter()
                 .for_each(|&key| Inner::start(&s.packs.0, want(key)));
             until(|| s.web.at_once.load(Ordering::SeqCst) == THREADS);
-            let cancel = || left.load(Ordering::SeqCst);
+            let cancel = || left.load(Ordering::SeqCst) || late();
             let wait = scope.spawn(move || s.packs.bring(&[want(WEST)], f64::INFINITY, &cancel));
             until(|| queue() == [want(WEST)]);
             left.store(true, Ordering::SeqCst);
             assert_eq!(wait.join().unwrap(), Err(Refused::Cancelled));
             // The new place asks later and is served first.
-            let new = scope.spawn(|| s.packs.bring(&[want(EAST)], f64::INFINITY, &|| false));
+            let new = scope.spawn(|| s.packs.bring(&[want(EAST)], f64::INFINITY, &late));
             until(|| queue() == [want(WEST), want(EAST)] && s.packs.0.board().waits.len() == 1);
             assert!(s.packs.0.board().next() == Some(want(EAST)));
             s.packs.0.board().queue.push_back(want(EAST));

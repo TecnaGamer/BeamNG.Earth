@@ -1,4 +1,4 @@
-//! A divided road's two carriageways, paired along the stretch where they really run side by side (specs.rs dual, behind
+//! A divided road's two carriageways, paired along the stretch where they really run side by side (specs/dual.rs, behind
 //! STREET_DUAL_OVERLAP: the Revamped roads). The pairing it replaces there compared a road with one other whole line at a
 //! time and read their gap at the road's own vertices: the next piece of the same carriageway, joined at its end, passed
 //! as the other carriageway a median of 0-3 m away, and a five-lane freeway was built 3.5 m wide for that piece. Also a
@@ -8,7 +8,8 @@
 //! Here each sample of a road looks for the nearest line strictly alongside it (never past a line's end), on each side
 //! apart, over all pieces of the other carriageway together; the gap is the samples' median.
 //!
-//! Pure: + - * / and sqrt, the samples and lines in their given order.
+//! Pure: + - * / and sqrt, the samples and lines in their given order. The native server compiles this same file
+//! (world-server's terrain/roads/pairing.rs).
 use crate::dm::Dm;
 
 pub const SAMPLE_M: f64 = 10.0;

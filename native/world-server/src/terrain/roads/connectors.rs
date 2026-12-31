@@ -2,154 +2,41 @@
 //! Both ends must attach and the combined attachments must include at
 //! least two different carriageways.
 use super::{
-    levels::{np_sum, Point, Ring},
-    specs::{Feature, Ground},
+    levels::{Point, Ring},
+    passes,
+    specs::{Feature, Ground, Spec},
 };
-use std::collections::HashMap;
+#[cfg(test)]
+use passes::Index;
 
 const MAX_LENGTH: f64 = 60.; // 2 * URBAN_BESIDE_M
-const REACH: f64 = 2.5;
-const CELL: f64 = 4.; // wider than REACH, so one neighbouring cell suffices
-const END: usize = usize::MAX;
-
 fn ends(line: Ring<'_>) -> Option<[Point; 2]> {
     Some([*line.first()?, *line.last()?])
 }
 
-// Endpoints are kept in adjacent pairs, making j / 2 a unique owner.
-// Bucket chains share one allocation regardless of the number of cells.
-struct Index {
-    scale: f64,
-    points: Vec<Point>,
-    heads: HashMap<[i32; 2], usize>,
-    next: Vec<usize>,
-}
-
-impl Index {
-    fn new(points: Vec<Point>, candidates: usize) -> Self {
-        let lat: Vec<_> = points.iter().map(|p| p[1]).collect();
-        let mean = np_sum(&lat) / lat.len() as f64;
-        drop(lat);
-        let mut index = Self {
-            scale: 111320. * libm::cos(mean.to_radians()),
-            points,
-            heads: HashMap::new(),
-            next: Vec::new(),
-        };
-        // On small layers a linear scan is cheaper than building the grid.
-        if index.points.len() > 32 && candidates > 8 {
-            index.heads.reserve(index.points.len());
-            index.next.reserve(index.points.len());
-            for (i, &p) in index.points.iter().enumerate() {
-                let cell = index.cell(p);
-                index.next.push(index.heads.insert(cell, i).unwrap_or(END));
-            }
-        }
-        index
-    }
-
-    fn cell(&self, [x, y]: Point) -> [i32; 2] {
-        [
-            (x * self.scale / CELL).floor() as i32,
-            (y * 110540. / CELL).floor() as i32,
-        ]
-    }
-
-    fn visit(&self, p: Point, mut stop: impl FnMut(usize) -> bool) {
-        let mut test = |i: usize| {
-            let q = self.points[i];
-            // Subtract the original coordinates before scaling at the
-            // exact attachment threshold, even for indexed candidates.
-            let dx = (p[0] - q[0]) * self.scale;
-            let dy = (p[1] - q[1]) * 110540.;
-            (dx * dx + dy * dy).sqrt() < REACH && stop(i / 2)
-        };
-        if self.heads.is_empty() {
-            (0..self.points.len()).any(test);
-            return;
-        }
-        let [x, y] = self.cell(p);
-        for u in x.saturating_sub(1)..=x.saturating_add(1) {
-            for v in y.saturating_sub(1)..=y.saturating_add(1) {
-                let Some(mut i) = self.heads.get(&[u, v]).copied() else {
-                    continue;
-                };
-                while i != END {
-                    if test(i) {
-                        return;
-                    }
-                    i = self.next[i];
-                }
-            }
-        }
-    }
-
-    fn connects(&self, ends: [Point; 2]) -> bool {
-        let mut first = None;
-        let mut multiple = false;
-        for p in ends {
-            let mut attached = false;
-            self.visit(p, |owner| {
-                attached = true;
-                multiple |= *first.get_or_insert(owner) != owner;
-                multiple
-            });
-            if !attached {
-                return false;
-            }
-        }
-        multiple
-    }
-}
-
 pub(super) fn apply(features: &[Feature<'_>], ground: &mut [Option<Ground<'_>>]) {
-    let mut candidates = Vec::new();
-    for (i, (f, g)) in features.iter().zip(ground.iter()).enumerate() {
-        let Some(g) = g else { continue };
-        let road = g.spec.road;
-        if road.link
-            && road.urban
-            && matches!(road.class, "trunk" | "primary" | "secondary" | "tertiary")
-        {
-            // The source tests >, so a missing length (NaN) still qualifies.
-            if f.geometry.length > MAX_LENGTH || f.points.is_empty() {
-                continue;
-            }
-            candidates.push(i);
-        }
-    }
-    if candidates.is_empty() {
+    if !(ground.iter().flatten()).any(|g| g.spec.road.link && g.spec.road.urban) {
         return;
     }
-    let mut points = Vec::new();
-    for (f, g) in features.iter().zip(ground.iter()) {
-        let Some(g) = g else { continue };
-        let road = g.spec.road;
-        if !road.urban
-            && road.oneway
-            && g.spec.median.is_some_and(|m| m != 0.)
-            && matches!(road.class, "motorway" | "trunk" | "primary")
-        {
-            if let Some(pair) = ends(f.points) {
-                points.extend(pair);
-            }
-        }
-    }
-    if points.len() < 4 {
-        return;
-    }
-    let index = Index::new(points, candidates.len());
-    for i in candidates {
-        let f = &features[i];
-        if !index.connects(ends(f.points).unwrap()) {
-            continue;
-        }
-        let sp = &mut ground[i].as_mut().unwrap().spec;
+    let rules = passes::rules();
+    let specs: Vec<_> = (ground.iter())
+        .map(|g| g.as_ref().map(|g| g.spec.shared()))
+        .collect();
+    let links = passes::rural_connectors(
+        rules.widths,
+        specs.len(),
+        |i| specs[i].as_ref(),
+        |i| ends(features[i].points),
+        |i| features[i].geometry.length,
+        MAX_LENGTH,
+    );
+    for i in links {
+        let g = ground[i].as_mut().unwrap();
         // The connector correction uses the raw rule, even outside the
         // ordinary spec's 1..40 m range. No measured street or link default.
-        let raw = f.values.raw_width();
-        sp.road.urban = false;
-        sp.width = sp.road.carriageway(raw);
+        let mut sp = g.spec.shared();
+        sp.rural(&rules, features[i].values.mapped());
+        g.spec = Spec::from_shared(g.spec.road.class, sp);
     }
 }
 

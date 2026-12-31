@@ -1,45 +1,89 @@
 //! Distant cliff selection on the terrain's existing triangles. No geometry is
 //! added: Python supplies cached land cover at the returned candidate centres.
-use crate::dm::Dm;
+mod selection;
+#[cfg(test)]
+use selection::eligible;
 use numpy::{
     ndarray::{Array2, Array3, ArrayView1, ArrayView2},
     IntoPyArray, PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3,
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 
-const MIN_SLOPE_DEG: f64 = 48.0;
-const MIN_FACE_DROP_M: f64 = 8.0;
-const REFERENCE_GRID_M: f64 = 8.0;
-const MAX_GRID_SPACING_M: f64 = 128.0;
-const FOREST_WALL_MIN_SLOPE_DEG: f64 = 75.0;
-const MIN_PROJECTED_AREA: f64 = 1e-5;
+use std::borrow::Cow;
 
-/// Vertices shared by a cliff and real upward-facing terrain, never skirts.
-fn boundary_vertices(positions: ArrayView2<f64>, triangles: ArrayView2<i64>, labels: ArrayView1<i8>) -> Vec<i64> {
-    let mut membership = vec![0_u8; positions.nrows()];
-    for (face, triangle) in triangles.outer_iter().enumerate() {
-        let indices = [triangle[0] as usize, triangle[1] as usize, triangle[2] as usize];
-        let bit = if labels[face] >= 0 {
-            1
-        } else {
-            let [a, b, c] = indices;
-            let area = (positions[[b, 0]] - positions[[a, 0]]) * (positions[[c, 1]] - positions[[a, 1]])
-                - (positions[[b, 1]] - positions[[a, 1]]) * (positions[[c, 0]] - positions[[a, 0]]);
-            if area > MIN_PROJECTED_AREA {
-                2
-            } else {
-                0
-            }
-        };
-        for index in indices {
-            membership[index] |= bit;
-        }
+// Borrow the normal C layout. Strided callers still supply rows in logical order.
+fn triples<'a, T: Copy>(a: ArrayView2<'a, T>) -> Cow<'a, [[T; 3]]> {
+    if let Some(s) = a.to_slice() {
+        return Cow::Borrowed(s.as_chunks::<3>().0);
     }
-    membership
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &bits)| (bits == 3).then_some(i as i64))
-        .collect()
+    Cow::Owned(
+        a.rows()
+            .into_iter()
+            .map(|row| [row[0], row[1], row[2]])
+            .collect(),
+    )
+}
+fn values<'a, T: Copy>(a: ArrayView1<'a, T>) -> Cow<'a, [T]> {
+    match a.to_slice() {
+        Some(s) => Cow::Borrowed(s),
+        None => Cow::Owned(a.to_vec()),
+    }
+}
+
+fn boundary_vertices(
+    positions: ArrayView2<f64>,
+    triangles: ArrayView2<i64>,
+    labels: ArrayView1<i8>,
+) -> Vec<i64> {
+    selection::boundaries(&triples(positions), &triples(triangles), &values(labels))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn cliff_far_labels<'py>(
+    py: Python<'py>,
+    count: usize,
+    ids: PyReadonlyArray1<'py, i64>,
+    rim: PyReadonlyArray1<'py, bool>,
+    cover: PyReadonlyArray1<'py, u8>,
+    families: PyReadonlyArray1<'py, i16>,
+    rules: Vec<(i16, i8, bool)>,
+    exposed: Vec<u8>,
+    forest: u8,
+) -> PyResult<Bound<'py, PyArray1<i8>>> {
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|(family, slot, unknown_cover)| selection::Rule {
+            family,
+            slot,
+            unknown_cover,
+        })
+        .collect();
+    let (ids, rim, cover, families) = (
+        ids.as_array(),
+        rim.as_array(),
+        cover.as_array(),
+        families.as_array(),
+    );
+    let out = py
+        .detach(|| {
+            selection::labels(
+                count,
+                &values(ids),
+                &values(rim),
+                &values(cover),
+                &values(families),
+                &rules,
+                &exposed,
+                forest,
+            )
+        })
+        .ok_or_else(|| {
+            PyValueError::new_err(
+                "valid face IDs and one rim flag, cover and family per candidate required",
+            )
+        })?;
+    Ok(out.into_pyarray(py))
 }
 
 #[pyfunction]
@@ -312,36 +356,6 @@ pub fn cliff_far_sample_colors<'py>(
     Ok(result.into_pyarray(py))
 }
 
-/// None for terrain/skirt faces; otherwise whether this is a sheer forest rim.
-fn eligible(v: [[f64; 3]; 3]) -> Option<bool> {
-    if v.iter().flatten().any(|a| !a.is_finite()) {
-        return None;
-    }
-    let a: [f64; 3] = std::array::from_fn(|i| v[1][i] - v[0][i]);
-    let b: [f64; 3] = std::array::from_fn(|i| v[2][i] - v[0][i]);
-    let normal = [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ];
-    let horizontal = normal[0].dhypot(normal[1]);
-    let z = normal[2];
-    // Vertical stitching skirts have no projected area; reversed faces stay terrain.
-    if z <= MIN_PROJECTED_AREA || horizontal <= z * MIN_SLOPE_DEG.to_radians().dtan() {
-        return None;
-    }
-    let mut span = 0.0_f64;
-    for i in 0..3 {
-        let j = (i + 1) % 3;
-        span = span.max(((v[i][0] - v[j][0]).sq() + (v[i][1] - v[j][1]).sq()).sqrt());
-    }
-    // Scale the relief gate with footprint, so refinement cannot erase a wall.
-    let drop =
-        v.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max) - v.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
-    let minimum = MIN_FACE_DROP_M * (span / (REFERENCE_GRID_M * 2.0_f64.sqrt())).min(1.0);
-    (drop >= minimum).then_some(horizontal >= z * FOREST_WALL_MIN_SLOPE_DEG.to_radians().dtan())
-}
-
 #[pyfunction]
 pub fn cliff_far_candidates<'py>(
     py: Python<'py>,
@@ -364,25 +378,12 @@ pub fn cliff_far_candidates<'py>(
             "Nx3 vertices, valid triangle indices and positive grid spacing required",
         ));
     }
-    let (indices, centers, forest) = py.detach(|| {
-        let (mut indices, mut centers, mut forest) = (Vec::new(), Vec::new(), Vec::new());
-        if grid_spacing <= MAX_GRID_SPACING_M {
-            for (row, tri) in t.rows().into_iter().enumerate() {
-                let v: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|a| p[[tri[i] as usize, a]]));
-                if let Some(rim) = eligible(v) {
-                    indices.push(row as i64);
-                    centers.extend((0..3).map(|a| (v[0][a] + v[1][a] + v[2][a]) / 3.0));
-                    forest.push(rim);
-                }
-            }
-        }
-        (indices, centers, forest)
-    });
-    let centers = Array2::from_shape_vec((indices.len(), 3), centers).unwrap();
+    let out = py.detach(|| selection::candidates(&triples(p), &triples(t), grid_spacing));
+    let centers = Array2::from_shape_vec((out.indices.len(), 3), out.centers.into_flattened()).unwrap();
     Ok((
-        indices.into_pyarray(py),
+        out.indices.into_pyarray(py),
         centers.into_pyarray(py),
-        forest.into_pyarray(py),
+        out.forest_wall.into_pyarray(py),
     ))
 }
 
@@ -442,71 +443,6 @@ pub fn cliff_far_projection_axes<'py>(
             "Nx3 vertices, valid triangle indices and one label per face required",
         ));
     }
-    let out = py.detach(|| {
-        let mut direction = Vec::with_capacity(t.nrows());
-        let mut dominant = Vec::with_capacity(t.nrows());
-        let mut active = Vec::new();
-        let mut edges = Vec::new();
-        for (row, tri) in t.rows().into_iter().enumerate() {
-            let a: [f64; 3] = std::array::from_fn(|i| p[[tri[1] as usize, i]] - p[[tri[0] as usize, i]]);
-            let b: [f64; 3] = std::array::from_fn(|i| p[[tri[2] as usize, i]] - p[[tri[0] as usize, i]]);
-            let (x, y) = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2]);
-            let length = (x * x + y * y).sqrt().max(1e-12);
-            let d = [x / length, y / length];
-            direction.push(d);
-            dominant.push(d[0].abs() >= d[1].abs());
-            if labels[row] >= 0 {
-                active.push(row);
-                for slot in 0..3 {
-                    let (a, b) = (tri[slot], tri[(slot + 1) % 3]);
-                    edges.push((a.min(b), a.max(b), row, slot));
-                }
-            }
-        }
-        edges.sort_by_key(|&(a, b, _, _)| (a, b));
-        let mut pairs = Vec::new();
-        for pair in edges.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if (a.0, a.1) == (b.0, b.1)
-                && labels[a.2] == labels[b.2]
-                && direction[a.2][0] * direction[b.2][0] + direction[a.2][1] * direction[b.2][1] >= 0.0
-            {
-                pairs.push((a, b));
-            }
-        }
-        let mut neighbours = vec![[None; 3]; t.nrows()];
-        // Separate passes preserve deterministic edge-slot precedence even on
-        // non-manifold input. Terrain normally has at most two faces per edge.
-        for &(a, b) in &pairs {
-            neighbours[a.2][a.3] = Some(b.2);
-        }
-        for &(a, b) in &pairs {
-            neighbours[b.2][b.3] = Some(a.2);
-        }
-        let confidence = |i: usize| (direction[i][0].abs() - direction[i][1].abs()).abs();
-        active.sort_by(|&a, &b| confidence(b).total_cmp(&confidence(a)));
-        let mut assigned: Vec<bool> = labels.iter().map(|&v| v < 0).collect();
-        for seed in active {
-            if assigned[seed] {
-                continue;
-            }
-            let axis = dominant[seed];
-            let component = if axis { 0 } else { 1 };
-            let sign = if direction[seed][component] >= 0.0 { 1.0 } else { -1.0 };
-            assigned[seed] = true;
-            let mut stack = vec![seed];
-            while let Some(face) = stack.pop() {
-                dominant[face] = axis;
-                for other in neighbours[face].into_iter().flatten() {
-                    // At most about 3:1 compression along a coherent wall chart.
-                    if !assigned[other] && sign * direction[other][component] >= 0.35 {
-                        assigned[other] = true;
-                        stack.push(other);
-                    }
-                }
-            }
-        }
-        dominant
-    });
+    let out = py.detach(|| selection::projection_axes(&triples(p), &triples(t), &values(labels)));
     Ok(out.into_pyarray(py))
 }

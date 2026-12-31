@@ -3,6 +3,9 @@
 use super::*;
 use std::{collections::BTreeMap, net::TcpListener, sync::Arc, sync::Mutex};
 
+#[path = "fetch/cells.rs"]
+mod cells;
+
 /// A lossless WebP of 512 x 512 pixels with two heights in whole metres.
 fn tile(low: u8, high: u8, is_high: impl Fn(i32, i32) -> bool) -> Vec<u8> {
     let (mut data, mut held, mut count) = (vec![0x2f], 0u32, 0);
@@ -227,6 +230,9 @@ fn command(root: &Path, host: &Host, more: &str) -> Command {
     cmd.env("BNE_TELEMETRY", "off")
         .env("BNGE_DEM_CDN", "0.0.13")
         .env("BNGE_CDN_BASE", &host.0)
+        // Without a release the server asks for the switch file. Nothing
+        // listens here: a test must not read the published one.
+        .env("BNGE_CDN_SWITCH", "http://127.0.0.1:1/cdn.json")
         .env("BNGEARTH_FETCH_ELEVATION", "1")
         .args(FLAGS.split_whitespace().chain(more.split_whitespace()))
         .stdin(Stdio::null())

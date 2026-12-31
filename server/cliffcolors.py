@@ -319,18 +319,24 @@ def rock_field(cache_dir, lat, lon):
     return _between(nodes, indices, weights), max(missing, far)
 
 
+def _balance(rgb, limit, neutral):
+    import fast
+    fast.require(CLIFF_KERNEL, "cliff mineral tint")
+    fast.require_abi("CLIFF_TONE_ABI", 2, "cliff mineral tint")
+    rgb = np.asarray(rgb)
+    dtype = rgb.dtype if rgb.dtype in (np.float64, np.float32, np.uint8) else float
+    return fast._ef.cliff_balance(np.require(rgb, dtype, "CA"), limit, neutral)
+
+
 def rock_tint(rgb):
     """The rock texture's tint (0..255, float) for the rock's colour: the photo's hue as it is, its light evened out
     (a wall is lit from the side, the photo from above). Neutral stone gives the 207 of an untinted wall."""
-    light = np.maximum((rgb[:, 0] + rgb[:, 1] + rgb[:, 2]) / 3., 1.)
-    tint = rgb * (207. * np.sqrt(light / ROCK_NEUTRAL[0]) / light)[:, None]
-    return hold_hue(tint, ROCK_TINT_MAX)
+    return _balance(rgb, ROCK_TINT_MAX, ROCK_NEUTRAL[0])
 
 
 def hold_hue(rgb, most=255.):
     """RGB brought under most by one factor per point: a clip per channel turns red rock yellow."""
-    peak = np.maximum(np.maximum(rgb[:, 0], rgb[:, 1]), rgb[:, 2])
-    return rgb * (most / np.maximum(peak, most))[:, None]
+    return _balance(rgb, most, None)
 
 
 def _transfer(rgb, encode):

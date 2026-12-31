@@ -2,6 +2,7 @@
 //! plan, the pair test that was a numpy pass per pair (2.4 s of 14 for 8 of Bratislava's road tiles, 2026-10-28).
 pub mod easing;
 use crate::dm::Dm;
+pub use crate::levelrules::meet::fill_gaps;
 
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -265,90 +266,6 @@ pub fn deck_end_joins<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, pof
     numpy::ndarray::Array2::from_shape_vec((2 * n, 2), out).expect("joins").into_pyarray(py)
 }
 
-/// The ground gaps of one road between decks made deck (roads.level_ranges: a few metres of a viaduct the map leaves
-/// untagged between two bridges are drawn on the ground, each deck eased down to them and up again). line (k, 2): the
-/// road's line in m; bridges (r, 2): its bridge ranges, m along it (ascending, apart); end_deck[0 / 1]: a deck goes on
-/// from its start / end (another road's bridge ends there and nothing else meets it); others (m, 2): the ends of the
-/// other roads near it (junctions). A ground piece shorter than gap_m with a deck on both sides (a bridge range of its
-/// own, or end_deck at a road end) becomes bridge unless another road's end lies within junction_m of it (a junction
-/// at grade between two bridges: kept on the ground). Pure. (r', 2): the bridge ranges after, in m, ascending.
-pub fn fill_gaps(line: &[[f64; 2]], bridges: &[[f64; 2]], end_deck: [bool; 2], others: &[[f64; 2]], gap_m: f64,
-                 junction_m: f64) -> Vec<[f64; 2]> {
-    let n = line.len();
-    let mut s = vec![0.0f64; n];
-    for v in 1..n {
-        s[v] = s[v - 1] + (line[v][0] - line[v - 1][0]).dhypot(line[v][1] - line[v - 1][1]);
-    }
-    let total = if n > 0 { s[n - 1] } else { 0.0 };
-    if n < 2 || total <= 0.0 {
-        return bridges.to_vec();
-    }
-    // the distance from point p to the line between arcs a and b
-    let near = |p: [f64; 2], a: f64, b: f64| -> f64 {
-        let mut best = f64::INFINITY;
-        let at = |t: f64| -> [f64; 2] {
-            let v = s.partition_point(|&x| x < t).clamp(1, n - 1);
-            let seg = (s[v] - s[v - 1]).max(1e-12);
-            let u = ((t - s[v - 1]) / seg).clamp(0.0, 1.0);
-            [line[v - 1][0] + u * (line[v][0] - line[v - 1][0]), line[v - 1][1] + u * (line[v][1] - line[v - 1][1])]
-        };
-        let mut pts = vec![at(a)];
-        for v in 0..n {
-            if s[v] > a && s[v] < b {
-                pts.push(line[v]);
-            }
-        }
-        pts.push(at(b));
-        for w in pts.windows(2) {
-            let (px, py) = (w[0][0], w[0][1]);
-            let (abx, aby) = (w[1][0] - px, w[1][1] - py);
-            let l2 = (abx * abx + aby * aby).max(1e-12);
-            let t = (((p[0] - px) * abx + (p[1] - py) * aby) / l2).clamp(0.0, 1.0);
-            best = best.min((p[0] - (px + t * abx)).dhypot(p[1] - (py + t * aby)));
-        }
-        best
-    };
-    // the ground pieces (a, b, deck before, deck after)
-    let mut pieces: Vec<(f64, f64, bool, bool)> = Vec::new();
-    let mut at = 0.0;
-    let mut deck_before = end_deck[0];
-    for r in bridges {
-        if r[0] > at {
-            pieces.push((at, r[0], deck_before, true));
-        }
-        at = at.max(r[1]);
-        deck_before = true;
-    }
-    if total > at {
-        pieces.push((at, total, deck_before, end_deck[1]));
-    }
-    let mut out: Vec<[f64; 2]> = bridges.to_vec();
-    for (a, b, d0, d1) in pieces {
-        if !(d0 && d1) || b - a >= gap_m {
-            continue;
-        }
-        // (a junction at either end of the road was ruled out by end_deck; inside it, any road ending on the piece)
-        let (ia, ib) = (if a <= 0.0 { junction_m } else { 0.0 }, if b >= total { junction_m } else { 0.0 });
-        let lo = a + ia;
-        let hi = (b - ib).max(lo);
-        if others.iter().any(|&p| near(p, lo, hi) < junction_m) {
-            continue;
-        }
-        out.push([a, b]);
-    }
-    out.sort_by(|x, y| x[0].partial_cmp(&y[0]).unwrap_or(std::cmp::Ordering::Equal));
-    let mut merged: Vec<[f64; 2]> = Vec::new();
-    for r in out {
-        if let Some(last) = merged.last_mut() {
-            if r[0] <= last[1] + 1e-9 {
-                last[1] = last[1].max(r[1]);
-                continue;
-            }
-        }
-        merged.push(r);
-    }
-    merged
-}
 
 /// fill_gaps for Python: line (k, 2) m, bridges (r, 2) m along it, end_deck (2,) 0 / 1, others (m, 2), gap_m,
 /// junction_m. (r', 2) the bridge ranges after, m.
@@ -740,80 +657,6 @@ pub fn deck_tents<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, z: PyRead
     f.into_pyarray(py)
 }
 
-/// roads._deck_gaps' look round feature i of a layer, in lon / lat (2026-11-08: a numpy pass over the whole layer per
-/// road near a bridge, ~3/4 of _deck_gaps on a Midtown tile; levelrules.rs calls it since the rules moved there). ring (k, 2): i's line; ends (n, 4): each feature's
-/// first ring's ends (first_ring_ends); boxes (n, 4): their lon / lat boxes (lon0, lat0, lon1, lat1); spec (n,): 1 for
-/// a road with a spec; kx, ky: m per degree. Returns (hits (4,): for ring's first and its last point the (feature,
-/// end 0 / 1) of the one other feature's end within join_m m of it, -1 / -1 for none or for more than one; others
-/// (m, 2): the ends of the other roads with a spec whose boxes come within pad_m m of ring's box (by feature, then
-/// end), in m from ring's first point). numpy's numbers: np.hypot's distance, np.min / np.max's box.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn deck_gaps_round(ring: &[[f64; 2]], ends: &[[f64; 4]], boxes: &[[f64; 4]], spec: &[u8], i: i64, kx: f64,
-                              ky: f64, join_m: f64, pad_m: f64) -> ([i64; 4], Vec<[f64; 2]>) {
-    let n = ends.len();
-    let k = ring.len();
-    let mut hits = [-1i64; 4];
-    if k == 0 {
-        return (hits, Vec::new());
-    }
-    for (e, p) in [ring[0], ring[k - 1]].iter().enumerate() {
-        let mut found: Option<(usize, usize)> = None;
-        let mut count = 0;
-        'all: for j in 0..n {
-            if j as i64 == i {
-                continue;
-            }
-            for end in 0..2 {
-                let a = (ends[j][2 * end] - p[0]) * kx;
-                let b = (ends[j][2 * end + 1] - p[1]) * ky;
-                // (np.hypot's d < join_m; hypot is never under the larger of |a| and |b|: a cheap test first)
-                if a.abs() >= join_m || b.abs() >= join_m {
-                    continue;
-                }
-                if a.dhypot(b) < join_m {
-                    count += 1;
-                    found = Some((j, end));
-                    if count > 1 {
-                        break 'all;
-                    }
-                }
-            }
-        }
-        if count == 1 {
-            let (j, end) = found.expect("hit");
-            hits[2 * e] = j as i64;
-            hits[2 * e + 1] = end as i64;
-        }
-    }
-    // ring's box (np.min / np.max: NaN if any is) grown by pad_m
-    let (mut lo, mut hi) = (ring[0], ring[0]);
-    for v in ring.iter().skip(1) {
-        for c in 0..2 {
-            let x = v[c];
-            lo[c] = if lo[c].is_nan() || x.is_nan() { f64::NAN } else if x < lo[c] { x } else { lo[c] };
-            hi[c] = if hi[c].is_nan() || x.is_nan() { f64::NAN } else if x > hi[c] { x } else { hi[c] };
-        }
-    }
-    let pad = [pad_m / kx, pad_m / ky];
-    let (lo, hi) = ([lo[0] - pad[0], lo[1] - pad[1]], [hi[0] + pad[0], hi[1] + pad[1]]);
-    let (r0x, r0y) = (ring[0][0], ring[0][1]);
-    let mut others: Vec<[f64; 2]> = Vec::new();
-    for j in 0..n {
-        if !(boxes[j][0] <= hi[0] && boxes[j][2] >= lo[0] && boxes[j][1] <= hi[1] && boxes[j][3] >= lo[1]) {
-            continue;
-        }
-        if j as i64 == i || spec[j] == 0 {
-            continue;
-        }
-        for end in 0..2 {
-            let (x, y) = (ends[j][2 * end], ends[j][2 * end + 1]);
-            if x.is_finite() && y.is_finite() {
-                others.push([(x - r0x) * kx, (y - r0y) * ky]);
-            }
-        }
-    }
-    (hits, others)
-}
 
 /// One height at each joint of a branched deck chain (roads.deck_profile_once's per-part profile, 238): every node with
 /// two or more part ends (node ids a[k], b[k] of part k) is set to the highest of those ends, each part's profile

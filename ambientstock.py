@@ -3,6 +3,7 @@
 Only the eight standard configurations listed below are read. The generated
 TSStatic shapes belong in the player's temporary VFS, never in the mod tree.
 """
+from functools import cache
 from pathlib import Path
 import hashlib
 import json
@@ -19,6 +20,14 @@ ARCHIVE = 'content/vehicles/simple_traffic.zip'
 PREFIX = 'vehicles/simple_traffic/'
 CACHE = 'temp/beamngEarth/shapes/ambient_stock'
 RECIPE = 2
+
+
+@cache
+def _traffic_fast():
+    # Standalone model readers may start outside the launcher's server path.
+    # Cache the module only. Each binding still checks its own ABI.
+    import apppaths
+    return apppaths._fast()
 
 
 def read(z, name, limit=4_000_000, prefix=PREFIX):
@@ -234,68 +243,32 @@ def material(name, known):
     return 'bne_auto_trim'
 
 
-def simplify(xyz, cell):
-    """Only reduce distant geometry. Keep a common position for panel seams.
+def _mesh_kernel():
+    fast = _traffic_fast()
+    fast.require_abi("AMBIENT_MESH_ABI", 1, "ambient vehicle geometry")
+    return fast._ef
 
-    A grid cell may straddle two surfaces, e.g. the hood and the inner
-    fender. Split cells that turn a surviving triangle inside out. A bounded
-    repair pass keeps the first build predictable on dense stock meshes.
-    """
+
+def simplify(xyz, cell):
+    """Group distant corners and repair cells that would reverse a face."""
     import numpy as np
-    if cell is None:
-        return xyz, np.ones(len(xyz)//3, dtype=bool)
-    grid = np.rint(xyz/cell).astype(np.int64)
-    keys = (grid[:,0]*4096+grid[:,1])*4096+grid[:,2]
-    inverse = np.unique(keys, return_inverse=True)[1].ravel()
-    count = np.bincount(inverse)
-    centres = np.column_stack([np.bincount(inverse, weights=a)/count for a in xyz.T])
-    points = centres[inverse]
-    def areas(vertices):
-        a,b,c = vertices.reshape(-1,3,3).transpose(1,0,2)
-        return np.cross(b-a, c-a)
-    source = areas(xyz)
-    for _ in range(1 if cell >= .2 else 2):
-        bad = np.einsum('ij,ij->i',source,areas(points)) < -1e-13
-        if not bad.any():
-            break
-        repair = np.zeros(len(count), dtype=bool)
-        repair[inverse.reshape(-1,3)[bad]] = True
-        restore = repair[inverse]
-        # Subdivide only affected cells. Reinstating every original vertex
-        # in a large far cell can make its detail heavier than the middle one.
-        delta = xyz[restore] - centres[inverse[restore]]
-        octant = (delta[:,0]>0)*4 + (delta[:,1]>0)*2 + (delta[:,2]>0)
-        bins = 8*inverse
-        bins[restore] += octant
-        inverse = np.unique(bins,return_inverse=True)[1].ravel()
-        count = np.bincount(inverse)
-        centres = np.column_stack([np.bincount(inverse, weights=a)/count for a in xyz.T])
-        points = centres[inverse]
-    return points, np.einsum('ij,ij->i', source, areas(points)) > 1e-14
+    points, keep = _mesh_kernel().ambient_simplify(np.require(xyz, float, "CA"), xyz.dtype == np.float32, cell)
+    return (xyz if cell is None else points), keep
 
 
 def detail(pieces, names, cell, known):
-    """Weld only identical position/UV/normal tuples at the nearest level."""
+    """Pack a detail level in CDAE corner order, preserving UV and normal seams."""
     import numpy as np
     xyz = np.concatenate([p for _,p,_,_ in pieces])
     normals = np.concatenate([n for _,_,n,_ in pieces])
     uv = np.concatenate([t for _,_,_,t in pieces])
     materials = np.concatenate([np.full(len(p)//3, names.index(material(m,known)), np.int32)
                                 for m,p,_,_ in pieces])
-    if not np.isfinite(xyz).all() or np.max(np.abs(xyz)) > 10:
-        raise ValueError('stock vertex outside vehicle bounds')
-    points,keep = simplify(xyz,cell)
-    if not keep.any():
-        raise ValueError('empty stock LOD')
-    selected = np.repeat(keep,3)
-    # Deduplicate identical corners without welding seams in the texture atlas.
-    corners = np.column_stack((points[selected], normals[selected], uv[selected])).astype('<f4')
-    if not np.isfinite(corners).all():
-        raise ValueError('invalid UV or normal')
-    _, first, reverse = np.unique(corners.view('V32').ravel(), return_index=True, return_inverse=True)
-    values = corners[first]
+    values, tris, kept = _mesh_kernel().ambient_detail(
+        np.require(xyz, float, "CA"), np.require(normals, float, "CA"), np.require(uv, float, "CA"),
+        materials, xyz.dtype == np.float32, cell)
     return dict(positions=values[:,:3], normals=values[:,3:6], uvs=values[:,6:],
-                tris=reverse.reshape(-1,3), tri_materials=materials[keep])
+                tris=tris, tri_materials=kept)
 
 
 def encode(pieces, known, shape, cells):

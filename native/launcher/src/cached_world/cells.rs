@@ -1,0 +1,443 @@
+//! The developer option BNGEARTH_FETCH_CELLS: this server looks for the map
+//! cells that the project publishes, as the Python server does. It finds their
+//! build and fetches those around each new block into the cache. Nothing in this
+//! server uses them yet.
+use super::{elevation::Mode, invalid, layout};
+use earth_world::{server_flags::Value, startup::Plan};
+use earth_world_host::{
+    cells::{
+        fetch::{Cells, Ticket},
+        near,
+        source::{Build, Source},
+        switch::{self, Env},
+    },
+    elevation::fetch::Transport,
+    world::first_pool::Watch,
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ffi::OsString,
+    io,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+
+const OPTION: &str = "BNGEARTH_FETCH_CELLS";
+/// The Overture release of this version of the app (overturepick.RELEASE).
+const OVERTURE: &str = env!("EARTH_OVERTURE_RELEASE");
+/// overturepick.SWITCH_URL.
+const SWITCH: &str = "https://raw.githubusercontent.com/TecnaGamer/BeamNG.Earth-data/main/cdn.json";
+pub(super) const TILES: &str = "https://tiles.tgforever.net";
+/// To connect, and for each read. The start waits less for the small files.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+pub(super) fn mode(plan: &Plan, get: impl Fn(&str) -> Option<OsString>) -> io::Result<Mode> {
+    let Some(value) = get(OPTION).filter(|v| !v.is_empty() && v != "0") else {
+        return Ok(Mode::Off);
+    };
+    if value != "1" {
+        return Err(invalid(&format!("{OPTION} must be 1 or 0")));
+    } else if !cfg!(feature = "elevation-http") {
+        let why = format!("{OPTION} needs a build with elevation-http");
+        return Err(invalid(&why));
+    }
+    let offline = matches!(plan.get("--offline"), Some(Value::Boolean(true)));
+    Ok(if offline { Mode::Disk } else { Mode::Download })
+}
+
+type Way = Option<(String, Arc<dyn Transport>)>;
+
+/// Blocks of one player whose cells are still wanted: as many as can be built.
+const BLOCKS: usize = 3;
+
+/// Fetches the cells around each new block. Nobody waits for them.
+pub(super) struct Ahead {
+    cells: Cells,
+    /// By connection, the newest last.
+    tickets: BTreeMap<u64, VecDeque<Ticket>>,
+}
+
+impl Ahead {
+    pub(super) fn new(cells: Cells) -> Self {
+        Self {
+            cells,
+            tickets: BTreeMap::new(),
+        }
+    }
+}
+
+impl Watch for Ahead {
+    fn begins(&mut self, connection: u64, outline: &[(f64, f64)]) {
+        let own = self.tickets.entry(connection).or_default();
+        own.push_back(self.cells.ahead(&near::around(outline)));
+        if own.len() > BLOCKS {
+            own.pop_front();
+        }
+    }
+
+    fn leaves(&mut self, connection: u64) {
+        self.tickets.remove(&connection);
+    }
+}
+
+/// What the session keeps from one reading of the switch file.
+pub(super) struct Start {
+    /// The release of the elevation packs. None: not looked at here.
+    elevation: Option<String>,
+    build: Option<Build>,
+    /// The tile host, if it may be asked.
+    tiles: Way,
+    /// For the log.
+    pub notes: Vec<String>,
+}
+
+impl Start {
+    /// The downloads. None: no cells, or no request.
+    pub(super) fn fetch(self, cache: &Path) -> Option<Cells> {
+        let (base, way) = self.tiles?;
+        Some(Cells::new(cache, self.build?, Some((&base, way))))
+    }
+
+    /// The environment, with the release that was chosen here. A later answer
+    /// may replace the switch file while the server starts.
+    pub(super) fn pinned<'a>(
+        &'a self,
+        env: impl Fn(&str) -> Option<OsString> + 'a,
+    ) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |key| match &self.elevation {
+            Some(release) if key == "BNGE_DEM_CDN" => Some(release.into()),
+            _ => env(key),
+        }
+    }
+}
+
+/// `connect` makes the way to an address, or says what is wrong with it.
+pub(super) fn open(
+    cache: &Path,
+    [cells, elevation]: [Mode; 2],
+    env: impl Fn(&str) -> Option<OsString>,
+    connect: impl Fn(&str, &str, Duration) -> io::Result<(String, Arc<dyn Transport>)>,
+) -> io::Result<Start> {
+    let mut start = Start {
+        elevation: None,
+        build: None,
+        tiles: None,
+        notes: Vec::new(),
+    };
+    let pinned = env("BNGE_DEM_CDN").is_some();
+    if cells == Mode::Off && (elevation != Mode::Download || pinned) {
+        return Ok(start);
+    }
+    let text = |key: &str| {
+        let value = env(key).unwrap_or_default().into_string();
+        value.map_err(|_| invalid(key))
+    };
+    let way = |wanted, key: &str, own: &str| -> io::Result<Way> {
+        let set = text(key)?;
+        let base = if set.trim().is_empty() {
+            own
+        } else {
+            set.trim()
+        };
+        let way = || connect(key, base, PATIENCE).map(|(_, way)| (base.to_owned(), way));
+        Some(()).filter(|()| wanted).map(|()| way()).transpose()
+    };
+    let download = cells == Mode::Download;
+    let switch = way(
+        download || elevation == Mode::Download,
+        "BNGE_CDN_SWITCH",
+        SWITCH,
+    )?;
+    let host = text("BNGE_CDN_BASE")?;
+    let host = if host.is_empty() { TILES } else { &host };
+    start.tiles = way(download, "BNE_V2_CIP_URL", host)?;
+    let mut source = Source::new(cache, switch, start.tiles.clone());
+    let switch = source.switch();
+    let release = match layout::release_of(|| Some(switch.clone()), &env) {
+        Ok(release) => release,
+        Err(e) if elevation == Mode::Download => {
+            // The log has not begun: say here why the file is missing.
+            let why = source.notes().into_iter().map(|n| format!("; {n}"));
+            return Err(invalid(&format!("{e}{}", why.collect::<String>())));
+        }
+        // The session may have its elevation from elsewhere.
+        Err(_) => {
+            start.notes = source.notes();
+            let why = "no elevation release is known";
+            start.notes.push(format!("map cells: not used: {why}"));
+            return Ok(start);
+        }
+    };
+    if cells != Mode::Off {
+        let pin = text("BNGE_OVERTURE_RELEASE")?;
+        let overture = switch::overture(Some(&pin), &switch, OVERTURE);
+        let (on, by_hand) = (text("BNE_V2_CIP")?, text("BNE_V2_CIP_BUILD")?);
+        let set = Env {
+            on: &on,
+            build: &by_hand,
+        };
+        let build = source.build(
+            set,
+            &switch,
+            overture,
+            &release,
+            &layout::namespace(&release),
+        );
+        start.notes.push(match &build {
+            Ok(b) => {
+                let parts = b.index.parts().len();
+                format!(
+                    "map cells: Overture {}, build {}, {parts} parts",
+                    b.overture, b.name
+                )
+            }
+            Err(why) => {
+                let reads = format!("this server reads Overture {overture}, elevation {release}");
+                format!("map cells: not used: {why} ({reads})")
+            }
+        });
+        start.build = build.ok();
+    }
+    start.notes.splice(..0, source.notes());
+    start.elevation = Some(release);
+    Ok(start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use earth_world_host::{
+        cells::index::{Index, Wanted},
+        elevation::fetch::{Answer, Lost},
+    };
+    use serde_json::json;
+    use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex};
+
+    #[test]
+    fn the_addresses_are_pythons() {
+        // A Windows checkout ends its lines with \r\n.
+        let pick = include_str!("../../../../server/overturepick.py").replace("\r\n", "\n");
+        assert!(pick.contains(&format!("\"{SWITCH}\")\n")));
+        assert!(pick.contains(&format!("\nRELEASE = \"{OVERTURE}\"\n")));
+        assert!(switch::overture_ok(OVERTURE));
+        let imagery = include_str!("../../../../server/imagery.py");
+        assert!(imagery.contains(&format!("\"{TILES}\"")));
+    }
+
+    /// Answers by address; every other one is not there.
+    #[derive(Default)]
+    struct Web {
+        files: BTreeMap<String, String>,
+        asked: Mutex<Vec<String>>,
+    }
+    impl Transport for Web {
+        fn get(&self, url: &str, _: usize) -> Result<Answer, Lost> {
+            self.asked.lock().unwrap().push(url.to_owned());
+            let body = self.files.get(url);
+            Ok(Answer {
+                status: if body.is_some() { 200 } else { 404 },
+                retry_after: None,
+                content_type: String::new(),
+                body: body.cloned().unwrap_or_default().into_bytes(),
+            })
+        }
+    }
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let name = format!("earth-cells-{name}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&dir); // of an older run
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The release for the elevation, the notes and the addresses asked for.
+    fn start(
+        temp: &Temp,
+        modes: [Mode; 2],
+        env: &[(&str, &str)],
+        files: &[(&str, serde_json::Value)],
+    ) -> io::Result<(Option<OsString>, String, Vec<String>)> {
+        let files = files.iter().map(|(u, v)| ((*u).to_owned(), v.to_string()));
+        let web = Arc::new(Web {
+            files: files.collect(),
+            ..Web::default()
+        });
+        let get = |key: &str| {
+            let set = env.iter().find(|(name, _)| *name == key)?;
+            Some(set.1.into())
+        };
+        let connect = |_: &str, base: &str, _| Ok((base.to_owned(), web.clone() as _));
+        let start = open(&temp.0, modes, get, connect)?;
+        let release = start.pinned(get)("BNGE_DEM_CDN");
+        assert!(start.pinned(get)("OTHER").is_none());
+        let asked = std::mem::take(&mut *web.asked.lock().unwrap());
+        Ok((release, start.notes.join("|"), asked))
+    }
+
+    /// Cells without a way to their host.
+    fn cells(temp: &Temp) -> Cells {
+        let inputs = include_str!("../../../earthfast/world-host/src/cells/tests/inputs.json");
+        let inputs: serde_json::Value = serde_json::from_str(inputs).unwrap();
+        let (release, build) = ("2026-12-16.0", "201352aeb0de6437");
+        let doc = json!({
+            "format": "cip", "version": 1, "archive": "cells", "release": release,
+            "build": build, "inputs": inputs, "coverage": [[0, 0, 16383, 16383]],
+            "parts": [{"file": "a.pmtiles", "bytes": 200, "first": 89478485, "last": 357913940}],
+        });
+        let want = Wanted {
+            overture: release,
+            build,
+            elevation: "0.0.13",
+            namespace: "f858b3afb604ec39",
+        };
+        let index = Index::read(doc.to_string().as_bytes(), &want).unwrap();
+        let (overture, name) = (release.into(), build.into());
+        let build = Build {
+            overture,
+            name,
+            index,
+        };
+        Cells::new(&temp.0, build, None)
+    }
+
+    #[test]
+    fn the_cells_of_a_players_last_three_blocks_are_wanted() {
+        let temp = Temp::new("ahead");
+        let mut ahead = Ahead::new(cells(&temp));
+        for block in 1..=5 {
+            ahead.begins(7, &[(49.3771, 10.1786)]);
+            assert_eq!(ahead.tickets[&7].len(), block.min(BLOCKS));
+        }
+        ahead.begins(8, &[(49.3771, 10.1786)]);
+        ahead.leaves(7);
+        assert_eq!(ahead.tickets.keys().collect::<Vec<_>>(), [&8]);
+        ahead.leaves(9);
+    }
+
+    #[test]
+    fn the_option_is_one_or_nothing() {
+        let mode = |flags: &[&str], value: Option<&str>| {
+            let flags: Vec<_> = flags.iter().map(Into::into).collect();
+            let plan =
+                earth_world::startup::Settings::read(Path::new(""), None, |_| None).resolve(&flags);
+            mode(&plan.unwrap(), |key| {
+                assert_eq!(key, OPTION);
+                value.map(Into::into)
+            })
+        };
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(mode(&[], off).unwrap(), Mode::Off);
+        }
+        for wrong in ["2", "yes", " 1"] {
+            assert!(mode(&[], Some(wrong)).is_err());
+        }
+        if cfg!(feature = "elevation-http") {
+            assert_eq!(mode(&[], Some("1")).unwrap(), Mode::Download);
+            assert_eq!(mode(&["--offline"], Some("1")).unwrap(), Mode::Disk);
+        } else {
+            assert!(mode(&[], Some("1")).is_err());
+        }
+    }
+
+    const BOTH: [Mode; 2] = [Mode::Download; 2];
+    const HILLS: [Mode; 2] = [Mode::Off, Mode::Download];
+
+    #[test]
+    fn without_the_options_nothing_is_read() {
+        let temp = Temp::new("off");
+        for modes in [[Mode::Off, Mode::Off], [Mode::Off, Mode::Disk]] {
+            let got = start(&temp, modes, &[], &[]).unwrap();
+            assert_eq!(got, (None, String::new(), vec![]));
+        }
+        // A release by hand needs no switch file.
+        let pin = [("BNGE_DEM_CDN", "0.0.12")];
+        let got = start(&temp, HILLS, &pin, &[]).unwrap();
+        assert_eq!(got, (Some("0.0.12".into()), String::new(), vec![]));
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_fresh_cache_gets_its_elevation_release_from_the_switch_file() {
+        let temp = Temp::new("fresh");
+        let doc = json!({"dem": {"bngmt": {"enabled": true, "release": "0.0.13"}}});
+        let missing = start(&temp, HILLS, &[], &[]).unwrap_err().to_string();
+        assert!(missing.contains("no cached pack release"), "{missing}");
+        assert!(missing.ends_with("; cdn.json: HTTP 404"), "{missing}");
+        let got = start(&temp, HILLS, &[], &[(SWITCH, doc.clone())]).unwrap();
+        let asked = vec![SWITCH.to_owned()];
+        assert_eq!(got, (Some("0.0.13".into()), String::new(), asked));
+        // Now it is there, also for a session without the network.
+        let got = start(&temp, HILLS, &[], &[]).unwrap();
+        assert_eq!(got, (Some("0.0.13".into()), String::new(), vec![]));
+        let disk = [Mode::Disk, Mode::Disk];
+        let got = start(&temp, disk, &[], &[]).unwrap();
+        assert_eq!(got.0, Some("0.0.13".into()));
+        assert!(got
+            .1
+            .starts_with("map cells: not used: the switch file does not"));
+        assert!(got.2.is_empty());
+        // Another switch file, by its address.
+        let temp = Temp::new("other");
+        let set = [("BNGE_CDN_SWITCH", "x/s.json")];
+        let got = start(&temp, HILLS, &set, &[("x/s.json", doc)]).unwrap();
+        assert_eq!(got.2, ["x/s.json"]);
+    }
+
+    #[test]
+    fn the_release_and_the_build_follow_the_settings() {
+        let doc = json!({
+            "dem": {"bngmt": {"enabled": true, "release": "0.0.13"}},
+            "overture": {"release": "2026-12-16.0"},
+            "cip": {"enabled": true, "release": "2026-12-16.0"},
+        });
+        let run = |env: &[(&str, &str)]| {
+            let temp = Temp::new("settings");
+            start(&temp, BOTH, env, &[(SWITCH, doc.clone())]).unwrap()
+        };
+        let latest = |base: &str, release: &str| format!("{base}/cip1/{release}/latest.json");
+        let (_, notes, asked) = run(&[]);
+        assert_eq!(asked[1], latest(TILES, "2026-12-16.0"));
+        assert_eq!(
+            notes,
+            "latest.json: HTTP 404|map cells: not used: no build is known (this \
+             server reads Overture 2026-12-16.0, elevation 0.0.13)"
+        );
+        let base = ("BNGE_CDN_BASE", "https://a.example/");
+        assert_eq!(
+            run(&[base]).2[1],
+            latest("https://a.example", "2026-12-16.0")
+        );
+        let own = ("BNE_V2_CIP_URL", "https://b.example");
+        assert_eq!(
+            run(&[base, own]).2[1],
+            latest("https://b.example", "2026-12-16.0")
+        );
+        // Another release by hand: the switch file has no cells for it.
+        let older = ("BNGE_OVERTURE_RELEASE", "2026-10-21.0");
+        assert_eq!(run(&[older]).2.len(), 1);
+        let on = ("BNE_V2_CIP", "on");
+        assert_eq!(run(&[older, on]).2[1], latest(TILES, "2026-10-21.0"));
+        assert_eq!(run(&[("BNE_V2_CIP", "off")]).2.len(), 1);
+        let build = ("BNE_V2_CIP_BUILD", "a1");
+        let index = format!("{TILES}/cip1/2026-12-16.0/a1/cells.index.json");
+        assert_eq!(run(&[build]).2[1..], [index]);
+        // Elevation from elsewhere: no reason to end the start.
+        let temp = Temp::new("elsewhere");
+        let got = start(&temp, [Mode::Download, Mode::Off], &[], &[]).unwrap();
+        assert_eq!(got.0, None);
+        assert_eq!(
+            got.1,
+            "cdn.json: HTTP 404|map cells: not used: no elevation release is known"
+        );
+    }
+}

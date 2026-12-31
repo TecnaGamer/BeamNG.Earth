@@ -1,17 +1,16 @@
 //! Mapped road materials, aerial overrides, and Swedish OSM precedence.
 //! Inputs use the merged OSM surface column and the caller's country mask.
-use super::{
-    attributes::strip,
-    widths::{select, Rule},
-};
-use std::{borrow::Cow, collections::HashMap};
+use super::widths::{select, Rule};
+use std::{borrow::Cow, convert::Infallible};
 
+// The Python server's own rules. The sets of words are this file's.
+#[rustfmt::skip]
+#[path = "../../../../earthfast/src/roadnet/words.rs"]
+pub(super) mod words;
 mod merged;
 pub use merged::correct_merged;
-
-fn present(s: &str) -> bool {
-    !s.is_empty() && !s.eq_ignore_ascii_case("none") && !s.eq_ignore_ascii_case("nan")
-}
+pub use words::Kind;
+use words::{missing, photo_surface, strip, Host, List, Table, Tokens};
 
 pub(super) fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
     let (mut sum, mut correction) = (0_f64, 0_f64);
@@ -33,61 +32,74 @@ pub(super) fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
 
 pub const REGIONAL_CLASSES: [&str; 4] = ["unclassified", "service", "residential", "unknown"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i8)]
-pub enum Kind {
-    Paved,
-    Cobble,
-    Gravel,
-    Dirt,
+/// Python's `str.lower` and `sum` in Rust, and the sets of roads.py.
+struct Native;
+
+impl Host for Native {
+    type Error = Infallible;
+    fn lower<'a>(&self, s: &'a str) -> Result<Cow<'a, str>, Infallible> {
+        Ok(if !s.is_ascii() {
+            s.to_lowercase().into()
+        } else if s.bytes().any(|b| b.is_ascii_uppercase()) {
+            s.to_ascii_lowercase().into()
+        } else {
+            s.into()
+        })
+    }
+    fn sum(&self, terms: &[f64]) -> Result<f64, Infallible> {
+        Ok(compensated_sum(terms.iter().copied()))
+    }
+}
+
+impl Table for Native {
+    fn list(&self, token: &str) -> Option<List> {
+        Some(match token {
+            "paved" | "asphalt" | "concrete" | "metal" | "wood" | "tar" | "bitumen" => List::Paved,
+            "paving_stones"
+            | "sett"
+            | "cobblestone"
+            | "unhewn_cobblestone"
+            | "bricks"
+            | "interlocking"
+            | "paver"
+            | "paver_blocks"
+            | "interlocking_pavers"
+            | "interlocking_stones"
+            | "pavers"
+            | "block_pavers"
+            | "paving_stone"
+            | "stone"
+            | "stones"
+            | "flagstone"
+            | "flagstones"
+            | "tiles" => List::Cobble,
+            "gravel" | "fine_gravel" | "compacted" | "pebblestone" | "wbm" | "laterite" => {
+                List::Gravel
+            }
+            "unpaved" | "ground" | "dirt" | "earth" | "mud" | "grass" | "grass_paver" | "sand"
+            | "soil" | "rock" | "rocky" | "bedrock" | "clay" | "shells" | "woodchips" => {
+                List::Unpaved
+            }
+            _ => return None,
+        })
+    }
+    fn paved(&self, class: Option<&str>) -> bool {
+        class != Some("track")
+    }
+}
+
+/// For what cannot fail here, but can in Python.
+fn sure<T>(result: Result<T, Infallible>) -> T {
+    result.unwrap_or_else(|never| match never {})
 }
 
 fn token(s: &str) -> Cow<'_, str> {
-    let base = strip(s.split([';', ':']).next().unwrap_or_default());
-    if base.is_ascii() {
-        if !base.bytes().any(|b| b.is_ascii_uppercase()) {
-            return Cow::Borrowed(base);
-        }
-        return Cow::Owned(base.to_ascii_lowercase());
-    }
-    // Unicode final sigma depends on context even across a colon.
-    let lower = s.to_lowercase();
-    Cow::Owned(strip(lower.split([';', ':']).next().unwrap_or_default()).to_owned())
-}
-
-fn kind(class: &str, token: Option<&str>) -> Kind {
-    use Kind::*;
-    match token.unwrap_or_default() {
-        "paved" | "asphalt" | "concrete" | "metal" | "wood" | "tar" | "bitumen" => Paved,
-        "paving_stones"
-        | "sett"
-        | "cobblestone"
-        | "unhewn_cobblestone"
-        | "bricks"
-        | "interlocking"
-        | "paver"
-        | "paver_blocks"
-        | "interlocking_pavers"
-        | "interlocking_stones"
-        | "pavers"
-        | "block_pavers"
-        | "paving_stone"
-        | "stone"
-        | "stones"
-        | "flagstone"
-        | "flagstones"
-        | "tiles" => Cobble,
-        "gravel" | "fine_gravel" | "compacted" | "pebblestone" | "wbm" | "laterite" => Gravel,
-        "unpaved" if class != "track" => Gravel,
-        "unpaved" | "ground" | "dirt" | "earth" | "mud" | "grass" | "grass_paver" | "sand"
-        | "soil" | "rock" | "rocky" | "bedrock" | "clay" | "shells" | "woodchips" => Dirt,
-        _ if class == "track" => Dirt,
-        _ => Paved,
-    }
+    sure(words::token(&Native, s))
 }
 
 pub fn is_unpaved(class: &str, value: &str) -> bool {
-    matches!(kind(class, Some(&token(value))), Kind::Dirt | Kind::Gravel)
+    let token = token(value);
+    Native.kind_of(Some(class), Some(&token)).unpaved()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -130,23 +142,11 @@ pub struct Layer<'a> {
     pub mapped_token_count: usize,
 }
 
-#[derive(Default)]
-struct Tokens<'a>(HashMap<Cow<'a, str>, i32>);
-impl<'a> Tokens<'a> {
-    fn material(&mut self, class: &str, value: Option<&'a str>) -> Material {
-        let t = value.map(token);
-        let kind = kind(class, t.as_deref());
-        let next = self.0.len() as i32;
-        let token = t.map_or(-1, |t| *self.0.entry(t).or_insert(next));
-        Material { kind, token }
-    }
-
-    fn ordered(self) -> Vec<Cow<'a, str>> {
-        let mut out = vec![Cow::Borrowed(""); self.0.len()];
-        for (s, i) in self.0 {
-            out[i as usize] = s;
-        }
-        out
+fn material<'a>(tokens: &mut Tokens<'a>, class: &str, value: Option<&'a str>) -> Material {
+    let token = value.map(token);
+    Material {
+        kind: Native.kind_of(Some(class), token.as_deref()),
+        token: token.map_or(-1, |t| tokens.index(t)),
     }
 }
 
@@ -164,7 +164,7 @@ pub fn resolve<'a>(
         .iter()
         .map(|road| {
             sweden |= road.sweden;
-            let mapped = road.osm.map(strip).filter(|s| present(s));
+            let mapped = road.osm.map(strip).filter(|s| !missing(s));
             Row {
                 mapped,
                 surface: Material {
@@ -189,20 +189,18 @@ pub fn resolve<'a>(
         let mut value = row.mapped;
         if value.is_none() {
             match r.photo {
-                Some(Photo::Unpaved) if r.class != "track" => value = Some("gravel"),
-                Some(Photo::Paved) if r.class == "track" => value = Some("asphalt"),
+                Some(photo) => value = photo_surface(matches!(photo, Photo::Unpaved), r.class),
                 None => {
                     row.regional = regional_on
                         && !r.mapped_lanes
                         && !r.good
                         && REGIONAL_CLASSES.contains(&r.class)
                 }
-                _ => {}
             }
         }
-        row.surface = tokens.material(r.class, value);
+        row.surface = material(&mut tokens, r.class, value);
     }
-    let mapped_token_count = tokens.0.len();
+    let mapped_token_count = tokens.list.len();
     if sweden {
         if !subclass.is_empty() {
             scratch.resize(n, 0);
@@ -211,15 +209,14 @@ pub fn resolve<'a>(
             })?;
         }
         for (row, r) in rows.iter_mut().zip(roads) {
-            // Here the raw OSM tag is compared literally before normalization.
-            if r.sweden && !matches!(r.osm, None | Some("" | "None" | "nan")) {
-                row.swedish = Some(tokens.material(r.class, r.osm));
+            if r.sweden && r.osm.is_some_and(words::tagged) {
+                row.swedish = Some(material(&mut tokens, r.class, r.osm));
             }
         }
     }
     Ok(Layer {
         rows,
-        tokens: tokens.ordered(),
+        tokens: tokens.list,
         mapped_token_count,
     })
 }

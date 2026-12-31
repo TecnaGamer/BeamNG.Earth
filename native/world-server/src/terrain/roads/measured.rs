@@ -5,7 +5,7 @@ use super::{
     dimensions::{lane_width, parks, Road, PARKING},
     policy,
     specs::Spec,
-    surfaces::Kind,
+    surfaces::{words, Kind},
     wall_profile::{CLEAR_SLACK_M, WALK_MAX, WALK_MIN},
 };
 
@@ -184,7 +184,7 @@ impl<'a> Section<'a> {
 
     fn village(&mut self, c: Context<'_>, houses: [[f64; 3]; 2], model: bool) {
         let sidewalk = attributes::sidewalk(c.sidewalk);
-        let yes = attributes::strip(c.sidewalk).eq_ignore_ascii_case("yes");
+        let yes = words::strip(c.sidewalk).eq_ignore_ascii_case("yes");
         let mut sides = match sidewalk {
             0 => [true, true],
             1 => [true, false],

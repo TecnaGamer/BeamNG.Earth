@@ -65,11 +65,12 @@ class RequireTest(unittest.TestCase):
         PR #2389, never shipped), 737 (the Rust waves 6 to 10, PR #2381), 738 (the launcher and
         add-on ports), 739 (the outside contributors' batch), 740 (the
         ninth bridge batch, shipped with 742), 742 (the highway signs' ports, PRs #2411 to #2419, and
-        the terrain shadow fit, PR #2422) and 743 (STOCK_ASSETS_ABI 2, PROVISIONAL_ABI 1 and SCHED_ABI 1,
+        the terrain shadow fit, PR #2422), 743 (STOCK_ASSETS_ABI 2, PROVISIONAL_ABI 1 and SCHED_ABI 1,
         PRs #2434, #2436 and #2437; FAR_RESTORE_ABI, FAR_DELTA_ABI, FAR_SIGHT_ABI and FAR_PUMP_ABI 1, PRs #2438,
         #2441, #2442 and #2447; BRIDGE_LANE_ABI, DECK_SPANS_ABI and BRIDGE_STEPS_ABI 1, PRs #2449, #2450 and #2452)
-        next, and 790 (a TEST NUMBER until the landing: lake ice, tq728: S1 tables of 8 columns; 713 and 733 on
-        its branch) is it now."""
+        744 (WARM_POLICY_ABI, TEXTURE_GUTTER_ABI, SKIRT_UV_ABI and ROCK_MASK_ABI 1, PRs #2482 and #2485 to #2487)
+        and 745 (TUNNEL_SHAPE_ABI 2, the fifth tunnel batch, PR #2389) next, and 790 (a TEST NUMBER until the
+        landing: lake ice, tq728: S1 tables of 8 columns; 713, 733 and 743 on its branch) is it now."""
         def ef(**kw):
             kw.setdefault("SNOWLOOK_ABI", 4)
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
@@ -78,7 +79,7 @@ class RequireTest(unittest.TestCase):
         self.assertEqual(fast.MIN_VERSION, 790)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
         for module, ok in ((ef(VERSION=790, SPECIES_ABI=1), True), (ef(VERSION=790), False),
-                           (ef(VERSION=790, SPECIES_ABI=2), False), (ef(VERSION=743, SPECIES_ABI=1), False),
+                           (ef(VERSION=790, SPECIES_ABI=2), False), (ef(VERSION=745, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -150,12 +151,12 @@ class RequireTest(unittest.TestCase):
         import re
         lib = (Path(fast.__file__).parents[1] / "native" / "earthfast" / "src" / "lib.rs").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r'm\.add\("TUNNEL_SHAPE_ABI", (\d+)\)', lib), [str(fast.ROAD_ABIS["TUNNEL_SHAPE_ABI"])])
-        for module in (None, types.SimpleNamespace(VERSION=9999), types.SimpleNamespace(VERSION=9999, TUNNEL_SHAPE_ABI=0)):
+        for module in (None, types.SimpleNamespace(VERSION=9999), types.SimpleNamespace(VERSION=9999, TUNNEL_SHAPE_ABI=1)):
             with mock.patch.object(fast, "_ef", module), self.assertRaises(fast.NativeMissing) as got:
-                fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_sill")
+                fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sill")
             self.assertIn(fast.REBUILD, str(got.exception))
-        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=1)):
-            fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_sill")
+        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=2)):
+            fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sill")
 
     def test_road_interfaces_by_name(self):
         """A module of another branch with the same VERSION is refused at the server's start, not cell by cell."""
@@ -181,9 +182,9 @@ class RequireTest(unittest.TestCase):
             if shape is not None:
                 old.TUNNEL_SHAPE_ABI = shape
             with mock.patch.object(fast, "_ef", old), \
-                    self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI 1.*{'none' if shape is None else shape}"):
+                    self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI {fast.ROAD_ABIS['TUNNEL_SHAPE_ABI']}.*{'none' if shape is None else shape}"):
                 fast.road_api()
-        old.TUNNEL_SHAPE_ABI = 1
+        old.TUNNEL_SHAPE_ABI = 2
         for name, want in (("BRIDGE_ENDS_ABI", 3), ("RAIL_DECKS_ABI", 1)):  # (a module before the eighth bridge batch)
             for have in (None, *range(want)):
                 if have is not None:
