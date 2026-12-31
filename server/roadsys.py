@@ -854,7 +854,8 @@ def _obs(frame):
         for pts, half, level in runs:
             z = None
             try:
-                z = prov.observed(frame, np.asarray(pts, np.float64), float(half), max(1, int(round(level))), "")
+                z = prov.observed(frame, np.asarray(pts, np.float64), float(half), max(1, int(round(level))), "",
+                                  partial=True)
             except Exception as e:          # (the inference rather than no deck, as the deck builder does)
                 log.debug("roadsys observed: %s: %s", type(e).__name__, e)
             out.append(np.full(len(pts), np.nan) if z is None else np.asarray(z, np.float64).reshape(-1))
