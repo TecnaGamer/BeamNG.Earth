@@ -13,10 +13,10 @@
 #   --host U@H       where to build (default: the Mini PC tecnagamer@10.0.0.5; venv ~/bnge-gate/venv).
 #   --corpus DIR     the corpus cache on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/corpus3: every weekly
 #                    dataset pinned to the builds of 2026-12-27; tools/portcheck/build.py --online fills it).
-#   --baseline DIR   the baseline outputs on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/base3-bcb00e5ad,
+#   --baseline DIR   the baseline outputs on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/base3-65f98fdaf,
 #                    built from 7715b14c9 (native 739, PLANS 189, FACTS 67) on corpus3).
 #   --force          run even when no server/native source changed (to prove the guard, or to check a baseline).
-#   --expect P F     the identical counts that must come out (default 116 plans, 1393 facts; a changed corpus or
+#   --expect P F     the identical counts that must come out (default 116 plans, 1394 facts; a changed corpus or
 #                    baseline needs new numbers here: a guard that compares zero items must not pass).
 # Exit: 0 = skipped (no source change) or identical; 1 = the outputs differ, a build/compare step failed or the counts
 # are not the expected ones; 2 = bad usage; 3 = "corpus incomplete": the corpus lacks an input this commit reads for some
@@ -31,8 +31,8 @@
 # then the new folder in baseline= and the --baseline text here, the new counts in exp_p=, exp_f= and the --expect text;
 # the first command again must PASS.
 set -u
-repo=$(cd "$(dirname "$0")/.." && pwd); host="tecnagamer@10.0.0.5"; base=""; force=0; exp_p=116; exp_f=1393
-baseline='$HOME/bnge-tests/guard11/base3-bcb00e5ad'; corpus='$HOME/bnge-tests/guard11/corpus3'
+repo=$(cd "$(dirname "$0")/.." && pwd); host="tecnagamer@10.0.0.5"; base=""; force=0; exp_p=116; exp_f=1394
+baseline='$HOME/bnge-tests/guard11/base3-65f98fdaf'; corpus='$HOME/bnge-tests/guard11/corpus3'
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) base="$2"; shift 2;;
