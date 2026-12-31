@@ -2100,6 +2100,16 @@ class RampInTheLanes(unittest.TestCase):
         self.assertAlmostEqual(long, 24.0, delta=0.2)
         self.assertEqual((mouths, round(high, 2)), ((True, True), 3.6))     # (4.1 m, half a metre of roof)
 
+    def test_a_high_lid_raises_no_mound_over_a_short_tunnel_in_shallow_ground(self):
+        """The street over the last metres leaves 7 m, the tunnel's own ground 4.2 m: the tube is as low as that ground needs
+        (at the lid's height it stood 2.9 m out of it), whichever way the tunnel is drawn."""
+        line = [(-12, 0), (-10, 0), (10, 0), (12, 0)]
+        ground = lambda x: 30.0 + 4.2 * (np.abs(x) < 11.2)      # noqa: E731
+        for ln, long in ((line, 24.0), (line[::-1], 22.0)):     # (the last spacing before an end without a lid is open)
+            got = self._lidded([ln], ground, lambda _k, x: x > 11.0, 7.0)["id000"]
+            self.assertEqual([(m, h) for _l, m, h in got], [((True, True), roads.TUNNEL_LOW_H)], got)
+            self.assertAlmostEqual(got[0][0], long, delta=0.2)
+
     def test_a_short_lid_at_a_joint_inside_the_hill_opens_nothing(self):
         """Two tunnels that go on in each other: the second one's first metres under a lid. There is no portal there, so
         nothing is opened (it stood open in the hill, its ground uncut)."""

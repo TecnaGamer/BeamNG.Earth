@@ -12602,7 +12602,8 @@ class TunnelProfiles(BridgeProfiles):
                 kinds, lows = (np.asarray(v) for v in fast._ef.tunnel_end_lids(
                     np.ascontiguousarray(kinds, np.int64), np.ascontiguousarray(lows, np.float64),
                     np.ascontiguousarray(bare_, bool), np.ascontiguousarray(s, np.float64),
-                    (bool(pinned[0]), bool(pinned[1])), float(LOW_HOLE_M), float(LID_STREET_MAX_M)))
+                    np.ascontiguousarray((g if gc is None else gc) - floor - TUNNEL_SOIL_M, np.float64),
+                    (bool(pinned[0]), bool(pinned[1])), float(LOW_HOLE_M), float(LID_STREET_MAX_M), float(TUNNEL_LOW_H)))
                 cut = np.isfinite(lows)
 
             def runs(kinds, cut):
