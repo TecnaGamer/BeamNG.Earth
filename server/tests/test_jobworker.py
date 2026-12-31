@@ -1150,6 +1150,155 @@ for _name in [n for n in dir(CellTest) if n.startswith("test_")]:
     setattr(RestTest, _name, None)          # (its cells and helpers alone)
 
 
+class TagTest(RestTest):
+    """OpenStreetMap's road tags from the same host: a race track beside the block's roads, which nothing else has."""
+
+    BUILT = "2026-12-27T22:36:48Z"
+    TAGGED = script("""
+from unittest import mock
+plain = jobworker.start
+def start(a):
+    done = plain(a)
+    from dem import Dem
+    Dem._coverage = lambda _self, field="index": {(33, 22): 14} if field == "index" else None
+    return done
+jobworker.start = start""", start=True)
+
+    @classmethod
+    def setUpClass(cls):
+        """A place of its own: ways of OpenStreetMap come after Overture's roads, by ids that are numbers in hex."""
+        import test_roads
+        cache, roads = os.path.join(_top["dir"].name, "tagged"), test_roads.features
+
+        def features(*args, **kw):
+            return roads(*args, **{**kw, "ids": ["0a", "0b"]})
+        with mock.patch.dict(os.environ, ENV, clear=True), mock.patch.object(test_roads, "features", features):
+            make_cache(cache)
+        cls.enterClassContext(mock.patch.dict(_top, cache=cache))
+        super().setUpClass()
+        sys.path.insert(0, str(ROOT / "tools"))
+        cls.addClassCleanup(sys.path.remove, str(ROOT / "tools"))
+        import build_osm_tag_shards as shards
+        lat, lon = LAT + 120 / 111132.0, LON + np.arange(-200, 201, 20) / (111320.0 * math.cos(math.radians(LAT)))
+        line = np.stack([lon, np.full(len(lon), lat)], 1)
+        box = dict(bx0=lon.min(), bx1=lon.max(), by0=lat - 1e-6, by1=lat + 1e-6)
+        rows = {"frn": [5], "id": [77], "race": [True], "bus": [False], **{k: [v] for k, v in box.items()},
+                **{c: [math.nan] for c in shards.NUMERIC}, **{c: [None] for c in shards.TEXTS}}
+        rows.update(width=[12.0], osm_surface=["asphalt"])
+        values = dict(highway="raceway", name="Test", surface="asphalt", width="12")
+        lines = {5: (77, [values.get(c) for c in shards.LINE_COLS], line)}
+        blob = shards.encode_tile({k: np.array(v) if v != [None] and k != "osm_surface" else v
+                                   for k, v in rows.items()}, lines, {}, {})
+        cls.tag_tiles = {(12, cls.middle[1] >> 2, cls.middle[2] >> 2): shards.deflate(blob)}
+        cls.manifest = {"format": 1, "zoom": 12, "built": cls.BUILT, "schema": shards.schema(), "parts": [
+            {"archive": "https://t.example/a.pmtiles", "first": 5592405, "last": 22369620}]}
+
+    def tag_file(self, k):
+        return Path(self.at[0], "pagesdata", "osmtags", "2026_12_27T22_36_48Z", "tiles", f"{k[1]}_{k[2]}.otg")
+
+    def place(self, there=(), index=None):
+        super().place(there, index)
+        self.pin()
+
+    def pin(self):
+        top = Path(self.at[0], "pagesdata", "osmtags")
+        top.mkdir(parents=True, exist_ok=True)
+        (top / "manifest.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+
+    def bring(self, keys, archive="cells"):
+        if archive != "osmtags":
+            return super().bring(keys, archive)
+        for k in keys:
+            self.assertEqual(k[0], 12)
+            self.tag_file(k).parent.mkdir(parents=True, exist_ok=True)
+            self.put(self.tag_file(k), self.tag_tiles.get(tuple(k), b""))
+
+    def next_worker(self, tags=BUILT, **over):
+        with mock.patch.dict(ENV, {"BNGEARTH_ASK_TAGS": tags}):
+            return super().next_worker(cmd=self.TAGGED, **over)
+
+    def reference(self):
+        """With every tile of the tags on disk, by a worker that asks for nothing."""
+        if "ground" not in type(self).__dict__:
+            at = self.at = self.folders()
+            self.pin()
+            self.bring([(12, x >> 2, y >> 2) for _, x, y in self.cells], "osmtags")
+            with mock.patch.object(self, "folders", lambda: at):
+                super().reference()
+        return self.ground
+
+    def test_the_block_has_the_tags_of_the_disk(self):
+        self.place()
+        w, at = self.next_worker(), self.at
+        w.ask("build", **job(0))
+        got, asked = self.answered(w)
+        self.whole(w, got)
+        self.at = at
+        self.assertIn((12, self.middle[1] >> 2, self.middle[2] >> 2), asked["osmtags"])
+        self.assertTrue(self.kept())
+        w.ask("build", **job(1))                                # (all there)
+        got, asked = self.answered(w)
+        self.assertEqual(asked, {})
+        self.whole(w, got, 1)
+        self.place()                                            # (and it is another one without them)
+        self.tag_tiles, tiles = {}, self.tag_tiles
+        self.addCleanup(setattr, self, "tag_tiles", tiles)
+        w = self.next_worker()
+        w.ask("build", **job(0))
+        got, _ = self.answered(w)
+        self.assertTrue(got["ok"]["roadsComplete"], got)
+        self.assertNotEqual(self.files(w.out, "hm_1_0_0_0"), self.reference())
+
+    def test_what_cannot_be_read_is_brought_again(self):
+        self.reference()
+        for bad in (b"junk", b""):
+            with self.subTest(bad=bad):
+                self.place(self.cells)
+                key = next(iter(self.tag_tiles))
+                self.bring([key], "osmtags")
+                self.tag_file(key).write_bytes(bad)
+                w = self.next_worker()
+                w.ask("build", **job(0))
+                got, asked = self.answered(w)
+                if bad:
+                    self.assertEqual(got.get("fault", {}).get("text"), "the road tags are damaged", got)
+                    self.assertFalse(self.tag_file(key).exists())
+                    self.assertEqual(self.kept(), [])
+                    self.assertEqual(w.bye()[0], 0)
+                    w = self.next_worker()
+                    w.ask("build", **job(0))
+                    got, asked = self.answered(w)
+                self.assertIn(key, asked["osmtags"])
+                self.whole(w, got)
+
+    def test_without_its_tags_there_is_no_block(self):
+        self.place()
+        for answer, said in (({"ok": False, "why": "HTTP 503"}, "HTTP 503"),
+                             (None, "the road tags are not in the cache")):
+            with self.subTest(said):
+                w = self.next_worker()
+                w.ask("build", **job(0))
+                got, _ = self.answered(w, "osmtags", lambda _keys, a=answer: a)
+                self.assertEqual(got.get("fault", {}).get("text"), said, got)
+                self.assertEqual(self.kept(), [])
+
+    def test_only_the_hosts_build_is_asked_for(self):
+        """None, or another one than the worker has pinned: the block comes without tags, and is not kept."""
+        for tags in ("", "2027-01-03T22:00:00Z"):
+            with self.subTest(tags):
+                self.place()
+                w = self.next_worker(tags=tags)
+                w.ask("build", **job(0))
+                got, asked = self.answered(w)
+                self.assertIn("ok", got)
+                self.assertNotIn("osmtags", asked)
+                self.assertEqual(self.kept(), [])
+
+
+for _name in [n for n in dir(RestTest) if n.startswith("test_") and n not in vars(TagTest)]:
+    setattr(TagTest, _name, None)
+
+
 class LifeTest(Case):
     SLOW = script("jobworker.KINDS['slow'] = lambda a, s: time.sleep(60)")
 

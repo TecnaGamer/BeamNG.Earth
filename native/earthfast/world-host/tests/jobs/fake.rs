@@ -143,7 +143,8 @@ fn main() {
     }
     fake.seen(
         &json!({"start": init["args"], "pid": process::id(), "names": names, "cells": cells,
-            "second": std::env::var("BNGE_BNWT_URL").ok()}),
+            "second": std::env::var("BNGE_BNWT_URL").ok(),
+            "tags": std::env::var("BNGEARTH_ASK_TAGS").ok()}),
     );
     match start.as_str() {
         "refuse" => return send(&bytes(&fault(&json!(0), "refused"))),

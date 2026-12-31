@@ -1,10 +1,10 @@
-//! The cells for the Python worker's jobs, those of the second archives, and the
-//! ground cover. A question stays open while the host may come back. Without a
+//! The cells for the Python worker's jobs, those of the second archives, the
+//! ground cover and the road tags. A question stays open while the host may come back. Without a
 //! cell the job is given up: a block without it would lack its roads and never
 //! be built again.
 use super::{
     fetch::{Cells, State, Ticket},
-    index::ZOOM,
+    index::{TAGS_ZOOM, ZOOM},
 };
 use crate::jobs::{Key, Order, Reply, Supply};
 use serde_json::Value;
@@ -49,6 +49,8 @@ struct Archive {
 const CELLS: &str = "cells";
 /// The ground cover. A block has the zoom 16, the number of its file and its own.
 const COVER: &str = "worldcover";
+/// The road tags.
+const TAGS: &str = "osmtags";
 
 impl Archive {
     /// The cells of a key. The second archives are asked for whole squares, as
@@ -57,8 +59,8 @@ impl Archive {
         let on_map = |v: u32| u16::try_from(v).ok();
         let one = (on_map(x)?, on_map(y)?);
         match (self.name, z) {
-            (COVER, 16) | (CELLS, ZOOM) => Some(vec![one]),
-            (COVER | CELLS, _) => None,
+            (COVER, 16) | (CELLS, ZOOM) | (TAGS, TAGS_ZOOM) => Some(vec![one]),
+            (COVER | CELLS | TAGS, _) => None,
             (_, SQUARE..=ZOOM) => {
                 let side = 1 << (ZOOM - z);
                 let from = one.0.checked_mul(side)?..;
@@ -123,6 +125,16 @@ impl ForJobs {
         self
     }
 
+    /// And the road tags, from the tile host.
+    pub fn and_tags(mut self, cells: Cells) -> Self {
+        self.archives.push(Archive {
+            name: TAGS,
+            cells,
+            away: self.away.clone(),
+        });
+        self
+    }
+
     /// The worker does not take this build: nothing is needed ahead of it.
     pub fn refused(&self) -> bool {
         self.refused.load(Ordering::Relaxed)
@@ -136,7 +148,7 @@ impl Supply for ForJobs {
             let cells: Option<Vec<_>> = keys.iter().map(|key| a.cells(key)).collect();
             let mut cells = cells?.concat();
             // A square may go over the edge of what an archive says anything about.
-            if ![CELLS, COVER].contains(&a.name) {
+            if ![CELLS, COVER, TAGS].contains(&a.name) {
                 cells.retain(|&cell| a.cells.covers(cell));
             }
             Some((a, cells))

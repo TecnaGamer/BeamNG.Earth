@@ -184,6 +184,7 @@ fn worker_command(root: &Scratch, tiles: &Host, more: &str) -> Command {
         .env("BNGEARTH_FETCH_CELLS", "1")
         .env("BNGE_CDN_SWITCH", format!("{}/cdn.json", tiles.0))
         .env("BNE_V2_CIP_URL", &tiles.0)
+        .env("BNE_OSMTAGS_BASE", format!("{}/osmtags", tiles.0))
         // In a wrong form: the worker gets the one that this server has chosen.
         .env("BNGE_OVERTURE_RELEASE", "2026")
         .env("BNE_V2_CIP_BUILD", "");
@@ -317,6 +318,66 @@ fn a_worker_gets_what_the_build_leaves_out() {
     let second: Vec<_> = starts.map(|l| l["second"].clone()).collect();
     assert_eq!(second, [&*tiles.0, &tiles.0]);
     assert!(!log(&root).contains("no second archives"));
+}
+
+/// The road tags of the player's place, in one file whose tiles are for the zoom 12.
+fn tags(files: &mut Files) -> Vec<u8> {
+    // PMTiles' number of 12/2047/2047, and what flate2 makes of "OTG1".
+    let id = 8_388_607u32;
+    let tile = vec![0xf3, 0x0f, 0x71, 0x37, 0x04, 0x00];
+    let mut part = build(&tile)
+        .remove(&format!("/cip1/{BUILD}{PART}"))
+        .unwrap();
+    part[100..102].fill(12);
+    // The directory's first number; it takes four bytes in both zooms.
+    for (i, byte) in part[128..132].iter_mut().enumerate() {
+        let more = if i < 3 { 128 } else { 0 };
+        *byte = (id >> (7 * i)) as u8 & 127 | more;
+    }
+    let doc = json!({"format": 1, "zoom": 12, "built": "2026-12-27T22:36:48Z", "parts": [
+        {"archive": "one/tags.pmtiles", "first": id, "last": id, "bytes": part.len()},
+    ]});
+    files.insert("/osmtags/manifest.json".into(), doc.to_string().into());
+    files.insert("/osmtags/one/tags.pmtiles".into(), part);
+    tile
+}
+
+#[test]
+fn a_worker_gets_the_road_tags() {
+    let mut files = build(&one_section());
+    let tile = tags(&mut files);
+    let tiles = host(files, Arc::default());
+    let root = fixture();
+    let key = [12, 2047, 2047];
+    let Session(mut server, _, mut player) = asking(&root, &tiles, "osmtags", key);
+    receive(&mut player, "anchor_ready");
+    stop(&mut server);
+    let folder = root.0.join("cache/pagesdata/osmtags");
+    let got = fs::read(folder.join("2026_12_27T22_36_48Z/tiles/2047_2047.otg"));
+    assert_eq!(got.unwrap(), tile);
+    assert!(folder.join("manifest.json").is_file());
+    assert_eq!(seen(&root)[0]["tags"], "2026-12-27T22:36:48Z");
+    let log = log(&root);
+    assert!(
+        log.contains("map cells: road tags of 2026-12-27T22:36:48Z"),
+        "{log}"
+    );
+    // Switched off as for the Python server.
+    tiles.1.lock().unwrap().clear();
+    fs::write(root.0.join("plan.json"), "{}").unwrap();
+    let mut cmd = worker_command(&root, &tiles, "");
+    cmd.env("BNE_OSMTAGS_SHARDS", "off");
+    let Session(mut server, _, mut player) = Session::new(cmd);
+    receive(&mut player, "anchor_ready");
+    stop(&mut server);
+    let lines = seen(&root);
+    let start = lines.iter().rev().find(|l| l.get("start").is_some());
+    assert_eq!(start.unwrap()["tags"], Value::Null);
+    let asked = tiles.1.lock().unwrap();
+    assert!(
+        !asked.iter().any(|name| name.starts_with("/osmtags")),
+        "{asked:?}"
+    );
 }
 
 #[test]

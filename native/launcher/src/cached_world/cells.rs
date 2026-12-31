@@ -8,7 +8,7 @@ use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
     cells::{
         fetch::{Cells, Ticket, COVER_URL},
-        index::Index,
+        index::{Index, Tags},
         near,
         source::{Build, Source},
         supply::{ForJobs, Patience},
@@ -34,6 +34,10 @@ const SWITCH: &str = "https://raw.githubusercontent.com/TecnaGamer/BeamNG.Earth-
 pub(super) const TILES: &str = "https://tiles.tgforever.net";
 /// Another address of the ground cover, for tests.
 const COVER: &str = "BNGEARTH_WORLDCOVER_URL";
+/// The project's weekly data, and the folder of the road tags in it
+/// (pagesdata.PAGES, osmtagshards.BASE).
+const PAGES: &str = "https://tecnagamer.github.io/BeamNG.Earth-data";
+const TAGS: &str = "BNE_OSMTAGS_BASE";
 /// To connect, and for each read. The start waits less for the small files.
 const PATIENCE: Duration = Duration::from_secs(15);
 
@@ -60,9 +64,10 @@ const BLOCKS: usize = 3;
 /// Fetches the cells around each new block. Nobody waits for them.
 pub(super) struct Ahead {
     cells: Cells,
+    tags: Option<Cells>,
     worker: Option<Arc<ForJobs>>,
     /// By connection, the newest last.
-    tickets: BTreeMap<u64, VecDeque<Ticket>>,
+    tickets: BTreeMap<u64, VecDeque<(Ticket, Option<Ticket>)>>,
 }
 
 impl Ahead {
@@ -70,9 +75,16 @@ impl Ahead {
     pub(super) fn new(cells: Cells, worker: Option<Arc<ForJobs>>) -> Self {
         Self {
             cells,
+            tags: None,
             worker,
             tickets: BTreeMap::new(),
         }
+    }
+
+    /// And the road tags around the block.
+    pub(super) fn and_tags(mut self, tags: Option<Cells>) -> Self {
+        self.tags = tags;
+        self
     }
 }
 
@@ -82,7 +94,9 @@ impl Watch for Ahead {
             return;
         }
         let own = self.tickets.entry(connection).or_default();
-        own.push_back(self.cells.ahead(&near::around(outline)));
+        let cells = near::around(outline);
+        let tags = self.tags.as_ref().map(|t| t.ahead(&near::tags(&cells)));
+        own.push_back((self.cells.ahead(&cells), tags));
         if own.len() > BLOCKS {
             own.pop_front();
         }
@@ -153,6 +167,8 @@ pub(super) struct Begun {
     second: Option<(Host, Vec<(&'static str, Index)>)>,
     /// The host of the ground cover, if it may be asked.
     cover: Way,
+    /// The road tags and the way to their files, if this session reads them.
+    tags: Option<(Tags, Arc<dyn Transport>)>,
 }
 
 impl std::ops::Deref for Begun {
@@ -170,6 +186,10 @@ impl Begun {
         if self.start.build.is_some() && self.start.tiles.is_some() {
             let second = self.second.as_ref().map_or("off", |((base, _), _)| base);
             out.push(("BNGE_BNWT_URL", second.to_owned()));
+            // It asks only if it reads the same build.
+            if let Some((tags, _)) = &self.tags {
+                out.push(("BNGEARTH_ASK_TAGS", tags.built.clone()));
+            }
         }
         out
     }
@@ -183,6 +203,7 @@ impl Begun {
         Some(Downloads {
             second: second.unwrap_or_default(),
             cover: (self.cover).map(|(base, way)| Cells::cover(cache, (&base, way))),
+            tags: (self.tags).map(|(tags, way)| Cells::tags(cache, tags, way)),
             build: build.name.clone(),
             cells: Cells::new(cache, build, Some((&base, way))),
         })
@@ -195,6 +216,7 @@ pub(super) struct Downloads {
     build: String,
     second: Vec<(&'static str, Cells)>,
     cover: Option<Cells>,
+    pub tags: Option<Cells>,
 }
 
 impl Downloads {
@@ -203,8 +225,12 @@ impl Downloads {
         let (cells, build) = (self.cells.clone(), self.build.clone());
         let jobs = ForJobs::new(cells, build, Patience::default());
         let jobs = jobs.and_second(self.second.clone());
-        match &self.cover {
+        let jobs = match &self.cover {
             Some(cover) => jobs.and_cover(cover.clone()),
+            None => jobs,
+        };
+        match &self.tags {
+            Some(tags) => jobs.and_tags(tags.clone()),
             None => jobs,
         }
     }
@@ -212,7 +238,7 @@ impl Downloads {
     pub(super) fn stop(&self) {
         self.cells.stop();
         self.second.iter().for_each(|(_, cells)| cells.stop());
-        self.cover.iter().for_each(Cells::stop);
+        self.cover.iter().chain(&self.tags).for_each(Cells::stop);
     }
 }
 
@@ -233,6 +259,7 @@ pub(super) fn open(
         start,
         second: None,
         cover: None,
+        tags: None,
     };
     let start = &mut begun.start;
     let pinned = env("BNGE_DEM_CDN").is_some();
@@ -322,6 +349,22 @@ pub(super) fn open(
                 }
             }
             begun.cover = way(true, COVER, COVER_URL)?;
+            let off = |key: &str| text(key).map(|set| set == "off");
+            if !off("BNE_OSMTAGS_SHARDS")? && !off("BNE_RAILTAGS")? {
+                let pages = text("BNE_DATA_PAGES")?;
+                let pages = if pages.is_empty() { PAGES } else { &pages };
+                let host = way(true, TAGS, &format!("{pages}/osmtags"))?.expect("wanted");
+                let tags = source.tags(&host).and_then(|tags| {
+                    // The manifest names the host of its files.
+                    let way = connect(TAGS, &tags.url, PATIENCE).map_err(|e| e.to_string())?;
+                    Ok((tags, way.1))
+                });
+                start.notes.push(match &tags {
+                    Ok((tags, _)) => format!("map cells: road tags of {}", tags.built),
+                    Err(why) => format!("map cells: no road tags: {why}"),
+                });
+                begun.tags = tags.ok();
+            }
         }
     }
     start.notes.splice(..0, source.notes());
@@ -345,6 +388,8 @@ mod tests {
         assert!(pick.contains(&format!("\"{SWITCH}\")\n")));
         assert!(pick.contains(&format!("\nRELEASE = \"{OVERTURE}\"\n")));
         assert!(switch::overture_ok(OVERTURE));
+        let pages = include_str!("../../../../server/pagesdata.py");
+        assert!(pages.contains(&format!("\"{PAGES}\")")));
         let imagery = include_str!("../../../../server/imagery.py");
         assert!(imagery.contains(&format!("\"{TILES}\"")));
     }

@@ -528,6 +528,7 @@ def _ask_for_cells():
     _keep_nothing_short()
     _ask_for_tiles()
     _ask_for_cover()
+    _ask_for_tags()
 
 
 def _keep_nothing_short():
@@ -666,6 +667,49 @@ def _ask_for_cover():
     rangeread.RemoteFile._fetch_run = fetch_run
     maprasters.Rasters.worldcover = picture
     surface.Surface._landcover = landcover
+
+
+def _ask_for_tags():
+    """The same for OpenStreetMap's road tags, of the build that the host reads (BNGEARTH_ASK_TAGS). A worker that has
+    another one pinned, or whose host has none, takes what is on disk: its roads may lack their tags, and such a block
+    is not kept."""
+    import osmtagshards
+    host = os.environ.get("BNGEARTH_ASK_TAGS")
+    if not host:
+        return
+    plain_tile, plain_fetch = osmtagshards.TagShards.tile, osmtagshards.TagShards._fetch
+    brought = set()             # tiles that the host has seen to
+
+    def tile(shards, key, kind="demand"):
+        got = shards.manifest() if shards.NAME == osmtagshards.NAME else None       # (OpenStreetMap's years: another's)
+        if got is not None and got[0] == host and key.z >= got[1]["zoom"]:
+            z = got[1]["zoom"]
+            t = z, key.x >> (key.z - z), key.y >> (key.z - z)
+            path = os.path.join(shards._dir(host), "tiles", f"{t[1]}_{t[2]}.otg")
+
+            def there():
+                """An empty file only counts when the host has seen it: a power cut can leave one."""
+                try:
+                    return os.path.getsize(path) > 0 or t in brought
+                except OSError:
+                    return False
+            if not there():
+                _questions.files(osmtagshards.NAME, [t])
+                brought.add(t)
+                if not there():
+                    raise _questions.lose("the road tags are not in the cache")
+        return plain_tile(shards, key, kind)
+
+    def fetch(shards, built, m, z, x, y, kind):
+        """(a tile that is there but damaged: its file is dropped, so that the host brings it again)"""
+        if shards.NAME != osmtagshards.NAME or built != host:
+            return plain_fetch(shards, built, m, z, x, y, kind)
+        try:
+            os.remove(os.path.join(shards._dir(built), "tiles", f"{x}_{y}.otg"))
+        except OSError:
+            pass
+        raise _questions.lose("the road tags are damaged")
+    osmtagshards.TagShards.tile, osmtagshards.TagShards._fetch = tile, fetch
 
 
 def _cells_under(lat, lon, cx, cy, half):
