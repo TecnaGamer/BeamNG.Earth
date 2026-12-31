@@ -3722,6 +3722,56 @@ class BlockHolesShortTest(unittest.TestCase):
             self.assertEqual(b.complete, complete)
 
 
+class OpeningInTheDrawnRoads(unittest.TestCase):
+    """roads.mouth_openings, roadmesh.build's openings."""
+
+    def test_no_road_surface_stands_across_a_mouth(self):
+        """(#450) The lanes of a road over a tunnel's mouth, laid on the ground: they came down the 10 m from the tunnel's
+        cover to its floor, a sheet across the opening which stopped no car. The road before the mouth, the road over
+        the cover and the tunnel's own floor stay."""
+        from test_roads import FRAME
+        spec = Spec(8.0, "paved", False, "secondary")
+        xy = line(0.0, 40.0)
+        part = ("t#0", spec, xy, np.zeros(len(xy)), 0.0)
+        tunnels = types.SimpleNamespace(parts=lambda cells, box: [part], heights={}, mouths={"t#0": (True, False)})
+
+        def ground(la, lo):         # (geodetic m: the floor's level before the mouth, 10 m from 2 m into it on)
+            e, n, _ = FRAME.geodetic_to_enu(la, lo, 0.0)
+            return np.asarray(FRAME.enu_to_geodetic(e, n, np.where(np.asarray(e) > 2.5, 10.0, 0.0))[2])
+
+        box = (-30.0, -30.0, 30.0, 30.0)
+        got = roads.mouth_openings(tunnels, lambda key: None, FRAME, ground, box, 1.0)
+        self.assertEqual(len(got), 1)
+        mask, i0, j0 = got[0]
+        rows, cols = np.nonzero(mask)
+        self.assertEqual(set((cols + i0).tolist()), {2}, "the one row of squares that rises")
+        self.assertTrue(set(range(-4, 4)) <= set((rows + j0).tolist()))
+        over = {"m": "road_asphalt_2lane", "w": 24.0, "tl": 10.0, "p": 20, "n": [[4.0, -28.0, 0.0], [4.0, 28.0, 0.0]]}
+        floor = {"m": "road_asphalt_2lane", "w": 8.0, "tl": 10.0, "p": 20, "deck": True, "fixed": True, "tunnel": True,
+                 "n": [[float(x), 0.0, 0.0] for x in range(0, 21, 4)]}
+
+        def sheet(openings):        # the triangles in the opening: between the floor and the vault
+            P, T, *_ = roadmesh.build(FRAME, [over, floor], ground, (0.0, 0.0, 0.0), 0.02, follow=True, q=1 / 256,
+                                      openings=openings)
+            c = P[T].mean(1)
+            return int(((np.abs(c[:, 1]) < 4.0) & (c[:, 2] > 0.6) & (c[:, 2] < 5.0)).sum()), P, T
+
+        self.assertGreater(sheet(())[0], 0, "the test sees the sheet")
+        n, P, T = sheet(got)
+        self.assertEqual(n, 0)
+
+        def covered(x, y, z):       # is there a surface at the point?
+            a, b, c = (P[T[:, k]] for k in range(3))
+            side = lambda p, q: (q[:, 0] - p[:, 0]) * (y - p[:, 1]) - (q[:, 1] - p[:, 1]) * (x - p[:, 0])    # noqa: E731
+            d = np.stack([side(a, b), side(b, c), side(c, a)])
+            hit = ((d >= -1e-9).all(0) | (d <= 1e-9).all(0)) & (np.abs(P[T][:, :, 2].mean(1) - z) < 0.4)
+            return bool(hit.any())
+        self.assertTrue(covered(-1.3, 0.4, 0.0) and covered(1.4, 0.4, 0.0), "the road before the mouth")
+        self.assertTrue(covered(6.3, 0.4, 10.0), "the road over the cover")
+        self.assertTrue(covered(2.5, 0.4, 0.0) and covered(9.5, 0.4, 0.0), "the tunnel's own floor")
+        self.assertEqual(roads.mouth_openings(None, None, FRAME, ground, box, 1.0), [])
+
+
 class ShortDigTest(unittest.TestCase):
     """tunnelchain.rs buried_floor_short."""
 

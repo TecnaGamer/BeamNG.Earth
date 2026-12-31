@@ -261,6 +261,7 @@ mod mpwire;
 mod finished_tile;
 mod farglobal;
 mod farowner;
+mod skinholes;
 mod skirtuv;
 mod farlocal;
 mod farcover;
@@ -6756,6 +6757,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(medians::median_modules, m)?)?;
     m.add_function(wrap_pyfunction!(medians::median_rows, m)?)?;
     m.add_function(wrap_pyfunction!(medianseat::median_seat, m)?)?;
+    m.add_function(wrap_pyfunction!(skinholes::tris_outside_holes, m)?)?;
     navprofile::register(m)?;
     signgeometry::register(m)?;
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_place, m)?)?;

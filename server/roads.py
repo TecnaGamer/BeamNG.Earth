@@ -14801,6 +14801,59 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
     return mask
 
 
+MOUTH_VIEW_M = 6.0          # m round a tunnel's mouth, past its half width, its opening is read for the drawn roads ...
+MOUTH_VIEW_UP_M = 0.5       # ... the squares whose ground stands more than this over its floor
+
+
+def mouth_openings(tunnels, cell_fn, frame, drawn, box, square, q=None):
+    """[(mask (n, n) bool, i0, j0)] the terrain squares cut away for the tunnel mouths in the anchor-frame box, as the
+    blocks cut them (block_tunnel_holes), whose ground stands up over the mouth's floor: mask[j, i] the square with its
+    lower corner at ((i0 + i) * square, (j0 + j) * square). A road surface laid on the ground (roadmesh.build) has none
+    there: it stood across the opening like a wall (GitHub #450). The squares level with the floor keep theirs, the
+    approach's last metre. drawn(lat, lon): the blocks' ground, q its height quantum."""
+    if tunnels is None or drawn is None:
+        return []
+    x0, y0, x1, y1 = box
+    cells = []
+    for key in _cells_round(frame, box):
+        try:
+            cells.append(cell_fn(key))
+        except Exception as e:      # (a cell not at hand: the surface as laid, not kept)
+            log.debug("tunnel openings: cell %s: %s: %s", key, type(e).__name__, e)
+            import revisit
+            revisit.fault()
+            cells.append(None)
+    out, seen = [], set()
+    for fid, spec, xy, z, _lon in _by_id(tunnels.parts(cells, box)):
+        xy, z = np.asarray(xy, np.float64), np.asarray(z, np.float64)
+        if len(xy) < 2 or not np.isfinite(z).all():
+            continue
+        half = int(np.ceil((spec.width / 2 + roadmesh.TUNNEL_SHOULDER + MOUTH_VIEW_M) / square))
+        for on, at in zip((getattr(tunnels, "mouths", None) or {}).get(fid, (True, True)), (0, -1)):
+            i, j = (int(np.rint(v / square)) for v in xy[at, :2])
+            r = half * square
+            if not on or (i, j, half) in seen or i * square + r < x0 or i * square - r > x1 or \
+                    j * square + r < y0 or j * square - r > y1:
+                continue
+            seen.add((i, j, half))
+            gx, gy = np.meshgrid(np.arange(i - half, i + half) * square, np.arange(j - half, j + half) * square)
+            la, lo, _ = frame.enu_to_geodetic(gx.ravel(), gy.ravel(), np.zeros(gx.size))
+            h = np.asarray(drawn(np.asarray(la), np.asarray(lo)), np.float64)
+            u = np.asarray(frame.geodetic_to_enu(la, lo, h)[2], np.float64).reshape(gx.shape)
+            if q:
+                u = np.rint(u / q) * q
+            mask = block_tunnel_holes(tunnels, cell_fn, frame, {"u": u}, i * square, j * square, square)
+            if mask is None or not mask.any():
+                continue
+            top = u.copy()
+            top[:-1] = np.maximum(top[:-1], u[1:])
+            top[:, :-1] = np.maximum(top[:, :-1], np.maximum(u[:, 1:], np.r_[u[1:, 1:], u[-1:, 1:]]))
+            mask = mask & (top > z[at] + MOUTH_VIEW_UP_M)
+            if mask.any():
+                out.append((np.ascontiguousarray(mask), i - half, j - half))
+    return out
+
+
 HOLE_ROAD_MARGIN = 0.3      # m past another road's carriageway no tunnel hole is cut (spare_carriageways)
 HOLE_JOIN_M = 3.0           # m: a road with an end this near a tunnel part's end is its approach (its mouth cut) ...
 HOLE_OPEN_M = 12.0          # ... or past an open section this short of the same tunnel (its last metres in a cutting)
