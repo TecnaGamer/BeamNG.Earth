@@ -132,6 +132,7 @@ mod stockassets;
 mod ambientmesh;
 mod clearance;
 mod riverindex;
+mod latechanges;
 mod f32z;
 mod demmirror;
 mod blockstore;
@@ -6867,6 +6868,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fartex::jpeg_rgb, m)?)?;
     m.add_class::<traffic::Routes>()?;
     riverindex::register(m)?;
+    latechanges::register(m)?;
     m.add_class::<clearance::Clearance>()?;
     m.add_class::<clearance::DeckLevels>()?;
     m.add_function(wrap_pyfunction!(dirtsteps::dirt_step_clamp, m)?)?;

@@ -31,6 +31,7 @@ pub mod route_stations;
 pub mod server_flags;
 pub mod sign_geometry;
 pub mod staging;
+pub mod late_changes;
 pub mod sign_pavement;
 pub mod startup;
 pub mod sign_layout;
