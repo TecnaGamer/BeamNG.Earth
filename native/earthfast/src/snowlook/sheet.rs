@@ -56,11 +56,11 @@ impl SnowLook {
     fn still_water(&self, x: f64, y: f64, z: f64) -> (f64, f64, [f64; 3]) {
         let p = &self.p;
         let q = self.point_on(x, y, z, 0.0, 0.0);
+        let ice = ice_white(q.rd[ICE_SLOT], q.rd[ICE_WIDE], q.wlake);
         let a = if q.c > 1e-4 { p.even(q.c, p.even_scale()) } else { 0.0 };
         if a <= 0.0 {
-            return (0.0, 0.0, WINTER_WATER);
+            return (ice, 0.0, WINTER_WATER);    // (frozen, its snow too thin to be drawn)
         }
-        let ice = ice_white(q.rd[ICE_SLOT], q.rd[ICE_WIDE], q.wlake);
         let hide = a * self.opacity(q.d) * ice;
         let dim = 1.0 - p.open_dark * (1.0 - ice) * q.c.min(1.0);
         let lum = (LUM.0 * WINTER_WATER[0] + LUM.1 * WINTER_WATER[1] + LUM.2 * WINTER_WATER[2]) / 255.0;
@@ -144,6 +144,20 @@ mod tests {
         for ice in [0, 2, 4] {
             assert_eq!(sheet(&lake(ice), &[TILE], |_| false), [[0; 4]], "ice {ice}");
         }
+    }
+
+    /// Bare ice (its snow too thin to be drawn) in the tile's west, deep snow on the rest: frozen all over. (The snow by
+    /// the height: the tile tilted, its westmost points at 150 m, each column 100 m higher.)
+    #[test]
+    fn ice_without_snow_is_ice() {
+        let mut look = lake(8);
+        for col in [1, 3] {
+            look.field.as_mut().unwrap().s1.as_mut().unwrap()[0][0][col] = 1.0;
+        }
+        assert_eq!(look.still_water(0.0, 0.0, 150.0), (1.0, 0.0, WINTER_WATER));
+        let slope = -100.0 / (TILE[3] / SIDE as f64);
+        assert_eq!(sheet(&look, &[[0.0, 0.0, 550.0, TILE[3], slope, 0.0]], |_| false)[0][3], 255);
+        assert_eq!(sheet(&look, &[[0.0, 0.0, 150.0, TILE[3], 0.0, 0.0]], |_| false), [[0; 4]], "bare ice alone hides no water");
     }
 
     #[test]
