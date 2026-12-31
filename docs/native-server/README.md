@@ -20,8 +20,8 @@ As of 2026-12-31, 02:50 UTC. `dev` is at `4532e397` with native 743. No release 
 - **In `dev`:** #2120, #2224, #2227, #2379, #2396, #2397, #2423 and #2439. #2396 brought in #2229, #2231, #2234, #2237, #2253, #2267, #2270 and #2271, which are closed.
 - **Drafts:**
   - #2300, #2302 and #2315 build on each other: waiting blocks, messages about progress, quick ground. Still on native 738, where GitHub's checks were green. They follow after the tunnel work, one at a time.
-- **Merged: #2453,** the first three of ten pieces of the shared road rules: road widths, the US gravel rule, lane counts with ramp widths. In dev since 2026-12-31 with #2440 (native 743).
-- **Merged: #2477,** the fourth piece, whether a road is in town. In dev with #2440, too.
+- **In `dev`: #2453,** the first three of ten pieces of the shared road rules: road widths, the US gravel rule, lane counts with ramp widths. It came in with #2440 (native 743) on 2026-12-31 and is closed.
+- **In `dev`: #2477,** the fourth piece, whether a road is in town. Also came in with #2440 and is closed.
 - **Draft #2483,** on top of #2440: the fifth piece (Sweden, roundabouts, short links, sidewalks, pass and winding roads, the specs of bridges and tunnels) and a test that compares the native width table with `roads.py`.
 - **Draft #2488,** on top of #2483: the sixth piece, which roads are the two sides of a divided road. Same results as before; the road rules of the slowest real cell measured (Manhattan) take 1.7 ms, before it was 9.0 ms.
 - **Draft #2484,** on top of #2440: a renewal of the elevation archives' list that could come 10 minutes late, and a test that could hang.
