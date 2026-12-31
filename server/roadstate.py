@@ -2,9 +2,8 @@
 smooths its targets on the global grid. Only the rate-limited display state
 is mutable. Workers share it across capable connections.
 """
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import NamedTuple
-import hashlib
 import logging
 import math
 import os
@@ -28,7 +27,6 @@ SWAPS_PER_TICK = 2          # the design's cap: at most 2 skin swaps a second
 DELAY_MAX_S = 1200          # an hourly change waits 0..20 min a tile
 DEM_ZOOM = 12               # the key's heights (the same zoom on every machine)
 ASPECT_STEP_M = 64.0
-RETRY_S = 30.0              # a cell whose forcing failed: asked again after this
 
 
 def enabled():
@@ -187,13 +185,20 @@ class RoadState:
         heights = self.sample(lat, lon) if self.sample else self.dem.sample(lat, lon, DEM_ZOOM)
         return np.asarray(heights, np.float64)
 
+    @cached_property
+    def _revision_native(self):
+        ef = fast.snow_clock()
+        fast.require_abi("ROAD_REVISION_ABI", 1, "road weather revisions")
+        return ef
+
     def reference(self, cell):
         """Synthetic forcing datum shared with the point snow/photography service."""
         import numpy as np
         import revisit
+        ef = self._revision_native
         with revisit.scope() as read:
             z = self._heights(np.array([cell[0]]), np.array([cell[1]]))[0]
-        return (int(round(z)), read.complete) if math.isfinite(z) else (0, False)
+        return ef.road_reference(z, read.complete)
 
     def _sites(self, halo):
         import geotiles
@@ -230,23 +235,27 @@ class RoadState:
 
     def _forcing(self, cell, utc):
         import snow
-        hour = int(utc // 3600)
+        ef = self._revision_native
+        hour = ef.snow_slot(utc, 3600)
         if self.field:
             z, complete = self.reference(cell)
             recs, regime, z = synth_records(self.field, z)
-            return recs, len(recs) - 1, z, round(cell[0] * 100), regime, (self.field, z), complete
-        if self.clock() < self.fail_at.get((cell, hour), -math.inf):
+            upto, lat, token = ef.road_synthetic_revision(self.field, len(recs), z, cell[0])
+            return recs, upto, z, lat, regime, token, complete
+        if not ef.road_retry_ready(self.clock(), self.fail_at.get((cell, hour))):
             return None
         try:
             recs, times, z, lat, lon = self.svc.forcing(*cell, now=utc, paired=True)
         except Exception as e:
-            self.fail_at[cell, hour] = self.clock() + RETRY_S
+            self.fail_at[cell, hour] = ef.road_retry_at(self.clock())
             log.info("road state forcing at %s: %s", cell, e)
             return None
         regime, complete = snow.regime_lookup(lat, lon)
-        digest = hashlib.sha256(recs.astype("<i4", copy=False).tobytes()).digest()
-        upto = snow.hour_index(times, utc)
-        return recs, upto, z, round(lat * 100), regime, (hour, upto, digest, z, round(lat * 100), regime), complete
+        import numpy as np
+        upto = ef.snow_hour_index(times, utc)
+        token = ef.road_live_revision(np.ascontiguousarray(recs, dtype=np.int32), hour, upto, z, lat, regime)
+        _, _, _, _, lat_e2, _ = token
+        return recs, upto, z, lat_e2, regime, token, complete
 
     def _outputs(self, sites, utc):
         if self.pack is not None:
