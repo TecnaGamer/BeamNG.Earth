@@ -27,8 +27,9 @@ As of 2026-12-31, 02:50 UTC. `dev` is at `4532e397` with native 743. No release 
 - **Draft #2484,** on top of #2440: a renewal of the elevation archives' list that could come 10 minutes late, and a test that could hang.
 - **Draft #2498,** on top of #2488, also contains #2484: the seventh piece, how the words of the map are read and where the rules for Sweden, Japan and European streets apply, same results as before; and a follow-up to #2484 for three rarer cases of the late renewal.
 - **Draft #2503,** on top of #2498: the eighth piece, bridges and tunnels, and the last switch of the ninth, how smoothly big roads follow the land. No difference from the Python server's rules in 71,884 real and 184,986 random roads. Native road strips still differ at some short tunnels, because two open pull requests (#2389, #2398) change that rule.
-- #2483, #2484, #2488 and #2498 have been reviewed and are planned for the next wave (native 744). The three Windows tests that are red on some of them come from #2440's branch and are fixed in dev.
-- **In work, local only:** the server finds the project's published map cells and downloads them into the cache (nothing uses them yet). Of the shared road rules, the tenth piece is left: walls.
+- **Draft #2506,** on top of #2503: with a developer option the server finds the project's published map cells and downloads those around each new block into the cache, byte for byte as the Python server at six test places. Nothing uses them yet.
+- #2483, #2484, #2488 and #2498 have been reviewed and are planned for the next wave (native 744). #2503 has been reviewed, too, and comes after that wave. The three Windows tests that are red on some of them come from #2440's branch and are fixed in dev.
+- **Next, not begun:** the blocks use the downloaded map cells. Of the shared road rules, the tenth piece is left: walls.
 - **Local only:** a small repair of the rule for waiting blocks in #2300.
 - **Not tried by anyone:** a real game with the native server.
 
