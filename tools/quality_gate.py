@@ -65,7 +65,7 @@ MODULES = (
     "test_exit_network", "test_manifestfreeze", "test_pagesdata", "test_cippins",
     "test_bakepack_port", "test_windturbines_port", "test_windturbines", "test_windturbines_global", "test_stale_refresh",
     "test_cliffstock", "test_cliff_compiled_stock", "test_cliff_stock_cache", "test_installer_kernels",
-    "test_v2host", "test_quick_once", "test_prov_refresh", "test_provisional_follow", "test_terrain_files",
+    "test_v2host", "test_quick_once", "test_prov_refresh", "test_provisional_follow", "test_terrain_files", "test_terrain_grids",
     "test_seatretry", "test_stockwaits_port", "test_provisional_port",
     # (GitHub runs these on Windows and every module on Linux: tools/ci_tests.py)
     # The far field and the mod's bridge decks. Not here: test_farglobal's rebase tests and four of test_far_mask_sidecar
