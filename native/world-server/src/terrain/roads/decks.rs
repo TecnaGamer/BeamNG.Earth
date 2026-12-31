@@ -756,8 +756,8 @@ mod tests {
         assert_eq!(got, [tunnel(0.5, 1.), held.clone()]);
         let got = ends(None, &roads(-400., TO_JOINT, "motorway")[..3]);
         assert_eq!(got, [tunnel(0.5, 1.), held.clone()]);
-        // A tunnel from end to end may go on past its map cell: only a cell
-        // that has its other end shows that it does not.
+        // A tunnel from end to end goes on if it reaches the edge of its map
+        // cell. Without a known cell it is taken not to.
         let cell = Some(Bounds {
             west: -76.61865234375,
             south: 39.28329386893849,
