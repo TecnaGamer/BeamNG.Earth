@@ -134,7 +134,19 @@ fn intervals(spans: &[Span], kind: Kind) -> impl Iterator<Item = Interval> + '_ 
         .map(|s| (s.start, s.end))
 }
 
+/// The ranges a bridge or tunnel is built for (roads._built_ranges). The road
+/// goes on over the others, up to MIN_PART long, on the ground.
+fn built(spans: &[Span]) -> Vec<Span> {
+    spans
+        .iter()
+        .copied()
+        .filter(|s| s.end - s.start > MIN_PART)
+        .collect()
+}
+
 /// Complement of the ordered off-ground ranges; very short gaps are omitted.
+/// Every given range is cut out, however short: the part keys need this of the
+/// raw ranges. Callers that draw the road pass its built ranges.
 pub fn ground(spans: &[Span]) -> Vec<Interval> {
     let mut at = 0_f64;
     let mut out = Vec::new();
@@ -161,7 +173,7 @@ pub(super) fn for_ground(rings: &[Ring<'_>], spans: &[Span], mut visit: impl FnM
         }
         return;
     }
-    let pieces = ground(spans);
+    let pieces = ground(&built(spans));
     for &ring in rings {
         for (_, part) in cut::split_indexed(ring, &pieces) {
             visit(&part);
@@ -199,7 +211,8 @@ fn keys(pieces: &[Interval], raw: &[Interval]) -> Vec<i128> {
 
 /// Keys follow the maximum overlap with the original map range, even
 /// when inferred grades move a deck's endpoints. Use the same spans for
-/// both arguments when only the tags are available.
+/// both arguments when only the tags are available. Ranges too short to
+/// build are left out of the pieces only, never out of the raw ranges.
 pub fn parts<'a>(
     rings: &[Ring<'a>],
     tags: Tags<'_>,
@@ -208,7 +221,7 @@ pub fn parts<'a>(
     kind: Kind,
 ) -> Vec<Part<'a>> {
     let pieces = match kind {
-        Kind::Ground => ground(spans),
+        Kind::Ground => ground(&built(spans)),
         Kind::Bridge => tags
             .bridges(spans)
             .into_iter()
@@ -270,6 +283,33 @@ mod tests {
             kind: Kind::Bridge,
         }];
         assert_eq!(ground(&segments), [(0.9, 1.)]);
+    }
+
+    #[test]
+    fn a_bridge_too_short_to_build_leaves_no_hole_and_keeps_the_raw_key() {
+        let ring: Ring<'_> = &[[0., 0.], [0.05, 0.], [0.1, 0.]];
+        let rings = &[ring];
+        let bridge = |start, end| Span {
+            start,
+            end,
+            kind: Kind::Bridge,
+        };
+        let short = [bridge(0.3, 0.3005)];
+        // The raw ranges stay cut there: the key is the longer raw piece's.
+        assert_eq!(ground(&short), [(0., 0.3), (0.3005, 1.)]);
+        let out = parts(rings, Tags::default(), &short, &short, Kind::Ground);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].key, 300_500 * 16);
+        assert_eq!(&out[0].points[..], ring);
+        assert!(parts(rings, Tags::default(), &short, &short, Kind::Bridge).is_empty());
+
+        let mut drawn = Vec::new();
+        for_ground(rings, &short, |part| drawn.push(part.to_vec()));
+        assert_eq!(drawn, [ring.to_vec()]);
+        // One long enough to build is still cut out.
+        let mut count = 0;
+        for_ground(rings, &[short[0], bridge(0.7, 0.8)], |_| count += 1);
+        assert_eq!(count, 2);
     }
 
     #[test]

@@ -79,9 +79,11 @@ class Traced(unittest.TestCase):
 
 
 def _pool_spin_here(stop):
+    """Busy in its own frame nearly always (a loop of is_set() alone gives the interpreter lock away inside is_set)."""
     x = 0
     while not stop.is_set():
-        x += 1
+        for _ in range(10000):
+            x += 1
     return x
 
 
@@ -137,7 +139,7 @@ class SamplerTest(Traced):
         only looks like a pool's or holds an address-like part is never written verbatim."""
         stop = threading.Event()
         ns = {"stop": stop}
-        src = "def f_0x7ffd1234(stop):\n    x = 0\n    while not stop.is_set():\n        x += 1\n"
+        src = "def f_0x7ffd1234(stop):\n    x = 0\n    while not stop.is_set():\n        for _ in range(10000):\n            x += 1\n"
         exec(compile(src, "/x/pooltest.py", "exec"), ns)      # (a plain file name: only the function's is odd)
         ts = [threading.Thread(target=_pool_spin_here, args=(stop,), name="gradesep-cells_0", daemon=True),
               threading.Thread(target=_pool_spin_here, args=(stop,), name="veg-geo_0", daemon=True),

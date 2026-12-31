@@ -2015,7 +2015,7 @@ class DoorTest(unittest.TestCase):
         with_porch = 0
         for k in range(40):
             spec = bld.plan(rect(k * 40, 0, 10, 8), {"class": "house"}, 0, 39.4, -77.4)
-            bld.doors([(spec, 0.0, 0.0)], [(np.array([(-50.0, -6.0), (2000.0, -6.0)]), 4.0, "residential", True)], 0.0, 0.0)
+            bld.doors([(spec, 0.0, 0.0)], [(np.array([(-50.0, -8.0), (2000.0, -8.0)]), 4.0, "residential", True)], 0.0, 0.0)
             if not spec.porch or not spec.door:
                 continue
             with_porch += 1
@@ -5225,3 +5225,84 @@ class TileModelsTest(unittest.TestCase):
                                                 cache_dir="/tmp/whatever")[1])
         self.assertEqual(outs[0], outs[1])
         self.assertEqual([c["id"] for c in outs[0]], [1, 2])
+
+
+class PorchRoadTest(unittest.TestCase):
+    """A detached house's front porch stays clear of nearby carriageways (doors())."""
+
+    RING = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]], np.float64)
+
+    def spec(self, ring=None):
+        r = self.RING if ring is None else ring
+        s = bld.plan(r, {"class": "house", "roof_shape": "gabled", "seed_id": "porch-road-1"}, 0, 39.4, -77.4)
+        s.porch, s.stoop, s.eave, s.fr_house = True, None, None, None
+        return s
+
+    def run_doors(self, lines, ring=None):
+        s = self.spec(ring)
+        rows = bld.doors([(s, 10.0, 10.0)], lines, 0.0, 0.0, infer_fences=False)
+        door = [r for r in rows if r[0] == bld.G_DOOR]
+        self.assertEqual(len(door), 1)
+        return s, door[0]
+
+    def test_room_enough_keeps_porch_and_deck_door(self):
+        # 5.0 m from south wall (y=0) to road edge (y=-5.0) > 2.4 m porch roof + 0.3 m tolerance
+        road = (np.array([(-50.0, -8.0), (60.0, -8.0)]), 3.0, "residential", False)
+        s, door = self.run_doors([road])
+        self.assertTrue(s.porch)
+        self.assertAlmostEqual(door[3], 10.0 + bld.PORCH_DECK_M, places=2)
+
+    def test_close_front_road_drops_porch_and_grounds_door(self):
+        # 2.0 m from south wall (y=0) to road edge (y=-2.0): a 2.4 m porch roof would stand 0.4 m in the lane
+        road = (np.array([(-50.0, -6.0), (60.0, -6.0)]), 4.0, "residential", True)
+        s, door = self.run_doors([road])
+        self.assertFalse(s.porch)
+        self.assertAlmostEqual(door[3], 10.0, places=2)
+        built = bld.build([(s, 10.0, 10.0)])
+        # Only the gabled roof's 0.35 m eave overhangs south of y=0; no 2.4 m porch deck/roof is built.
+        self.assertGreater(float(np.asarray(built[0])[:, 1].min()), -0.5)
+
+    def test_clearance_boundary_matches_roof_plus_tolerance(self):
+        # Porch roof reaches PORCH_DEPTH_M + 0.2 = 2.40 m; with ROAD_CLEAR_TOL_M = 0.30 m, 2.70 m is required.
+        clear_road = (np.array([(-50.0, -5.75), (60.0, -5.75)]), 3.0, "residential", False)
+        tight_road = (np.array([(-50.0, -5.65), (60.0, -5.65)]), 3.0, "residential", False)
+        s_ok, d_ok = self.run_doors([clear_road])
+        s_no, d_no = self.run_doors([tight_road])
+        self.assertTrue(s_ok.porch)
+        self.assertAlmostEqual(d_ok[3], 10.0 + bld.PORCH_DECK_M, places=2)
+        self.assertFalse(s_no.porch)
+        self.assertAlmostEqual(d_no[3], 10.0, places=2)
+
+    def test_side_street_clipping_porch_corner_drops_porch(self):
+        # Front road is 5.0 m away, but a service stub south of the wall clips the west roof edge (x=1.10, y=-2.40).
+        front = (np.array([(-50.0, -8.0), (60.0, -8.0)]), 3.0, "residential", False)
+        side = (np.array([(0.0, -12.0), (0.0, -2.0)]), 1.5, "service", False)
+        s, door = self.run_doors([front, side])
+        self.assertFalse(s.porch)
+        self.assertAlmostEqual(door[3], 10.0, places=2)
+
+    def test_footway_does_not_drop_porch(self):
+        footway = (np.array([(-50.0, -4.0), (60.0, -4.0)]), 2.0, "footway", False)
+        s, door = self.run_doors([footway])
+        self.assertTrue(s.porch)
+        self.assertAlmostEqual(door[3], 10.0 + bld.PORCH_DECK_M, places=2)
+
+    def test_narrow_wall_uses_clamped_porch_center(self):
+        # 8.0 m front wall (Le < 9.0 -> door at 0.22 or 0.78 of Le): porch width w=6.0 clamps c0 into [3.0, 5.0],
+        # roof spans [c0 - 3.15, c0 + 3.15]. Verify a side stub clipping that clamped roof drops the porch.
+        ring = np.array([[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]], np.float64)
+        front = (np.array([(-50.0, -8.0), (60.0, -8.0)]), 3.0, "residential", False)
+        s0, _ = self.run_doors([front], ring=ring)
+        self.assertTrue(s0.porch)
+        w = min(8.0 * 0.75, 7.5)
+        c0 = float(np.clip(s0.door[1], w / 2.0, 8.0 - w / 2.0))
+        roof_right = c0 + w / 2.0 + 0.15
+        clip_stub = (np.array([(roof_right + 1.4, -12.0), (roof_right + 1.4, -2.0)]), 1.5, "service", False)
+        clear_stub = (np.array([(roof_right + 2.5, -12.0), (roof_right + 2.5, -2.0)]), 1.5, "service", False)
+        s_clip, d_clip = self.run_doors([front, clip_stub], ring=ring)
+        s_clear, d_clear = self.run_doors([front, clear_stub], ring=ring)
+        self.assertFalse(s_clip.porch)
+        self.assertAlmostEqual(d_clip[3], 10.0, places=2)
+        self.assertTrue(s_clear.porch)
+        self.assertAlmostEqual(d_clear[3], 10.0 + bld.PORCH_DECK_M, places=2)
+
