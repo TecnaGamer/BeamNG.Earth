@@ -53,7 +53,8 @@ fn cliff_balance<'py>(
     })
 }
 
-#[pyfunction]
+#[pyfunction(signature=(photo,target,weight,values,factor,single_weight=false,single_up=false))]
+#[allow(clippy::too_many_arguments)]
 fn cliff_tone<'py>(
     py: Python<'py>,
     photo: PyReadonlyArray2<'py, f64>,
@@ -61,6 +62,8 @@ fn cliff_tone<'py>(
     weight: PyReadonlyArray1<'py, f64>,
     values: PyReadonlyArray1<'py, f64>,
     factor: Option<f64>,
+    single_weight: bool,
+    single_up: bool,
 ) -> PyResult<(Matrix<'py>, Matrix<'py>)> {
     let photo = rows(&photo)?;
     let target = rows(&target)?;
@@ -74,13 +77,13 @@ fn cliff_tone<'py>(
         None => core::Layer::Cut { up: values },
     };
     let paint = py
-        .detach(|| core::project(photo, target, weight, layer))
+        .detach(|| core::project_typed(photo, target, weight, layer, single_weight, single_up))
         .ok_or_else(|| PyValueError::new_err("expected matching cliff colour inputs"))?;
     Ok((matrix(py, paint.colors)?, matrix(py, paint.fade)?))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("CLIFF_TONE_ABI", 1)?;
+    m.add("CLIFF_TONE_ABI", 2)?;
     m.add_function(wrap_pyfunction!(cliff_balance, m)?)?;
     m.add_function(wrap_pyfunction!(cliff_tone, m)?)
 }

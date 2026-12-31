@@ -48,7 +48,10 @@ pub struct Candidates {
 }
 
 /// Geographic conversion needs every corner, including zero-weight neighbours.
-pub fn sample(tris: &[[i64; 3]], weight: &[f64]) -> Result<Option<Candidates>, Error> {
+pub fn sample<T: Copy + Into<f64>>(
+    tris: &[[i64; 3]],
+    weight: &[T],
+) -> Result<Option<Candidates>, Error> {
     let mut faces = Vec::new();
     let mut used = vec![false; weight.len()];
     let mut negative = false;
@@ -59,7 +62,7 @@ pub fn sample(tris: &[[i64; 3]], weight: &[f64]) -> Result<Option<Candidates>, E
             // Array lookup accepts negative offsets. The subsequent histogram does not.
             let j = if id < 0 { id + weight.len() as i64 } else { id };
             *slot = index(j, weight.len()).map_err(|_| Error::Index(id, weight.len()))?;
-            active |= weight[*slot] > 0.;
+            active |= weight[*slot].into() > 0.;
         }
         if active {
             faces.push(i as i64);
@@ -93,9 +96,9 @@ pub struct Projection<'a> {
 
 impl Projection<'_> {
     /// Forest may cover a vertical wall. Other excluded classes and skirts keep photo UVs.
-    pub fn labels(
+    pub fn labels<T: Copy + Into<f64> + Default>(
         &self,
-        weight: &mut [f64],
+        weight: &mut [T],
         cover: &[f64],
         broad: bool,
         allowed: &[f64; 4],
@@ -112,7 +115,7 @@ impl Projection<'_> {
             if allowed.contains(code) {
                 eligible[v] = true;
                 slopes.add(self.up[v]);
-                strong += usize::from(weight[v] >= 0.5);
+                strong += usize::from(weight[v].into() >= 0.5);
             }
         }
         if (broad && !slopes.broad()) || (!broad && (slopes.steep == 0 || strong < 8)) {
@@ -135,7 +138,7 @@ impl Projection<'_> {
         }
         for (w, keep) in weight.iter_mut().zip(eligible) {
             if !keep {
-                *w = 0.;
+                *w = T::default();
             }
         }
         Ok(Some(labels))
@@ -147,10 +150,10 @@ pub struct Split {
     pub ground: Vec<bool>,
 }
 
-pub fn split(
+pub fn split<T: Copy + Into<f64> + Default>(
     tris: &[[i64; 3]],
     labels: &[i8],
-    weight: &mut [f64],
+    weight: &mut [T],
     edges: &[i64],
 ) -> Result<Option<Split>, Error> {
     if labels.len() != tris.len() {
@@ -158,7 +161,7 @@ pub fn split(
     }
     let n = weight.len();
     for &j in edges {
-        weight[index(j, n)?] = 0.;
+        weight[index(j, n)?] = T::default();
     }
     let mut ground = vec![true; tris.len()];
     let mut faces = Vec::new();
@@ -167,7 +170,7 @@ pub fn split(
             continue;
         }
         let (a, b, c) = (index(a, n)?, index(b, n)?, index(c, n)?);
-        if weight[a] > 0. || weight[b] > 0. || weight[c] > 0. {
+        if weight[a].into() > 0. || weight[b].into() > 0. || weight[c].into() > 0. {
             ground[i] = false;
             faces.push(i as i64);
         }

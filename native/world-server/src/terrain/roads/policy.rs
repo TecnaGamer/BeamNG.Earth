@@ -146,7 +146,13 @@ impl Params {
 /// every road part and terrain block in a session.
 #[derive(Clone, Copy, Debug)]
 pub struct Policy {
+    /// Roads below trunk keep the land's crests and dips ("Roads follow the
+    /// land", BNE_ROAD_FOLLOW).
     pub follow: bool,
+    /// So do motorways and trunks, by their class's speed, but no driveway
+    /// or lane without a class ("Revamped roads", BNE_ROAD_LIDAR). follow
+    /// goes before it.
+    pub follow_lidar: bool,
     pub sigma_major: f64,
     pub dirt_sigma: f64,
     pub dirt_sigma_coarse: f64,
@@ -160,6 +166,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             follow: false,
+            follow_lidar: false,
             sigma_major: 40.,
             dirt_sigma: 6.,
             dirt_sigma_coarse: 16.,
@@ -173,13 +180,27 @@ impl Default for Policy {
 
 impl Policy {
     fn follows(&self, s: &Spec<'_>) -> bool {
-        self.follow && !matches!(s.cls, "motorway" | "trunk")
+        if self.follow {
+            return !matches!(s.cls, "motorway" | "trunk");
+        }
+        self.follow_lidar
+            && matches!(
+                s.cls,
+                "motorway"
+                    | "trunk"
+                    | "primary"
+                    | "secondary"
+                    | "tertiary"
+                    | "unclassified"
+                    | "residential"
+            )
     }
 
     pub fn profile_median(&self, s: &Spec<'_>) -> f64 {
         if !s.built() {
             10.
-        } else if self.follows(s) && self.median_m > 8. {
+        } else if self.follows(s) && !matches!(s.cls, "motorway" | "trunk") && self.median_m > 8. {
+            // Their long median takes the bridges out of the elevation.
             8.
         } else {
             self.median_m
@@ -208,6 +229,8 @@ impl Policy {
                 return 8.;
             }
             return match s.cls {
+                "motorway" => 15.,
+                "trunk" => 14.,
                 "primary" => 12.,
                 "secondary" => 9.,
                 "tertiary" => 6.,
@@ -375,6 +398,35 @@ mod tests {
         s.cls = "track";
         let r = p.params(&s).road(vec![[0., 0.], [4., 3.]]);
         assert_eq!((r.rank, r.sigma), (0., 6.));
+    }
+
+    #[test]
+    fn roads_as_the_lidar_shows_them_include_the_big_ones() {
+        let lidar = Policy {
+            follow_lidar: true,
+            ..Policy::default()
+        };
+        let both = Policy {
+            follow: true,
+            ..lidar
+        };
+        // (sigma, median) with the lidar, with both switches, with neither.
+        for (class, link, with, either, without) in [
+            ("motorway", false, (15., 24.), (40., 24.), (40., 24.)),
+            ("motorway", true, (8., 24.), (12., 24.), (12., 24.)),
+            ("trunk", false, (14., 24.), (40., 24.), (40., 24.)),
+            ("primary", false, (12., 8.), (12., 8.), (40., 24.)),
+            ("residential", false, (4., 8.), (4., 8.), (14., 24.)),
+            ("service", false, (12., 24.), (4., 8.), (12., 24.)),
+        ] {
+            let mut s = Spec::new(class, "paved", 7., false);
+            s.link = link;
+            for (policy, expected) in [(lidar, with), (both, either), (Policy::default(), without)]
+            {
+                let p = policy.params(&s);
+                assert_eq!((p.sigma, p.median_m), expected, "{class} {link}");
+            }
+        }
     }
 
     #[test]

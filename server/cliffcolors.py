@@ -322,7 +322,7 @@ def rock_field(cache_dir, lat, lon):
 def _balance(rgb, limit, neutral):
     import fast
     fast.require(CLIFF_KERNEL, "cliff mineral tint")
-    fast.require_abi("CLIFF_TONE_ABI", 1, "cliff mineral tint")
+    fast.require_abi("CLIFF_TONE_ABI", 2, "cliff mineral tint")
     rgb = np.asarray(rgb)
     dtype = rgb.dtype if rgb.dtype in (np.float64, np.float32, np.uint8) else float
     return fast._ef.cliff_balance(np.require(rgb, dtype, "CA"), limit, neutral)

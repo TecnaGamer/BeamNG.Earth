@@ -53,7 +53,7 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
 
-    def test_startup_wants_744_and_the_species_interface(self):
+    def test_startup_wants_746_and_the_species_interface(self):
         """F2 (Codex on PR #1545): species.rs rode the 702 rebuild (shared with tq334's ledger), and a version number
         alone cannot tell a binary with the species kernels from one without, so the startup guard also names
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
@@ -68,16 +68,17 @@ class RequireTest(unittest.TestCase):
         the terrain shadow fit, PR #2422), 743 (STOCK_ASSETS_ABI 2, PROVISIONAL_ABI 1 and SCHED_ABI 1,
         PRs #2434, #2436 and #2437; FAR_RESTORE_ABI, FAR_DELTA_ABI, FAR_SIGHT_ABI and FAR_PUMP_ABI 1, PRs #2438,
         #2441, #2442 and #2447; BRIDGE_LANE_ABI, DECK_SPANS_ABI and BRIDGE_STEPS_ABI 1, PRs #2449, #2450 and #2452)
-        and 744 (WARM_POLICY_ABI, TEXTURE_GUTTER_ABI, SKIRT_UV_ABI and ROCK_MASK_ABI 1, PRs #2482 and #2485 to #2487)
-        is it now."""
+        744 (WARM_POLICY_ABI, TEXTURE_GUTTER_ABI, SKIRT_UV_ABI and ROCK_MASK_ABI 1, PRs #2482 and #2485 to #2487)
+        745 (TUNNEL_SHAPE_ABI 2, the fifth tunnel batch, PR #2389)
+        and 746 (the traffic models, the offline worker, the late ground and the terrain grids, PRs #2509 to #2522) is it now."""
         def ef(**kw):
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 744)
+        self.assertEqual(fast.MIN_VERSION, 746)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=744, SPECIES_ABI=1), True), (ef(VERSION=744), False),
-                           (ef(VERSION=744, SPECIES_ABI=2), False), (ef(VERSION=743, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=746, SPECIES_ABI=1), True), (ef(VERSION=746), False),
+                           (ef(VERSION=746, SPECIES_ABI=2), False), (ef(VERSION=745, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -117,11 +118,11 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_744(self):
+    def test_lib_rs_names_species_abi_and_746(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["744"])
+                         ["746"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 
@@ -131,12 +132,12 @@ class RequireTest(unittest.TestCase):
         import re
         lib = (Path(fast.__file__).parents[1] / "native" / "earthfast" / "src" / "lib.rs").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r'm\.add\("TUNNEL_SHAPE_ABI", (\d+)\)', lib), [str(fast.ROAD_ABIS["TUNNEL_SHAPE_ABI"])])
-        for module in (None, types.SimpleNamespace(VERSION=9999), types.SimpleNamespace(VERSION=9999, TUNNEL_SHAPE_ABI=0)):
+        for module in (None, types.SimpleNamespace(VERSION=9999), types.SimpleNamespace(VERSION=9999, TUNNEL_SHAPE_ABI=1)):
             with mock.patch.object(fast, "_ef", module), self.assertRaises(fast.NativeMissing) as got:
-                fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_sill")
+                fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sill")
             self.assertIn(fast.REBUILD, str(got.exception))
-        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=1)):
-            fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_sill")
+        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=2)):
+            fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sill")
 
     def test_road_interfaces_by_name(self):
         """A module of another branch with the same VERSION is refused at the server's start, not cell by cell."""
@@ -162,9 +163,9 @@ class RequireTest(unittest.TestCase):
             if shape is not None:
                 old.TUNNEL_SHAPE_ABI = shape
             with mock.patch.object(fast, "_ef", old), \
-                    self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI 1.*{'none' if shape is None else shape}"):
+                    self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI {fast.ROAD_ABIS['TUNNEL_SHAPE_ABI']}.*{'none' if shape is None else shape}"):
                 fast.road_api()
-        old.TUNNEL_SHAPE_ABI = 1
+        old.TUNNEL_SHAPE_ABI = 2
         for name, want in (("BRIDGE_ENDS_ABI", 3), ("RAIL_DECKS_ABI", 1)):  # (a module before the eighth bridge batch)
             for have in (None, *range(want)):
                 if have is not None:

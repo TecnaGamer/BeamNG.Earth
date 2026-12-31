@@ -1,85 +1,12 @@
 //! The explicit player option is the only writer in a native offline session.
 //! Keep approvals.json compatible with the launcher and the running server.
+use super::ordered::{Fields, Item};
 use earth_launcher::{
     app_paths::permission::{allow_addon, Grant},
     approvals::{self, FileError},
 };
 use earth_world::server_flags::lexical::quoted;
-use serde::{
-    de::{MapAccess, Visitor},
-    Deserialize, Deserializer, Serialize, Serializer,
-};
-use std::{
-    collections::HashMap,
-    ffi::OsStr,
-    fmt::{self, Write},
-    io,
-    path::Path,
-};
-
-// JSON object order matters here, including the position of a replaced
-// grant. serde_json::Value's usual sorted map would rewrite unrelated keys.
-#[derive(Default)]
-struct Fields(Vec<(String, Item)>);
-
-#[derive(Deserialize, Serialize)]
-#[serde(untagged)]
-enum Item {
-    Object(Fields),
-    Array(Vec<Item>),
-    Scalar(serde_json::Value),
-}
-
-impl<'de> Deserialize<'de> for Fields {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Object;
-        impl<'de> Visitor<'de> for Object {
-            type Value = Fields;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("an object")
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Fields, M::Error> {
-                let mut entries = Vec::<(String, Item)>::new();
-                let mut index = HashMap::<String, usize>::new();
-                while let Some((key, value)) = map.next_entry::<String, Item>()? {
-                    if let Some(&i) = index.get(&key) {
-                        entries[i].1 = value;
-                    } else {
-                        index.insert(key.clone(), entries.len());
-                        entries.push((key, value));
-                    }
-                }
-                Ok(Fields(entries))
-            }
-        }
-        d.deserialize_map(Object)
-    }
-}
-
-impl Serialize for Fields {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_map(self.0.iter().map(|(k, v)| (k, v)))
-    }
-}
-
-impl Fields {
-    fn take(&mut self, name: &str) -> Self {
-        match self.0.iter_mut().find(|(k, _)| k == name) {
-            Some((_, Item::Object(o))) => std::mem::take(o),
-            _ => Self::default(),
-        }
-    }
-
-    fn insert(&mut self, key: &str, value: Item) {
-        if let Some((_, old)) = self.0.iter_mut().find(|(k, _)| k == key) {
-            *old = value;
-        } else {
-            self.0.push((key.into(), value));
-        }
-    }
-}
+use std::{ffi::OsStr, io, path::Path};
 
 fn document(text: &str, run: &str, key: &str, date: String) -> io::Result<String> {
     let mut old = match serde_json::from_str::<Fields>(text) {
@@ -110,20 +37,7 @@ fn document(text: &str, run: &str, key: &str, date: String) -> io::Result<String
             ])),
         ),
     ]);
-    // Match indent=2 and ensure_ascii, including DEL and surrogate pairs.
-    let json = serde_json::to_string_pretty(&result)?;
-    if json.bytes().all(|c| c < 127) {
-        return Ok(json);
-    }
-    let mut ascii = String::with_capacity(json.len());
-    for u in json.encode_utf16() {
-        if u < 127 {
-            ascii.push(u as u8 as char);
-        } else {
-            write!(ascii, "\\u{u:04x}").unwrap();
-        }
-    }
-    Ok(ascii)
+    result.document()
 }
 
 fn describe(err: FileError) -> String {

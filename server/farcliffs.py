@@ -227,26 +227,27 @@ PROJECTED = 'bne_sheer_ground'
 def _weight_inputs(built, up):
     import fast
     fast.require(744, "distant cliff weights")
-    fast.require_abi("CLIFF_WEIGHT_ABI", 1, "distant cliff weights")
-    return fast._ef, np.require(built.planar, float, "CA"), np.require(up, float, "CA")
+    fast.require_abi("CLIFF_WEIGHT_ABI", 2, "distant cliff weights")
+    precision = built.planar.dtype == np.float32, up.dtype == np.float32
+    return fast._ef, np.require(built.planar, float, "CA"), np.require(up, float, "CA"), precision
 
 
 def _wall_weight(built, step, up):
     import colormatch
-    ef, xy, slope = _weight_inputs(built, up)
-    core, radius, sigma = ef.cliff_apron(xy, slope, built.grid.shape, step)
+    ef, xy, slope, precision = _weight_inputs(built, up)
+    core, radius, sigma = ef.cliff_apron(xy, slope, built.grid.shape, step, precision)
     # Keep the blur's pacing loop outside both native calls.
     apron = colormatch.dilate(core, radius)
     field = colormatch.dt_blur(apron[:, :, None], sigma)
-    return ef.cliff_wall_weights(xy, slope, built.size, field[:, :, 0])
+    return ef.cliff_wall_weights(xy, slope, built.size, field[:, :, 0], precision)
 
 
 def _ledge_weight(built, step, up):
     """Recover short outcrops missed by averaged normals on the two finest grids."""
     import sheerrock
-    ef, xy, slope = _weight_inputs(built, up)
+    ef, xy, slope, precision = _weight_inputs(built, up)
     rise = sheerrock._rise_squared(built.grid)
-    return ef.cliff_ledge_weights(xy, slope, step, np.require(rise, requirements="CA"))
+    return ef.cliff_ledge_weights(xy, slope, step, np.require(rise, requirements="CA"), precision)
 
 
 ROCK_FACTOR = 1.6      # the far rock layer's baseColorFactor (cliffmaterials.lua); the near wall's is 1
@@ -282,11 +283,12 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
     fast.require(CLIFF_KERNEL, "distant cliff projection")
     fast.require_abi("CLIFF_PROJECT_ABI", 1, "distant cliff projection")
     ef = fast._ef
-    up = np.require(built.normals[:, 2], float, "CA")
+    source_up = built.normals[:, 2]
+    up = np.require(source_up, float, "CA")
     broad = ef.cliff_project_kind(up, step)
     if broad is None:
         return None
-    weight = _wall_weight(built, step, up) if broad else _ledge_weight(built, step, up)
+    weight = _wall_weight(built, step, source_up) if broad else _ledge_weight(built, step, source_up)
     if weight is None:
         return None
     p = np.ascontiguousarray(built.positions, float)
@@ -330,16 +332,17 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
     else:
         values = normals[:, 2]
     # Preserve the array cast for invalid colour samples and NumPy's error policy.
-    fast.require_abi("CLIFF_TONE_ABI", 1, "projected cliff colours")
+    fast.require_abi("CLIFF_TONE_ABI", 2, "projected cliff colours")
     colors, fade = fast._ef.cliff_tone(np.require(photo, float, "CA"), np.require(target, float, "CA"),
-                                       weight, np.require(values, float, "CA"), ROCK_FACTOR if broad else None)
+                                       np.require(weight, float, "CA"), np.require(values, float, "CA"),
+                                       ROCK_FACTOR if broad else None, weight.dtype == np.float32,
+                                       values.dtype == np.float32)
     colors = colors.astype(np.uint8)
     ground, remap = sheerrock._compact(t[ground_mask].ravel())
-    return dict(positions=np.vstack((p[ground], pos[vtx])),
-                normals=np.vstack((built.normals[ground], normals[vtx])),
-                tris=np.vstack((remap.reshape(-1, 3), rock + len(ground))),
-                uvs=np.vstack((uv[ground], chart)), uvs2=np.vstack((uv2[ground], fade[vtx])),
-                tangent_uvs=np.vstack((built.planar[ground], chart)),
-                colors=np.vstack((np.full((len(ground), 4), 255, np.uint8), colors[vtx])),
-                material=[material, PROJECTED],
-                tri_materials=np.repeat([0, 1], [len(t) - len(idx), len(idx)]))
+    fast.require_abi("CLIFF_JOIN_ABI", 1, "projected cliff assembly")
+    channels = tuple(np.require(a, float, "CA") for a in (uv, uv2, built.planar))
+    points, directions, faces, photo_uv, detail_uv, tangent_uv, rgba, materials = fast._ef.cliff_join(
+        p, np.require(built.normals, requirements="CA"), channels, (ground, remap),
+        (ids, vtx, rock, chart, fade, colors))
+    return dict(positions=points, normals=directions, tris=faces, uvs=photo_uv, uvs2=detail_uv,
+                tangent_uvs=tangent_uv, colors=rgba, material=[material, PROJECTED], tri_materials=materials)

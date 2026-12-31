@@ -1,12 +1,12 @@
 //! Mapterhorn's tiles of one release, stored in the cache as the Python server
 //! stores them (server/dem.py): zoom 0-12 in packs from the project's tile host,
 //! the deeper ones from Mapterhorn's regional archives.
-mod client;
+pub(crate) mod client;
 mod lane;
 mod list;
 mod pack;
 mod region;
-mod store;
+pub(crate) mod store;
 
 use super::mirror::{Key, Refused, Supply};
 use client::{Client, Clock, System};
@@ -75,7 +75,8 @@ pub trait Transport: Send + Sync {
     fn get(&self, url: &str, limit: usize) -> Result<Answer, Lost>;
     /// These bytes, at least one, of the file with exactly this ETag. A host
     /// that ignores the range sends the whole file, up to 615 GB: never read a
-    /// body with another status than 206, nor more bytes than asked for.
+    /// body with another status than 206, nor more bytes than asked for. With an
+    /// empty `if_match` any version of the file will do.
     fn range(&self, _url: &str, _bytes: Range<u64>, _if_match: &str) -> Result<Part, Lost> {
         Err(Lost::Io("this transport reads no ranges".into()))
     }
@@ -416,6 +417,7 @@ impl Inner {
         } else if board.threads == 0 {
             board.queue.clear();
             board.flights.insert(want, Some((false, now)));
+            return false;
         }
         true
     }

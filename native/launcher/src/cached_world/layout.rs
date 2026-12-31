@@ -28,7 +28,7 @@ fn release_ok(rel: &str) -> bool {
 
 // Keep dem._source_cache_id's compact JSON, including float spelling and
 // the digest of server/data/class12.bin only for the matching release.
-fn namespace(release: &str) -> String {
+pub(super) fn namespace(release: &str) -> String {
     let class = (release == CLASS_RELEASE).then_some(CLASS12);
     let inputs = (
         "mt-packs",
@@ -71,8 +71,7 @@ pub(super) fn cached_snow(path: &Path) -> bool {
     })
 }
 
-fn switch_release(path: &Path) -> Option<String> {
-    let parsed = read_switch(path)?;
+fn switch_release(parsed: &Value) -> Option<String> {
     let packs = parsed.get("dem")?.get("bngmt")?;
     let enabled = match packs.get("enabled")? {
         Value::Null => false,
@@ -97,12 +96,20 @@ pub(super) struct Layout {
 
 /// The release of the tile packs, pinned or from the cached switch file.
 pub(super) fn release(cache: &Path, env: impl Fn(&str) -> Option<OsString>) -> io::Result<String> {
+    release_of(|| read_switch(&cache.join("cdn/cdn.json")), env)
+}
+
+/// The same from a switch file that was read before.
+pub(super) fn release_of(
+    switch: impl FnOnce() -> Option<Value>,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> io::Result<String> {
     let pin = env("BNGE_DEM_CDN").map(OsString::into_string).transpose();
     // The offline switch can be stale. An explicit setting, even
     // 'off', overrides the cached switch just as in server startup.
     let release = pin
         .map_err(|_| invalid("BNGE_DEM_CDN"))?
-        .or_else(|| switch_release(&cache.join("cdn/cdn.json")))
+        .or_else(|| switch_release(&switch()?))
         .ok_or_else(|| invalid("no cached pack release, set BNGE_DEM_CDN or BNGE_PINNED_DEM"))?;
     let release = release.trim();
     if !release_ok(release) {

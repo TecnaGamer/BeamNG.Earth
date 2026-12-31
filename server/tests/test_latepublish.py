@@ -158,6 +158,11 @@ class SwapTest(unittest.TestCase):
                     t.start()
                 for i in range(40):
                     s.late_publish({(14, i, 2)})
+                end = time.monotonic() + 20.0           # (on a busy machine 40 swaps can pass before a reader's next look)
+                while len(seen) < 2 and not bad and time.monotonic() < end:
+                    i += 1
+                    s.late_publish({(14, i, 2)})
+                    time.sleep(0.001)
             finally:
                 stop.set()
                 for t in ts:
@@ -177,7 +182,7 @@ class SwapTest(unittest.TestCase):
             self.assertIsNone(a.bridges)
             self.assertNotIn("chain_stores", s.__dict__)
             with open(blockworker.late_file(tmp)) as f:
-                self.assertEqual(len(f.read().split()), 40)
+                self.assertEqual(len(f.read().split()), i + 1)       # (40, and the swaps after them)
 
 
 class OwnProcessTest(unittest.TestCase):

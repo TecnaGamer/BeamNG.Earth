@@ -17,6 +17,12 @@ fn main() {
         "cargo:rustc-env=EARTH_CLASS12_SHA={:x}",
         Sha256::digest(&input)
     );
+    // The Overture release that this version of the app reads by itself.
+    const PICK: &str = "../../server/overturepick.py";
+    println!("cargo:rerun-if-changed={PICK}");
+    let pick = fs::read_to_string(PICK).expect("the Overture release");
+    let own = pick.lines().find_map(|l| l.strip_prefix("RELEASE = \"")?.strip_suffix('"'));
+    println!("cargo:rustc-env=EARTH_OVERTURE_RELEASE={}", own.expect("RELEASE"));
     let target = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     manual_messages(&target);
     // Each leaf stores four rows of four 2-bit classes. Repeated

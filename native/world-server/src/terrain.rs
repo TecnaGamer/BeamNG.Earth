@@ -402,6 +402,9 @@ impl Contact {
     }
 }
 
+#[path = "../../earthfast/src/cliffjoin/core.rs"]
+pub mod cliffjoin;
+
 #[cfg(test)]
 mod contact_tests {
     use super::*;

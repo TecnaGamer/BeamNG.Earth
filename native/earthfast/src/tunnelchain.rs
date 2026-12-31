@@ -299,9 +299,10 @@ pub fn buried_floor_short(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side
         return (floor, false, false);
     }
     // (and no lower than `grade` from where a road on the ground joins it: HELD)
-    let mut held: Vec<usize> = (0..n).filter(|&i| side_l[i] == HELD && side_r[i] == HELD && gc[i].is_finite()).collect();
+    let mut held: Vec<(usize, f64)> = (0..n).filter(|&i| side_l[i] == HELD && side_r[i] == HELD && gc[i].is_finite())
+        .map(|i| (i, gc[i])).collect();
     let Some(r) = roof else {
-        return (ramped(s, gc, &floor, &target, &held, grade, grade, portals), true, false);
+        return (ramped(s, &floor, &target, &held, grade, grade, portals), true, false);
     };
     // (a portal's ramp down to a joint the network holds deeper than `grade` reaches: as steep as that takes)
     let fall = match portals {
@@ -317,11 +318,11 @@ pub fn buried_floor_short(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side
     };
     // (the floor for these targets and held samples, the streets over it without their cover, the dug stretches without a
     // roof, and the targets with the sag they were given)
-    let solve = |mut target: Vec<f64>, held: &[usize]| {
+    let solve = |mut target: Vec<f64>, held: &[(usize, f64)]| {
         let mut gr = first;
         let (mut out, mut cut, mut bad);
         loop {
-            out = ramped(s, gc, &floor, &target, held, grade, gr, portals);
+            out = ramped(s, &floor, &target, held, grade, gr, portals);
             cut = uncovered(&out);
             bad = roofless(s, gc, &floor, &out, r.covered, portals);
             if (cut.is_empty() && bad.is_empty()) || gr >= most - 1e-9 {
@@ -334,7 +335,7 @@ pub fn buried_floor_short(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side
         // 60 m beside the next one, in Prague, GitHub #2202)
         for _ in 0..SAG_TRIES {
             let Some(t) = deeper_sag(s, gc, &out, &target, &cut, r.covered) else { break };
-            let o = ramped(s, gc, &floor, &t, held, grade, gr, portals);
+            let o = ramped(s, &floor, &t, held, grade, gr, portals);
             let c = uncovered(&o);
             if c.len() >= cut.len() {
                 break;
@@ -385,7 +386,10 @@ pub fn buried_floor_short(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side
             continue;
         }
         if !cut.is_empty() {
-            held.extend(cut);           // (each held once: a held sample is on the hull)
+            // (each held once: a held sample is on the hull, and the ramp goes on down from there. Taken from the street's
+            // own height, a street over the first metres behind a portal, 4 m over the hull already, kept the ramp from
+            // the depth the next street needs: a city motorway stood 3.5 m under an avenue)
+            held.extend(cut.into_iter().map(|q| (q, floor[q].min(gc[q]))));
             continue;
         }
         for (i, j) in bad {
@@ -425,8 +429,8 @@ fn deeper_sag(s: &[f64], gc: &[f64], out: &[f64], target: &[f64], cut: &[usize],
 }
 
 /// buried_floor's floor for one grade of its ramps (gentle: the grade it follows the ground at between them): the hull `floor` lowered to `target` (infinity: nothing wanted there), eased in
-/// and out at grade and no lower than grade from the portals and the joins (held), rounded.
-fn ramped(s: &[f64], gc: &[f64], floor: &[f64], target: &[f64], held: &[usize], gentle: f64, grade: f64,
+/// and out at grade and no lower than grade from the portals and from the samples held at a height, rounded.
+fn ramped(s: &[f64], floor: &[f64], target: &[f64], held: &[(usize, f64)], gentle: f64, grade: f64,
           portals: (bool, bool)) -> Vec<f64> {
     let n = s.len();
     // eased in and out at grade (the lower envelope of the targets' cones), never over the hull
@@ -447,8 +451,8 @@ fn ramped(s: &[f64], gc: &[f64], floor: &[f64], target: &[f64], held: &[usize], 
         let a = if portals.0 { z0 - grade * s[q] } else { f64::NEG_INFINITY };
         let b = if portals.1 { z1 - grade * (total - s[q]) } else { f64::NEG_INFINITY };
         let mut low = a.max(b);
-        for &h in held {
-            low = low.max(gc[h] - grade * (s[q] - s[h]).abs());
+        for &(h, z) in held {
+            low = low.max(z - grade * (s[q] - s[h]).abs());
         }
         lows[q] = low.min(floor[q]);
         out[q] = floor[q].min(c[q]).max(low);
@@ -1190,12 +1194,26 @@ fn seg_d2(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// How many of line p's points lie within tol of line q (each a slice of [x, y]).
 fn near_count(p: &[[f64; 2]], q: &[[f64; 2]], tol: f64) -> usize {
     let t2 = tol * tol;
-    p.iter().filter(|&&pt| {
-        if q.len() == 1 {
+    if q.len() == 1 {
+        return p.iter().filter(|pt| {
             let (ex, ey) = (pt[0] - q[0][0], pt[1] - q[0][1]);
-            return ex * ex + ey * ey <= t2;
-        }
-        q.windows(2).any(|w| seg_d2(pt, w[0], w[1]) <= t2)
+            ex * ex + ey * ey <= t2
+        }).count();
+    }
+    // (the line in runs, each with its box: a point outside a run's box by over tol is not within tol of it. Two copies
+    // of a 24 km tunnel, 6,000 points each, were 36 million tests, and its 31 copies 20 seconds)
+    const RUN: usize = 32;
+    let pad = tol * (1.0 + 1e-9) + 1e-6;
+    let boxes: Vec<[f64; 4]> = (0..q.len() - 1).step_by(RUN).map(|a| {
+        let run = &q[a..=(a + RUN).min(q.len() - 1)];
+        run.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+                        |b, v| [b[0].min(v[0]), b[1].min(v[1]), b[2].max(v[0]), b[3].max(v[1])])
+    }).collect();
+    p.iter().filter(|&&pt| {
+        boxes.iter().enumerate().any(|(n, b)| {
+            pt[0] >= b[0] - pad && pt[0] <= b[2] + pad && pt[1] >= b[1] - pad && pt[1] <= b[3] + pad
+                && q[n * RUN..=((n + 1) * RUN).min(q.len() - 1)].windows(2).any(|w| seg_d2(pt, w[0], w[1]) <= t2)
+        })
     }).count()
 }
 
@@ -1234,8 +1252,8 @@ pub fn copy_groups(fid: &[i64], starts: &[usize], xy: &[f64], tol: f64, share: f
     }
     for i in 0..n {
         for j in (i + 1)..n {
-            if fid[i] != fid[j] || lines[i].is_empty() || lines[j].is_empty() {
-                continue;
+            if fid[i] != fid[j] || lines[i].is_empty() || lines[j].is_empty() || find(&mut root, i) == find(&mut root, j) {
+                continue; // (another road's, or in one group already)
             }
             let (a, b) = (bbox[i], bbox[j]);
             if a[0] > b[2] + tol || b[0] > a[2] + tol || a[1] > b[3] + tol || b[1] > a[3] + tol {
@@ -2710,6 +2728,7 @@ mod row_tests {
 
 #[cfg(test)]
 mod copy_tests {
+    use crate::dm::Dm;
     use super::copy_groups;
 
     fn flat(lines: &[Vec<[f64; 2]>]) -> (Vec<usize>, Vec<f64>) {
@@ -2738,6 +2757,33 @@ mod copy_tests {
         let (st, xy) = flat(&[c, b, a2, a]);
         let g = copy_groups(&[2, 1, 1, 1], &st, &xy, 1.0, 0.5);
         assert_eq!(g, vec![0, 1, 2, 2]);
+    }
+
+    #[test]
+    fn near_count_by_runs_is_the_plain_count() {
+        // (crooked lines of many lengths, a copy beside each that leaves it and comes back)
+        let mut seed = 7u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        for n in [2usize, 3, 32, 33, 34, 65, 200] {
+            let (mut x, mut y, mut way) = (0.0f64, 0.0f64, 0.0f64);
+            let q: Vec<[f64; 2]> = (0..n).map(|_| {
+                way += 1.4 * (rnd() - 0.5);
+                x += 4.0 * way.dcos();
+                y += 4.0 * way.dsin();
+                [x, y]
+            }).collect();
+            let p: Vec<[f64; 2]> = (0..3 * n).map(|k| {
+                let v = q[k % n];
+                [v[0] + 5.0 * (rnd() - 0.5), v[1] + 5.0 * (rnd() - 0.5)]
+            }).collect();
+            for tol in [0.0, 0.33, 1.0, 8.0] {
+                let plain = p.iter().filter(|&&pt| q.windows(2).any(|w| super::seg_d2(pt, w[0], w[1]) <= tol * tol)).count();
+                assert_eq!(super::near_count(&p, &q, tol), plain, "{n} {tol}");
+            }
+        }
     }
 }
 
@@ -2973,6 +3019,25 @@ mod tests {
     }
 
     #[test]
+    fn a_street_behind_the_portal_does_not_hold_the_ramp_from_the_next() {
+        // (a city motorway under two streets) the road comes in 4 m down in its own trench, a street
+        // over its first metres where no ramp is deep enough yet, the next one 100 m on: 8 % reaches 6 m under that
+        // one from the first's place on the hull, not from the street's own height
+        let s: Vec<f64> = (0..201).map(|i| i as f64 * 4.0).collect();
+        let g: Vec<f64> = s.iter().map(|&v| if v == 0.0 { 16.0 } else { 20.0 }).collect();
+        let street: Vec<f64> = s.iter().map(|&v| if (8.0..=28.0).contains(&v) || (96.0..=130.0).contains(&v) { 1.0 }
+                                            else { 0.0 }).collect();
+        let roof = super::Roof { covered: 6.0, max_grade: 0.08, street: &street };
+        let gc: Vec<f64> = vec![20.0; s.len()];
+        let (f, b) = super::buried_floor_flag(&s, &g, &gc, &gc, &gc, 4.0, 6.5, 0.06, 2.0, 150.0, (true, true), Some(roof));
+        assert!(b);
+        for (q, &at) in s.iter().enumerate() {
+            assert!(!(96.0..=130.0).contains(&at) || 20.0 - f[q] >= 6.0, "{} {}", at, f[q]);
+        }
+        assert!((1..f.len()).all(|q| (f[q] - f[q - 1]).abs() <= 0.08 * (s[q] - s[q - 1]) + 1e-9), "{:?}", &f[..40]);
+    }
+
+    #[test]
     fn a_street_in_a_dip_of_the_ground_is_still_over_the_tunnel() {
         // (GitHub #2202, Prague: the floor's rounding left 5.93 m of the 6.0 in the dip, and the street held the road at
         // the ground) 600 m under a street whose ground dips by 1.5 m over 40 m
@@ -2984,7 +3049,7 @@ mod tests {
                                                        Some(roof));
         let (f, b) = run(6.1);
         let k = 75;                                 // (the dip's lowest point)
-        let c = super::ramped(&s, &g, &super::lower_hull(&s, &g),
+        let c = super::ramped(&s, &super::lower_hull(&s, &g),
                               &g.iter().map(|&v| v - 6.1).collect::<Vec<f64>>(), &[], 0.06, 0.08, (true, true));
         assert!(g[k] - c[k] < 6.0, "no lack to correct: {}", g[k] - c[k]);
         assert!(b && (k - 1..=k + 1).all(|q| g[q] - f[q] >= 6.0), "{:?}", &f[k - 3..k + 4]);

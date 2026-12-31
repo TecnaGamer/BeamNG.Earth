@@ -38,7 +38,25 @@ fn held(e: &io::Error) -> bool {
 
 /// Rename to its final name in the same folder: readers see a whole file or
 /// none. `enough` accepts the file that is there when it cannot be replaced.
-pub(super) fn put(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Result<()> {
+pub(crate) fn put(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Result<()> {
+    place(path, enough, |tmp| fs::write(tmp, data))
+}
+
+/// The same, but the data is on the disk before the file has its name. After a
+/// power cut there is no empty file then, only none.
+pub(crate) fn put_safely(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Result<()> {
+    place(path, enough, |tmp| {
+        let mut file = fs::File::create(tmp)?;
+        file.write_all(data)?;
+        file.sync_data()
+    })
+}
+
+fn place(
+    path: &Path,
+    enough: fn(&Path) -> bool,
+    write: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
@@ -46,7 +64,7 @@ pub(super) fn put(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Re
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
     tmp.push(format!(".{}.{count}.tmp", std::process::id()));
     let mut waits = HELD_MS.into_iter();
-    let result = fs::write(&tmp, data).and_then(|()| loop {
+    let result = write(Path::new(&tmp)).and_then(|()| loop {
         match fs::rename(&tmp, path) {
             Err(_) if enough(path) => {
                 let _ = fs::remove_file(&tmp);
@@ -66,7 +84,7 @@ pub(super) fn put(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Re
 }
 
 /// Up to `limit` bytes. A longer file is an error.
-pub(super) fn read(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn read(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     File::open(path)?
         .take(limit as u64 + 1)
@@ -193,13 +211,13 @@ fn append(path: &Path, mut lines: String) -> io::Result<()> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A new folder that goes away with its test.
-    pub(in super::super) struct Temp(pub PathBuf);
+    pub(crate) struct Temp(pub PathBuf);
     impl Temp {
-        pub(in super::super) fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let count = COUNTER.fetch_add(1, Ordering::Relaxed);
             let name = format!("earth-fetch-{name}-{}-{count}", std::process::id());
@@ -209,7 +227,7 @@ pub(super) mod tests {
             Self(dir)
         }
         /// Every file below, with `/` between the folders.
-        pub(in super::super) fn files(&self) -> Vec<String> {
+        pub(crate) fn files(&self) -> Vec<String> {
             fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
                 for entry in fs::read_dir(dir).unwrap() {
                     let path = entry.unwrap().path();

@@ -15,7 +15,10 @@ use crate::{
     },
     jobs, Reply, SendError, Server,
 };
-use earth_world::terrain::{anchor::Anchor, resident};
+use earth_world::{
+    geodesy::Frame,
+    terrain::{anchor::Anchor, resident},
+};
 use serde_json::{value::RawValue, Value};
 use std::{
     collections::HashMap,
@@ -45,6 +48,20 @@ impl Target {
             Self::Follow { center, .. } => *center,
         }
     }
+}
+
+fn outline(frame: &Frame, (x, y): (f64, f64), half: f64) -> [(f64, f64); 8] {
+    let ring = [
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+    ];
+    ring.map(|(e, n)| frame.coordinates(x + half * f64::from(e), y + half * f64::from(n)))
 }
 
 #[must_use = "run or cancel the reservation and return its completion to the host"]
@@ -185,6 +202,12 @@ impl First {
     }
     pub fn connection(&self) -> u64 {
         self.connection
+    }
+    /// Latitude and longitude of the block's corners and of the middle of each
+    /// side: near a pole a side is no straight line on the map.
+    pub fn outline(&self) -> [(f64, f64); 8] {
+        let half = self.size as f64 * self.square / 2.;
+        outline(self.anchor.frame(), self.target.center(), half)
     }
     pub fn cancel(self) -> Completion {
         Completion {
@@ -444,6 +467,11 @@ impl<B: Backend> Server<World<B>> {
         let token = c.session.lease().expect("ticketed connection");
         let mut ready = false;
         let mut dispose = files;
+        // The player can do something about a host that is away.
+        let why = match &result {
+            Err(Error::Worker(e)) if e.kind == jobs::Kind::Supply => Some(e.text.clone()),
+            _ => None,
+        };
         if let Ok(terrain) = result {
             let ticket = resources.terrain.hold(token.to_owned(), dispose.clone());
             dispose = resources.terrain.retire(dispose);
@@ -473,7 +501,7 @@ impl<B: Backend> Server<World<B>> {
                     Some(super::follow::failure(
                         &request,
                         &Value::from(job.aid),
-                        "terrain unavailable",
+                        why.as_deref().unwrap_or("terrain unavailable"),
                     ))
                 }
             }
@@ -490,8 +518,9 @@ impl<B: Backend> Server<World<B>> {
                         resources.anchors.due(job.aid + 1);
                     }
                     let request = &plan.request_id;
+                    let why = Value::from(why.as_deref().unwrap_or("first terrain unavailable"));
                     Some(RawValue::from_string(format!(
-                        r#"{{"type":"anchor_error","requestId":{request},"stage":"preparing","error":"first terrain unavailable"}}"#
+                        r#"{{"type":"anchor_error","requestId":{request},"stage":"preparing","error":{why}}}"#
                     )).expect("validated request id"))
                 }
             }
@@ -506,5 +535,30 @@ impl<B: Backend> Server<World<B>> {
             self.service.backend.released(vec![], dispose);
         }
         Ok(published)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The numbers are those of the Python server (geodesy.EnuFrame).
+    #[test]
+    fn the_outline_is_around_the_block() {
+        let frame = Frame::new(49.3771, 10.1786, 0.);
+        let points = outline(&frame, (5000., -3000.), 1024.);
+        let want = [
+            (49.340905436, 10.23331224),
+            (49.340897907, 10.247403107),
+            (49.340888661, 10.261493965),
+        ];
+        for (got, want) in points.iter().zip(want) {
+            assert!((got.0 - want.0).abs() < 2e-9, "{got:?}");
+            assert!((got.1 - want.1).abs() < 2e-9, "{got:?}");
+        }
+        // The other sides: north of these by the size of the block.
+        let north = |i: usize| (points[i].0 - 49.3409) * 111_200.;
+        assert!((north(3) - 1024.).abs() < 5. && (north(7) - 1024.).abs() < 5.);
+        assert!([4, 5, 6].iter().all(|&i| (north(i) - 2048.).abs() < 5.));
     }
 }
