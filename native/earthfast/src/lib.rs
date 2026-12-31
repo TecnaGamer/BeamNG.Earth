@@ -34,6 +34,7 @@ mod cliffstream;
 mod deckfit;
 mod deckpieces;
 mod cliffstrips;
+mod rockbands;
 mod clifftransition;
 use crate::dm::Dm;
 mod companion;
@@ -7509,6 +7510,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffstrips::cliff_terrain_faces, m)?)?;
     m.add_function(wrap_pyfunction!(cliffstrips::cliff_strip_tint, m)?)?;
     m.add_function(wrap_pyfunction!(cliffstrips::cliff_strip_mesh, m)?)?;
+    rockbands::register(m)?;
     m.add_function(wrap_pyfunction!(clifftransition::cliff_transition_surface, m)?)?;
     m.add_function(wrap_pyfunction!(clifftransition::cliff_transition_attributes, m)?)?;
     m.add_function(wrap_pyfunction!(clifftransition::cliff_transition_relief_weights, m)?)?;

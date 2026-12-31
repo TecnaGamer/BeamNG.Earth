@@ -177,16 +177,9 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=N
     if not len(tris):
         return None
     _photo_wait(missing, waiting, until)
-    # Mineral variation in geographic metres, independent of the chart and
-    # tile. Bake it once into existing vertex colours, including at UV splits.
-    gain, patina, vein = mineral(lat, lon, z)
-    # A bright band is held as a colour, not per channel: the hue stays the rock's.
-    colors = np.full((len(used), 4), 255, np.uint8)
-    colors[:, :3] = np.rint(cliffcolors.hold_hue(tint * gain[:, None]))
-
-    # Break up the fade along the same mineral bands, with no change
-    # at either endpoint. The maximum adjustment is .196 at half opacity.
-    weight += .49 * (patina + .6 * vein) * weight * (1. - weight)
+    # Bake the same geographic bands before splitting vertices across UV charts.
+    colors, weight = _bands_native().rock_paint(lat, lon, z, np.require(tint, float, "CA"),
+                                               np.require(weight, float, "CA"))
     offset = normals * lift[:, None]
     pos += offset
     pos -= [*tile.box[:2], 0]
@@ -327,11 +320,21 @@ def tile_mesh(*args):
         return None
 
 
+def _bands_native():
+    import fast
+    fast.require(742, "rock mineral bands")
+    fast.require_abi("ROCK_BANDS_ABI", 1, "rock mineral bands")
+    return fast._ef
+
+
 def mineral(lat, lon, z):
     """The same mineral bands across near and distant projections."""
-    x, y = lon * 111320., lat * 111320.
-    fold = dnp.sin(.019*x + .024*y + .013*z)
-    vein = dnp.sin(.034*z + .008*y - .011*x + 1.8*fold)
-    patina = dnp.sin(.042*y - .037*x + .017*z + 1.5*vein)
-    gain = 1. + .115*fold + .085*vein + .085*patina
-    return gain, patina, vein
+    if all(type(a) is np.ndarray and a.ndim == 1 and a.dtype == np.float64 and a.flags.carray
+           for a in (lat, lon, z)) and len(lat) == len(lon) == len(z):
+        return _bands_native().rock_mineral(lat, lon, z)
+    coords = np.broadcast_arrays(lat, lon, z)
+    shape = coords[0].shape
+    arrays = [np.require(a, np.float32 if a.dtype == np.float32 else np.float64, "CA").ravel()
+              for a in coords]
+    result = _bands_native().rock_mineral(*arrays)
+    return tuple(a.reshape(shape) if shape else a[0] for a in result)

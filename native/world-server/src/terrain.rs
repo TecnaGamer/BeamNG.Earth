@@ -118,6 +118,9 @@ pub mod rockgrid;
 
 const HOLE: u8 = 255;
 
+#[path = "../../earthfast/src/rockbands/core.rs"]
+pub mod rockbands;
+
 /// Torque v9 writer. Validate all metadata before opening a destination.
 pub struct Terrain<'a, H, L> {
     size: usize,
