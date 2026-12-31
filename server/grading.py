@@ -813,11 +813,6 @@ def _merge_span_chains(parts):
     return out
 
 
-def _corners(lines):
-    """(4, n) the lowest x and y and the highest x and y of each of n lines (k, 2)."""
-    return np.array([[*ln.min(0), *ln.max(0)] for ln in lines], np.float64).reshape(-1, 4).T
-
-
 def _cw_level(q):
     """A carriageway part's level (its OSM layer; 1 for a bridge without one, 0 on the ground)."""
     return float(q[5]) if len(q) > 5 else (1.0 if q[2] else 0.0)
@@ -5388,18 +5383,18 @@ class _Planner:
             return int(on[np.argmin(dnp.hypot(*(at - q).T))])
         # (bounding boxes: a deck meets only the streets and tracks near it, a scan of them all at each crossing was
         # most of a region's time: 43 s of a Perth cell's 110, 2026-11-02)
-        st_box = np.concatenate([_corners([]), *(box for _rows, box in by_cell)], axis=1)
-        rl_box = _corners(rails)
+        st_box, rl_box = np.concatenate([_line_boxes([]), *(box for _rows, box in by_cell)]), _line_boxes(rails)
 
         def near_of(box, line, pad=2.0):
-            a, b_ = line.min(0) - pad, line.max(0) + pad
-            return np.flatnonzero((box[0] <= b_[0]) & (box[1] <= b_[1]) & (box[2] >= a[0]) & (box[3] >= a[1]))
+            return np.flatnonzero(_boxes_meet(box, line.min(0) - pad, line.max(0) + pad))
         for n, ch in enumerate(chains):
             parts = ch[0]
+            whole = np.concatenate([p_[1] for p_ in parts])     # (a few of all of them for a chain, of those for each part)
+            rl_n, st_n = near_of(rl_box, whole), near_of(st_box, whole)
             for i, p_ in enumerate(parts):
                 clear = CW_HEADROOM_M + roadsmod.deck_depth(roadsmod.geom_span([p_[1]])) + ROAD_LIFT
-                rails_n = [rails[m] for m in near_of(rl_box, p_[1])] if p_[2] and rails else []
-                streets_n = [streets[m] for m in near_of(st_box, p_[1])] if p_[2] and streets else []
+                rails_n = [rails[m] for m in rl_n[near_of(rl_box[rl_n], p_[1])]] if p_[2] else []
+                streets_n = [streets[m] for m in st_n[near_of(st_box[st_n], p_[1])]] if p_[2] else []
                 if p_[2] and rails_n:
                     for c in roadsmod._crossings([p_[1]], rails_n):
                         j = nearest(n, i, np.asarray(c[2], f64))
@@ -5436,7 +5431,7 @@ class _Planner:
             B = np.concatenate([d[1:] for d in decks_all])
             AB = B - A
             L2 = np.maximum((AB * AB).sum(1), 1e-12)
-            box = np.concatenate([np.minimum(A, B).T, np.maximum(A, B).T])
+            box = np.concatenate([np.minimum(A, B), np.maximum(A, B)], axis=1)
             for n, (xy, s_, pi, br, raw) in enumerate(samples):
                 g_ = np.flatnonzero(~br)
                 # (a stretch of the road at a time, each with the decks near it: past 2 CW_UNDER_M a deck is nothing to it)
@@ -5444,7 +5439,7 @@ class _Planner:
                 for k in range(0, len(g_) if len(on) else 0, 48):
                     some = g_[k:k + 48]
                     q = xy[some]
-                    near = on[near_of(box[:, on], q, 30.0)]
+                    near = on[near_of(box[on], q, 30.0)]
                     if not len(near):
                         continue
                     t_ = np.clip(((q[:, None, :] - A[near][None]) * AB[near][None]).sum(2) / L2[near][None], 0.0, 1.0)
@@ -5627,12 +5622,12 @@ class _Planner:
     @staticmethod
     def _cw_streets(c):
         """The streets of cell c (its _cell_enu) a motorway's deck may stand over, [(line (n, 2), half width)], and their
-        boxes (_corners). Looked at once and kept in c: a region reads some forty cells, its neighbour most of them again."""
+        _line_boxes. Looked at once and kept in c: a region reads some forty cells, its neighbour most of them again."""
         got = c.get("_cw_streets")
         if got is None:
             rows = [(np.asarray(line, np.float64)[:, :2], float(half)) for line, half, gc in c["ground"]
                     if _cw.family(gc) is None and gc not in _xs.PATHS and gc not in UNGRADED and len(line) >= 2]
-            got = c["_cw_streets"] = rows, _corners([ln for ln, _h in rows])
+            got = c["_cw_streets"] = rows, _line_boxes([ln for ln, _h in rows])
         return got
 
     def _cw_overlap(self, chains, samples, nearest, x, a_up):
@@ -8029,7 +8024,8 @@ class _Planner:
         blo = np.min([b.min(0) for b in spans], axis=0)
         bhi = np.max([b.max(0) for b in spans], axis=0)
         lines, halves, lo_l, hi_l, first, last = self._ground_table(keys, cs)
-        near = np.flatnonzero(~((hi_l < lo_b).any(1) | (lo_l > hi_b).any(1)))   # (the rest nowhere near the bridge)
+        near = np.flatnonzero(~((hi_l[:, 0] < lo_b[0]) | (hi_l[:, 1] < lo_b[1])         # (the rest nowhere near the bridge)
+                                | (lo_l[:, 0] > hi_b[0]) | (lo_l[:, 1] > hi_b[1])))
         tch = np.minimum(dnp.hypot(first[near, 0] - xy[0], first[near, 1] - xy[1]),
                          dnp.hypot(last[near, 0] - xy[0], last[near, 1] - xy[1])) <= APPROACH_TOUCH_M
         box = ~((hi_l[near] < blo).any(1) | (lo_l[near] > bhi).any(1))

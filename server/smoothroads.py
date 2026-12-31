@@ -474,12 +474,12 @@ def _within(a, b):
     return on(a[:1]) and on(a)              # (nearly all of them lie apart from their first point on)
 
 
-_LAID = {}              # {(id of a line, of another or None): (the lines, weakly, what was made of them)}: _looked
+_LAID = {}              # {(what, id of a line, of another or None): (the lines, weakly, what was made of them)}: _looked
 
 
-def _looked(a, b, make):
+def _looked(what, a, b, make):
     """make() of one line of a map cell or of two, once: a bridge is looked at again from each of its ends, with the same ones round it"""
-    key, lines = (id(a), None if b is None else id(b)), (a,) if b is None else (a, b)
+    key, lines = (what, id(a), None if b is None else id(b)), (a,) if b is None else (a, b)
     got = _LAID.get(key)
     if got is None or any(w() is not ln for w, ln in zip(got[0], lines)):
         if not all(hasattr(ln, "dtype") for ln in lines):
@@ -498,7 +498,7 @@ def _once(line, bridges):
         return bridges
     ls = [np.asarray(b, np.float64)[:, :2] for b in bridges]
     me = np.asarray(line, np.float64)[:, :2]
-    box = np.array([_looked(b, None, lambda: (*ln.min(0).tolist(), *ln.max(0).tolist())) for b, ln in zip(bridges, ls)], np.float64)
+    box = np.array([_looked("box", b, None, lambda: (*ln.min(0).tolist(), *ln.max(0).tolist())) for b, ln in zip(bridges, ls)], np.float64)
     lo, hi = box[:, :2], box[:, 2:]
     size = (hi - lo).sum(1)
     inside = ((lo[:, None] > lo - SAME_M) & (hi[:, None] < hi + SAME_M)).all(2)    # [i, j]: i's box in j's
@@ -506,7 +506,7 @@ def _once(line, bridges):
     drop = set()
     for i, j in zip(*np.nonzero(inside)):
         if i in drop or j in drop or len(ls[i]) < 2 or len(ls[j]) < 2 or not _looked(
-                bridges[i], bridges[j], lambda: _within(ls[i], ls[j])):
+                "within", bridges[i], bridges[j], lambda: _within(ls[i], ls[j])):
             continue
         if ls[i].shape == ls[j].shape and np.array_equal(ls[i], ls[j]):
             continue                    # (equal copies: Earth knows them)
@@ -633,16 +633,7 @@ def _copies():
     # (its table takes two roads that begin at one crossing and have as many points for copies of one: the second, a bridge's own
     # approach, was not in it, and nothing lifted that end)
     def _ground_table(self, keys, cs):
-        twice, seen = {}, {}
-        for c in cs:
-            for line, _h, _cl in c["ground"]:
-                k = round(float(line[0, 0]), 1), round(float(line[0, 1]), 1), len(line)
-                at = round(float(line[-1, 0]), 1), round(float(line[-1, 1]), 1)
-                if seen.setdefault(k, at) != at:
-                    twice.setdefault(k + at, line)
-        tab = table(self, keys, cs)
-        if twice:
-            tab = _more(self, tab, twice, cs)
+        tab = _more(self, table(self, keys, cs), cs)
         if sys._getframe(1).f_code.co_name != "_end_lift_raw_calc":
             return tab
         memo = self.__dict__.setdefault("_smoothroads_tables", {})
@@ -691,20 +682,29 @@ def _shared():
     fast._ef.plan_bridges_joined, cls._end_lift_raw_calc = plan_bridges_joined, _end_lift_raw_calc
 
 
-def _more(self, tab, twice, cs):
-    """Earth's table of ground roads tab with the lines twice it left out (kept: the same table for the same cells)"""
+def _more(self, tab, cs):
+    """Earth's table tab of the ground roads of cells cs with those it left out: a second one from a crossing with as many points as the
+    first (kept: the same table for the same cells)"""
     import numpy as np
     memo = self.__dict__.setdefault("_smoothroads_more", {})
     got = memo.get(id(tab))
     if got is None or got[0] is not tab:
-        half = {id(line): h for c in cs for line, h, _cl in c["ground"]}
-        lines = list(twice.values())
-        more = (np.array([ln.min(0) for ln in lines], np.float64), np.array([ln.max(0) for ln in lines], np.float64),
-                np.array([ln[0] for ln in lines], np.float64), np.array([ln[-1] for ln in lines], np.float64))
+        twice, seen = {}, {}
+        for c in cs:
+            for line, h, _cl in c["ground"]:
+                k = round(float(line[0, 0]), 1), round(float(line[0, 1]), 1), len(line)
+                at = round(float(line[-1, 0]), 1), round(float(line[-1, 1]), 1)
+                if seen.setdefault(k, at) != at:
+                    twice.setdefault(k + at, (line, h))
+        out = tab
+        if twice:
+            lines, halves = map(list, zip(*twice.values()))
+            more = (np.array([ln.min(0) for ln in lines], np.float64), np.array([ln.max(0) for ln in lines], np.float64),
+                    np.array([ln[0] for ln in lines], np.float64), np.array([ln[-1] for ln in lines], np.float64))
+            out = (list(tab[0]) + lines, list(tab[1]) + halves) + tuple(np.concatenate([a, b]) for a, b in zip(tab[2:], more))
         if len(memo) > 64:
             memo.clear()
-        got = memo[id(tab)] = tab, (list(tab[0]) + lines, list(tab[1]) + [half[id(ln)] for ln in lines]) + tuple(
-            np.concatenate([a, b]) for a, b in zip(tab[2:], more))
+        got = memo[id(tab)] = tab, out
     return got[1]
 
 
@@ -1603,10 +1603,29 @@ def _solver():
 
     def raised(chains, zs=()):
         """per chain how much higher than their bare ground its streets lie: on their ramps to the bridges solved already"""
-        done = [*(getattr(_who, "solved", None) or {}).values(),
-                *((c["w"].xy, z, c["w"].br) for c, z in zip(chains, zs) if getattr(c["w"], "xy", None) is not None)]
-        box = corners([q[0] for q in done])
-        return [[_street_up(r, done, box) for r in getattr(c.get("w"), "streets", None) or ()] for c in chains]
+        done, rows = {}, [getattr(c.get("w"), "streets", None) or () for c in chains]
+        for xy, z, br in (*(getattr(_who, "solved", None) or {}).values(),
+                          *((c["w"].xy, z, c["w"].br) for c, z in zip(chains, zs) if getattr(c["w"], "xy", None) is not None)):
+            done.setdefault(id(xy), (xy, []))[1].append((z, br))
+        on = leads([r for rs in rows for r in rs if r["ends"]], [xy for xy, _z in done.values()])
+        return [[_street_up(r, on.get(id(r), ()), done) for r in rs] for rs in rows]
+
+    def leads(rows, lines):
+        """{id of a street's row: [(one of its ends, id of a chain's line, the point of it that end lies on)]}: of all the streets and
+        chains of a region at once, the same are asked for at each step of its solve"""
+        table = getattr(_who, "table", None)
+        had = None if table is None else table.get("leads")
+        if had is None or any(id(r) not in had[1] for r in rows) or any(id(xy) not in had[2] for xy in lines):
+            every = getattr(_who, "chains", None) or ()
+            rows = {id(r): r for r in (*(r for w in every for r in w.streets or () if r["ends"]), *(had[1].values() if had else ()), *rows)}
+            lines = {id(xy): xy for xy in (*(w.xy for w in every), *(had[2].values() if had else ()), *lines)}
+            whose, at = [(k, n) for k, r in rows.items() for n in range(len(r["ends"]))], list(lines)
+            had = {}, rows, lines
+            for n, m, j in _lie_on(np.array([e for r in rows.values() for e, _m, _g in r["ends"]]).reshape(-1, 2), list(lines.values()), 3.0):
+                had[0].setdefault(whose[n][0], []).append((whose[n][1], at[m], j))
+            if table is not None:
+                table["leads"] = had
+        return had[0]
 
     def with_streets(base, couplings, info, a, k):
         """(the region with its bridges over the streets, its answer or None)"""
@@ -1982,6 +2001,13 @@ def _banks():
     cls = next(c for c in vars(grading).values() if isinstance(c, type) and "_cw_region_calc" in vars(c))
     calc = cls._cw_region_calc
 
+    def away(line, back):
+        """from a line's first point (back: its last one) to TURN_M along it"""
+        def make():
+            ln = line[::-1] if back else line
+            return _at(ln, min(TURN_M, _run(ln))) - ln[0]
+        return _looked("back" if back else "on", line, None, make)
+
     def chains(parts, *a, was=cw.chains, **k):
         """Earth's runs of parts, each cut where it turns back on itself: two roads that meet at a tunnel's mouth, or where they become a
         street, are no one road over a peak there (its ground was smoothed off, the mouth and the streets round it 6 m down, 38.72508,
@@ -1990,8 +2016,7 @@ def _banks():
         for seq in was(parts, *a, **k):
             cut = [0]
             for n, ((i, back), (j, on)) in enumerate(zip(seq, seq[1:]), 1):
-                p, q = (parts[m][1][::-1 if turned else 1] for m, turned in ((i, not back), (j, on)))       # (both from where they meet)
-                u, v = (_at(ln, min(TURN_M, _run(ln))) - ln[0] for ln in (p, q))
+                u, v = away(parts[i][1], not back), away(parts[j][1], on)       # (both from where they meet)
                 if float(dnp.dot(u, v)) > TURN_COS * float(dnp.hypot(*u) * dnp.hypot(*v)):
                     cut.append(n)
             for a_, b_ in zip(cut, [*cut[1:], len(seq)]):
@@ -2038,7 +2063,7 @@ def _banks():
             return str(mapcells.cell_of(float(la[0]), float(lo[0]))) == str(home)
         for _ in range(BANK_ROUNDS):
             have = {q[0] for q in parts}
-            ends = np.array([e for q in parts for e in (q[1][0], q[1][-1])]).reshape(-1, 2)
+            more = _meets(np.array([e for q in parts for e in (q[1][0], q[1][-1])]).reshape(-1, 2), cw.TOUCH_M).reshape(-1, 2)
             new = {}
             for seq in seqs:
                 # (a deck's or a long road's height is this region's answer if its middle is here: the roads at both its ends then, as far
@@ -2048,8 +2073,7 @@ def _banks():
                 look |= {(i, t) for i in mine for t in (0, -1)}
                 for i, t in sorted(look):
                     e = parts[i][1][t]
-                    if (i not in mine and (not parts[i][2] or len(_within_m(ends, e, cw.TOUCH_M)) > 1)
-                            or any(dnp.hypot(*(e - b)) < 1.0 for b in been)):
+                    if i not in mine and (not parts[i][2] or more[i, t]) or any(dnp.hypot(*(e - b)) < 1.0 for b in been):
                         continue
                     been.append(e)
                     got = {key: q for key, q in round_(pl, e).items() if key not in have}
@@ -2390,8 +2414,8 @@ def _streets_under(pl, parts, order, got):
             if "_smooth_streets" not in c:
                 rows = [np.asarray(ln, np.float64)[:, :2] for ln, _h, cl in c["ground"]
                         if len(ln) > 1 and cw.family(cl) is None and cl not in xs.PATHS and cl not in grading.UNGRADED]
-                c["_smooth_streets"] = (rows, np.array([[*ln.min(0), *ln.max(0)] for ln in rows]).reshape(-1, 4).T, np.array(
-                    [ln[[0, -1]] for ln in rows]).reshape(-1, 2), np.asarray(c["ends"], np.float64).reshape(-1, 2), c["bridges"])
+                c["_smooth_streets"] = (rows, _corners(rows), np.array([ln[[0, -1]] for ln in rows]).reshape(-1, 2),
+                                        np.asarray(c["ends"], np.float64).reshape(-1, 2), c["bridges"])
             table[k] = c["_smooth_streets"]
         return table[k]
 
@@ -2462,7 +2486,7 @@ def _streets_under(pl, parts, order, got):
         lo, hi = ln.min(0) - 2.0, ln.max(0) + 2.0
         cells, near = [streets(k) for k in _cells_at(pl, lo, hi)], []
         for rows, box, _tips, _ends, _bridges in cells:
-            near += [rows[m] for m in np.flatnonzero((box[0] <= hi[0]) & (box[1] <= hi[1]) & (box[2] >= lo[0]) & (box[3] >= lo[1]))]
+            near += [rows[m] for m in _by(box, lo, hi)]
         # (an end from which another bridge goes on is no abutment: a street there passes under the bridge)
         ends = np.concatenate([c[3] for c in cells])
         free = [(dnp.hypot(*(ends - e).T) < cw.TOUCH_M).sum() == (dnp.hypot(*(ends - e).T) < 0.02).sum() and not (
@@ -2559,34 +2583,46 @@ PASSAGE_M = 80.0        # m: a tunnel no longer than this is the street's way un
 STREET_GRADE = 0.06     # the ramp of a street that goes on from a raised motorway's end (Earth eases it: 3.7 % for 8 m on Kashirskoye)
 
 
-def _street_up(row, solved, box):
+def _lie_on(pts, lines, r):
+    """[(n, m, j)]: of the points those that lie within r m of a point of a line, the n-th and the m-th line's j-th, the nearest of
+    that line. By squares a little wider than r: each point against those in the nine round it"""
+    import numpy as np
+    if not len(pts) or not len(lines):
+        return []
+    at, size = np.concatenate(lines), np.array([len(ln) for ln in lines])
+    whose, first = np.repeat(np.arange(len(lines)), size), np.r_[0, np.cumsum(size)[:-1]]
+
+    def square(q, by=0):
+        x, y = np.moveaxis(np.floor(q / (r + 0.01)).astype(np.int64) + by, -1, 0)
+        return x * 2 ** 32 + y
+    keys = square(at)
+    order = np.argsort(keys, kind="stable")
+    asked = square(pts[:, None], np.array([(x, y) for x in (-1, 0, 1) for y in (-1, 0, 1)])).ravel()
+    a, b = (np.searchsorted(keys[order], asked, side=side) for side in ("left", "right"))
+    n = np.repeat(np.arange(len(pts)).repeat(9), b - a)
+    j = order[np.arange(len(n)) + np.repeat(a - np.r_[0, np.cumsum(b - a)[:-1]], b - a)]
+    d = dnp.hypot(*(at[j] - pts[n]).T)
+    n, j, d = n[d <= r], j[d <= r], d[d <= r]
+    by = np.lexsort((j, d, whose[j], n))
+    n, j, m = n[by], j[by], whose[j[by]]
+    one = np.r_[True, (n[1:] != n[:-1]) | (m[1:] != m[:-1])] if len(n) else np.zeros(0, bool)
+    return list(zip(n[one].tolist(), m[one].tolist(), (j - first[m])[one].tolist()))
+
+
+def _street_up(row, on, solved):
     """m: how much higher than its bare ground a street lies where the bridge crosses it (row: _streets_under's), climbing to the
-    solved ones [(xy, z, on a bridge)] it leads onto (box: the low and the high corner of each)"""
+    solved ones it leads onto. on: [(one of its ends, the key of a chain, the point of it that end lies on)], solved: {key of a chain:
+    (its line, [(z, on a bridge)])}"""
     import grading
     import numpy as np
-    if not row["ends"] or not solved:
-        return 0.0
-    table = getattr(_who, "table", None)
-    # (the same ends and chains again at each step of a region's solve: which of the ends lie on which chain, and where on it)
-    _row, met = ({} if table is None else table.setdefault("met", {})).setdefault(id(row), (row, {}))
-    new = [i for i, q in enumerate(solved) if id(q[0]) not in met]
-    if new:
-        met.update((id(solved[i][0]), []) for i in new)
-        ends, at = np.array([e for e, _m, _g in row["ends"]], np.float64).reshape(-1, 1, 2), box[new]
-        for n, i in np.argwhere(((at[:, :2] <= ends + 3.0) & (at[:, 2:] >= ends - 3.0)).all(2)).tolist():
-            xy = solved[new[i]][0]
-            d = dnp.hypot(*(xy - ends[n, 0]).T)
-            j = int(np.argmin(d))
-            if d[j] <= 3.0:
-                met[id(xy)].append((n, j))
     up = 0.0
-    for xy, z, br in solved:
-        for n, j in met[id(xy)]:
-            _e, m, ground = row["ends"][n]
+    for n, key, j in on:
+        _e, m, ground = row["ends"][n]
+        for z, br in solved[key][1] if key in solved else ():
             lift = float(z[j]) - ground
             if lift < grading.APPROACH_MIN_LIFT:
                 continue
-            if 0 < j < len(xy) - 1 and br[j - 1:j + 2].all():
+            if 0 < j < len(br) - 1 and br[j - 1:j + 2].all():
                 continue        # (streets that meet under a bridge do not lead onto it: each round it went up by itself, 21 m in Dubai)
             steep = grading.APPROACH_GRADE if br[max(j - 1, 0):j + 2].any() else STREET_GRADE
             run = float(np.clip(lift * math.pi / 2 / steep, grading.JUNCTION_TAPER_M, grading.APPROACH_MAX_RUN))
@@ -2623,18 +2659,24 @@ def _rises():
             best = best if a is None else max(best, float(a[-1] if last else a[0]))
         return best
 
-    def blocks(xy, lift, ramps, line, half):
-        """whether a road line lies within the lanes of the ramps and joins none"""
-        o = np.asarray(line, np.float64)[:, :2]
-        run = min(lift * math.pi / 2 / grading.APPROACH_GRADE, grading.APPROACH_MAX_RUN)
+    def laid(xy, lift, ramps):
+        """[(a ramp's line from the bridge on, its half width, its points as far as it rises, their box BLOCK_M wider all round)]"""
+        out, run = [], min(lift * math.pi / 2 / grading.APPROACH_GRADE, grading.APPROACH_MAX_RUN)
         for ln, own in ramps:
             a = np.asarray(ln, np.float64)[:, :2]
             a = a[::-1] if dnp.hypot(*(a[-1] - xy)) < dnp.hypot(*(a[0] - xy)) else a
             at = np.arange(0.0, min(_run(a), run) + 0.1, 2.0)
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(a, axis=0).T))]
             p = np.stack([dnp.interp(at, s, a[:, 0]), dnp.interp(at, s, a[:, 1])], axis=1)
-            off, _on = _foot(o, p)
-            if off.min() >= BLOCK_M:
+            out.append((a, own, p, p.min(0) - BLOCK_M - 0.01, p.max(0) + BLOCK_M + 0.01))
+        return out
+
+    def blocks(ramps, line):
+        """whether a road line lies within the lanes of the ramps and joins none"""
+        o = np.asarray(line, np.float64)[:, :2]
+        low, high = o.min(0), o.max(0)
+        for a, own, p, lo, hi in ramps:
+            if (low > hi).any() or (high < lo).any() or _foot(o, p)[0].min() >= BLOCK_M:
                 continue
             tips = _foot(a, o[[0, -1]])[0].min(), _foot(o, a[-1:])[0].min()
             if min(tips) > own + grading.JUNCTION_REACH_M and not _meet(a, o):
@@ -2648,7 +2690,8 @@ def _rises():
         xy, lift = np.asarray(xy, np.float64)[:2], float(got[0])
         if given(xy, lift, got[1], got[2]) > lift - 0.3:
             return got
-        return (got[0], [r for r in got[1] if blocks(xy, lift, got[2], *r)]) + tuple(got[2:])
+        ramps = laid(xy, lift, got[2])
+        return (got[0], [r for r in got[1] if blocks(ramps, r[0])]) + tuple(got[2:])
 
     def _lift_approaches(self, key, plans, specs):
         was = [np.asarray(p.z, np.float64) for _f, p in plans]
@@ -2693,9 +2736,9 @@ def _passed(line, others, cars):
     line, out = np.asarray(line, np.float64)[:, :2], {}
     if len(line) < 2 or not any(cars):
         return out
-    whole, rows = _run(line), [np.asarray(g, np.float64)[:, :2] for g in others]
-    for n, hits in enumerate(roads._crossings_by([line], rows)):
-        for _k, s, p in hits if cars[n] else ():
+    whole, rows, on = _run(line), [np.asarray(g, np.float64)[:, :2] for g in others], [n for n, car in enumerate(cars) if car]
+    for n, hits in zip(on, roads._crossings_by([line], [rows[n] for n in on])):
+        for _k, s, p in hits:
             if not grading.APPROACH_MIN_CROSS_M <= min(s, whole - s) <= roads.AT_GRADE_REACH_M:
                 continue
             end = line[0] if s < whole / 2 else line[-1]
@@ -2729,7 +2772,24 @@ def _nears():
     lifts = grading.bridge_lifts
 
     def bridge_lifts(line, bridges, ground_lines, z_at, chain=None, rail_lines=(), under_z=None, half=None, *a, **k):
+        """(asked for each of its ends, and again by the cells next to it: worked out once for the same roads round it)"""
         pl = getattr(_who, "pl", None)
+        if pl is None or under_z is not None:
+            return asked(pl, line, bridges, ground_lines, z_at, chain, rail_lines, under_z, half, *a, **k)
+
+        def make():
+            was, _who.higher = getattr(_who, "higher", None), []
+            try:
+                return asked(pl, line, bridges, ground_lines, z_at, chain, rail_lines, under_z, half, *a, **k), _who.higher
+            finally:
+                _who.higher = was
+        got, higher = _kept(pl, "_smooth_lifts", _digest(
+            line, bridges, ground_lines, chain, rail_lines, half, a, sorted(k.items()), getattr(_who, "asks", False)), make)
+        if getattr(_who, "higher", None) is not None:
+            _who.higher.extend(higher)
+        return got
+
+    def asked(pl, line, bridges, ground_lines, z_at, chain, rail_lines, under_z, half, *a, **k):
         whose = pl.__dict__.get("_smoothroads_whose", {}) if pl is not None else {}
         rows = [whose.get(id(g)) for g in ground_lines]
         go = _passed(line, ground_lines, [w is not None and w[0]() is g and (w[2] is None or w[2] in CARS)
@@ -2809,9 +2869,9 @@ def _bridges_under(run, low):
     """[(which of the bridges run, the one of a lower level under it, m along, point)]; not where one goes on from the other"""
     import numpy as np
     import roads
-    out = []
+    out, box = [], _corners([b[0] for b in low])
     for n, (ln, _kind, level) in enumerate(run):
-        under = [b for b in low if b[2] < level and (b[0].min(0) <= ln.max(0)).all() and (b[0].max(0) >= ln.min(0)).all()]
+        under = [b for b in (low[m] for m in _by(box, ln.min(0), ln.max(0))) if b[2] < level]
         for b, hits in zip(under, roads._crossings_by([ln], [b[0] for b in under]) if under else ()):
             for _k, s, pt in hits:
                 pt = np.asarray(pt, np.float64)[:2]
@@ -2843,21 +2903,28 @@ def _bridge_z(pl, b, pt, least=False):
         run = [r for r in _levels(pl, [ln, *grading.bridge_chain(ln, bridges)], bridges) if r[2] <= level]
         clear, out = roads.deck_road_clear(roads.deck_depth(roads.geom_span([r[0] for r in run]))) + grading.APPROACH_MARGIN_M, []
         for n, (part, _kind, _lv) in enumerate(run):
-            ground = {}
-            for k in _cells_at(pl, part.min(0) - 2.0, part.max(0) + 2.0):
+            ground, lo, hi = {}, part.min(0) - 2.0, part.max(0) + 2.0
+            for k in _cells_at(pl, lo, hi):
                 c = pl._cell_enu(k)
-                rows = [g for g, _h, cl in c["ground"] if cl not in grading.UNGRADED and len(g) > 1] + list(c["rail_ground"])
-                ground.update((_ends_of(g), np.asarray(g, np.float64)[:, :2]) for g in rows)
-            rows = list(ground.values())
-            for g, hits in zip(rows, roads._crossings_by([part], rows) if rows else ()):
-                hits = [(float(at), np.asarray(p, np.float64)[:2]) for _k, at, p in hits
-                        if min(at, _run(part) - at) >= grading.APPROACH_MIN_CROSS_M]
-                for (at, p), z in zip(hits, grading.ground_under_deck(part, 4.0, [(p, g) for _at, p in hits], pl._z_raw) if hits else ()):
-                    out.append((n, at, p, float(z) + clear))
+                if "_smooth_ground" not in c:
+                    rows = [np.asarray(g, np.float64)[:, :2] for g in (
+                        *(g for g, _h, cl in c["ground"] if cl not in grading.UNGRADED and len(g) > 1), *c["rail_ground"])]
+                    c["_smooth_ground"] = rows, _corners(rows)
+                rows, box = c["_smooth_ground"]
+                ground.update((_ends_of(rows[m]), rows[m]) for m in _by(box, lo, hi))
+            rows, whole = list(ground.values()), _run(part)
+            hits = [(float(at), np.asarray(p, np.float64)[:2], g) for g, cr in zip(rows, roads._crossings_by([part], rows) if rows else ())
+                    for _k, at, p in cr if min(at, whole - at) >= grading.APPROACH_MIN_CROSS_M]
+            under = grading.ground_under_deck(part, 4.0, [(p, g) for _at, p, g in hits], pl._z_raw) if hits else ()
+            out += [(n, at, p, float(z) + clear) for (at, p, _g), z in zip(hits, under)]
         out += [(n, at, p, _bridge_z(pl, q, p) + clear) for n, q, at, p in _bridges_under(run, [
             q for q in _levels(pl, bridges, bridges) if q[2] < level])]
         return [r for r in out if math.isfinite(r[3])], [float(v) for v in np.asarray(pl._z_raw(ln[[0, -1]]), np.float64).ravel()]
-    needs, ends = _kept(pl, "_smooth_bridge_needs", (_ends_of(ln), level, getattr(_who, "asks", False)), make)
+    was, _who.higher = getattr(_who, "higher", None), None      # (the roads under this one, not under the one that is asked for)
+    try:
+        needs, ends = _kept(pl, "_smooth_bridge_needs", (_ends_of(ln), level, getattr(_who, "asks", False)), make)
+    finally:
+        _who.higher = was
     z = dnp.interp(s, [0.0, _run(ln)], ends)
     # (the ground from beside the other bridge too: that one may be in the elevation data)
     bare = np.asarray(pl._z_raw(np.array([_at(ln, min(max(s + m, 0.0), _run(ln))) for m in (-BESIDE_DECK_M, 0.0, BESIDE_DECK_M)])), np.float64)
@@ -3871,7 +3938,7 @@ def _covers():
             half = q.road_half + (0.0 if wide is None else dnp.interp(at, run, np.asarray(wide, np.float64)))
             by = (off < half + (0.0 if m else COVER_BY_M)) & ~kept & (over or off < far - 0.1)
             if by.any():
-                out.append((np.where(off < half, np.where(by, off / half, np.inf), np.inf),
+                out.append((np.where(by & (off < half), off / np.maximum(half, 1e-9), np.inf),
                             dnp.interp(at, run, np.asarray(q.z, np.float64)) + lift, over, q.rank, by))
         return out
 
@@ -3998,6 +4065,25 @@ def _kept(pl, name, key, make):
     if got[2]:
         revisit.carry(got[2])
     return got[0]
+
+
+def _digest(*what):
+    """a key of lines, names and numbers, and of lists of them, by what they hold"""
+    import numpy as np
+    h = hashlib.blake2b(digest_size=16)
+
+    def add(q):
+        if isinstance(q, (list, tuple)):
+            h.update(b"[%d" % len(q))
+            for v in q:
+                add(v)
+        elif isinstance(q, np.ndarray):
+            h.update(repr((q.shape, q.dtype.str)).encode())
+            h.update(np.ascontiguousarray(q))
+        else:
+            h.update(repr(q).encode() + b",")
+    add(what)
+    return h.digest()
 
 
 def _tunnel_rows(feats):
@@ -4847,6 +4933,35 @@ def _within_m(pts, e, r, less=False):
     return n[d < r if less else d <= r]
 
 
+def _corners(lines):
+    """(4, n) the low and the high corner of each of n lines"""
+    import numpy as np
+    if not lines:
+        return np.zeros((4, 0))
+    pts, at = np.concatenate(lines), np.r_[0, np.cumsum([len(ln) for ln in lines])[:-1]]
+    return np.concatenate([np.minimum.reduceat(pts, at), np.maximum.reduceat(pts, at)], axis=1).T.copy()
+
+
+def _by(box, lo, hi):
+    """the numbers of the lines (_corners) whose box touches the box lo-hi, in their order"""
+    import numpy as np
+    return np.flatnonzero((box[0] <= hi[0]) & (box[1] <= hi[1]) & (box[2] >= lo[0]) & (box[3] >= lo[1])).tolist()
+
+
+def _meets(pts, r):
+    """whether another one of the points lies within r m of each"""
+    import numpy as np
+    order = np.argsort(pts[:, 0], kind="stable")
+    q, out = pts[order], np.zeros(len(pts), bool)
+    for k in range(1, len(q)):          # (each with the k-th after it from west to east, as long as any is near enough)
+        by = np.flatnonzero(q[k:, 0] - q[:-k, 0] <= r)
+        if not len(by):
+            break
+        by = by[dnp.hypot(*(q[by + k] - q[by]).T) <= r]
+        out[order[by]] = out[order[by + k]] = True
+    return out
+
+
 def _run(line):
     """m along a line"""
     import numpy as np
@@ -4870,6 +4985,8 @@ def _foot_near(line, pts, far):
     import numpy as np
     off, at, far = np.full(len(pts), np.inf), np.zeros(len(pts)), far + 0.01
     near = np.flatnonzero(((pts >= line.min(0) - far) & (pts <= line.max(0) + far)).all(1))
+    if not len(near):
+        return off, at
     a, ab = line[:-1], np.diff(line, axis=0)
     s, lo, hi = np.r_[0.0, np.cumsum(dnp.hypot(*ab.T))], np.minimum(a, line[1:]) - far, np.maximum(a, line[1:]) + far
     for n in range(0, len(near), FOOT_POINTS):
@@ -5245,11 +5362,11 @@ def _lanes_half(p):
 def _near_plans(plans):
     """a function: the numbers of a cell's plans that lie at the n-th one at another height, in their order"""
     import numpy as np
-    box = np.array([p.bbox for _f, p in plans], np.float64).reshape(-1, 4)
+    x0, y0, x1, y1 = np.array([p.bbox for _f, p in plans], np.float64).reshape(-1, 4).T.copy()
     low, high = (np.array([float(fn(p.z)) if len(p.z) else 0.0 for _f, p in plans]) for fn in (np.min, np.max))
 
     def near(n):
-        on = ((box[:, :2] <= box[n, 2:]) & (box[:, 2:] >= box[n, :2])).all(1) & (np.maximum(high[n] - low, high - low[n]) > HANG_FROM_M)
+        on = (x0 <= x1[n]) & (x1 >= x0[n]) & (y0 <= y1[n]) & (y1 >= y0[n]) & (np.maximum(high[n] - low, high - low[n]) > HANG_FROM_M)
         on[n] = False
         return np.flatnonzero(on).tolist()
     return near

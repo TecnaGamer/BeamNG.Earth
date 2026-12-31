@@ -536,16 +536,29 @@ fx._who.ordinary = None
 together, fx._who.solved = 99, {}
 own = bridge(81, (40, [(np.array([1000.0, 0.0]), 100.0, 0.0)]))
 z = cw.solve([own, bridge(61, x0=1000.0, at=6.0)], diagnostics={})
-box = np.array([[1000.0, 0.0, 1000.0, 0.0]])
-rise = fx._street_up(own["w"].streets[0], [(np.array([[1000.0, 0.0]]), np.array([6.0]), np.array([True]))], box)
+
+
+def onto(ends, xy, z, br):
+    """how much higher a street with these ends [((x, y), m to there, its ground)] lies for a road at height z along xy"""
+    on = [(n, 0, j) for n, _m, j in fx._lie_on(np.array([e for e, _m, _g in ends]), [xy], 3.0)]
+    return fx._street_up(dict(ends=ends), on, {0: (xy, [(z, br)])})
+
+
+rise = onto(own["w"].streets[0]["ends"], np.array([[1000.0, 0.0]]), np.array([6.0]), np.array([True]))
 check("a street that climbs to its own bridge near by is as much higher", 2.0 < rise < 3.0 and abs(z[0][40] - 6.4 - rise) < 0.01)
-up = lambda m, h=6.0, br=True: fx._street_up(dict(ends=[(np.array([0.0, 0.0]), m, 0.0)]), [(np.array([[0.0, 0.0]]), np.array([h]), np.array([br]))], 0.0 * box)
+up = lambda m, h=6.0, br=True: onto([(np.array([0.0, 0.0]), m, 0.0)], np.array([[0.0, 0.0]]), np.array([h]), np.array([br]))
 check("the whole height at the end of its ramp, less further on, none past it", up(0.0) == 6.0 and 2.0 < up(100.0) < 4.0 and up(250.0) == 0.0)
 check("nothing by an end on the ground", up(0.0, h=0.3) == 0.0)
 over_node = np.stack([np.arange(-8.0, 9.0, 4.0), np.zeros(5)], axis=1), np.full(5, 6.0), np.ones(5, bool)
-node = lambda br: fx._street_up(dict(ends=[(np.array([0.0, 0.0]), 30.0, 0.0)]), [(over_node[0], over_node[1], br)], np.array([[-8.0, 0.0, 8.0, 0.0]]))
+node = lambda br: onto([(np.array([0.0, 0.0]), 30.0, 0.0)], *over_node[:2], br)
 check("streets that meet under a bridge do not lead onto it", node(over_node[2]) == 0.0)
 check("they do where the bridge ends", node(np.array([True, True, True, False, False])) > 4.0)
+rng = np.random.default_rng(3)
+some, roads_ = rng.uniform(-60.0, 60.0, (900, 2)), [np.cumsum(rng.uniform(-3.0, 3.0, (n, 2)), axis=0) + rng.uniform(-50.0, 50.0, 2) for n in (1, 9, 40, 200)]
+far = [[np.hypot(*(ln - p).T) for ln in roads_] for p in some]
+check("the points of the roads near an end are those of all of them looked at one by one", fx._lie_on(some, roads_, 3.0) == [
+    (n, m, int(np.argmin(d))) for n, by in enumerate(far) for m, d in enumerate(by) if d.min() <= 3.0]
+    and len(fx._lie_on(some, roads_, 3.0)) > 50 and fx._lie_on(some[:0], roads_, 3.0) == fx._lie_on(some, [], 3.0) == [])
 
 # an interchange is solved level by level: what lies under a bridge and what goes on from it may be solved after it
 class Bare:
