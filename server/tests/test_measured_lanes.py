@@ -271,20 +271,33 @@ class FirstVisitTest(Base):
         """(lines, inputs asked) of a first visit whose lidar file is kept (or the CIP cell's); no other source."""
         md, rz = self.provider("motorway")
         made, gaps = self.lines_file(md.cache_dir, identity), json.dumps([["mot", [-82.7, 41.2], [-82.71, 41.2]]]).encode()
-        with open(made, "rb") as fh:
-            npz = fh.read()
         p = rz._path("lidar", KEY)
-        if not cip_cell:
+        reader = None
+        if cip_cell:
+            # Supply the same build at the reader boundary. Direct mode reads
+            # sections from md.cip without calling the standalone file writer.
+            name = "z:" + rz._section_source(p)
+            with np.load(made, allow_pickle=False) as arrays:
+                sections = {name: dict(arrays), name + ".gaps": gaps}
+            reader = mock.Mock()
+            reader.one.side_effect = lambda key, part: sections.get(part)
+            reader.many.side_effect = lambda key, parts: {part: sections[part] for part in parts}
+        else:
+            with open(made, "rb") as fh:
+                npz = fh.read()
             os.makedirs(os.path.dirname(p))
             for path, data in ((p, npz), (p + ".gaps.json", gaps)):
                 with open(path, "wb") as fh:
                     fh.write(data)
         with mock.patch.dict(os.environ, {lidarz.ENV: product}), \
-                mock.patch.object(cip, "any_reader", lambda: object() if cip_cell else None), \
-                mock.patch.object(cip, "roadz_files", lambda r, src, key: (npz, gaps)), \
+                mock.patch.object(cip, "any_reader", return_value=reader), \
+                mock.patch.object(md, "cip", reader), \
                 mock.patch.object(rz, "_lidar", side_effect=OSError("offline")) as read, \
                 mock.patch.object(rz, "_measured", side_effect=rz._measured) as asked:
             got = rz.lines("lidar", KEY)
+            if cip_cell:
+                self.assertEqual(os.path.isfile(p), not cip.DIRECT)
+                self.assertEqual(os.path.isfile(p + ".gaps.json"), not cip.DIRECT)
         return got, asked.call_count, read.call_count
 
     def test_a_file_without_identity_asks_nothing(self):
