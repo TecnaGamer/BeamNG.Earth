@@ -44,6 +44,10 @@ SWAP = {"committed": ("begin", "photo", "in hm", "built", "commit", "heard"),
 # rendered and on the entry but not sent).
 PLACELESS = ("", "render raises", "send raises")
 ANYWHERE = ("late photo", "late whole photo", "snow", "evicted", "again", "again raises", "banks")
+# A block shown without a photo (its own skipped), its stand-in anywhere; the refresh, if any, all at once ("again") anywhere;
+# with every event but "" and "snow" a change of the snow anywhere too.
+BARE = {"": (), "snow": (), **dict.fromkeys(("render raises", "send raises"), ("again",)),
+        **{e: (e,) for e in ANYWHERE if e not in ("snow", "again raises")}}
 
 
 class Walk:
@@ -51,6 +55,7 @@ class Walk:
     late; R, R2 the refreshes'."""
 
     def __init__(self, loop, how, event, lacks):
+        self.bare, how = how.startswith("bare "), how.removeprefix("bare ")
         self.real, self.how, self.event, self.lacks = loop, how, event, lacks
         self.gates, self.tries, self.wrong = {}, [], []
         self.made = {}                          # (photo -> the snow generation it was drawn at, does it lack imagery)
@@ -62,19 +67,28 @@ class Walk:
             hm_committed=[KEY], hm_sent=[KEY], base_rev=itertools.count(1), base_skipped=set(), base_backoff={},
             imagery=object(), photo_pool=object(), block_pools=None, hm_pool=None, ui_pool=None, terrain=self.terrain,
             retire_terrain=list, remove_off_loop=list, is_abandoned=lambda aid: False, base_name=lambda key: "base",
-            quick_base_name=lambda key: "quick", _base_from_revisit=lambda *a, **k: (None, None),
-            base_revisit_key=lambda *a, **k: "bk", _base_elsewhere=self.elsewhere, _base_keep=self.keep)
+            quick_base_name=lambda key: "Q", _base_from_revisit=lambda *a, **k: (None, None),
+            base_revisit_key=lambda *a, **k: "bk", _base_elsewhere=self.elsewhere, _base_keep=self.keep,
+            hm_inflight={}, seat_tries={}, roads_rebuild=set(), roads_need={}, evict_heightmaps=lambda fresh: None,
+            quick_lock=contextlib.nullcontext(), quick_running={}, quick_made={}, _far_quick=self.stand_in)
+        srv._quick_once = functools.partial(S._quick_once, srv)
         srv.note_base = lambda key, name: S.note_base(srv, key, name)
         srv.connections = [SimpleNamespace(send=self.send, loop=SimpleNamespace(
-            call_soon_threadsafe=lambda fn: fn(), call_later=lambda _s, fn, *a: self.tries.append((fn, a))))]
+            call_soon_threadsafe=lambda fn: self.soon(fn), call_later=lambda _s, fn, *a: self.tries.append((fn, a))))]
         self.conn = SimpleNamespace(
             s=srv, base_busy=False, send=self.send, spawn=loop.create_task, loop=self, roads=SimpleNamespace(), active=1,
             closing=False, veg=None, signs=SimpleNamespace(refresh=lambda: None), terrain_msg=self.terrain_msg,
             rim_skirt=False, SWAP_BUILD_S=5.0, SWAP_COMMIT_S=5.0,
             _block_digest=lambda info: how == "same" or info["ter"])
-        srv.hm[KEY] = {"base": self.paint("P", True), "ter": "old", "heightmap": "old.png", "stale": "old"}
-        srv.note_base(KEY, "P")
-        self.mod = "P"
+        self.mod = None if self.bare else self.paint("P", True)
+        srv.hm[KEY] = {"base": self.mod, "ter": "old", "heightmap": "old.png", "stale": "old"}
+        srv.note_base(KEY, self.mod)
+        if self.bare:                           # (its photo skipped; the stand-in made, not on the loop yet)
+            srv.base_stale.add(KEY)
+            srv.base_skipped.add(KEY)
+            self.soon = lambda fn: setattr(self, "quick", fn)
+            self.quick_later()
+        self.soon = lambda fn: fn()
 
     # -- the threads
     def paint(self, name, lacks):
@@ -85,6 +99,14 @@ class Walk:
         (srv.base_stale.add if lacks else srv.base_stale.discard)(KEY)
         S._base_snow_note(srv, name, srv.snow_gen)
         return name
+
+    def stand_in(self, *_a, **_k):
+        """A stand-in drawn from what the far field shows: the snow of the start, never all of the imagery."""
+        self.made["Q"] = (0, True)
+        return "Q"
+
+    def quick_later(self):
+        S._quick_later(self.srv, self.srv.anchors[1], *KEY[1:])
 
     def elsewhere(self, *_a, **_k):
         if self.event == "render raises" or self.event == "again raises" and "R" in self.made:
@@ -117,7 +139,11 @@ class Walk:
         await self.gate("in hm")
         if self.how.endswith("failed"):
             raise RuntimeError("no block")
-        info = self.srv.hm[KEY] = {"base": name, "ter": "new", "heightmap": "new.png"}
+        info = {"base": name, "ter": "new", "heightmap": "new.png", "zoom": 0, "seconds": 0.0, "zBase": 0.0,
+                "maxHeight": 1.0, "q": 1.0}
+        built = Future()
+        built.set_result(info)
+        S._hm_done(self.srv, KEY, built)        # (the real publication)
         await self.gate("built")
         return info
 
@@ -177,6 +203,11 @@ class Walk:
             f = Future()
             f.set_result((self.paint("L", name == "late photo"), [], 0.0))
             S._base_later(srv, KEY, f)
+        elif name == "stand-in":
+            self.quick()
+        elif name == "stand-in made":   # (_quick_later came to it only now)
+            srv.base_snow_gens.pop("Q", None)
+            self.quick_later()
         elif name == "snow":
             S.snow_changed(srv)
         elif name == "evicted":         # (what evict_heightmaps takes; the car is elsewhere, the mod shows it no more)
@@ -207,7 +238,8 @@ class Walk:
             fn(*a)
         if RECORD and self.mod and not self.committing:
             rec = srv.photo_shown.get(KEY)
-            if (rec is None or rec.name != self.mod or rec.facts[0] != self.made[self.mod][0]) and not (rec and rec.owed):
+            known = rec is not None and rec.name == self.mod and (rec.facts or (None,))[0] == self.made[self.mod][0]
+            if not known and not (rec and rec.owed):
                 self.wrong.append(f"the record is not of the photo shown, after {name!r}")
 
     def listed(self):
@@ -242,6 +274,8 @@ class Walk:
         broken = lambda name, what: [what] * self.made[name][1] + ["snow"] * (self.made[name][0] < srv.snow_gen)
         if shown:
             out += [(what, shown[0], shown[0]) for what in broken(shown, "shown")]
+        elif not self.gone:             # (the level's flat ground)
+            out.append(("shown", "-", "-"))
         if entry in self.made and entry != shown:
             self.terrain_msg(KEY, info)
             if not self.listed():
@@ -249,7 +283,7 @@ class Walk:
         return out
 
 
-def schedules():
+def schedules(stand_in="stand-in"):
     """(how, event, does N lack imagery, the steps)"""
     for how, swap in SWAP.items():
         n = len(swap) + len(REFRESH)
@@ -265,9 +299,24 @@ def schedules():
                 for i in range(first, n + 1):
                     for lacks in (True,) if event.startswith("late") else (False, True):
                         yield how, event, lacks, steps[:i] + (event,) + steps[i:]
+    for how, swap in SWAP.items():
+        for event, more in BARE.items():
+            for steps in anywhere(swap, (stand_in, *("snow",) * bool(event), *more)):
+                if event != "banks" or steps.index("banks") > steps.index(swap[-1]):
+                    for lacks in (True,) if event.startswith("late") else (False, True):
+                        yield "bare " + how, event, lacks, steps
 
 
-def walk(every=1):
+def anywhere(steps, more):
+    """steps with each of more put anywhere between them, in every order."""
+    if not more:
+        yield steps
+        return
+    for i in range(len(steps) + 1):
+        yield from anywhere(steps[:i] + more[:1] + steps[i:], more[1:])
+
+
+def walk(orders=None):
     """{schedule: its faults} of the schedules with any; and how many there were."""
     now, found, n = [], {}, 0
 
@@ -275,7 +324,7 @@ def walk(every=1):
         nonlocal n
         loop = asyncio.get_running_loop()
         loop.set_exception_handler(lambda *_a: None)
-        for how, event, lacks, steps in itertools.islice(schedules(), 0, None, every):
+        for how, event, lacks, steps in orders or schedules():
             n += 1
             now[:] = [w := Walk(loop, how, event, lacks)]
             for name in steps:

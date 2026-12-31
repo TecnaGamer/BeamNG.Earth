@@ -7296,9 +7296,14 @@ class Server:
                 return None
         # The photo is made and its future completed outside the lock (that
         # wakes the waiters); the key is retired even when make() raises.
+        # (the snow generation before what it is drawn from is read: a change after that owes the block another photo
+        # once this one is sent, _base_rec; what ice it shows is not known: all counts)
+        gen0 = getattr(self, "snow_gen", 0)
         try:
             try:
                 name = make()
+                if name:
+                    Server._base_snow_note(self, name, gen0)
             except BaseException as exc:
                 future.set_exception(exc)
                 raise
@@ -7767,6 +7772,11 @@ class Server:
                  info["zBase"], info["maxHeight"], round(1 / info["q"]))
         old = self.hm.get(key)
         self.hm[key] = info
+        # (its photo took the block off the list when it was drawn; its snow may have changed since, and a version swap may
+        # drop it unsent, so that nothing judges it: Codex r279-round2, ice13)
+        facts = (getattr(self, "base_snow_gens", None) or {}).get(info.get("base"))
+        if facts is not None and Server._snow_block_since(self, facts[0], key, facts[1]):
+            self.base_stale.add(key)
         if old and old.get("ter") != info.get("ter"):
             self.retire_terrain(block_files(old))
         tries = getattr(self, "seat_tries", None)
