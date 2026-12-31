@@ -38,7 +38,10 @@ pub const LEAN_SHED_MB: i64 = 700;
 pub const LEAN_ROTATE_MB: i64 = 1000;
 pub const EMERGENCY_SHED_MB: i64 = 500;
 pub const EMERGENCY_ROTATE_MB: i64 = 800;
-pub const SMALL_FACTS_CELLS: i64 = 192;
+// Entries too, as many as a desktop keeps (roads.FACTS_MEM_KEPT). 192 made work again, most of all below 14 GB, where
+// the map data cache is small as well: 11 tiles in a dense city centre took 605 s against 396 s at 12 GB, 373 s against
+// 313 s at 14.5 GB. Same files; peak memory no higher, nor for two road processes together at 10 GB (2026-12-31).
+pub const SMALL_FACTS_CELLS: i64 = 640;
 pub const SMALL_SHED_MB: i64 = 1400;
 pub const TINY_SHED_MB: i64 = 1000;
 pub const LOW_FREE_FRAC: f64 = 0.08;
@@ -248,13 +251,15 @@ mod tests {
         assert_eq!(lean_caches(320, 80, 1 << 26, 4), (128, 32, 1 << 24, 4));
     }
     #[test]
-    fn lean_keeps_the_facts_of_a_dense_tiles_cells() {
-        // About 8 entries a cell: 96 held some 12 cells, fewer than a dense tile's plans read. "small" manages with
-        // fewer: its map data cache keeps the decoded layers, and the facts stay on them.
+    fn small_tiers_keep_the_facts_of_a_dense_tiles_cells() {
+        // About 8 entries a cell: 96 held some 12 cells and 192 some 24, fewer than a dense tile's plans read.
         for tier in ["lean", "emergency"] {
             assert_eq!(small_caches(Some(7.8), tier).facts, 384);
         }
-        assert_eq!(small_caches(Some(15.5), "small").facts, 192);
+        // ("small" at each of its map data sizes, and with the memory unknown)
+        for gb in [Some(10.), Some(13.5), Some(15.5), None] {
+            assert_eq!(small_caches(gb, "small").facts, 640);
+        }
     }
     #[test]
     fn thresholds_require_both_resources() {
