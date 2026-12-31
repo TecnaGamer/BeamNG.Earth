@@ -6544,9 +6544,18 @@ class Server:
     def _swap_back(self, key, was):
         """(stale_swap, event loop) The older version's block key stays, was: (its Shown, on base_stale?, its base_pending) at
         the swap's start. The other version's photo changed the last two, which are by the key alone: put back, unless the
-        mod was sent another photo since. (What its snow owes is on its Shown: _base_owe.)"""
+        mod was sent another photo since: then its entry names that one, or the block's next terrain message would show the
+        older one again, whose mark for missing imagery that photo took off the list. (What its snow owes is on its Shown: _base_owe.)"""
         rec, listed, pending = was
-        if key not in self.hm or getattr(self, "photo_shown", {}).get(key) is not rec or not hasattr(self, "base_stale"):
+        info, now = self.hm.get(key), getattr(self, "photo_shown", {}).get(key)
+        if info is None or not hasattr(self, "base_stale"):
+            return
+        if now is not rec:
+            old = info.get("base")
+            if now is not None and now.name != old:
+                info["base"] = now.name
+                if old:                 # (its files go with the block, evict_heightmaps)
+                    info.setdefault("old_bases", []).append(old)
             return
         if pending is None:
             self.base_pending.pop(key, None)
@@ -7212,6 +7221,8 @@ class Server:
                     # froze in its TextureCooker (a pads refresh's block whose photo came a second after it, Billings
                     # 2026-11-11: "File changed [hm_2_0_384_5.ter]", the game hung)
                     self.quick_pool.submit(self._photo_lawns, key, info["ter"], info["layers"], photo[0], info, snow)
+            elif info is not None and info["base"] != name:     # (a given-up version swap's block's, the older block has
+                self.base_stale.add(key)        # its own: the two differ, painted once more)
             for c in list(self.connections):    # (the mod drops another anchor's)
                 c.send({"type": "block_base", "anchorId": key[0], "cx": key[1], "cy": key[2],
                         "base": f"{self.vfs_dir}/{name}", "baseSize": size})

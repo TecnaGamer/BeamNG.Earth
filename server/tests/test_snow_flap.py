@@ -902,6 +902,8 @@ class DrawnFromTest(unittest.TestCase):
         self.assertEqual(ok, how in ("committed", "same"))
         self.assertEqual(srv.hm[key]["ter"] == old["ter"], how != "committed", "the block the mod shows")
         self.shows(how)
+        if how != "committed":      # (its next terrain message shows the same, or names none)
+            self.assertIn(srv.hm[key]["base"], (None, self.mod[key]), how)
         self.drawn[key] = self.made[self.mod[key]]
 
     def listed(self, key):
@@ -1168,6 +1170,33 @@ class DrawnFromTest(unittest.TestCase):
             key = self.begin((8, 0))
             self.swap(key, "committed", naip=naip)
             self.assertEqual(self.listed(key), bool(naip))
+
+    def test_after_a_given_up_swap_a_terrain_message_shows_the_same_photo(self):
+        """The shown photo lacks imagery; during a swap, given up later, the mod is sent another photo with all of it, by a
+        refresh or as the new block's late one, which takes the mark off the list. The block sent again after that (its
+        rock, asked for again) names its entry's photo: the one shown, or the older one, listed; never that one for good."""
+        late, refresh = (lambda: self.late_photo(key)), (lambda: self.refresh(key))
+        for how, when, what in (("refused", "done", refresh), ("same", "done", refresh), ("late", "done", refresh),
+                                ("refused", "staged", refresh), ("refused", "staged", late), ("late", "done", late),
+                                ("refused", "after", late), ("late", "after", late)):
+            with self.subTest(how, when=when, late=what is late):
+                key, srv = self.begin((8, 0)), self.srv
+                old = self.mod[key]
+                srv.base_pending[key] = frozenset(("naip",))
+                srv.base_stale.add(key)
+                self.swap(key, how, no_photo=what is late, naip=("naip",), **({} if when == "after" else {when: what}))
+                if when == "after":
+                    self.assertTrue(self.listed(key))
+                    what()
+                shown = self.mod[key]
+                self.assertNotEqual(shown, old)
+                self.assertNotIn("naip", srv.base_pending[key])
+                # (a late one, sent while the entry names another: once more)
+                self.assertEqual(self.listed(key), what is late and when != "done")
+                self.send({"type": "terrain_refresh", "anchorId": key[0], **self.terrain_msg(key, srv.hm[key])})
+                self.shows()
+                self.assertTrue(self.mod[key] == shown or self.listed(key), "the photo without its imagery, for good")
+                self.assertEqual(self.mod[key], old if when == "after" else shown)
 
     def test_a_failed_builds_late_photo_takes_no_mark_away(self):
         """A swap's build fails before its own photo is done: that photo, done later and never sent, takes the block off
