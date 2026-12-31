@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import itertools
 import sys
+import threading
 import unittest
 from collections import OrderedDict
 from concurrent.futures import Future
@@ -661,6 +662,8 @@ class DrawnFromTest(unittest.TestCase):
         self.mod, self.held = {}, {}    # (the mod: block -> its photo's name; the swap's held ones)
         srv.connections, srv.vfs_dir = [SimpleNamespace(send=self.send, loop=SimpleNamespace(
             call_soon_threadsafe=lambda fn, *a: fn(*a), call_later=lambda _s, fn, *a: self.later.append((fn, a))))], "v"
+        srv.hm_inflight, srv.seat_tries, srv.roads_rebuild, srv.roads_need = {}, {}, set(), {}
+        srv.retire_terrain, srv.evict_heightmaps = list, lambda fresh: None
         srv.quick_base_name, self.later, self.sent = (lambda key: f"quick{key[1]:.0f}"), [], []
 
     def send(self, m):
@@ -825,7 +828,11 @@ class DrawnFromTest(unittest.TestCase):
             photo()
         if fails:
             raise RuntimeError("no block")
-        info = srv.hm[key] = {"base": name, "heightmap": n + ".png", "ter": n + ".ter"}
+        info = {"base": name, "heightmap": n + ".png", "ter": n + ".ter", "zoom": 0, "seconds": 0.0, "zBase": 0.0,
+                "maxHeight": 1.0, "q": 1.0}
+        built = Future()
+        built.set_result(info)
+        self.S._hm_done(srv, key, built)
         if done is not None:
             done()
         return info
@@ -918,7 +925,8 @@ class DrawnFromTest(unittest.TestCase):
         self.assertEqual(srv.hm[key]["ter"] == old["ter"], how != "committed", "the block the mod shows")
         if heard is None:           # (else the server cannot know which of two photos is shown)
             self.shows(how)
-        self.drawn[key] = self.made[self.mod[key]]
+        if key in self.mod:
+            self.drawn[key] = self.made[self.mod[key]]
 
     def listed(self, key):
         if len(key) == 3:               # (as base_refresh reads the list)
@@ -1569,6 +1577,65 @@ class SwapPhotoTest(unittest.TestCase):
                 m.shows()
                 m.away()
                 self.assertEqual(m.look(), {key} if committed else set())
+
+    def bare(self):
+        """A block shown without a photo (its own skipped), listed; its stand-in is made. -> what delivers that"""
+        m, key, held = self.m, self.m.begin((0, 0)), []
+        srv, loop = m.srv, m.srv.connections[0].loop
+        srv.photo_shown.clear(), m.mod.clear(), m.drawn.clear()
+        srv.hm[key]["base"] = None
+        srv.base_stale.add(key)
+        srv.quick_lock, srv.quick_running, srv.quick_made, srv.out_dir = threading.Lock(), {}, {}, "/nowhere"
+        srv._quick_once = lambda *a: self.earthd.Server._quick_once(srv, *a)
+        srv._far_quick = lambda *_a: m.made.setdefault("quick", m.spec(key)) and "quick"
+        with mock.patch.object(loop, "call_soon_threadsafe", held.append):
+            self.earthd.Server._quick_later(srv, m.anchor, *key[1:])
+        return key, held.pop()
+
+    def snow(self):
+        self.m.weather(self.m.field_of(8, 0))
+
+    def test_a_stand_in_sent_after_a_swap_is_judged_for_the_snow(self):
+        """The snow changes while the block's entry is out of hm for a swap, before the new block's photo is drawn or after
+        it (Codex ice13); that photo is dropped and the stand-in, drawn before, comes: one more paint. None without a change."""
+        for how in ("same", "refused"):
+            for when in (None, "out", "photo"):
+                with self.subTest(how, snow=when):
+                    m, (key, deliver) = self.m, self.bare()
+                    m.swap(key, how, **({when: self.snow} if when else {}))
+                    deliver()
+                    self.assertEqual(m.mod, {key: "quick"})
+                    self.assertEqual(m.listed(key), when is not None)
+                    if when:
+                        m.refresh(key)
+                        m.shows()
+                        self.assertFalse(m.listed(key))
+
+    def test_a_block_published_after_a_snow_change_is_listed(self):
+        """The new block's photo took the block off the list; the snow changed before its entry came, and the swap drops it
+        unsent: the block, still without a photo, is listed. Not without a change."""
+        for how in ("same", "refused"):
+            for change in (None, self.snow):
+                with self.subTest(how, change=bool(change)):
+                    m, (key, _deliver) = self.m, self.bare()
+                    m.swap(key, how, photo=change)
+                    self.assertEqual((m.mod, m.listed(key)), ({}, bool(change)))
+
+    def test_a_refresh_looks_at_what_is_owed(self):
+        """The photo of a swap given up took the block off the list; base_refresh itself puts it back for its snow."""
+        for change in (None, self.snow):
+            with self.subTest(change=bool(change)):
+                m, key, seen = self.m, self.m.begin((0, 0)), []
+                if change:
+                    change()
+                m.swap(key, "refused")
+                self.assertNotIn(key, m.srv.base_stale)
+                m.srv.base_stale.add("another")         # (an empty list is not looked at)
+                m.srv.imagery = object()
+                with mock.patch.object(self.earthd.fast, "require", lambda *a: None), mock.patch.object(
+                        self.earthd.fast._ef, "photo_refresh_key", lambda *a: seen.append(key in m.srv.base_stale), create=True):
+                    self.earthd.Connection.base_refresh(SimpleNamespace(s=m.srv, base_busy=False), 1)
+                self.assertEqual(seen, [bool(change)])
 
     def test_a_block_never_sent_is_listed_for_a_snow_change(self):
         """A block built ahead with a stand-in photo, whose refresh failed and took both marks: a snow change lists it as

@@ -7772,11 +7772,12 @@ class Server:
                  info["zBase"], info["maxHeight"], round(1 / info["q"]))
         old = self.hm.get(key)
         self.hm[key] = info
-        # (its photo took the block off the list when it was drawn; its snow may have changed since, and a version swap may
-        # drop it unsent, so that nothing judges it: Codex r279-round2, ice13)
-        facts = (getattr(self, "base_snow_gens", None) or {}).get(info.get("base"))
-        if facts is not None and Server._snow_block_since(self, facts[0], key, facts[1]):
-            self.base_stale.add(key)
+        if key not in (getattr(self, "photo_shown", None) or {}):
+            # (no photo of it is shown, whose record would list it. This one took the block off the list when it was drawn;
+            # its snow may have changed since, and a version swap may drop it unsent: Codex r279-round2, ice13)
+            facts = (getattr(self, "base_snow_gens", None) or {}).get(info.get("base"))
+            if facts is not None and Server._snow_block_since(self, facts[0], key, facts[1]):
+                self.base_stale.add(key)
         if old and old.get("ter") != info.get("ter"):
             self.retire_terrain(block_files(old))
         tries = getattr(self, "seat_tries", None)

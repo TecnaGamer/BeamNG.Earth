@@ -1,11 +1,16 @@
 """Every order of the steps of a photo refresh (Connection.base_refresh) and a version swap (Connection.stale_swap) of one
 block, with one more event anywhere between them (tq 728): what the mod shows afterwards, what the block's entry names and
-whether the block is listed for another photo. The faults dev had before the photo record (Server.photo_shown) are pinned
-(DEV_FAULTS; tq 886 is to end them): no order may have another one, and none may lose the snow.
+whether the block is listed for another photo. The block is shown with a photo, or without one, its stand-in to come
+("bare"). The faults dev had before the photo record (Server.photo_shown) are pinned (DEV_FAULTS; tq 886 is to end them): no
+order may have another one, and none may lose the snow.
 
-Both coroutines are the server's; the steps are let go one by one on one event loop, no thread and no clock. The model of the
-mod is core.lua's: a staged block's photo is shown at the mod's own commit, which the server hears of later; block_base's is
-shown at once; of a message with the .ter in use only the rock is taken (_banksLate)."""
+Both coroutines are the server's, and so are the publication (_hm_done), the late photo and the stand-in's way to the mod; the
+steps are let go one by one on one event loop, no thread and no clock. The model of the mod is core.lua's: a staged block's
+photo is shown at the mod's own commit, which the server hears of later; block_base's is shown at once; of a message with the
+.ter in use only the rock is taken (_banksLate).
+
+Not walked: a stand-in made only after the snow changed, from far textures that still have the old snow. It counts as drawn
+with the new one and the block is not listed: as on dev."""
 import asyncio
 import collections
 import contextlib
@@ -52,7 +57,7 @@ BARE = {"": (), "snow": (), **dict.fromkeys(("render raises", "send raises"), ("
 
 class Walk:
     """One schedule. Photos: P shown at the start, without all its imagery, listed; N the new block's; L the same, come
-    late; R, R2 the refreshes'."""
+    late; R, R2 the refreshes'; Q the stand-in, of a block shown without a photo at the start ("bare")."""
 
     def __init__(self, loop, how, event, lacks):
         self.bare, how = how.startswith("bare "), how.removeprefix("bare ")
@@ -87,7 +92,7 @@ class Walk:
             srv.base_stale.add(KEY)
             srv.base_skipped.add(KEY)
             self.soon = lambda fn: setattr(self, "quick", fn)
-            self.quick_later()
+            S._quick_later(srv, srv.anchors[1], *KEY[1:])
         self.soon = lambda fn: fn()
 
     # -- the threads
@@ -104,9 +109,6 @@ class Walk:
         """A stand-in drawn from what the far field shows: the snow of the start, never all of the imagery."""
         self.made["Q"] = (0, True)
         return "Q"
-
-    def quick_later(self):
-        S._quick_later(self.srv, self.srv.anchors[1], *KEY[1:])
 
     def elsewhere(self, *_a, **_k):
         if self.event == "render raises" or self.event == "again raises" and "R" in self.made:
@@ -205,9 +207,6 @@ class Walk:
             S._base_later(srv, KEY, f)
         elif name == "stand-in":
             self.quick()
-        elif name == "stand-in made":   # (_quick_later came to it only now)
-            srv.base_snow_gens.pop("Q", None)
-            self.quick_later()
         elif name == "snow":
             S.snow_changed(srv)
         elif name == "evicted":         # (what evict_heightmaps takes; the car is elsewhere, the mod shows it no more)
@@ -263,8 +262,8 @@ class Walk:
     def faults(self):
         """What is broken for good at the end, the block being on no list: (what, the photo with the fault, the photo shown)
         with what: "shown", the photo shown lacks imagery; "entry", the one the entry names does, which the block's next
-        message puts in its place; "snow", either was drawn before the snow changed. (The entry naming another photo that
-        lacks nothing is no fault to see.)"""
+        message puts in its place; "snow", either was drawn before the snow changed; "-" for a photo: none. (The entry
+        naming another photo that lacks nothing is no fault to see.)"""
         srv, out = self.srv, [(w, "", "") for w in self.wrong]
         assert not self.conn.base_busy and self.swap.done(), "a step is missing"
         info = srv.hm.get(KEY)
@@ -283,7 +282,16 @@ class Walk:
         return out
 
 
-def schedules(stand_in="stand-in"):
+def anywhere(steps, more):
+    """steps with each of more put anywhere between them, in every order."""
+    if not more:
+        yield steps
+        return
+    for i in range(len(steps) + 1):
+        yield from anywhere(steps[:i] + more[:1] + steps[i:], more[1:])
+
+
+def schedules():
     """(how, event, does N lack imagery, the steps)"""
     for how, swap in SWAP.items():
         n = len(swap) + len(REFRESH)
@@ -301,22 +309,13 @@ def schedules(stand_in="stand-in"):
                         yield how, event, lacks, steps[:i] + (event,) + steps[i:]
     for how, swap in SWAP.items():
         for event, more in BARE.items():
-            for steps in anywhere(swap, (stand_in, *("snow",) * bool(event), *more)):
+            for steps in anywhere(swap, ("stand-in", *("snow",) * bool(event), *more)):
                 if event != "banks" or steps.index("banks") > steps.index(swap[-1]):
                     for lacks in (True,) if event.startswith("late") else (False, True):
                         yield "bare " + how, event, lacks, steps
 
 
-def anywhere(steps, more):
-    """steps with each of more put anywhere between them, in every order."""
-    if not more:
-        yield steps
-        return
-    for i in range(len(steps) + 1):
-        yield from anywhere(steps[:i] + more[:1] + steps[i:], more[1:])
-
-
-def walk(orders=None):
+def walk():
     """{schedule: its faults} of the schedules with any; and how many there were."""
     now, found, n = [], {}, 0
 
@@ -324,7 +323,7 @@ def walk(orders=None):
         nonlocal n
         loop = asyncio.get_running_loop()
         loop.set_exception_handler(lambda *_a: None)
-        for how, event, lacks, steps in orders or schedules():
+        for how, event, lacks, steps in schedules():
             n += 1
             now[:] = [w := Walk(loop, how, event, lacks)]
             for name in steps:
@@ -355,36 +354,62 @@ def by_class(found):
     return out
 
 
-SCHEDULES = 54070
+SCHEDULES = 73646
 # The faults of dev 4532e3977, by this walk run against its earthd.py: how the swap ends, what is broken (Walk.faults), the
 # photo with the fault, the one shown: in how many orders, by the event (PLACELESS, ANYWHERE). Never more; dev's lost snow
-# (2156 orders) is not here. Of these 13703 orders with a fault 2747 have none now: after a commit, and with "snow".
+# (5383 faults in 5297 orders) is not here. Of the 17296 orders with a fault of these 5100 have none now: most of a block
+# shown without a photo, the others after a commit or with "snow".
 DEV_FAULTS = """
-committed   entry L R:    0    0    0  106    0    0    0    0    0    0
-committed   entry N -:    0    0    0    0    0    0  573    0    0    0
-committed   entry N R:   32    0    0    0    0   96   68  133  118   48
-committed   shown L L:    0    0    0   95    0    0    0    0    0    0
-committed   shown N N:   11  100   75    0    0   27   34   84  152   12
-failed      entry P L:    0    0    0   33  220    0    0    0    0    0
-failed      shown L L:    0    0    0   33    0    0    0    0    0    0
-failed      shown P P:   29   46   44    0    0  145  129   45   55   55
-late        entry P L:    0    0    0   25  655    0    0    0    0    0
-late        entry P R:   30    0    0  104  133   78   32   77   77   45
-late        shown L L:    0    0    0   25    0    0    0    0    0    0
-late        shown P P:   60  185  200    0    0  291  133  117  141  103
-late failed entry P L:    0    0    0   20  330    0    0    0    0    0
-late failed shown L L:    0    0    0   20    0    0    0    0    0    0
-late failed shown P P:   33   95  105    0    0  177   82   57   71   60
-refused     entry P -:    0    0    0    0    0    0  358    0    0    0
-refused     entry P L:    0    0    0   61  900    0    0    0    0    0
-refused     entry P R:   21    0    0   57   96   33   51   68   68   28
-refused     shown L L:    0    0    0   61    0    0    0    0    0    0
-refused     shown P P:   96  181  177    0    0  422  355  196  238  158
-same        entry P -:    0    0    0    0    0    0  358    0    0    0
-same        entry P L:    0    0    0   61  900    0    0    0    0    0
-same        entry P R:   21    0    0   57   96   33   51   68   68   28
-same        shown L L:    0    0    0   61    0    0    0    0    0    0
-same        shown P P:   96  181  177    0    0  422  355  196  238  158
+bare committed   entry N -:    0    0    0    0    0    0  126    0    0    0
+bare committed   entry N Q:    0   30    7    0    0    0    0    0    0    0
+bare committed   entry N R:    0    0    0    0    0    0    0   54    0    0
+bare committed   entry Q L:    0    0    0    0   21    0    0    0    0    0
+bare committed   shown N N:    0  168  147    0    0    0    0   45    0    0
+bare committed   shown Q Q:    1   68   47    0   52    2    5   21    0    2
+bare failed      shown - -:    0    0   24    0    0    0    0    0    0    0
+bare failed      shown Q Q:    4  120   96    0    0   15   48   66    0   18
+bare late        entry Q -:    0    0    0    0    0    0   10    0    0    0
+bare late        entry Q L:    0    0    0    0   24    0    0    0    0    0
+bare late        entry Q R:    0    0    0    0    0    0    0   33    0    0
+bare late        shown - -:    1   54  105    0    0    3    4   16    0    3
+bare late        shown Q Q:    5  266  215    0   16   18   28   95    0   21
+bare late failed shown - -:    0    0   53    0    0    0    0    0    0    0
+bare late failed shown Q Q:    5  210  157    0    0   18   28   70    0   21
+bare refused     entry Q -:    0    0    0    0    0    0   44    0    0    0
+bare refused     entry Q L:    0    0    0    0   12    0    0    0    0    0
+bare refused     entry Q R:    0    0    0    0    0    0    0    7    0    0
+bare refused     shown - -:    3  149  185    0    0    7   23   46    0    7
+bare refused     shown Q Q:    3  155  119    0   29    7   17   54    0    9
+bare same        entry Q -:    0    0    0    0    0    0   70    0    0    0
+bare same        entry Q L:    0    0    0    0   12    0    0    0    0    0
+bare same        entry Q R:    0    0    0    0    0    0    0    7    0    0
+bare same        shown - -:    3  149  185    0    0    7   23   46    0    7
+bare same        shown Q Q:    3  155  119    0   29    7   17   54    0    9
+committed        entry L R:    0    0    0  106    0    0    0    0    0    0
+committed        entry N -:    0    0    0    0    0    0  573    0    0    0
+committed        entry N R:   32    0    0    0    0   96   68  133  118   48
+committed        shown L L:    0    0    0   95    0    0    0    0    0    0
+committed        shown N N:   11  100   75    0    0   21   34   84  152   12
+failed           entry P L:    0    0    0   33  220    0    0    0    0    0
+failed           shown L L:    0    0    0   33    0    0    0    0    0    0
+failed           shown P P:   29   46   44    0    0  145  129   45   55   55
+late             entry P L:    0    0    0   25  655    0    0    0    0    0
+late             entry P R:   30    0    0  104  133   74   32   77   77   45
+late             shown L L:    0    0    0   25    0    0    0    0    0    0
+late             shown P P:   60  185  200    0    0  291  133  117  141  103
+late failed      entry P L:    0    0    0   20  330    0    0    0    0    0
+late failed      shown L L:    0    0    0   20    0    0    0    0    0    0
+late failed      shown P P:   33   95  105    0    0  177   82   57   71   60
+refused          entry P -:    0    0    0    0    0    0  358    0    0    0
+refused          entry P L:    0    0    0   61  900    0    0    0    0    0
+refused          entry P R:   21    0    0   57   96   36   51   68   68   28
+refused          shown L L:    0    0    0   61    0    0    0    0    0    0
+refused          shown P P:   96  181  177    0    0  264  355  196  238  158
+same             entry P -:    0    0    0    0    0    0  358    0    0    0
+same             entry P L:    0    0    0   61  900    0    0    0    0    0
+same             entry P R:   21    0    0   57   96   36   51   68   68   28
+same             shown L L:    0    0    0   61    0    0    0    0    0    0
+same             shown P P:   96  181  177    0    0  264  355  196  238  158
 """
 
 
