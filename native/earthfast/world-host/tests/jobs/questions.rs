@@ -283,3 +283,22 @@ fn a_block_that_fails_again_and_again_costs_no_worker_each_time() {
     // It has come: nothing is remembered.
     assert_eq!(b.files().iter().filter(|n| n.ends_with(".ter")).count(), 2);
 }
+
+#[test]
+fn every_worker_knows_which_blocks_have_to_wait() {
+    let words = ["ask 1", "ask 1", "good"];
+    let (mut b, source) = bench(&words, Reply::Failed("gone".into()), Duration::ZERO);
+    let mut settings = setup::settings(&b.top, Path::new(FAKE));
+    settings.limits.pause = Duration::from_secs(60);
+    let shared = Shared::with_supply(settings, Some(source));
+    // Each of the two attempts is another worker's.
+    for _ in 0..2 {
+        b.owner = Some(Owner::new(shared.clone()));
+        assert_eq!(b.bad(), Kind::Supply);
+    }
+    let before = b.counts();
+    assert_eq!(before.1, 2);
+    b.owner = Some(Owner::new(shared));
+    assert_eq!(b.bad(), Kind::Supply);
+    assert_eq!(b.counts(), before);
+}

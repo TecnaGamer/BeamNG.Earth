@@ -330,6 +330,29 @@ fn all_indexes_or_none() {
 }
 
 #[test]
+fn indexes_that_cannot_be_kept_are_none() {
+    let (temp, web) = (Temp::new("full-indexes"), Arc::<Web>::default());
+    for (n, second) in SECOND.iter().enumerate() {
+        let url = format!("{HOST}/{}.c1.index.json", second.name);
+        web.has(&url, index(n, json!([])).to_string().as_bytes());
+    }
+    let way = ("https://t.example/".to_owned(), web.clone() as _);
+    let read = || {
+        let read = Source::new(&temp.0, None, None).second(Some(&way), RELEASE);
+        read.map(|all| all.len())
+    };
+    // A file where the last one's folder should be.
+    let folder = temp.0.join("mapdata/raw/bnwt").join(RELEASE);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("places"), "").unwrap();
+    let why = read().unwrap_err();
+    let want = "places: it cannot be kept in the cache: ";
+    assert!(why.starts_with(want), "{why}");
+    std::fs::remove_file(folder.join("places")).unwrap();
+    assert_eq!(read(), Ok(4));
+}
+
+#[test]
 fn the_switch_file_names_their_release() {
     let on = json!({"bnwt": {"enabled": true, "release": RELEASE}});
     for (set, switch, want) in [

@@ -206,6 +206,8 @@ pub struct Shared {
     left: Abandoned,
     /// What the first worker decided for the whole session: part of the cache keys and of the output.
     run: Mutex<Value>,
+    /// The oldest first. For all workers: one learns from the others' attempts.
+    lacking: Mutex<Vec<Lack>>,
 }
 
 impl Shared {
@@ -219,6 +221,7 @@ impl Shared {
             supply,
             left: Abandoned::new(&settings.options.out_dir),
             run: Mutex::new(Value::Null),
+            lacking: Mutex::default(),
             settings,
         })
     }
@@ -254,8 +257,6 @@ pub struct Owner {
     asked: u64,
     /// How long the last job had open questions.
     waited: Duration,
-    /// The oldest first.
-    lacking: Vec<Lack>,
     unknown: BTreeSet<String>,
 }
 
@@ -271,7 +272,6 @@ impl Owner {
             mb: None,
             asked: 0,
             waited: Duration::ZERO,
-            lacking: Vec::new(),
             unknown: BTreeSet::new(),
         }
     }
@@ -692,21 +692,28 @@ impl Owner {
     }
 
     /// Remember a block that map data was missing for, or forget it.
-    fn lacks(&mut self, block: ([u64; 4], usize), result: &Result<Built, Fault>) {
-        let found = self.lacking.iter().position(|lack| lack.block == block);
-        let before = found.map(|i| self.lacking.remove(i));
+    fn lacks(&self, block: ([u64; 4], usize), result: &Result<Built, Fault>) {
+        let mut lacking = self
+            .shared
+            .lacking
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let found = lacking.iter().position(|lack| lack.block == block);
+        let before = found.map(|i| lacking.remove(i));
         match result {
             Err(fault) if fault.kind == Kind::Supply => {
                 let times = before.map_or(0, |lack| lack.times) + 1;
                 let rest = rest(times, self.limits().pause);
                 if !rest.is_zero() {
                     let seconds = rest.as_secs_f64();
-                    say(&format!("{times} times in a row, not again for {seconds:.0} s"));
+                    say(&format!(
+                        "{times} times in a row, not again for {seconds:.0} s"
+                    ));
                 }
-                if self.lacking.len() == LACKING {
-                    self.lacking.remove(0);
+                if lacking.len() == LACKING {
+                    lacking.remove(0);
                 }
-                self.lacking.push(Lack {
+                lacking.push(Lack {
                     block,
                     fault: fault.clone(),
                     times,
@@ -714,7 +721,7 @@ impl Owner {
                 });
             }
             // Nothing was learned about its map data.
-            Err(_) => self.lacking.extend(before),
+            Err(_) => lacking.extend(before),
             Ok(_) => {}
         }
     }
@@ -730,9 +737,18 @@ impl Owner {
     ) -> Result<Built, Fault> {
         let ((lat, lon), (x, y)) = (block.place, block.center);
         let own = ([lat, lon, x, y].map(f64::to_bits), block.size);
-        let held = self.lacking.iter().find(|lack| lack.block == own);
-        if let Some(lack) = held.filter(|lack| Instant::now() < lack.until) {
-            return Err(lack.fault.clone());
+        let held = {
+            let lacking = self
+                .shared
+                .lacking
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut held = lacking.iter().filter(|lack| lack.block == own);
+            held.find(|lack| Instant::now() < lack.until)
+                .map(|lack| lack.fault.clone())
+        };
+        if let Some(fault) = held {
+            return Err(fault);
         }
         let result = self.build_now(block, control, serial, retry);
         self.lacks(own, &result);

@@ -102,23 +102,38 @@ impl<T: Send + 'static> Wants<T> {
 
     /// The file from its host. What is not whole or not right is not kept.
     fn ask(self, client: &Arc<Client>, url: String) -> Result<T, String> {
+        // Without a copy, the next start asks again.
+        self.wait(client, url, false)
+    }
+
+    /// The same for a file that the Python worker reads from the cache: it is
+    /// of no use if it cannot be kept there.
+    fn need(self, client: &Arc<Client>, url: String) -> Result<T, String> {
+        self.wait(client, url, true)
+    }
+
+    fn wait(self, client: &Arc<Client>, url: String, needed: bool) -> Result<T, String> {
         let patience = self.patience;
-        let told = self.begin(client, url)?;
+        let told = self.begin(client, url, needed)?;
         told.recv_timeout(patience)
             .unwrap_or_else(|_| Err("no answer in time".into()))
     }
 
     /// The same, but the answer comes later.
-    fn begin(self, client: &Arc<Client>, url: String) -> Result<Answer<T>, String> {
+    fn begin(self, client: &Arc<Client>, url: String, needed: bool) -> Result<Answer<T>, String> {
         let client = Arc::clone(client);
         let (tell, told) = mpsc::channel();
         let ask = move || {
             let got = client.get(&url, self.limit, &AtomicBool::new(false));
             let got = got.and_then(|body| {
                 let got = (self.check)(&body)?;
-                // Without a copy, the next start asks again.
-                let _ = store::put(&self.path, &body, |_| false);
-                Ok(got)
+                match store::put(&self.path, &body, |_| false) {
+                    // Another program may have put it there meanwhile.
+                    Err(e) if needed && self.copy(0.).is_none() => {
+                        Err(format!("it cannot be kept in the cache: {e}"))
+                    }
+                    _ => Ok(got),
+                }
             });
             let _ = tell.send(got);
         };
@@ -284,7 +299,7 @@ impl Source {
                     check: Box::new(move |data| read(data).map_err(|why| why.to_string())),
                 };
                 let url = format!("{}/cip1/{overture}/{name}/cells.index.json", host.base);
-                wants.ask(&host.client, url)?
+                wants.need(&host.client, url)?
             }
         };
         Ok(Build {
@@ -325,7 +340,7 @@ impl Source {
             let (base, client) = client.as_ref().ok_or("not in the cache")?;
             // bnwt.index_url: the versions of the format and of the content.
             let url = format!("{base}/bnwt2/{overture}/{}.c1.index.json", archive.name);
-            Ok((archive.name, Err(wants.begin(client, url)?)))
+            Ok((archive.name, Err(wants.begin(client, url, true)?)))
         };
         // Asked for at the same time.
         let asked: Vec<Result<_, String>> = SECOND.into_iter().map(ask).collect();
@@ -579,6 +594,30 @@ mod tests {
             assert!(build(&mut source(&temp, &web), &named, elevation).is_err());
             assert_eq!((temp.files().len(), web.asked().len()), (0, asked));
         }
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_kept_is_none() {
+        let (temp, web) = (Temp::new("full"), Arc::new(Web::default()));
+        let on = json!({"cip": {"enabled": true, "release": RELEASE}});
+        web.has(
+            &format!("t/cip1/{RELEASE}/latest.json"),
+            json!({"build": BUILD}).to_string(),
+        );
+        web.has(
+            &format!("t/cip1/{RELEASE}/{BUILD}/cells.index.json"),
+            index(),
+        );
+        // Files where the folders should be: nothing can be written there.
+        old(&temp, "cdn", "", 0.);
+        old(&temp, "mapdata/raw/cip", "", 0.);
+        let why = build(&mut source(&temp, &web), &on, "0.0.13").unwrap_err();
+        assert!(why.starts_with("it cannot be kept in the cache: "), "{why}");
+        // latest.json is only for this server: it was used without a copy.
+        assert_eq!(web.asked().len(), 2);
+        fs::remove_file(temp.0.join("mapdata/raw/cip")).unwrap();
+        let got = build(&mut source(&temp, &web), &on, "0.0.13");
+        assert_eq!(got.unwrap(), BUILD);
     }
 
     #[test]
