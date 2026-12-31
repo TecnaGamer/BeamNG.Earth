@@ -89,12 +89,21 @@ impl Fault {
             "disk" => Kind::Disk,
             "memory" => Kind::Memory,
             "failed" => Kind::Failed,
+            "supply" => Kind::Supply,
             _ => return None,
         };
-        let said = format!("{}: {}", text("type", 80)?, text("text", 500)?);
+        let (name, said) = (text("type", 80)?, text("text", 500)?);
+        let said = match kind {
+            // The player reads this.
+            Kind::Supply => format!("The map data of this place cannot be read: {said}"),
+            _ => format!("{name}: {said}"),
+        };
+        let fault = Self::new(kind, said);
         Some(Self {
             trace: text("trace", 4000)?,
-            ..Self::new(kind, said)
+            // The worker has dropped a damaged file: the next one asks for it.
+            again: fault.again || kind == Kind::Supply,
+            ..fault
         })
     }
 }
@@ -430,14 +439,10 @@ impl Owner {
             if let Some(why) = why {
                 lacks.get_or_insert_with(|| (Fault::new(Kind::Supply, why), Instant::now()));
             }
-            match asking {
-                Some(since) if questions.is_empty() => {
-                    self.waited += since.elapsed();
-                    asking = None;
-                }
-                None if !questions.is_empty() => asking = Some(Instant::now()),
-                _ => {}
+            if let Some(since) = asking.take() {
+                self.waited += since.elapsed();
             }
+            asking = (!questions.is_empty()).then(Instant::now);
             // The limits are read before the channel: an answer that is there is always used.
             let now = start.elapsed().as_secs_f64();
             let mut verdict = None;
@@ -498,7 +503,7 @@ impl Owner {
                     let heard = questions.hear(&head, process.n, &mut self.asked, supply);
                     if let Err(text) = heard {
                         self.end(&text);
-                        return Err(Fault::new(Kind::Answer, text));
+                        return Err(lack(Fault::new(Kind::Answer, text)));
                     }
                 }
                 Some(Ok(head)) => match self.reply(&head) {
@@ -593,13 +598,14 @@ impl Owner {
         mut attempt: impl FnMut(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         for attempt_no in [1, 2] {
-            let (begun, asked) = (Instant::now(), self.asked);
+            let (begun, before) = (Instant::now(), (self.started, self.asked));
             let result = attempt(self);
             let seconds = begun.elapsed().as_secs_f64();
             let mb = self.mb.map_or("?".into(), |mb| format!("{mb:.0}"));
             let mut spent = format!("worker {}, {seconds:.1} s, {mb} MB", self.started);
-            // (a new worker counts from one again)
-            let asked = self.asked.checked_sub(asked).unwrap_or(self.asked);
+            // A new worker counts from one again.
+            let same = self.started == before.0;
+            let asked = self.asked - if same { before.1 } else { 0 };
             if asked > 0 {
                 let waited = self.waited.as_secs_f64();
                 spent += &format!(", {asked} questions for files, waited {waited:.1} s");
@@ -622,6 +628,8 @@ impl Owner {
                 // Nobody asked for this: the worker has read an old list.
                 Kind::Cancelled => self.shared.left.renew(),
                 Kind::Memory => self.leave("out of memory"),
+                // What it made without the files must not come into the next block.
+                Kind::Supply => self.leave("map data that its job needed did not come"),
                 _ => {}
             }
             if last {

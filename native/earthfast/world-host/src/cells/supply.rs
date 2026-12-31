@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How long a question waits for a host that does not answer.
+/// How long a question waits for the next one of its cells.
 #[derive(Clone, Copy)]
 pub struct Patience {
     pub first: Duration,
@@ -84,7 +84,11 @@ impl Supply for ForJobs {
             cells,
             pause: self.patience.pause,
             next: None,
+            patience,
             end: Instant::now() + patience,
+            left: None,
+            came: false,
+            cause: None,
             away: self.away.clone(),
         })
     }
@@ -122,7 +126,13 @@ struct Wanted {
     pause: Duration,
     /// When to ask again.
     next: Option<Instant>,
+    patience: Duration,
     end: Instant,
+    /// Cells that had not come at the last look, and whether one has come since the first.
+    left: Option<usize>,
+    came: bool,
+    /// Why the host has not brought them, if it has failed since then.
+    cause: Option<String>,
     away: Arc<AtomicBool>,
 }
 
@@ -136,14 +146,27 @@ impl Order for Wanted {
             self.ticket = self.source.ask(&self.cells);
             self.next = None;
         }
-        let (cause, away) = match self.ticket.state() {
+        let state = self.ticket.state();
+        let left = self.ticket.left();
+        if self.left.is_some_and(|before| left < before) {
+            (self.came, self.end, self.cause) = (true, now + self.patience, None);
+        }
+        self.left = Some(left);
+        let (cause, away) = match state {
             State::Waiting if now < self.end => return Reply::Waiting,
-            State::Waiting => ("no answer".into(), true),
+            State::Waiting => {
+                let slow = || "the download takes too long".into();
+                (self.cause.take().unwrap_or_else(slow), !self.came)
+            }
             State::Ready => {
                 self.away.store(false, Ordering::Relaxed);
                 return Reply::Ready;
             }
-            State::Failed { lasting: false, .. } if now < self.end => {
+            State::Failed {
+                cause,
+                lasting: false,
+            } if now < self.end => {
+                self.cause = Some(cause);
                 self.next = Some(now + self.pause);
                 return Reply::Waiting;
             }
@@ -239,6 +262,21 @@ mod tests {
         *set.clock.0.lock().unwrap() += 3600.;
         while end(ask(&supply, &[0])) != Reply::Ready {}
         assert!(!supply.away.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_question_waits_as_long_as_its_cells_keep_coming() {
+        let set = Set::new("slow");
+        let supply = supply(&set, 600);
+        // The directories, so that each cell below is one request.
+        assert_eq!(end(ask(&supply, &[0, 5])), Reply::Ready);
+        set.change(|part, _, body| {
+            let time = if part == "a" { 400 } else { 850 };
+            thread::sleep(Duration::from_millis(time));
+            Ok(body)
+        });
+        let order = ask(&supply, &[1, 7]);
+        assert_eq!(end(order), Reply::Ready);
     }
 
     #[test]

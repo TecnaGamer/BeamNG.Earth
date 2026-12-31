@@ -79,7 +79,7 @@ fn a_job_goes_on_when_its_files_are_there() {
 }
 
 #[test]
-fn a_job_without_its_files_fails_once_and_the_worker_goes_on() {
+fn a_job_without_its_files_fails_once_and_the_worker_is_replaced() {
     let why = "HTTP 503";
     let (mut b, _) = bench(&["ask 1", "good"], Reply::Failed(why.into()), SOON);
     let fault = b.build(&BLOCK, &WANTED).unwrap_err();
@@ -87,8 +87,8 @@ fn a_job_without_its_files_fails_once_and_the_worker_goes_on() {
     let answer = json!({"n": 1, "answer": 1, "ok": false, "why": why});
     assert_eq!(heard(&b), [answer]);
     b.good();
-    // Not repeated, and the anchor is off the list of left ones again.
-    assert_eq!(b.counts(), (1, 2));
+    // Not repeated. The next worker knows nothing of what was made without them.
+    assert_eq!(b.counts(), (2, 2));
     assert_eq!(b.seen().last().unwrap()["listed"], "");
 }
 
@@ -143,6 +143,19 @@ fn a_worker_that_dies_while_it_waits_is_replaced() {
     // The new worker counts from one again.
     assert_eq!(source.asked.lock().unwrap().len(), 2);
     assert_eq!(heard(&b), [json!({"n": 1, "answer": 1, "ok": true})]);
+}
+
+#[test]
+fn a_worker_that_finds_a_cell_damaged_is_replaced_and_the_job_repeated() {
+    let (mut b, _) = bench(&["fault supply", "good"], Reply::Ready, SOON);
+    b.good();
+    assert_eq!(b.counts(), (2, 2));
+    let (mut b, _) = bench(&["fault supply", "fault supply"], Reply::Ready, SOON);
+    let fault = b.build(&BLOCK, &WANTED).unwrap_err();
+    assert_eq!(fault.kind, Kind::Supply);
+    let text = "The map data of this place cannot be read: ";
+    assert!(fault.text.starts_with(text), "{}", fault.text);
+    assert_eq!(b.counts(), (2, 2));
 }
 
 #[test]

@@ -492,15 +492,14 @@ jobworker.KINDS.update(ask=ask, late=late)
     def test_questions_and_answers_in_any_order(self):
         w = self.worker(script(self.ASK))
         w.ask("ask", n=3)
-        xs = [self.question(w, 1, k) for k in (1, 2, 3)]
+        for k in (1, 2, 3):
+            self.question(w, 1, k)
         self.reply(w, 3)
         self.reply(w, 1, ok=False, why="HTTP 503")
         self.reply(w, 1)                                        # (too late: nobody waits for it)
         self.reply(w, 2)
-        want = ["there"] * 3
-        want[xs[0]] = "NoFiles: HTTP 503"
-        got = w.read()
-        self.assertEqual((got["n"], got["ok"]), (1, {"out": want}))
+        got = w.read()                                          # (whatever the job says: it is given up)
+        self.assertEqual((got["n"], got["fault"]["kind"], got["fault"]["text"]), (1, "supply", "HTTP 503"))
         w.ask("ask", n=1)                                       # (the number goes on in the next job)
         self.question(w, 2, 4)
         self.reply(w, 4)
@@ -536,6 +535,13 @@ jobworker.KINDS.update(ask=ask, late=late)
         w.ask("ask", n=1, cancel=True)
         self.question(w, 1, 1)
         self.assertEqual(w.read()["ok"], {"out": ["Abandoned: "]})
+
+    def test_a_cancelled_job_does_not_ask_on(self):
+        w = self.worker(script(self.ASK))
+        w.ask("ask", n=30, cancel=True)                         # (16 ask, and nobody after them)
+        for k in range(1, 17):
+            self.question(w, 1, k)
+        self.assertEqual(w.read()["ok"], {"out": ["Abandoned: "] * 30})
 
     def test_a_wrong_answer_ends_the_process(self):
         right = {"n": 1, "answer": 1, "ok": True}
@@ -587,6 +593,10 @@ class CellTest(Case):
 
     def cell_worker(self, there=(), index=None):
         """A worker that finds only the build's index and these cells, and none of the layers' own files."""
+        self.place(there, index)
+        return self.next_worker()
+
+    def place(self, there=(), index=None):
         import shutil
         cache, user, out = self.folders()
         shutil.rmtree(os.path.join(cache, "mapdata"))
@@ -594,13 +604,36 @@ class CellTest(Case):
         self.top.mkdir(parents=True)
         (self.top / "index.json").write_text(json.dumps(index or self.index), encoding="utf-8")
         self.bring(there)
-        return self.worker(folders=(cache, user, out), env={
+        self.at = cache, user, out
+
+    def next_worker(self, run=None):
+        return self.worker(folders=self.at, run=run, env={
             "BNE_V2_CIP": "on", "BNE_V2_CIP_BUILD": self.build, "BNGE_OVERTURE_RELEASE": self.RELEASE,
             "BNGEARTH_ASK_CELLS": "1"})
 
+    def cell_file(self, k):
+        return self.top / "tiles" / str(k[0]) / str(k[1]) / f"{k[2]}.cip"
+
+    def bringing(self, keys):
+        self.bring(keys)
+        return {"ok": True}
+
+    def wanted(self):
+        """The block's files as the layers' own files make them."""
+        if not hasattr(type(self), "whole"):
+            w = self.worker()
+            self.assertTrue(w.call("build", **job(0))["ok"]["roadsComplete"])
+            type(self).whole = self.files(w.out, "hm_1_0_0_0")
+        return self.whole
+
+    def same(self, w, serial):
+        want, mine = self.wanted(), self.files(w.out, f"hm_1_0_0_{serial}")
+        self.assertEqual(sorted(mine), sorted(want))
+        self.assertEqual([k for k in want if mine[k] != want[k]], [])
+
     def bring(self, keys):
         for z, x, y in keys:
-            path = self.top / "tiles" / str(z) / str(x) / f"{y}.cip"
+            path = self.cell_file((z, x, y))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(self.cells[z, x, y])
 
@@ -616,41 +649,69 @@ class CellTest(Case):
             w.raw(frame({"n": got["n"], "answer": got["ask"], **answer(asked[-len(got["keys"]):])}))
 
     def test_a_block_is_the_same_wherever_its_map_comes_from(self):
-        def bring(keys):
-            self.bring(keys)
-            return {"ok": True}
-        plain = self.worker()
-        got = plain.call("build", **job(0))
-        self.assertTrue(got["ok"]["roadsComplete"], got)
-        want = self.files(plain.out, "hm_1_0_0_0")
         for there in ((), self.cells):
             with self.subTest(there=len(there)):
                 w = self.cell_worker(there)
                 self.assertEqual(w.hello["ok"]["cells"], {"build": self.build})
                 w.ask("build", **job(0))
-                got, asked = self.finish(w, bring)
+                got, asked = self.finish(w, self.bringing)
                 self.assertTrue(got["ok"]["roadsComplete"], got)
                 self.assertEqual(len(asked), len(set(asked)))
                 self.assertEqual(not asked, bool(there))
                 self.assertLessEqual(set(asked), set(self.cells))
-                mine = self.files(w.out, "hm_1_0_0_0")
-                self.assertEqual([k for k in want if mine[k] != want[k]], [])
-                self.assertEqual(sorted(mine), sorted(want))
+                self.same(w, 0)
                 w.ask("build", **job(1, 256.0))         # (the next one finds them)
-                self.assertEqual(set(self.finish(w, bring)[1]) & set(asked), set())
+                self.assertEqual(set(self.finish(w, self.bringing)[1]) & set(asked), set())
 
-    def test_without_its_cells_a_block_is_not_whole(self):
-        w = self.cell_worker()
+    def given_up(self, w, answer, said):
+        """The job ends in a fault with this reason, and a later worker of the same session builds the block whole."""
+        got, asked = self.finish(w, answer)
+        self.assertEqual((got["fault"]["kind"], got["fault"]["type"]), ("supply", "Lost"), got)
+        self.assertRegex(got["fault"]["text"], said)
+        w.close()
+        w = self.next_worker(w.hello["ok"]["run"])
+        w.ask("build", **job(1))
+        got, again = self.finish(w, self.bringing)
+        self.assertTrue(got["ok"]["roadsComplete"], got)
+        self.same(w, 1)
+        return asked, again
+
+    def test_without_one_of_its_cells_there_is_no_block(self):
+        middle = sorted(self.cells)[len(self.cells) // 2]
+        for name, answer, said in (("none", lambda _: {"ok": False, "why": "HTTP 503"}, "^HTTP 503$"),
+                                   ("wrong", lambda _: {"ok": True}, "^cell .* is not in the cache$")):
+            with self.subTest(name):
+                w = self.cell_worker([k for k in self.cells if k != middle])
+                w.ask("build", **job(0))
+                self.assertEqual(self.given_up(w, answer, said), ([middle], [middle]))
+
+    def test_an_empty_cell_is_only_believed_when_the_host_has_seen_it(self):
+        middle = sorted(self.cells)[len(self.cells) // 2]
+        w = self.cell_worker(self.cells)
+        self.cell_file(middle).write_bytes(b"")                 # (as a power cut leaves it)
         w.ask("build", **job(0))
-        got, asked = self.finish(w, lambda _: {"ok": False, "why": "HTTP 503"})
-        self.assertTrue(asked)
-        self.assertFalse("ok" in got and got["ok"]["roadsComplete"] and got["ok"]["surfaceComplete"], got)
-        # A host that says "there" and is wrong is not asked for ever.
-        w = self.cell_worker()
+        got, asked = self.finish(w, self.bringing)
+        self.assertEqual(asked, [middle])
+        self.assertTrue(got["ok"]["roadsComplete"], got)
+        self.same(w, 0)
+        w = self.cell_worker(self.cells)
+        east = 14, middle[1] + 1, middle[2]                     # (the block does not touch it)
+        self.cell_file(east).write_bytes(b"")
         w.ask("build", **job(0))
-        got, asked = self.finish(w, lambda _: {"ok": True})
-        self.assertFalse("ok" in got and got["ok"]["roadsComplete"] and got["ok"]["surfaceComplete"], got)
-        self.assertLess(len(asked), 10 * len(self.cells))
+        got, asked = self.finish(w, lambda _: {"ok": True})     # (the build has no content there: asked for once)
+        self.assertEqual((asked, "ok" in got), ([east], True), got.get("fault"))
+        w.ask("build", **job(1))
+        self.assertEqual(self.finish(w, None)[1], [])
+
+    def test_a_damaged_cell_is_asked_for_again(self):
+        middle = sorted(self.cells)[len(self.cells) // 2]
+        good = self.cells[middle]
+        for name, bad in (("table", good[:9]), ("body", good[:-400] + bytes(400))):
+            with self.subTest(name):
+                w = self.cell_worker(self.cells)
+                self.cell_file(middle).write_bytes(bad)
+                w.ask("build", **job(0))
+                self.assertEqual(self.given_up(w, None, "^cell .* is damaged$"), ([], [middle]))
 
     def test_a_build_of_other_code_is_refused(self):
         inputs = {**self.index["inputs"], "code": {**self.index["inputs"]["code"], "pipeline": -1}}

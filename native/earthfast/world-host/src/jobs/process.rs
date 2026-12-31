@@ -41,7 +41,7 @@ pub fn program(text: &str) -> Result<Vec<String>, String> {
 
 /// Not for the worker: a secret of the Python server, what only native code reads (every unknown
 /// BNGE_* name would change the cache keys), and what earthd.py drops at its start.
-const KEPT_HERE: [&str; 15] = [
+const KEPT_HERE: [&str; 16] = [
     "BNGE_DEM_LEDGER_KEY",
     "BNGE_PINNED_DEM",
     "BNGE_ROAD_RELEASE",
@@ -53,6 +53,7 @@ const KEPT_HERE: [&str; 15] = [
     "BNGE_PICK_START",
     "BNGE_PICK_TITLE",
     "BNE_CUSTOM",
+    "BNGEARTH_ASK_CELLS",
     PROGRAM,
     "BNGE_DEC_NS",
     "BNGE_MT_START_BINDINGS",
@@ -249,6 +250,12 @@ pub(super) fn whole(head: &Message, name: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_host_tells_the_worker_to_ask_for_cells() {
+        let own = [("BNGEARTH_ASK_CELLS".into(), "1".into())];
+        assert_eq!(environment(own, &[]), []);
+    }
 
     #[test]
     fn the_worker_gets_the_players_choices_and_none_of_the_hosts_own_names() {

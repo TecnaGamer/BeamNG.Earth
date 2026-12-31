@@ -38,6 +38,8 @@ pub enum Fault {
     Host(String),
     /// Asking again does not help for now.
     Lasting(String),
+    /// This computer cannot keep the file. The player can change that at any time.
+    Unwritten(String),
     /// The file is not the one that its directories are from.
     Changed,
 }
@@ -194,10 +196,12 @@ fn keep(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> Result<(), Fault
     store::put(path, data, enough).map_err(unwritten)
 }
 
-fn unwritten(e: io::Error) -> Fault {
+pub(super) fn unwritten(e: io::Error) -> Fault {
     match e.kind() {
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => lasting("the disk is full"),
-        kind => lasting(&format!("the cache cannot be written: {kind}")),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            Fault::Unwritten("the disk is full".into())
+        }
+        kind => Fault::Unwritten(format!("the cache cannot be written: {kind}")),
     }
 }
 

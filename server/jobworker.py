@@ -123,8 +123,8 @@ def _send(f, data):
         os._exit(0)
 
 
-class NoFiles(OSError):
-    """The host did not bring the files."""
+class Lost(Exception):
+    """A map cell that the job needs cannot be had: no block is made without it."""
 
 
 class Questions:
@@ -135,45 +135,55 @@ class Questions:
 
     def __init__(self, f):
         self.f, self.turn = f, threading.Condition()
-        self.n, self.count, self.open = None, 0, {}     # open: {number: [its answer or None]}
+        self.n, self.count, self.open = None, 0, {}     # open: {number: [its answer or None]}, as the host counts them
+        self.lost = None                                # why the running job lacks a cell
 
     def begin(self, n):
         with self.turn:
-            self.n = n
+            self.n, self.lost = n, None
 
     def end(self, data):
         """The job's last frame. A thread that it left behind asks no more: the host would take it for a fault."""
         with self.turn:
             self.n = None
-            for wait in self.open.values():
-                wait[0] = "the job has ended"
             self.open.clear()
             self.turn.notify_all()
             _send(self.f, data)
 
+    def lose(self, why):
+        """-> what to raise when a cell cannot be had. The job is given up like one that a teleport left: any other
+        error would be taken for a source that failed, and roads planned without the cell would stay in the caches."""
+        import pools
+        with self.turn:
+            self.lost = self.lost or why
+            self.turn.notify_all()
+        return pools.Abandoned(why)
+
     def files(self, archive, keys):
-        """Return once the cache has a file for each of keys [(zoom, x, y)], 64 at most. NoFiles: it will not."""
+        """Return once the cache has a file for each of keys [(zoom, x, y)], 64 at most. Else pools.Abandoned."""
+        import pools
         import xproc
         with self.turn:
             n = self.n
-            while len(self.open) >= self.OPEN and self.n == n:
-                self.turn.wait(self.LOOK_S)
+
+            def wanted():
                 xproc.check_cancel()
-            if n is None or self.n != n:
-                raise NoFiles("no job runs")
+                if n is None or self.n != n or self.lost is not None:
+                    raise pools.Abandoned()
+            wanted()
+            while len(self.open) >= self.OPEN:
+                self.turn.wait(self.LOOK_S)
+                wanted()
             self.count += 1
             k, wait = self.count, [None]
-            self.open[k] = wait
+            self.open[k] = wait         # (until its answer comes, also when nobody waits for it any more)
             _send(self.f, pack({"n": n, "ask": k, "what": "files", "archive": archive, "keys": [list(v) for v in keys]}))
-            try:
-                while wait[0] is None:
-                    self.turn.wait(self.LOOK_S)
-                    xproc.check_cancel()
-            finally:
-                self.open.pop(k, None)
-                self.turn.notify_all()
+            while wait[0] is None:
+                self.turn.wait(self.LOOK_S)
+                if wait[0] is None:
+                    wanted()
         if wait[0] is not True:
-            raise NoFiles(wait[0])
+            raise self.lose(wait[0])
 
     def answered(self, head):
         """A frame of the host. One that comes too late, for a question that nobody waits for any more, is no fault."""
@@ -189,7 +199,7 @@ class Questions:
             if wait is not None:
                 if head["n"] != self.n:
                     raise ValueError(f"an answer for job {head['n']} during {self.n}")
-                del self.open[head["answer"]]   # (the first answer counts)
+                del self.open[head["answer"]]
                 wait[0] = ok or why
                 self.turn.notify_all()
 
@@ -429,28 +439,76 @@ def _cells():
 
 
 def _ask_for_cells():
-    """The host fetches the map cells (BNGEARTH_ASK_CELLS=1). Here a cell that is not on disk is only asked for."""
+    """The host fetches the map cells (BNGEARTH_ASK_CELLS=1). Here a cell that is not on disk is only asked for. One of
+    the build's cells that cannot be read ends the job (Questions.lose), it is never taken for land without content."""
     import bnwt
     import cip
+    import fast
+    import netfetch
+    plain_bytes, plain_section, plain_decode = cip.Reader._cell_bytes, cip.Reader.has_section, cip.decode_cell
+    brought, sound = set(), set()       # cells that the host has seen to, and those read whole here
+
+    def there(arch, sq):
+        """An empty file only counts when the host has seen it: a power cut can leave one."""
+        try:
+            return os.path.getsize(arch._tile_path(*sq)) > 0 or sq in brought
+        except OSError:
+            return False
 
     def read(reader, arch, squares, kind, stats, progress):
-        there = lambda sq: os.path.exists(arch._tile_path(*sq))         # noqa: E731
-        want = [sq for sq in squares if not there(sq)]
+        want = [sq for sq in squares if not there(arch, sq)]
         for i in range(0, len(want), Questions.KEYS):
             some = want[i:i + Questions.KEYS]
-            try:
-                _questions.files("cells", some)
-            except NoFiles as e:
-                raise bnwt.Unavailable(str(e)) from e
+            _questions.files("cells", some)
+            brought.update(some)
             for sq in some:
-                if not there(sq):
-                    raise bnwt.Unavailable(f"{sq}: not there, but the host says so")
+                if not there(arch, sq):
+                    raise _questions.lose(f"cell {sq[1]}/{sq[2]} is not in the cache")
         stats["tiles"] += len(squares)
         stats["fetched"] += len(want)
         stats["requests"] += bool(want)
         if progress is not None:
             progress(stats)
-    cip.Reader._read_squares = read
+
+    def damaged(key, e):
+        """Its file is dropped, so that the host brings it again."""
+        import logging
+        logging.getLogger("earthd.jobworker").warning("cell %s: damaged: %s", key, e)
+        try:
+            os.remove(cip.any_reader().archive()._tile_path(cip.ZOOM, key.x, key.y))
+        except OSError:
+            pass
+        return _questions.lose(f"cell {key.x}/{key.y} is damaged")
+
+    def cell_bytes(reader, key, kind):
+        arch, sq = reader.archive().open(kind), (cip.ZOOM, key.x, key.y)
+        if key.z != cip.ZOOM or not arch.covers_xy(sq):
+            return plain_bytes(reader, key, kind)       # (not in the build: its error)
+        if sq not in sound and not there(arch, sq):
+            reader.fetch_squares(arch, [sq], kind)
+        try:
+            b = plain_bytes(reader, key, kind)
+        except (bnwt.Unavailable, netfetch.FetchError) as e:
+            raise _questions.lose(f"cell {key.x}/{key.y} cannot be read") from e
+        if b and sq not in sound:
+            try:
+                fast._ef.cip_cell_info(b)
+            except ValueError as e:
+                raise damaged(key, e) from e
+        sound.add(sq)
+        return b
+
+    def has_section(reader, key, name):
+        arch, sq = reader.opened(), (key.z, key.x, key.y)
+        return (arch is None or sq in sound or there(arch, sq)) and plain_section(reader, key, name)
+
+    def decode_cell(key, cell, names=None):
+        try:
+            return plain_decode(key, cell, names)
+        except ValueError as e:
+            raise damaged(key, e) from e
+    cip.Reader._read_squares, cip.Reader._cell_bytes, cip.Reader.has_section = read, cell_bytes, has_section
+    cip.decode_cell = decode_cell
 
 
 def start(a):
@@ -581,7 +639,7 @@ def _no_memory(e):
 
 def fault(e):
     pools = sys.modules.get("pools")
-    kind = ("refused" if isinstance(e, Refused) else "memory" if _no_memory(e) else
+    kind = ("refused" if isinstance(e, Refused) else "supply" if isinstance(e, Lost) else "memory" if _no_memory(e) else
             "disk" if _disk_full(e) else
             "cancelled" if pools is not None and isinstance(e, pools.Abandoned) else "failed")
     try:
@@ -611,7 +669,15 @@ def _job(head, session):
     if type(head["kind"]) is not str or head["kind"] not in KINDS:
         raise Refused(f"kind: {head['kind']!r:.80} is not one of {', '.join(sorted(KINDS))}")
     import pools
-    return pools._call(KINDS[head["kind"]], (head["args"], session), {})
+    try:
+        done = pools._call(KINDS[head["kind"]], (head["args"], session), {})
+    except Exception as e:
+        if _questions.lost is None or _no_memory(e) or _disk_full(e):
+            raise
+        raise Lost(_questions.lost) from e
+    if _questions.lost is not None:         # (whatever went on without it)
+        raise Lost(_questions.lost)
+    return done
 
 
 _questions = None                   # this process's Questions, from main's start on

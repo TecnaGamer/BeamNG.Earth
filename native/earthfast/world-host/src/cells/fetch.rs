@@ -196,6 +196,11 @@ impl Cells {
 }
 
 impl Ticket {
+    /// How many cells have not come yet, by the last look.
+    pub(super) fn left(&self) -> usize {
+        self.open.len()
+    }
+
     /// Does not wait, not even for the disk.
     pub fn state(&mut self) -> State {
         let inner = Arc::clone(&self.inner);
@@ -229,7 +234,7 @@ impl Ticket {
             Some(Flight::Failed(why, _)) => {
                 fault = Some(match why {
                     Fault::Host(cause) => failed(cause, false),
-                    Fault::Lasting(cause) => failed(cause, true),
+                    Fault::Lasting(cause) | Fault::Unwritten(cause) => failed(cause, true),
                     Fault::Changed => failed("changed on the host", false),
                 });
                 true
@@ -454,7 +459,7 @@ impl Inner {
     /// cell: players show their logs, and those would tell where they were.
     fn line(&self, board: &mut Board, fault: &Fault, now: f64) -> Option<String> {
         let line = match fault {
-            Fault::Host(cause) | Fault::Lasting(cause) => cause,
+            Fault::Host(cause) | Fault::Lasting(cause) | Fault::Unwritten(cause) => cause,
             Fault::Changed => "changed on the host",
         };
         board.logged.retain(|_, at| now - *at < QUIET);
@@ -1035,6 +1040,18 @@ pub(super) mod tests {
         // The head, two directories and the two others: too far apart for one.
         assert_eq!(set.asked().len(), 5);
         assert_eq!((set.kept().1, set.file(1)), (2, None));
+    }
+
+    #[test]
+    fn a_full_disk_is_tried_again_at_the_usual_pace() {
+        let set = Set::new("full");
+        let inner = &set.cells.0;
+        let mut board = inner.board();
+        let full = super::super::part::unwritten(std::io::ErrorKind::StorageFull.into());
+        for _ in 0..3 {
+            let end = inner.failed(&mut board, cell(0), &full, 100.);
+            assert_eq!(end, 100. + HOLD);
+        }
     }
 
     #[test]
