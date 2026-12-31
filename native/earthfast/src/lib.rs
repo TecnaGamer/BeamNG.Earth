@@ -6,6 +6,7 @@
 // reason; `cargo clippy` fails on a new one.
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
 mod childenv;
+mod trafficcache;
 mod cliffcuts;
 mod powerplants;
 mod cellgrid;
@@ -6631,6 +6632,7 @@ fn exit_guard_test_callback(py: Python<'_>, callback: &Bound<'_, PyAny>, n: usiz
 #[pymodule(gil_used = true)]
 fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     childenv::register(m)?;
+    trafficcache::register(m)?;
     m.add_function(wrap_pyfunction!(countrymap::country_codes, m)?)?;
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;
     mirrorpaths::register(m)?;

@@ -3,6 +3,7 @@
 Only the eight standard configurations listed below are read. The generated
 TSStatic shapes belong in the player's temporary VFS, never in the mod tree.
 """
+from functools import cache
 from pathlib import Path
 import hashlib
 import json
@@ -19,6 +20,14 @@ ARCHIVE = 'content/vehicles/simple_traffic.zip'
 PREFIX = 'vehicles/simple_traffic/'
 CACHE = 'temp/beamngEarth/shapes/ambient_stock'
 RECIPE = 2
+
+
+@cache
+def _traffic_fast():
+    # Standalone model readers may start outside the launcher's server path.
+    # Cache the module only. Each binding still checks its own ABI.
+    import apppaths
+    return apppaths._fast()
 
 
 def read(z, name, limit=4_000_000, prefix=PREFIX):
@@ -321,32 +330,49 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _fleet():
+    fast = _traffic_fast()
+    fast.require_abi("TRAFFIC_CACHE_ABI", 1, "traffic cache")
+    return fast._ef
+
+
+def _members(z, *, agent):
+    # Bound the temporary metadata, even in archives with unrelated models.
+    directory = _fleet().TrafficDirectory(agent)
+    entries = z.infolist()
+    for i in range(0, len(entries), 512):
+        directory.extend([(m.filename, m.file_size, m.CRC) for m in entries[i:i+512]])
+    return directory.sorted()
+
+
 def intact(root, marker, stamp, cars=CARS):
+    native = _fleet()
     try:
-        if marker.stat().st_size > 64_000:
+        if marker.stat().st_size > native.TRAFFIC_MARKER_MAX:
             return False
         existing = json.loads(marker.read_bytes())
-        if existing['stamp']!=stamp or set(existing['cars']) != set(cars):
+        if existing['stamp'] != stamp:
             return False
-        for key in cars:
-            for suffix in ('','_body','_F','_R'):
-                name = key+suffix+'.cdae'
-                path = root/name
-                if path.stat().st_size > 16_000_000 or sha(path.read_bytes()) != existing['files'][name]:
-                    return False
+        names = native.traffic_files(list(cars), list(existing['cars']))
+        if names is None:
+            return False
+        for name in names:
+            path = root/name
+            if path.stat().st_size > native.TRAFFIC_SHAPE_MAX or sha(path.read_bytes()) != existing['files'][name]:
+                return False
         return True
     except (OSError,KeyError,ValueError,TypeError):
         return False
 
 
 def write_car(root, manifest, key, known, complete, body, axles, info):
-    info['sourceTriangles'] = sum(len(x[1])//3 for x in complete)
-    for suffix,pieces,cells in [('',complete,(None,.105,.26)),('_body',body,(None,.105,.26)),
-                                ('_F',axles['F'],(None,)),('_R',axles['R'],(None,))]:
-        data, levels = encode(pieces, known, key+suffix, cells)
-        if not suffix:
+    info['sourceTriangles'], outputs = _fleet().traffic_outputs(key, [len(x[1]) for x in complete])
+    pieces = (complete, body, axles['F'], axles['R'])
+    for i, ((shape, cells), part) in enumerate(zip(outputs, pieces, strict=True)):
+        data, levels = encode(part, known, shape, cells)
+        if i == 0:
             info['triangles'] = levels
-        name = key+suffix+'.cdae'
+        name = shape+'.cdae'
         atomic(root/name,data)
         manifest['files'][name] = sha(data)
     manifest['cars'][key] = info
@@ -357,12 +383,9 @@ def generate(archive, root, diagnostic):
     import earthfast
     marker = root/'fleet.json'
     with zipfile.ZipFile(archive) as z:
-        members = [(i.filename,i.file_size,i.CRC) for i in z.infolist()
-                   if i.filename.startswith(PREFIX) and i.filename.endswith(('.jbeam','.pc','.dae','.materials.json'))]
-        if len(members)>3000 or sum(i[1] for i in members)>1_000_000_000:
-            raise ValueError('unexpectedly large traffic archive')
+        members = _members(z, agent=False)
         stamp = sha(json.dumps([RECIPE, earthfast.VERSION, cdae.VERSION_WORD, CARS,
-                                sorted(members)]).encode())
+                                members]).encode())
         if intact(root,marker,stamp):
             return 'cached'
         diagnostic('Earth traffic: preparing local vehicle shapes for the first drive or after an update...')
