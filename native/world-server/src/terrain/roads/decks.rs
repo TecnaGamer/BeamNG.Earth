@@ -3,8 +3,7 @@
 //! server's own; here a prepared layer becomes theirs.
 //!
 //! One map cell, without lidar. Not here yet: the bridges between lidar
-//! stretches, the separations found in the elevation, a tunnel's joint that
-//! stays a portal beside a ramp (roads.RAMP_JOINTS), tunnel ends met in a
+//! stretches, the separations found in the elevation, tunnel ends met in a
 //! neighbour cell, the home cell's answer for a road's other copies, the
 //! deck widths of India's own rules, and the map's plain ranges that the
 //! road system rewrite takes instead (BNE_ROADSYS=surface).
@@ -30,15 +29,22 @@ const WIDEST_LEAST: f64 = 7.;
 const APART_M: f64 = 0.5;
 const SAMPLE_M: f64 = 5.;
 
-/// roads._level_prm.
-fn constants() -> [f64; 20] {
+/// roads._level_prm, and with it the rule that a tunnel's joint beside a ramp
+/// stays a portal (roads.RAMP_JOINTS). cell: the map cell of the layer; not
+/// known, no tunnel is held to go on past it.
+fn constants(cell: Option<Bounds>) -> [f64; 25] {
     let skew = [1., 1.5, 6., 30., libm::sin(20f64.to_radians()), 0.75];
     let gaps = [1., 60., 1.5, 0.75, 30., MIN_PART];
     let tunnels = [3., 0.35, 10., 30., 2., 60., 8.];
-    let mut out = [1.; 20]; // the last one: lidar stretches are allowed
+    let mut out = [0.; 25];
     out[..6].copy_from_slice(&skew);
     out[6..12].copy_from_slice(&gaps);
     out[12..19].copy_from_slice(&tunnels);
+    // Lidar stretches are allowed; the next one stays 0: only the map's plain
+    // ranges have end nodes.
+    out[19] = 1.;
+    let cell = cell.map_or([f64::NAN; 4], |c| [c.west, c.south, c.east, c.north]);
+    out[21..].copy_from_slice(&cell);
     out
 }
 
@@ -242,9 +248,11 @@ impl Prepared<'_> {
     /// ground: the width of every road drawn on the ground, from the map
     /// alone (no land cover, no measured widths, right-hand traffic): the
     /// ranges must not depend on what else has loaded. decks: every road's
-    /// width as a structure (specs::Layer::deck_widths).
+    /// width as a structure (specs::Layer::deck_widths). cell: the map cell
+    /// the layer is of.
     pub fn level_spans(
         &self,
+        cell: Option<Bounds>,
         ground: &[Option<f64>],
         decks: &[Option<f64>],
     ) -> Result<Vec<Vec<Span>>, String> {
@@ -282,11 +290,9 @@ impl Prepared<'_> {
         let all: Vec<_> = (0..n).collect();
         let width = |w: &[Option<f64>]| w.iter().map(|w| w.unwrap_or(f64::NAN)).collect::<Vec<_>>();
         let (spec_w, sw) = (width(ground), width(decks));
+        let classes = self.classes(ground)?;
         let widths = rules::Widths {
-            spec: &ground
-                .iter()
-                .map(|w| w.is_some().into())
-                .collect::<Vec<_>>(),
+            spec: &classes,
             spec_w: &spec_w,
             sk: &(decks.iter())
                 .map(|w| if w.is_some() { 2 } else { 1 })
@@ -294,7 +300,7 @@ impl Prepared<'_> {
             sw: &sw,
         };
         let level = rules::Level::new(geo, raw.clone());
-        let prm = rules::Prm::new(&constants())?;
+        let prm = rules::Prm::new(&constants(cell))?;
         let first = rules::STEP_SKEW | rules::STEP_GAPS;
         let made = level.rules(&widths, &all, raw, &[], first, &prm)?;
         // Once more, as after the lidar's stretches.
@@ -302,6 +308,28 @@ impl Prepared<'_> {
         Ok((made.into_iter())
             .map(|r| r.into_iter().map(span_of).collect())
             .collect())
+    }
+
+    /// 0 for a road that is not drawn on the ground, else its class's number
+    /// from 1 on (roads._spec_classes). The rules ask only whether there is
+    /// one and whether two are the same.
+    fn classes(&self, ground: &[Option<f64>]) -> Result<Vec<u8>, String> {
+        let mut names: Vec<&str> = Vec::new();
+        (ground.iter().enumerate())
+            .map(|(i, width)| {
+                if width.is_none() {
+                    return Ok(0);
+                }
+                let class = self.input.attributes.class.map_or("unknown", |c| c[i]);
+                let at = names.iter().position(|&n| n == class);
+                let at = at.unwrap_or_else(|| {
+                    names.push(class);
+                    names.len() - 1
+                });
+                // Never: only the few classes that have a style are drawn.
+                u8::try_from(at + 1).map_err(|_| "more than 255 road classes".into())
+            })
+            .collect()
     }
 }
 
@@ -347,7 +375,7 @@ mod tests {
 
     impl<'a> Map<'a> {
         fn new(roads: &'a [(&'a str, Vec<[f64; 2]>, Levels<'a>)], oneway: &[usize]) -> Self {
-            const ID: [&str; 3] = ["a", "b", "c"];
+            const ID: [&str; 4] = ["a", "b", "c", "d"];
             let row = |(i, r): (usize, &'a (&str, Vec<[f64; 2]>, _))| Row {
                 id: ID[i],
                 points: &r.1,
@@ -574,14 +602,17 @@ mod tests {
 
     /// The ranges of every road, by the widths the map alone gives them.
     fn all_spans(map: &Map<'_>) -> Vec<Vec<Span>> {
+        spans_in(None, map)
+    }
+    fn spans_in(cell: Option<Bounds>, map: &Map<'_>) -> Vec<Vec<Span>> {
         let input = map.input();
         let p = prepare(&input);
         let decks = decks(&p, &p.deck_rooms(&[]));
         let ground: Vec<_> = (p.ground(specs::Options::default(), None).unwrap().iter())
             .map(|g| g.map(|g| g.spec.width))
             .collect();
-        assert!(p.level_spans(&ground[1..], &decks).is_err());
-        p.level_spans(&ground, &decks).unwrap()
+        assert!(p.level_spans(cell, &ground[1..], &decks).is_err());
+        p.level_spans(cell, &ground, &decks).unwrap()
     }
     fn spans(
         first: &[[f64; 2]],
@@ -683,6 +714,64 @@ mod tests {
                 vec![]
             ]
         );
+    }
+
+    #[test]
+    fn a_tunnels_joint_beside_a_ramp_of_its_class_stays_a_portal() {
+        const TO_JOINT: Levels<'_> = &[(0.5, 1., "-1")];
+        const WHOLE: Levels<'_> = &[(0., 1., "-1")];
+        const PIECE: f64 = 0.3f32 as f64;
+        let tunnel = |a, b| vec![span(a, b, Kind::Tunnel)];
+        // A tunnel up to a joint at 0 and its last piece from there to a
+        // portal at 90 m. The joint lies in the lanes of a road along both,
+        // which a ramp beside the last piece leaves.
+        let roads = |from: f64, levels, ramp| {
+            [
+                ("motorway", line(&[[from, 0.], [0., 0.]]), levels),
+                (
+                    "motorway",
+                    line(&[[0., 0.], [300., 0.]]),
+                    &[(0., PIECE, "-1")][..],
+                ),
+                ("motorway", line(&[[-60., -4.], [10., -4.]]), &[]),
+                (
+                    ramp,
+                    line(&[[10., -4.], [60., -5.], [90., -9.], [250., -40.]]),
+                    &[],
+                ),
+            ]
+        };
+        let ends = |cell, roads: &[(&str, Vec<[f64; 2]>, Levels<'_>)]| {
+            let mut got = spans_in(cell, &Map::new(roads, &[]));
+            assert!(got.iter().skip(2).all(|s| s.is_empty()));
+            got.truncate(2);
+            got
+        };
+        // The piece as the map has it, and with its joint a portal.
+        let (held, open) = (tunnel(0., PIECE), tunnel(0.19966592606159506, PIECE));
+        let got = ends(None, &roads(-400., TO_JOINT, "motorway"));
+        assert_eq!(got, [tunnel(0.5, 0.8502505554539562), open.clone()]);
+        // Neither beside a town's street nor without the ramp.
+        let got = ends(None, &roads(-400., TO_JOINT, "residential"));
+        assert_eq!(got, [tunnel(0.5, 1.), held.clone()]);
+        let got = ends(None, &roads(-400., TO_JOINT, "motorway")[..3]);
+        assert_eq!(got, [tunnel(0.5, 1.), held.clone()]);
+        // A tunnel from end to end may go on past its map cell: only a cell
+        // that has its other end shows that it does not.
+        let cell = Some(Bounds {
+            west: -76.61865234375,
+            south: 39.28329386893849,
+            east: -76.5966796875,
+            north: 39.30029918615029,
+        });
+        for (cell, from, piece) in [
+            (cell, -400., &open),
+            (cell, -3000., &held),
+            (None, -3000., &open),
+        ] {
+            let got = ends(cell, &roads(from, WHOLE, "motorway"));
+            assert_eq!(got, [tunnel(0., 1.), piece.clone()], "from {from}");
+        }
     }
 
     #[test]
