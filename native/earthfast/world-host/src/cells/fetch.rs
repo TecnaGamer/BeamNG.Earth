@@ -856,8 +856,7 @@ mod tests {
         long_table[6] = 200;
         let mut other_format = body("x");
         other_format[4] = 2;
-        let mut none = body("x");
-        none[6] = 0;
+        let none = b"BCIP\x01\x00\x00\x00\x28\xb5\x2f\xfdx".to_vec();
         let bad = [
             long_table,
             other_format,
