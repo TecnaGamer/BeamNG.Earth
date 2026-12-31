@@ -11,6 +11,7 @@ This library supplies the shared server code for the Rust migration in [#1809](h
 | `host` | Classify frames, track stream and block ownership, plan queue and retirement work | Socket and worker events, leases, session timers |
 | `geodesy`, `terrain` | Local coordinate frames, elevation levels, relief surveys, height sampling, quantization and terrain bytes | A validated layout, elevation tiles or tile sources, cancellation and output buffers |
 | `staging` | Publish completed files and sweep stale staging files | Trusted application paths and a writer |
+| `road_sites` | Plan road weather samples and classify cacheable sites | Tile centres, five heights, surface class and read completeness |
 
 A worker can share an `Anchor` across terrain jobs. Only a successful z10 survey is cached, so a cancelled attempt or missing tile can be retried. A completed survey retains the height quantum and releases its working grid. A ground query outside the supported resident coverage returns an error to the provider. The provider decides whether to use another source. Treating a cache miss as zero metres would create false ground.
 

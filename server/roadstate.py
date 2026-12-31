@@ -11,7 +11,6 @@ import os
 import threading
 import time
 
-import dmath
 import fast
 
 log = logging.getLogger("earthd.roadstate")
@@ -210,21 +209,22 @@ class RoadState:
         missing = [k for k in halo if k not in sites]
         for i in range(0, len(missing), 128):
             batch = missing[i:i + 128]
-            lat, lon = np.array([geotiles.centre(*k) for k in batch]).T
-            dla = ASPECT_STEP_M / 111320.0
-            dlo = np.array([dla / max(0.05, dmath.cos(math.radians(la))) for la in lat])
+            ef = _ef()
+            fast.require_abi("ROAD_SITES_ABI", 1, "road site sampling")
+            ys, xs = ef.road_site_samples(batch, geotiles.Z, ASPECT_STEP_M)
+            lat, lon = ys[:len(batch)], xs[:len(batch)]
             with revisit.scope() as read:
-                heights = self._heights(np.concatenate((lat, lat + dla, lat - dla, lat, lat)),
-                                        np.concatenate((lon, lon, lon, lon + dlo, lon - dlo))).reshape(5, -1).T
+                heights = self._heights(ys, xs).reshape(5, -1)
                 if self.surface is not None:
                     classes, complete = self.surface.classes(lat, lon, snapshot=True)
-                    built = (classes == roads.URBAN_CLASS) * 1000
+                    classes = np.asarray(classes, np.float64)
                 else:
-                    built, complete = [0] * len(batch), True
-            for k, la, lo, z, urban in zip(batch, lat, lon, heights, built):
-                band, aspect = _ef().roadstate_site(*z, ASPECT_STEP_M, la >= 0)
-                sites[k] = (cell_of(la, lo), band, aspect, int(urban))
-                if complete and read.complete and np.isfinite(z).all():
+                    classes, complete = None, True
+            rows = ef.road_site_keys(lat, heights, roads.URBAN_CLASS, ASPECT_STEP_M,
+                                     bool(complete and read.complete), classes)
+            for k, la, lo, (band, aspect, urban, cacheable) in zip(batch, lat, lon, rows):
+                sites[k] = (cell_of(la, lo), band, aspect, urban)
+                if cacheable:
                     self.sites[k] = sites[k]
         return sites
 

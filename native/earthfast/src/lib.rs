@@ -238,6 +238,7 @@ pub mod snowpack_inputs;
 #[cfg(feature = "cloudmodel")]
 pub mod cloudmodel;
 mod roadstate; // local road state L1 (BNE_ROAD_STATE=local): road state per road geotile (server/roadstate.py)
+mod roadsites;
 mod snow_clock;
 mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;
@@ -8257,6 +8258,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tilepacks::register(m)?;
     tilevotes::register(m)?;
     roadstate::py::register(m)?;
+    roadsites::register(m)?;
     // 675: the finished road deck partitioned into bounded collision-only pieces.
     m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
     // 676: meshtrim deck_overlay_clamp (legacy deck sidewalk strips clamped to their own trimmed slab).

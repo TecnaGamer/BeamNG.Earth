@@ -33,7 +33,7 @@ MODULES = (
     "test_host_package", "test_carriageway_solver",
     "test_far_reveal",
     "test_portugal_imagery",
-    "test_tile_votes",
+    "test_tile_votes", "test_road_sites",
     "test_rail_crossing_assets",
     "test_external_env", "test_addon_archive", "test_addonrun",
     "test_far_collect",

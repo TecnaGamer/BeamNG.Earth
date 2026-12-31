@@ -30,6 +30,7 @@ pub mod rebase;
 pub mod route_stations;
 pub mod server_flags;
 pub mod sign_geometry;
+pub mod road_sites;
 pub mod staging;
 pub mod sign_pavement;
 pub mod startup;

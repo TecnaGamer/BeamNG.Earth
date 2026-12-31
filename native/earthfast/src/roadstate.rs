@@ -29,8 +29,9 @@ pub const P_WALK: usize = P_DECK + CLASSES;
 pub const P_BANK: usize = P_WALK + WALKS;
 pub const P_DIRT: usize = P_BANK + CLASSES;
 pub const NL: usize = P_DIRT + CLASSES;
-/// The state key's elevation band (m), as the snow state's re-fetch step (snow.py REZ_M).
-pub const BAND_M: i32 = 25;
+#[path = "../../world-server/src/road_sites.rs"]
+pub mod sites;
+pub use sites::BAND_M;
 /// The wetness steps of the instance darkening.
 pub const WET_STEPS: i64 = 16;
 /// Permille edges of the three-step levels (paint hidden, deck cover) and the hysteresis either side (a quarter of a
@@ -40,8 +41,6 @@ pub const HYST_PERMILLE: i64 = 83;
 /// Sidewalk cover (eighths) edges and hysteresis.
 pub const EDGES_WALK: [i64; 3] = [1, 3, 6];
 pub const HYST_WALK: i64 = 0;
-/// A tile's slope (rise over run, permille) below which it is flat for the aspect.
-pub const FLAT_PERMILLE: i64 = 50;
 /// The wetness (permille) of each road condition (snow.rs CONDITION_NAMES order; the mod's wetlook.CONDITION_WET).
 pub const COND_WET: [i64; 13] = [0, 350, 800, 800, 150, 500, 400, 900, 1000, 300, 200, 200, 300];
 
@@ -128,28 +127,7 @@ fn replay(f: &[i32], upto: usize, site: Site, regime: i64) -> (KeyOut, KeyOut) {
     (previous, current)
 }
 
-/// A tile's state key parts from the DEM at its centre and four points `step_m` north, south, east and west (m):
-/// (band index, aspect -1 facing the pole / 0 flat / +1 facing the equator). north: the latitude is north of the
-/// equator (the pole is north).
-pub fn site_key(zc: f64, zn: f64, zs: f64, ze: f64, zw: f64, step_m: f64, north: bool) -> (i32, i32) {
-    let band = if zc.is_finite() { (zc / BAND_M as f64).floor() as i32 } else { 0 };
-    let ok = [zn, zs, ze, zw].iter().all(|v| v.is_finite()) && step_m > 0.0;
-    if !ok {
-        return (band, 0);
-    }
-    // (permille rise over run; the ground falling toward the pole faces it)
-    let gy = ((zn - zs) * 1000.0 / (2.0 * step_m)).round() as i64;
-    let gx = ((ze - zw) * 1000.0 / (2.0 * step_m)).round() as i64;
-    let toward_pole = if north { -gy } else { gy };
-    if gx * gx + gy * gy < FLAT_PERMILLE * FLAT_PERMILLE {
-        return (band, 0);
-    }
-    // (facing the pole or the equator by more than it faces east or west: else flat)
-    if toward_pole.abs() * 2 < gx.abs() {
-        return (band, 0);
-    }
-    (band, if toward_pole > 0 { -1 } else { 1 })
-}
+pub use sites::site_key;
 
 /// A tile's fixed delay (s, 0..max_s) before it follows a change of its target (an hourly step rolls through the area
 /// instead of flipping it): splitmix64 of its index.
