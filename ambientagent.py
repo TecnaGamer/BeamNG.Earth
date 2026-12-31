@@ -102,7 +102,8 @@ def generate(archive, root, diagnostic):
             for key in configs:
                 try:
                     stock.write_car(root, manifest, key, *car(z, group, key))
-                except (ValueError, KeyError, IndexError, TypeError, AttributeError, SyntaxError) as exc:
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError, SyntaxError,
+                        OverflowError) as exc:
                     diagnostic(f'Earth traffic: skipped Agent Traffic {key} ({exc})')
         count = len(manifest['cars'])
         if not count:
