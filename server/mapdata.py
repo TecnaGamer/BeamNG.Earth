@@ -478,6 +478,11 @@ def _savez_deflated(path, arrays, level):
             with zf.open(key + ".npy", "w", force_zip64=True) as fh:
                 np.lib.format.write_array(fh, np.asanyarray(val), allow_pickle=True)
 
+
+class _FromCIP(dict):
+    """A successful _build retry already backed by a local CIP record."""
+
+
 class StandIn(dict):
     """A layer's arrays from the parquet cell standing in for the tiles' (MapData.layer_arrays): a dict, marked.
     since: the monotonic time its fallback ended, when served from the kept ones (MapData._stand_in_get)."""
@@ -835,6 +840,10 @@ class MapData:
         import railtags
         ids, sub = arrays.get("ids"), arrays.get("attr.subtype")
         n = len(ids) if ids is not None else 0
+        # Small CIP road layers stay in the decoded memory cache. Keep the
+        # cross-process decoded product for larger, costlier joins.
+        if cip.DIRECT and n <= 32 and stamp.startswith("cip "):
+            return None, {}
         asks = {"rail_tags": bool(n) and sub is not None and bool((np.asarray(sub).astype(str) == "rail").any()),
                 "lane_tags": bool(n)}
         vers = {}
@@ -1506,6 +1515,12 @@ class MapData:
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
             if MapData._good(self, key, layer, got):
+                if cip.DIRECT:
+                    # An evicted record can still have decoded arrays in RAM.
+                    # A saved area needs a durable copy in that case.
+                    arch = self.cip.opened()
+                    if arch is not None and arch.cached((key.z, key.x, key.y)):
+                        return _FromCIP(got)
                 return got
         if layer in VECTOR_LAYERS:
             # the roads' OpenStreetMap tag shard tile is fetched alongside Overture's (each half a fresh cell's wait),
@@ -1986,6 +2001,9 @@ class MapData:
                     raise
                 finally:
                     fell, _fell.on = _fell.on, False
+                if isinstance(arrays, _FromCIP):
+                    self._stand_in_drop(path)
+                    return dict(arrays), True
                 if arrays.pop("_fallback", None) is not None:
                     # (the tiles failed: the parquet cell, kept with the parquet ones; asked of the tiles again next
                     # time it is not in memory and STAND_IN_S has passed)
@@ -2119,6 +2137,10 @@ class MapData:
     def _mirrored(self, key, layer, path, arrays):
         """arrays written to the mirror and read back from it (memory-mapped), or as they are when it cannot be."""
         if MIRROR_MB <= 0 or "provenance" not in arrays:
+            return arrays
+        # Raster NPZs are already local. Avoid publishing another uncompressed
+        # copy (especially canopy) on first use. Existing mirrors still load.
+        if cip.DIRECT and layer in RASTER_LAYERS and getattr(self, "cip", None) is not None:
             return arrays
         d = self._mirror_dir(path)
         full = dict(arrays)
@@ -2706,6 +2728,9 @@ class MapData:
                 return False
             try:
                 arrays = self._build(key, layer, "predownload")
+                if isinstance(arrays, _FromCIP):
+                    self._stand_in_drop(path)
+                    return True
                 dest = path
                 if arrays.pop("_fallback", None) is not None:
                     dest = self.path(key, layer, parquet=True)      # (as layer_arrays: with the parquet cells)

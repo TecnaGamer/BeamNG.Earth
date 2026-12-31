@@ -10,7 +10,7 @@ and origin rebases) and keeps everything in one folder, a "capture":
                    names the bytes every file path in the message had when it came (the pooled shape files are rewritten
                    later), a JSON file's own paths followed; a null blob: the message named a file that was not there
   blobs/           those files by content (<sha256><ext>)
-  usage.jsonl      the server's CPU seconds and memory, all its processes, once a second (Linux)
+  usage.jsonl      the server's CPU seconds, memory and write counters, all its processes, once a second (Linux)
   jobtrace/        the server's job trace (BNGE_JOBTRACE; tools/jobtrace_report.py reads it too)
   server.log
 """
@@ -432,10 +432,26 @@ class Usage(threading.Thread):
             rss, n = rss + mem, n + 1
         out = {"t": round(self.clock(), 2), "cpu_s": round(sum(self.ours.values()), 2), "rss_mb": round(rss / 2 ** 20, 1),
                "procs": n}
+        # /proc/PID/io already includes waited-for children. Only sum live
+        # entries, otherwise the same worker's writes count again at exit.
+        # These counters cover all server activity, including logs and IPC.
+        writes = [self.io(p) for p in seen]
+        if writes and all(w is not None for w in writes):
+            for key in ("syscw", "wchar", "write_bytes", "cancelled_write_bytes"):
+                out[key] = sum(w[key] for w in writes)
         if self.samples % self.PSS_EVERY == 0:
             out["pss_mb"] = round(sum(self.pss(p) for p in seen) / 1024, 1)
         self.samples += 1
         return out
+
+    @staticmethod
+    def io(pid):
+        try:
+            with open(f"/proc/{pid}/io") as f:
+                stats = dict(line.split(":") for line in f)
+            return {k: int(stats[k]) for k in ("syscw", "wchar", "write_bytes", "cancelled_write_bytes")}
+        except (OSError, ValueError, KeyError):
+            return None
 
     @staticmethod
     def pss(pid):
@@ -694,6 +710,7 @@ class Player:
                 if ready and not a.drive_s:
                     return self.far_done is not None and loaded(self.progress)
                 if ready or (a.drive_s and a.drive_at is not None and self.now() >= a.drive_at):
+                    self.drive_started_s = self.now()
                     drive0 = now
                     h = math.radians(a.heading)
                     vx, vy = a.speed * math.sin(h), a.speed * math.cos(h)
@@ -817,6 +834,8 @@ def capture(a):
             meta["settled"] = player.run()
         except (TimeoutError, RuntimeError, ConnectionError) as exc:      # (what came is kept: it shows the failure)
             meta["error"] = f"{type(exc).__name__}: {exc}"
+        if hasattr(player, "drive_started_s"):
+            meta["drive"]["started_s"] = _r(player.drive_started_s)
         meta.update(seconds=round(player.now(), 1), graded_s=_r(player.graded), far_done_s=_r(player.far_done),
                     messages=rec.n, missing_files=rec.missing, progress=player.progress)
     except RuntimeError as exc:         # (the server never listened: server.log says why)

@@ -1439,6 +1439,19 @@ class DriveTest(Base):
 
 
 class ReportTest(Base):
+    def test_write_counts_cover_only_the_driving_interval(self):
+        def point(t, n):
+            return dict(t=t, write_bytes=n, wchar=n+1, syscw=n//10, cancelled_write_bytes=0)
+        samples = [point(5.1, 100), point(15.2, 140), point(21, 200)]
+        drive = {"started_s": 5, "seconds": 10}
+        got = report.write_counts(samples, drive)
+        self.assertEqual(got["write_bytes"], 200)
+        self.assertEqual(got["drive"]["write_bytes"], 40)
+        self.assertEqual(got["drive"]["syscw"], 4)
+        self.assertNotIn("drive", report.write_counts(samples[1:], drive))
+        self.assertNotIn("drive", report.write_counts([point(5, 200), point(15, 140)], drive))
+        self.assertEqual(report.write_counts([{"t": 5}], drive), {})
+
     def test_sent_again_unchanged(self):
         w = self.sound()
         key, skin = centre_key(), {"road": (sheet(4, material="asphalt"), (0, 0, Z + 0.02))}

@@ -7,6 +7,7 @@ pulled ~900 MB of those).
     BNE_V2_CIP=on               read the cells (off, the default: today's sources, nothing here runs)
     BNE_V2_CIP_URL=<base>       where the builds are (http(s), file:// or a folder; default the tile host)
     BNGE_CIP_BATCH=1            batch co-requested sections (experimental, off by default)
+    BNGE_CIP_DIRECT=1           consume heights in memory and skip redundant raster mirrors
     BNGE_CIP_PACKS=1            store small neighboring cells together locally (experimental)
     BNE_V2_CIP_BUILD=<id>       which build (default: <base>/cip<FORMAT>/<release>/latest.json's "build")
 
@@ -74,6 +75,7 @@ LEVEL = 17                 # zstd: the size of 19 (within 1 %) at 2-3x its encod
 ENV = os.environ.get("BNE_V2_CIP", "").strip().lower()      # "on" / "off" decide; unset: the data repo's cdn.json
 ON = ENV == "on"
 BATCH = os.environ.get("BNGE_CIP_BATCH") == "1"
+DIRECT = os.environ.get("BNGE_CIP_DIRECT") == "1"
 PACKS = os.environ.get("BNGE_CIP_PACKS") == "1"
 GATHER_S = 0.004        # cold concurrent demands only, wake early at four distinct cells
 BASE_URL = (os.environ.get("BNE_V2_CIP_URL") or "").strip().rstrip("/")
@@ -425,7 +427,7 @@ class Reader(bnwt.Reader):
             for attempt in range(2):        # (again when another thread's batch with this cell in it failed)
                 if b is not None:
                     break
-                if arch.store is not None and not attempt and not os.path.exists(arch.store.containing(k)):
+                if arch.store is not None and not DIRECT and not attempt and not os.path.exists(arch.store.containing(k)):
                     self._gather(arch, k, kind)
                 else:
                     self.fetch_squares(arch, [k], kind)
@@ -787,8 +789,8 @@ def layer_arrays(r, key, layer, kind="demand", together=()):
     return None if got is None else dict(got)
 
 
-def roadz_files(r, src, key):
-    """(Lines file bytes (an .npz), gaps JSON bytes or None) of cell key's lidar answer of source src (roadz's file
+def roadz_sections(r, src, key):
+    """(Lines arrays, gaps JSON bytes or None) of cell key's lidar answer of source src (roadz's file
     name), or None (not in the build). None in an endpoint session: a build's datum fits are made on the pinned
     heights, its inputs' "dem" (code_inputs) blind to the live endpoint's, so the endpoint's own fits are measured
     here (round 2 #15; the endpoint's lidar root, dem.provenance_id, takes nothing pinned either)."""
@@ -802,9 +804,18 @@ def roadz_files(r, src, key):
     arrs = pair.get(name) if BATCH else r.one(key, name)
     if arrs is None:
         return None
+    return arrs, (pair.get(name + ".gaps") if BATCH else r.one(key, name + ".gaps"))
+
+
+def roadz_files(r, src, key):
+    """Legacy materialization for clients that use the standalone files."""
+    sections = roadz_sections(r, src, key)
+    if sections is None:
+        return None
+    arrays, gaps = sections
     buf = io.BytesIO()
-    np.savez(buf, **arrs)
-    return buf.getvalue(), (pair.get(name + ".gaps") if BATCH else r.one(key, name + ".gaps"))
+    np.savez(buf, **arrays)
+    return buf.getvalue(), gaps
 
 
 def side_json(r, name, key):

@@ -5657,17 +5657,30 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     mask_here = getattr(built, "road_mask", None)       # (the render's own mask: _far_tile_, put_road_mask)
     if got is not None and revisit.ON and f0.complete and not quick:
         try:
+            import cip
+            where = _where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),
+                               chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
+                               season_mode=tex["season_mode"], **({"winter": True} if snowcover.ON else {}))
+            # On a first visit keep the bulk-restorable shape instead of
+            # serializing the same terrain again as a full Built NPZ. If the
+            # finished item already existed but bulk restore missed it (e.g.
+            # a lone tile), retain the ordinary per-tile cache for next time.
+            direct = (cip.DIRECT and tex.get("keep_fin")
+                      and getattr(getattr(_s, "md", None), "cip", None) is not None)
+            if direct:
+                try:
+                    if _keep_fin(k, built, tex, mask_here, got, lat, lon, f0, where=where):
+                        return built, got
+                except Exception as e:
+                    log.debug("revisit: finished shape unavailable: %s", e)
             blob, meta = _built_blob(built)
-            blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}     # (linked in, not copied)
+            blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}
             if mask_here is not None:
                 blobs["mask.dds"] = revisit.Side(mask_here)
             meta.update(tex_bytes=int(got[0]), used={str(n): int(c) for n, c in (got[1] or {}).items()})
-            revisit.store(_s.cache_dir, "far", k, blobs, meta,
-                          where=_where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),
-                                           chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
-                                           season_mode=tex["season_mode"],
-                                           **({"winter": True} if snowcover.ON else {})))
-            _keep_fin(k, built, tex, mask_here, got, lat, lon, f0)
+            revisit.store(_s.cache_dir, "far", k, blobs, meta, where=where)
+            if not direct:
+                _keep_fin(k, built, tex, mask_here, got, lat, lon, f0)
         except Exception as e:          # (not kept rather than no tile)
             log.debug("revisit: far tile %s not kept: %s: %s", (tile.level, tile.i, tile.j), type(e).__name__, e)
     return built, got
@@ -5704,7 +5717,7 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
                        *roadappearance.photo_key(surfacemod.far_photo_roads(tile.size, int(tex["px"]))))
 
 
-def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None):
+def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None, *, where=None):
     """The far tile's finished shape kept for the bulk restore (farrestore.py) when the server asked for it
     (tex["keep_fin"]: its pooled names' length, given only when the texture is final) and none is kept yet.
     faults: the texture's fault record (revisit.Build): a shape tinted from it is kept only with it whole (rule K).
@@ -5728,9 +5741,9 @@ def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None):
         context = dict(cliff_frame=geodesy.EnuFrame(lat, lon),
                        cliff_surface=_paint_surface() if cliff_settings.projected else _s.surface,
                        cliff_texture=tex["path"], texture_faults=faults)
-    farrestore.keep(_s.cache_dir, fk, built, tex["px"], n, sides,
-                    {"tex_bytes": int(got[0]), "used": {str(a): int(c) for a, c in (got[1] or {}).items()}},
-                    **context)
+    return farrestore.keep(_s.cache_dir, fk, built, tex["px"], n, sides,
+                           {"tex_bytes": int(got[0]), "used": {str(a): int(c) for a, c in (got[1] or {}).items()}},
+                           where=where, **context)
 
 
 def _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, n, texture=None, faults=None):

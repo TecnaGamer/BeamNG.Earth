@@ -1,11 +1,12 @@
 # Local CIP storage and grouped decoding
 
-Two independent experiments for servers already using compact cells. Both default off. Restart the server after changing its environment.
+Three experiments for servers already using compact cells. All default off. Restart the server after changing its environment.
 
 * `BNGE_CIP_BATCH=1` groups up to four requested map layers per native decode. It also reads LiDAR road heights and the corresponding gaps together.
 * `BNGE_CIP_PACKS=1` stores small cells arriving in one range in immutable local packs. Existing loose files remain usable. Reverting to loose-only mode leaves packs on disk and may download their contents again. Use separate cache roots for comparisons.
+* `BNGE_CIP_DIRECT=1` reads LiDAR road heights directly and limits duplicate local files during normal driving. See [the driving experiment](#driving-and-direct-reads) below.
 
-The regular CIP switch, release, code-input checks, weekly data pins, coverage and fallbacks still apply. No new CDN format, kernel export, terrain key or game setting is needed. The switches are excluded from block cache settings because neither changes a generated block. There is no migration or destructive rewrite of an existing cache.
+The regular CIP switch, release, code-input checks, weekly data pins, coverage and fallbacks still apply. No new CDN format, kernel export, terrain key or game setting is needed. The switches are excluded from block cache settings because none changes a generated block. There is no migration or destructive rewrite of an existing cache.
 
 ## What changes on a read
 
@@ -74,4 +75,55 @@ for capture in build/control build/candidate; do
 done
 ```
 
-This experiment changes the local representation of compact map inputs only. It does not replace the map data mirror, elevation rasters, imagery, generated terrain, or the derived road-height files. The raw road LiDAR sections are lossless. The other caches, network transfer size and CDN storage are unchanged by design. Test interactive drives on Windows and storage devices with different allocation sizes before enabling this by default.
+The batch and pack experiments change the local representation of compact map inputs only. They do not replace the map data mirror, elevation rasters, imagery, generated terrain, or the derived road-height files. The raw road LiDAR sections are lossless. The other caches, network transfer size and CDN storage are unchanged by design. Test interactive drives on Windows and storage devices with different allocation sizes before enabling this by default.
+
+## Driving and direct reads
+
+Enable `BNGE_CIP_DIRECT=1` on a CIP server. The comparison below also used `BNGE_CIP_BATCH=1` and `BNGE_CIP_PACKS=1` on both versions. Unset the direct switch and restart to go back. The mode prevents new copies. It leaves old files for normal eviction.
+
+* RoadZ takes heights and gap data from the CIP reader in memory. Existing standalone files still take precedence. Both paths share the Lines constructor, source identity checks and fallback. Local availability probes check that the record is still on disk. Workers still keep their small shared gap decisions.
+* MapData skips new uncompressed canopy and landcover mirrors. A saved area or retry with a local CIP record skips the duplicate layer file. If the record was evicted and only decoded arrays remain, the save still writes the layer. CIP roads with at most 32 source IDs skip the extra decoded disk copy. Larger joins can still use it.
+* A complete anchor tile eligible for bulk restore keeps its finished shape with its location in the cache map. When that save succeeds, the worker skips the intermediate mesh NPZ. Failed saves and individual requests that missed bulk restore despite an existing finished shape keep the usual fallback. Global tiles are unchanged.
+* Single demand misses skip the 4 ms grouping wait. Explicit multi-cell prefetch still packs cells. This traded 10 additional CIP tile files and 76 KiB of allocation for removing the wait on this route.
+
+### WorldLab driving comparison
+
+The control was `0ca51a7e4429`. The same Linux machine, offline data pins above, 8 km view and small memory profile ran both. The local archive contained 136 original cells. Each copy started without the CIP subtree or the derived files listed above. Other sources were primed. Normal revisit writes were enabled. WorldLab waited for the initial scene, drove north for 52 seconds at 24 m/s (about 1.25 km), then waited for the last tiles. Pose ticks put the endpoints about 5 m apart.
+
+| Measure | Prior branch | Direct |
+| --- | ---: | ---: |
+| Startup write bytes (decimal MB) | 290.89 | 165.49 |
+| Motion write bytes (MB) | 310.49 | 261.09 |
+| Motion write calls | 10,214 | 9,765 |
+| Full replay write bytes (MB) | 602.01 | 428.62 |
+| Full replay cancelled bytes (MB) | 20.61 | 20.74 |
+| Motion / full server CPU seconds | 38.79 / 85.38 | 38.17 / 84.05 |
+| Peak sampled PSS (MiB) | 2,307.8 | 2,372.3 |
+| Seconds before motion, including quiet time | 66.05 | 65.60 |
+| Standalone road height and gap files | 46 | 0 |
+| Map mirror files / payload bytes | 415 / 84,925,941 | 13 / 84,348 |
+| Revisit files | 1,059 | 601 |
+
+One full drive per version. File counts are new or changed paths remaining at the end. Both kept 10 gap decisions. Linux counters cover all server processes, logs and temporary game files. The nearest samples span 52.71 and 51.89 seconds of motion respectively. The rate fell from 5.89 to 5.03 MB/s. Cancelled bytes are reported separately. These counters cannot tell how many writes reach flash.
+
+Two additional cold starts per version used the same empty-cache setup with `--stop-after 30` and no motion. The first pair ran direct first and the second control first. Across all three cold launches per version, median time to graded ground was 5.67 s for the control and 5.76 s for direct. Median distant terrain completion was 23.69 and 24.02 s. At the sample nearest 29 seconds median write volume was 289.11 and 165.67 MB. Startup writes fell consistently. There is no clear cold latency win in this sample.
+
+On a stationary warm restart at the same origin, both restored 252 of 252 distant tiles. The control and direct runs settled in 53.2 and 53.3 s, used 16.02 and 15.36 CPU seconds and wrote 83.49 and 83.02 MB. WorldLab includes 20 seconds of quiet after the last file message. Late horizon objects contribute to the wait.
+
+WorldLab found zero changed terrain samples, meshes or vegetation tiles and no change in floor, drawn road or headroom on both the drive and the warm revisit. Ten pairs of 960×540 frames matched in every RGB pixel. Both driving runs flagged 11 terrain-edge height steps over 0.75 m and unavailable offline weather. The renderer omits wind turbines and no AI lanes qualified for the automated vehicle check. These results cover one rural route. Windows, live CDN latency, dense LiDAR areas and in-game driving still need testing.
+
+### Repeating the drive
+
+Use the offline setup above with the source capture also covering the drive. Keep separate caches. Omit `--rebuild` so revisit writes are active. Add `--drive 52 --heading 0 --speed 24` to both captures, and `--env BNGE_CIP_DIRECT=1` only on the candidate. For a warm revisit, reuse the respective cache in a fresh server at the same starting point without the drive options.
+
+```sh
+.venv/bin/python tools/worldlab compare build/control build/candidate --drive
+for capture in build/control build/candidate; do
+  .venv/bin/python tools/worldlab report "$capture"
+  .venv/bin/python tools/worldlab check "$capture"
+  .venv/bin/python tools/worldlab render "$capture" --at-time 55 --size 960x540 \
+    --camera orbit:400,200,35 --camera chase --camera top:750 --mode look,kind
+  .venv/bin/python tools/worldlab render "$capture" --at-time 132 --size 960x540 \
+    --camera orbit:400,200,35@38.861,-98.2 --camera top:750@38.861,-98.2 --mode look,kind
+done
+```

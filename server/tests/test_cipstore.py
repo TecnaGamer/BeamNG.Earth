@@ -198,3 +198,34 @@ class LocalStore(unittest.TestCase):
                 job.result(10)
         self.assertEqual(rows, [sorted((14, k.x, k.y) for k in keys)])
         self.assertEqual(self.r._gathering, {})
+
+    def test_direct_saved_area_does_not_copy_cip_or_lose_an_evicted_layer(self):
+        self.enterContext(mock.patch.object(cip, "DIRECT", True))
+        md = mapdata.MapData(str(self.root / "cache"), fetcher=netfetch.Fetcher(offline=True), release=self.release)
+        self.addCleanup(md.close)
+        md.cip = self.r
+        self.assertTrue(md.predownload(A, "water"))
+        path = Path(md.path(A, "water"))
+        self.assertFalse(path.exists())
+        self.assertTrue(md.has(A, "water"))
+        # A retained decoded layer alone cannot satisfy an offline-area save.
+        Path(self.arch._tile_path(14, A.x, A.y)).unlink()
+        self.assertTrue(md.predownload(A, "water"))
+        self.assertTrue(path.is_file())
+
+    def test_direct_rasters_keep_the_compressed_source(self):
+        import numpy as np
+        md = mapdata.MapData(str(self.root / "cache"), fetcher=netfetch.Fetcher(offline=True), release=self.release)
+        self.addCleanup(md.close)
+        md.cip = self.r
+        for name in mapdata.RASTER_LAYERS:
+            path = md.path(A, name)
+            arrays = {"data": np.arange(64, dtype=np.uint8), "provenance": np.array("{}")}
+            md._store(path, arrays)
+            saved = Path(path).read_bytes()
+            with mock.patch.object(cip, "DIRECT", True):
+                got, hit = md.layer_arrays(A, name)
+                self.assertTrue(hit)
+                self.assertEqual(got["data"].tobytes(), arrays["data"].tobytes())
+                self.assertEqual(Path(path).read_bytes(), saved)
+                self.assertFalse(Path(md._mirror_dir(path)).exists())

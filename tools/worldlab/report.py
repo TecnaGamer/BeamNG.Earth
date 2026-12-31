@@ -138,11 +138,33 @@ def _named(m, files, data=None):
             sorted(v or "" for v in files.values() if not str(v).endswith(".json"))]
 
 
+def write_counts(usage, drive):
+    """Cumulative Linux counters and approximate deltas over the actual motion
+    interval. A missing boundary sample or backwards counter is not a zero."""
+    keys = ("write_bytes", "cancelled_write_bytes", "syscw", "wchar")
+    valid = [s for s in usage if all(k in s for k in keys)]
+    if not valid:
+        return {}
+    last = valid[-1]
+    stats = {"time_s": last["t"], **{k: last[k] for k in keys}}
+    start, seconds = drive.get("started_s"), drive.get("seconds")
+    if start is not None and seconds:
+        end = start + seconds
+        a, b = (min(valid, key=lambda s: abs(s["t"] - t)) for t in (start, end))
+        if (abs(a["t"] - start) <= 1.5 and abs(b["t"] - end) <= 1.5 and a["t"] < b["t"]
+                and all(b[k] >= a[k] for k in keys)):
+            stats["drive"] = {"from_s": a["t"], "to_s": b["t"], **{k: b[k] - a[k] for k in keys}}
+    return stats
+
+
 def server(cap):
     """The server's side: CPU, memory, its jobs by kind, waits and downloads (usage.jsonl, jobtrace/)."""
     out = {}
     usage = _lines(os.path.join(cap.path, "usage.jsonl"))
     if usage:
+        writes = write_counts(usage, cap.meta.get("drive", {}))
+        if writes:
+            out["writes"] = writes
         out["cpu_s"] = usage[-1]["cpu_s"]
         out["mean_cores"] = _r(usage[-1]["cpu_s"] / max(usage[-1]["t"], 1e-6))
         shared = [u["pss_mb"] for u in usage if u.get("pss_mb")]        # (memory the processes share counted once)
@@ -255,6 +277,12 @@ def text(r):
         L += ["", f"server: {s['cpu_s']} CPU s ({s['mean_cores']} cores on average), peak {s['peak_mb']} MB in "
                   f"{s['peak_processes']} processes" + (f"; road plans {s['plans']['made']}, short of data {s['plans']['short']}"
                                                         if s.get("plans") else "")]
+    if "writes" in s:
+        w = s["writes"]
+        for scope, counts in (("server", w), ("while driving", w.get("drive"))):
+            if counts:
+                L.append(f"writes {scope}  {counts['write_bytes'] / 1e6:.2f} MB charged, "
+                         f"{counts['cancelled_write_bytes'] / 1e6:.2f} MB cancelled, {counts['syscw']} write calls")
     if s.get("jobs"):
         L.append(f"{'job':<22}{'n':>5}{'median':>8}{'p95':>8}{'wall s':>9}{'cpu s':>8}{'plan wait':>10}")
         for k, v in list(s["jobs"].items())[:10]:

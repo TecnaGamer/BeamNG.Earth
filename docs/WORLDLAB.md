@@ -345,4 +345,17 @@ and its workers each second, Linux only; `pss_mb` counts shared memory once), `j
 which grows with each new place and can be deleted. `--extra` may not name another. It writes only to a new or empty
 folder, or over an earlier capture with `--force`.
 
+### Measuring writes on Linux
+
+When `/proc/PID/io` is readable, `usage.jsonl` also includes `write_bytes`, `cancelled_write_bytes`, `syscw` and
+`wchar`. The first two are the kernel's accounting of writes charged and writes cancelled. `syscw` counts write
+calls and `wchar` counts bytes passed to them, including pipes, sockets and logs. These cover the whole server
+process tree, including generated game files outside the cache. They cannot measure physical SSD wear.
+
+`report` shows the last sampled counters. For a moving capture, `meta.json` records `drive.started_s` when
+motion begins. `report --json` gives the approximate driving interval in `server.writes.drive`, using the samples
+nearest the start and end of motion. The subsequent wait for the last tiles is excluded. Samples are about a
+second apart. If a boundary is missing or a counter goes backwards across those two samples, the interval is
+omitted. Older captures remain readable.
+
 Tests: `.venv/bin/python tools/run_tests.py test_worldlab`.
