@@ -6,8 +6,11 @@
 -- block of sea.lua).
 -- What this keeps on sea.lua's record of a block ({ id, t }):
 --   sheet     the sheet's object id        sheetRgb  the colour it has
---   covered   the block is not drawn       iceTries  attempts that failed since the last message
+--   covered   the block is not drawn       iceTries  attempts to make it that failed since the last message
 -- The order is always: the sheet made, a frame later its water hidden; the water drawn again, then the sheet deleted.
+-- A sheet is only looks, the water under it is physics: nothing here throws into sea.lua (guarded, at the end), and
+-- nothing here says whether water work is done. A sheet that would not go, or water that would not be drawn again, is
+-- owed: tried again with a growing wait until it is done (M.cleanup), also when its block is long gone.
 local M = {}
 
 M.PREFIX = 'bngEarthIce_'            -- .. the block's key (never the material's own name: it would shadow it)
@@ -19,7 +22,11 @@ M.OVERLAP_M = 0.1       -- a sheet this much larger than its square: each is fla
                         -- 5 mm off the Earth's curve), and no water is drawn under them that would fill a hairline gap
 M.PER_FRAME = 8         -- sheets made, coloured or taken away a frame
 M.MAX_TRIES = 3         -- a sheet that failed so often waits for the next message (no error every frame)
+M.MAX_WAIT = 240        -- frames: the longest wait between two tries of a cleanup that keeps failing
 M.made, M.errors, M.lastError = 0, 0, nil
+M.owes = false          -- something is owed: sea.lua calls M.cleanup every frame while it is
+local owed, tick = {}, 0        -- block key -> { m, wait, at }: m's water to draw again, then m's sheet to delete
+local isReady                   -- M.ready() of this step, asked once
 local said = {}
 local missing = false   -- the shape or the material was not there: not asked for again before the next message
 
@@ -74,17 +81,21 @@ local function make(key, m, rgb, tilt)
   local s = m.t.size + M.OVERLAP_M
   o:setScale(vec3(s, s, s))
   o:registerObject(M.PREFIX .. key)
+  m.sheet, m.sheetRgb = o:getID(), rgb          -- (first: an error below still finds it)
   scenetree.MissionGroup:addObject(o)
   if o.updateInstanceRenderData then o:updateInstanceRenderData() end
-  m.sheet, m.sheetRgb = o:getID(), rgb
   M.made = M.made + 1
 end
 
 local function sameColour(a, b) return a[1] == b[1] and a[2] == b[2] and a[3] == b[3] end
 
--- The block drawn again, then its sheet gone. Also before sea.lua deletes a block. May throw (a delete): the record
--- still says what is left, so a second call finishes it.
-function M.uncover(m)
+local function failed(err)
+  M.errors = M.errors + 1
+  complain(err)
+end
+
+-- The block drawn again, then its sheet gone. May throw: the record then says what is left.
+local function clean(m)
   if m.covered then
     local w = m.id and scenetree.findObjectById(m.id)
     if w then w:setRenderEnabled(true) end
@@ -97,73 +108,130 @@ function M.uncover(m)
   end
 end
 
--- After an origin rebase moved the block (m.t is mapped).
-function M.move(m, tilt)
-  local o = m.sheet and scenetree.findObjectById(m.sheet)
-  if o then place(o, m.t, tilt) end
+-- clean, now or (owed) later. Returns whether it is done.
+local function release(key, m)
+  if not (m.sheet or m.covered) then return true end
+  local ok, err = pcall(clean, m)
+  if ok then return true end
+  failed(err)
+  if owed[key] and owed[key].m ~= m then key = key .. '#' .. tostring(m.sheet or m.id) end
+  owed[key] = owed[key] or { m = m, wait = 1, at = tick + 1 }
+  M.owes = true
+  return false
+end
+
+-- sea.lua deleted block key: its sheet goes too.
+function M.drop(key, m)
+  m.covered = nil               -- (no water left to draw)
+  release(key, m)
+end
+
+-- A sheet of an unloaded copy of the mod that would not go.
+function M.adopt(name)
+  local o = scenetree.findObject(name)
+  if o then release(name:sub(#M.PREFIX + 1), { sheet = o:getID() }) end
+end
+
+-- What is owed, a few a frame. Returns whether something was done (then the blocks are to be looked at again).
+function M.cleanup()
+  tick = tick + 1
+  local budget, done = M.PER_FRAME, false
+  for key, e in pairs(owed) do
+    if e.at <= tick and budget > 0 then
+      budget = budget - 1
+      local was = e.m.covered
+      local ok, err = pcall(clean, e.m)
+      if ok then
+        owed[key] = nil
+      else
+        failed(err)
+        e.wait = math.min(e.wait * 2, M.MAX_WAIT)
+        e.at = tick + e.wait
+      end
+      done = done or ok or was ~= e.m.covered
+    end
+  end
+  M.owes = next(owed) ~= nil
+  return done
+end
+
+-- After an origin rebase moved the block (m.t is mapped). One that cannot be moved goes, a new one is made in its place.
+function M.move(key, m, tilt)
+  local ok, err = pcall(function()
+    local o = scenetree.findObjectById(m.sheet)
+    if o then place(o, m.t, tilt) end
+  end)
+  if not ok then failed(err); release(key, m) end
 end
 
 -- A new message: what failed is tried again.
 function M.retry(made)
   missing = false
   for _, m in pairs(made) do m.iceTries = nil end
+  for _, e in pairs(owed) do e.wait, e.at = 1, tick + 1 end
 end
 
--- One block brought a step nearer to rgb (nil: no ice). Returns whether another step is needed.
-local function advance(key, m, rgb, tilt)
-  if not rgb then M.uncover(m); return false end
-  local o = m.sheet and scenetree.findObjectById(m.sheet)
+-- The level's end: its objects go with it.
+function M.reset()
+  owed, M.owes, missing = {}, false, false
+end
+
+-- One block brought a step nearer to rgb (nil: no ice). Returns the work done (of budget) and whether another step is
+-- needed. May throw while it makes, colours or hides.
+local function advance(key, m, rgb, tilt, budget)
+  local o = rgb and m.sheet and scenetree.findObjectById(m.sheet)
   if not o then
-    M.uncover(m)                        -- (a sheet somebody else deleted: its water shows until the new one is there)
+    if rgb and isReady == nil then isReady = M.ready() end
+    local wanted = rgb and isReady      -- (no shape: the water stays; one whose sheet is gone is drawn again)
+    if not (wanted or m.sheet or m.covered) then return 0, false end
+    if budget <= 0 then return 0, true end
+    -- (a sheet somebody else deleted: its water shows until the new one is there)
+    if not release(key, m) or not wanted then return 1, false end
     make(key, m, rgb, tilt)
-    return true
+    return 1, true
   end
+  local work = 0
   if not sameColour(m.sheetRgb, rgb) then
+    if budget <= 0 then return 0, true end
+    work = 1
     o:setField('instanceColor', 0, M.colour(rgb))
     if o.updateInstanceRenderData then o:updateInstanceRenderData() end
     m.sheetRgb = rgb
   end
-  if not m.covered then
+  if not m.covered then                 -- (not counted: at most the last frame's sheets)
     local w = scenetree.findObjectById(m.id)
     if w and w.setRenderEnabled then
       m.covered = true                  -- (first: an error in the call must still draw the block again)
       w:setRenderEnabled(false)
     end
   end
-  return false
+  return work, false
 end
 
--- Some of the work: made: sea.lua's blocks (key -> record), colourOf(key) -> { r, g, b } or nil.
--- Returns whether something is left for the next frame, and whether a block was covered or uncovered.
+-- Some of the work: made: sea.lua's blocks (key -> record), colourOf(key) -> { r, g, b } or nil. A block with something
+-- owed waits for it (one sheet a key). Returns whether something is left for the next frame, and whether a block was
+-- covered or uncovered.
 function M.step(made, colourOf, tilt)
-  local budget, again, changed, ready = M.PER_FRAME, false, false, nil
+  local budget, again, changed = M.PER_FRAME, false, false
+  isReady = nil
   for key, m in pairs(made) do
-    if m.id and (m.iceTries or 0) < M.MAX_TRIES then
+    if m.id and not owed[key] then
       local rgb = colourOf(key)
-      local todo                        -- 'free': only the hiding of a block, at most the last frame's sheets
-      if rgb then
-        local there = m.sheet and scenetree.findObjectById(m.sheet)
-        if not there then
-          if ready == nil then ready = M.ready() end
-          -- (no shape: the water stays; one whose sheet is gone is drawn again)
-          if ready then todo = 'work' elseif m.sheet or m.covered then todo, rgb = 'work', nil end
-        elseif not sameColour(m.sheetRgb, rgb) then todo = 'work'
-        elseif not m.covered then todo = 'free' end
-      elseif m.sheet or m.covered then todo = 'work' end
-      if todo == 'work' and budget <= 0 then
-        again = true
-      elseif todo then
-        if todo == 'work' then budget = budget - 1 end
+      if not rgb or (m.iceTries or 0) < M.MAX_TRIES then
         local was = m.covered
-        local ok, more = pcall(advance, key, m, rgb, tilt)
+        local ok, work, more = pcall(advance, key, m, rgb, tilt, budget)
         if not ok then
-          complain(more)
-          M.errors, m.iceTries, more = M.errors + 1, (m.iceTries or 0) + 1, true
-          pcall(M.uncover, m)           -- (open water, whole, rather than half of each)
-          local half = scenetree.findObject(M.PREFIX .. key)
-          if half and not m.sheet then pcall(function() half:delete() end) end
+          failed(work)
+          work, more, m.iceTries = 1, true, (m.iceTries or 0) + 1
+          if not m.sheet then           -- (registered, then an error)
+            pcall(function()
+              local half = scenetree.findObject(M.PREFIX .. key)
+              m.sheet = half and half:getID()
+            end)
+          end
+          release(key, m)               -- (open water, whole, rather than half of each)
         end
-        again = again or more
+        budget, again = budget - work, again or more
         if was ~= m.covered then changed = true end
       end
     end
@@ -177,7 +245,21 @@ function M.status(made)
     if m.sheet then sheets = sheets + 1 end
     if m.covered then covered = covered + 1 end
   end
-  return { sheets = sheets, covered = covered, made = M.made, errors = M.errors, lastError = M.lastError }
+  local n = 0
+  for _ in pairs(owed) do n = n + 1 end
+  return { sheets = sheets, covered = covered, owed = n, made = M.made, errors = M.errors, lastError = M.lastError }
+end
+
+-- What sea.lua calls inside its own work never throws, whatever goes wrong here.
+local function guarded(f)
+  local function result(ok, a, b)
+    if ok then return a, b end
+    failed(a)
+  end
+  return function(...) return result(pcall(f, ...)) end
+end
+for _, name in ipairs({ 'drop', 'adopt', 'cleanup', 'move', 'retry', 'reset', 'step', 'status' }) do
+  M[name] = guarded(M[name])
 end
 
 return M

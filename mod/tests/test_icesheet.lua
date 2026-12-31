@@ -236,10 +236,170 @@ do      -- a sheet that will not go at first, when its block goes
   local s = sheet('La')
   local del = s.delete
   s.delete = function(self) self.delete = del; error('injected delete failure') end
-  T.check(not pcall(seaMsg, 5, {}), 'failing delete (test setup)')
-  T.check(water('La') == nil or drawn('La'), 'a failing delete leaves no hidden water')
+  T.check(pcall(seaMsg, 5, {}), 'a failing sheet does not reach the sea message')
+  T.check(water('La') == nil and s.delete == del, 'its water is gone at once')
   run(5)
   T.check(sheets() == 0 and water('La') == nil, 'and the next frame finishes it')
+end
+
+-- Codex N1-N5 and their like: a sheet's engine call fails once, three times or always; the water work is done all the same
+-- o's method fails n times from now on (before it does anything); returns how often it was called since
+local function failing(o, method, n)
+  local real, calls = o[method], 0
+  o[method] = function(self, ...)
+    calls = calls + 1
+    if calls <= n then error('injected ' .. method .. ' failure') end
+    return real(self, ...)
+  end
+  return function() return calls end
+end
+local ROW = { 200, 200, 200 }
+local function frozen(a, key, z, size)
+  seaMsg(a, { tile(key, 0, 0, z or 5, size or 512) }); iceMsg(a, { { key, ROW[1], ROW[2], ROW[3] } }); run(a, 8)
+  T.check(sheet(key) and not drawn(key), key .. ' frozen (test setup)')
+  return sheet(key), water(key)
+end
+local shift = { apply = function(_, x, y, z) return x + 100, y, z + 1 end }
+local function gone(id) return S.objects[id] == nil end
+for _, n in ipairs({ 1, 3, 1e9 }) do
+  local what = n == 1e9 and 'always: ' or n .. ' times: '
+  -- N1: the rebase
+  local s, w = frozen(20, 'La')
+  failing(s, 'setPosition', n)
+  T.check(pcall(sea.transform, shift, 21), what .. 'a sheet that cannot be moved does not stop the rebase')
+  T.check(w.pos.x == 100 and w.pos.z == 6 and drawn('La') and gone(s.id), what .. 'its water moved and drawn')
+  run(21, 6)
+  T.check(sheet('La') and sheet('La').pos.x == 100 and not drawn('La'), what .. 'a new sheet at the new place')
+  -- N1 and the sheet will not go either
+  s, w = frozen(22, 'La')
+  failing(s, 'setPosition', n); failing(s, 'delete', n)
+  T.check(pcall(sea.transform, shift, 23), what .. 'nor one that cannot be deleted either')
+  T.check(w.pos.x == 100 and drawn('La'), what .. 'its water moved and drawn')
+  run(23, 40)
+  if n < 1e9 then T.check(gone(s.id) and sheets() == 1 and not drawn('La'), what .. 'then replaced')
+  else T.check(sheets() == 1 and drawn('La'), what .. 'no second sheet while the first is there'); S.objects[s.id] = nil end
+  run(23, 300)
+  T.check(sheets() == 1 and sheet('La') ~= s and not drawn('La'), what .. 'a new one once it is gone')
+
+  -- N2: a tunnel under a frozen lake (16 m: not split, the key stays), and a new level under the same key
+  local anchor = { geodeticToWorld = function(_, a, b2, c) return a, b2, c end }
+  s, w = frozen(24, 'La', 5, 16)
+  T.near(w.scale.z / 2, 100, 1e-9, 'deep before the tunnel (test setup)')
+  failing(s, 'delete', n)
+  T.check(pcall(sea.protect, 'n2', { { id = 'n2', r = 1, h = 4, nodes = { { -50, 0, -2 }, { 50, 0, -2 } } } }, anchor),
+    what .. 'a sheet that will not go does not stop the tunnel')
+  T.check(gone(w.id) and water('La') == nil, what .. 'the deep block goes at once')
+  run(24, 2)
+  T.check(water('La') and water('La').scale.z / 2 < 5, what .. 'the capped one comes')
+  if n == 1e9 then run(24, 300); T.check(sheets() == 1 and drawn('La'), what .. 'never two sheets'); S.objects[s.id] = nil end
+  run(24, 300)
+  T.check(gone(s.id) and sheets() == 1 and not drawn('La'), what .. 'and is frozen again')
+  sea.release('n2')
+  s, w = frozen(25, 'La')
+  failing(s, 'delete', n)
+  T.check(pcall(seaMsg, 25, { tile('La', 0, 0, 3, 512) }), what .. 'nor a new level')
+  run(25, 1)
+  T.check(gone(w.id) and water('La').pos.z == 3, what .. 'the new level is there')
+  S.objects[s.id] = nil; run(25, 300)
+  T.check(sheet('La') and math.abs(sheet('La').pos.z - 3.05) < 1e-9, what .. 'and its ice')
+
+  -- N3: the thaw, the sheet or the water's drawing failing
+  for _, m in ipairs({ 'delete', 'setRenderEnabled' }) do
+    s, w = frozen(26, 'La')
+    local o3 = m == 'delete' and s or w
+    local calls = failing(o3, m, n)
+    iceMsg(26, {})
+    T.check(pcall(run, 26, 40), what .. m .. ': the thaw does not throw')
+    if n < 1e9 then
+      T.check(sheets() == 0 and drawn('La'), what .. m .. ': thawed in the end')
+    else
+      T.check(m == 'setRenderEnabled' or drawn('La'), what .. m .. ': the water drawn')
+      T.check(sheets() == 1, what .. m .. ': no hole in the lake: the sheet stays until the water is drawn')
+      run(26, 3000)
+      local c = calls()
+      T.check(c > 15 and c < 40, what .. m .. ': never given up, seldom tried: ' .. c)
+      T.check(sea.status().ice.owed == 1, what .. m .. ': counted')
+      o3[m] = realCreate('x')[m]
+      run(26, 300)
+      T.check(sheets() == 0 and drawn('La'), what .. m .. ': done as soon as it can be')
+    end
+    local cleanup, asked = ice.cleanup, 0
+    ice.cleanup = function() asked = asked + 1; return cleanup() end
+    local step, steps = ice.step, 0
+    ice.step = function(...) steps = steps + 1; return step(...) end
+    run(26, 20)
+    ice.cleanup, ice.step = cleanup, step
+    T.check(asked == 0 and steps == 0, what .. m .. ': nothing a frame after it: ' .. asked .. ' ' .. steps)
+    T.check(sea.status().ice.owed == 0, what .. m .. ': nothing owed')
+  end
+
+  -- disconnect, another anchor, the level's end: the water goes, the sheet when it can
+  for _, how in ipairs({ 'clear', 'anchor' }) do
+    s, w = frozen(27, 'La')
+    failing(s, 'delete', n)
+    T.check(pcall(how == 'clear' and sea.clear or function() sea.update(28, far) end), what .. how .. ' does not throw')
+    T.check(#S.liveOf('WaterBlock') == 0, what .. how .. ': the water is gone')
+    run(28, 40)
+    if n < 1e9 then T.check(gone(s.id), what .. how .. ': the sheet too, without a set')
+    else S.objects[s.id] = nil; run(28, 300) end
+    T.check(sea.status().ice.owed == 0, what .. how .. ': nothing owed')
+  end
+  s, w = frozen(29, 'La')
+  local calls = failing(s, 'delete', n)
+  iceMsg(29, {}); run(29, 1)
+  S.objects[s.id], S.objects[w.id] = nil, nil
+  local c0 = calls()
+  sea.reset()
+  T.check(sea.status().ice.owed == 0, what .. 'the level\'s end: nothing owed')
+  run(29, 300)
+  T.check(calls() == c0 and sea.status().ice.owed == 0, what .. 'the level\'s end: its objects are not asked again')
+
+  -- a reload: the sheet left behind will not go
+  local l1, l2 = realCreate('TSStatic'), realCreate('WaterBlock')
+  l1:registerObject('bngEarthIce_Lold'); l2:registerObject('bngEarthSea_Lold')
+  failing(l1, 'delete', n)
+  package.loaded['beamngEarth/sea'], package.loaded[MODULE] = nil, nil
+  local okLoad, fresh = pcall(require, 'beamngEarth/sea')
+  T.check(okLoad and gone(l2.id), what .. 'a reload: loaded, the old water gone')
+  if okLoad then sea = fresh end
+  for _ = 1, 40 do sea.update(30, far) end
+  if n == 1e9 then S.objects[l1.id] = nil; for _ = 1, 300 do sea.update(30, far) end end
+  T.check(gone(l1.id), what .. 'and the old sheet in the end')
+  iceMsg(30, { { 'La', 1, 1, 1 } })
+  ice = package.loaded[MODULE]
+end
+T.check(pcall(ice.step, nil) and pcall(ice.drop, 'L', nil), 'whatever goes wrong in it, the ice module does not throw')
+do      -- the lookups themselves fail for the sheets only: the water's work and the physics block still come
+  local s = frozen(31, 'La')
+  local byId = scenetree.findObjectById
+  scenetree.findObjectById = function(id) if id == s.id then error('injected lookup failure') end; return byId(id) end
+  iceMsg(31, { { 'La', 1, 2, 3 } })
+  T.check(pcall(sea.update, 31, { x = 0, y = 0, z = 4, vx = 0, vy = 0, vz = 0 }), 'a failing lookup does not stop the frame')
+  T.check(scenetree.findObject(sea.PHYS_NAME) ~= nil, 'the physics block is made')
+  T.check(pcall(sea.transform, shift, 32), 'nor the rebase')
+  scenetree.findObjectById = byId
+  run(32, 300)
+  T.check(gone(s.id) and sheet('La') and not drawn('La'), 'frozen again after it')
+end
+do      -- N2's other half: the water's own delete fails in the replan: the old depth is not kept under its key
+  seaMsg(33, { tile('La', 0, 0, 5, 512) }); run(33)
+  local w = water('La')
+  failing(w, 'delete', 1)
+  pcall(seaMsg, 33, { tile('La', 0, 0, 2, 512) }); run(33)
+  T.check(gone(w.id) and water('La') and water('La').pos.z == 2, 'a replan cut short is finished under the same key')
+  run(33)
+  local n = S.calls.createObject_WaterBlock
+  run(33, 20)
+  T.check(S.calls.createObject_WaterBlock == n, 'once')
+end
+do      -- N5: lakes only
+  seaMsg(34, { tile('2048_0_0', 0, 0, 0, 512), tile('La', 512, 0, 5, 512) })
+  iceMsg(34, { { '2048_0_0', 200, 200, 200 }, { 'La', 200, 200, 200 }, { 7, 1, 1, 1 } }); run(34)
+  T.check(not sheet('2048_0_0') and drawn('2048_0_0') and sheet('La'), 'a row for the sea: the sea stays water, the lake freezes')
+  iceMsg(34, { { 'Lx', 'x' } }); run(34)
+  T.check(sheet('La') ~= nil, 'an unreadable message changes nothing')
+  iceMsg(34, { { '2048_0_0', 200, 200, 200 } }); run(34)
+  T.check(sheets() == 0 and drawn('La'), 'one that names no lake: no lake is frozen')
 end
 
 -- no shape, no material: the water as it is, nothing tried every frame

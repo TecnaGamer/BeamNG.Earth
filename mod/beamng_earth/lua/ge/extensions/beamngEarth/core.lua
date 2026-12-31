@@ -2291,9 +2291,12 @@ local function onMessage(msg)
     navgraph.onMessage(msg, st.anchorId)
   elseif t == 'sea' then
     -- the sea's water tiles near the player (server seatiles.py, --sea on): sea.lua
-    sea.onMessage(msg)
+    -- (one queued from a replaced connection, e.g. across the menu, is dropped: its _disconnected took that water
+    -- away, and the new connection's server sends its own set; both servers can use the same anchor id)
+    if net.isCurrent(msg) then sea.onMessage(msg) end
   elseif t == 'sea_ice' then
-    sea.onIce(msg)                    -- the lake tiles of the last 'sea' that are frozen whole (server seaice.py)
+    -- the lake tiles of the last 'sea' that are frozen whole (server seaice.py)
+    if net.isCurrent(msg) then sea.onIce(msg) end
   elseif t == 'addons' or t == 'addon_detail' or t == 'addon_status' or t == 'addon_apply' or t == 'addon_added' then
     M._addons.onMessage(msg)          -- the Add-ons page (addons.lua; server addons.py)
   elseif t == 'credits' then
