@@ -190,6 +190,16 @@ class EnvReadTest(unittest.TestCase):
         self.assertEqual(keys(notes), keys({}))
         self.assertNotEqual(keys({"BNE_ANOTHER": "1"}), keys({}))
 
+    def test_the_ice_near_the_car_is_no_switch(self):
+        """BNE_NEAR_ICE (seaice.py): a live message only, as the winter's own switches."""
+        def keys(more):
+            env = {k: v for k, v in os.environ.items() if k != "BNE_NEAR_ICE"}
+            with mock.patch.dict(os.environ, dict(env, **more), clear=True), \
+                    mock.patch.object(revisit, "_switches", []), mock.patch.object(revisit, "_code", []):
+                return revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key()
+        for v in ("on", "off"):
+            self.assertEqual(keys({"BNE_NEAR_ICE": v}), keys({}), v)
+
     def test_on_only_switch(self):
         """BNE_MT_ENDPOINT, BNE_MAPPED_FOOTPATHS (PR #1614) and Norway's two of PR #1622: keyed only when on (one spelling
         for every on value)."""

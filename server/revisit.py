@@ -590,6 +590,8 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 # snowcover.key_parts: a spec's hash of the band tables, the packs and the look's version, nothing
                 # where no snow can lie. Anything else snow comes to change must carry its own spec part, snowcover.py)
                 "BNE_WINTER", "BNE_SNOW", "BNE_WET_ROADS",
+                # (the ice near the car, seaice.py: a live 'sea_ice' message only)
+                "BNE_NEAR_ICE",
                 # (the trees' leaf cycle, leafcycle.py: a field of the anchor's message only, the mod's trees by it)
                 "BNE_LEAF_CYCLE",
                 "BNE_SR16",                 # (in the trees' own key while on, Vegetation._ident: no other output has it)

@@ -1274,9 +1274,9 @@ class SeaCarver:
         d, lv = self.water(lat, lon, wait=wait)[:2]
         return np.where((d > 0) & (np.abs(lv - SEA_E) >= 0.01) & ~self.outline_at(lat, lon), lv, np.nan)
 
-    def outline_at(self, lat, lon):
+    def outline_at(self, lat, lon, missing=None):
         """Inside a river outline above sea level (any, flattened or not) at the points; False in cells not
-        at hand yet (built in the background)."""
+        at hand yet (built in the background; missing: a list they are added to)."""
         lat = np.asarray(lat, np.float64)
         lon = np.asarray(lon, np.float64)
         out = np.zeros(lat.shape, bool)
@@ -1303,6 +1303,8 @@ class SeaCarver:
             out[sel] = r[2][nj, ni]
         if later:
             self.warm(later)
+            if missing is not None:
+                missing += later
         return out
 
     def near(self, lat, lon, radius_m, step_m=250.0):

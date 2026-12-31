@@ -2,6 +2,8 @@
 changed, to a mod that asked."""
 import asyncio
 import sys
+import threading
+import time
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import earthd  # noqa: E402
 import geodesy  # noqa: E402
+import revisit  # noqa: E402
 import seaice  # noqa: E402
 import seatiles  # noqa: E402
 import snowcover  # noqa: E402
@@ -33,9 +36,13 @@ class Sea:
     md = None
 
     def __init__(self, moving=None):
-        self.warm_asked, self.moving = 0, moving
+        self.warm_asked, self.moving, self.absent = 0, moving, False
 
-    def outline_at(self, lat, lon):
+    def outline_at(self, lat, lon, later=None):
+        if self.absent:
+            self.warm_asked += 1
+            if later is not None:
+                later.append((0, 0))
         return np.zeros(np.shape(lat), bool) if self.moving is None else self.moving(lat, lon)
 
 
@@ -101,16 +108,30 @@ class SheetsOfTilesTest(unittest.TestCase):
         with winter("real") as sc:
             self.state(sc, 8, 8)
             sea = Sea()
+            sea.absent = True           # (a cell not at hand: SeaCarver.warm)
+            self.assertIs(self.rows([lake()], sea), seaice.BUILDING)
 
-            def later(lat, lon):        # (a cell not at hand: SeaCarver.warm)
-                sea.warm_asked += 1
+            def another(lat, lon):      # (the water plans' thread met one meanwhile, not one of these)
+                busy.warm_asked += 1
                 return np.zeros(np.shape(lat), bool)
-            sea.moving = later
-            self.assertIsNone(self.rows([lake()], sea))
+            busy = Sea(another)
+            self.assertEqual(len(self.rows([lake()], busy)), 1)
             short = types.SimpleNamespace(short=True)
             with mock.patch.object(sc, "spec_for_square", return_value=short), mock.patch.object(sc, "look") as look:
                 self.assertIsNone(self.rows([lake()]))
                 look.assert_not_called()        # (it would mark this thread's build as not to be kept)
+
+
+    def test_a_failed_read_is_no_other_build_s(self):
+        """A lake pack read that fails here is said in this thread, where no build is: not of every build running now."""
+        def failing(*a, **k):
+            revisit.fault()
+            return types.SimpleNamespace(short=True)
+        build = revisit.begin()
+        self.addCleanup(revisit.end, build)
+        with winter("real") as sc, mock.patch.object(sc, "spec_for_square", failing), ThreadPoolExecutor(1) as pool:
+            self.assertIsNone(pool.submit(self.rows, [lake()]).result())
+        self.assertTrue(build.complete)
 
 
 class ShapeTest(unittest.TestCase):
@@ -230,10 +251,49 @@ class MessageTest(unittest.IsolatedAsyncioTestCase):
             n = len(self.asked)
             await self.pose()
             self.assertEqual(len(self.asked), n, "not at every pose")
+            await self.plan("L1")
+            self.assertEqual(len(self.asked), n, "nor at every plan of the same tiles")
             self.ice.at -= seaice.AGAIN_S
             self.rows = [["L1", 200, 205, 210]]
             await self.pose()
             self.assertEqual((len(self.asked), len(self.out)), (n + 1, 1))
+
+    async def test_not_known_other_tiles_ask_at_once(self):
+        self.rows = None
+        await self.plan("L1")
+        await self.plan("L1", "L2")
+        self.assertEqual(self.asked, [["L1"], ["L1", "L2"]])
+
+    async def test_cells_being_built_are_asked_for_sooner(self):
+        self.rows = seaice.BUILDING
+        await self.plan("L1")
+        await self.pose()
+        self.assertEqual((len(self.asked), self.out), (1, []))
+        self.ice.at -= seaice.SOON_S
+        self.rows = [["L1", 200, 205, 210]]
+        await self.pose()
+        self.assertEqual((len(self.asked), len(self.out)), (2, 1))
+
+    async def test_a_download_holds_up_no_water_plan(self):
+        """The ice of one place waits for a pack: the next place's water, planned in sea_pool, does not; its ice is asked for
+        once, after."""
+        go, c = threading.Event(), self.conn
+        self.addCleanup(go.set)
+
+        def sheets(frame, lakes, sea, level_m):
+            self.asked.append([t.key for t in lakes])
+            go.wait(20.0)
+            return self.rows
+        with mock.patch.object(seaice, "sheets", sheets):
+            self.ice.planned(1, self.frame, [lake("L1")])
+            while not self.asked:
+                await asyncio.sleep(0.01)
+            await asyncio.wait_for(c.loop.run_in_executor(c.s.sea_pool, time.monotonic), 5.0)
+            for k in ("L2", "L3"):
+                self.ice.planned(1, self.frame, [lake(k)])
+            go.set()
+            await self.settle()
+        self.assertEqual(self.asked, [["L1"], ["L3"]])
 
     async def test_tiles_planned_meanwhile(self):
         self.ice.planned(1, self.frame, [lake("L1")])
