@@ -32,6 +32,7 @@ pub mod crash;
 pub mod entry;
 #[cfg(feature = "app")]
 pub mod experiment;
+pub mod fleet;
 #[cfg(feature = "app")]
 #[path = "../../earthfast/src/gameinstall/core.rs"]
 pub mod game_install;

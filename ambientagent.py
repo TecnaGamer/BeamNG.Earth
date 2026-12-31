@@ -100,18 +100,15 @@ def generate(archive, root, diagnostic):
     import earthfast
     marker = root/'fleet.json'
     with zipfile.ZipFile(archive) as z:
-        members = sorted((i.filename, i.file_size, i.CRC) for i in z.infolist()
-                         if i.filename.startswith('vehicles/agent_traffic_') and
-                         i.filename.endswith(('.jbeam', '.pc', '.dae', '.materials.json')))
-        if len(members) > 3000 or sum(s for _, s, _ in members) > 1_500_000_000:
-            raise ValueError('unexpected Agent Traffic archive size')
+        members = stock._members(z, agent=True)
         stamp = stock.sha(json.dumps([RECIPE, stock.RECIPE, earthfast.VERSION, cdae.VERSION_WORD,
                                       GROUPS, members]).encode())
         keys = [k for group in GROUPS.values() for k in group]
-        if marker.is_file() and marker.stat().st_size <= 64_000:
+        native = stock._fleet()
+        if marker.is_file() and marker.stat().st_size <= native.TRAFFIC_MARKER_MAX:
             try:
                 cached = json.loads(marker.read_bytes())['cars']
-                if (isinstance(cached, dict) and cached and set(cached) <= set(keys)
+                if (isinstance(cached, dict) and native.traffic_subset(keys, list(cached))
                         and stock.intact(root, marker, stamp, cached)):
                     return 'cached'
             except (ValueError, KeyError, TypeError):
