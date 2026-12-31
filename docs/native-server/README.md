@@ -15,7 +15,7 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-30, 23:49 UTC. `dev` is at `1ac55d95` with native 742. No release contains the native server.
+As of 2026-12-31, 01:54 UTC. `dev` is at `1ac55d95` with native 742. No release contains the native server.
 
 - **In `dev`:** #2120, #2224, #2227, #2379, #2396, #2397, #2423 and #2439. #2396 brought in #2229, #2231, #2234, #2237, #2253, #2267, #2270 and #2271, which are closed.
 - **Drafts:**
@@ -25,6 +25,9 @@ As of 2026-12-30, 23:49 UTC. `dev` is at `1ac55d95` with native 742. No release 
 - **Draft #2483,** on top of #2440: the fifth piece (Sweden, roundabouts, short links, sidewalks, pass and winding roads, the specs of bridges and tunnels) and a test that compares the native width table with `roads.py`.
 - **Draft #2488,** on top of #2483: the sixth piece, which roads are the two sides of a divided road. Same results as before; the road rules of the slowest real cell measured (Manhattan) take 1.7 ms, before it was 9.0 ms.
 - **Draft #2484,** on top of #2440: a renewal of the elevation archives' list that could come 10 minutes late, and a test that could hang.
+- **Draft #2498,** on top of #2488, also contains #2484: the seventh piece, how the words of the map are read and where the rules for Sweden, Japan and European streets apply, same results as before; and a follow-up to #2484 for three rarer cases of the late renewal.
+- #2483, #2484 and #2488 have been reviewed and are planned for the wave after #2440. The three Windows tests that are red on #2483 and #2488 come from #2440 and are fixed there.
+- **In work, local only:** the eighth piece, bridge and tunnel stretches.
 - **Local only:** a small repair of the rule for waiting blocks in #2300.
 - **Not tried by anyone:** a real game with the native server.
 
