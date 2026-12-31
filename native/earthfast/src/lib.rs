@@ -208,6 +208,7 @@ mod terrainkey;
 mod areacover;
 mod gantryplan;
 mod geo_frame;
+mod tilesearch;
 mod geotiles;
 mod deckpath;
 mod chaingraph;
@@ -6932,6 +6933,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadz::pixel_corridor, m)?)?;
     gantryplan::register(m)?;
     geo_frame::register(m)?;
+    tilesearch::register(m)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_of, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_info, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_quad, m)?)?;

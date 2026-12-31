@@ -11,14 +11,12 @@ Planning frames (grading's plans, bridge / tunnel chain profiles) are the frames
 the same way: one plan per region whatever the anchor.
 """
 import functools
-import math
 import threading
 from collections import OrderedDict
 
 import numpy as np
 
 import fast
-import dmath
 import dnp
 import geodesy
 
@@ -141,12 +139,10 @@ def tiles_near(anchor, x, y, r, z=Z, exact=False):
     if exact:
         key = (lat0, lon0, z, float(x), float(y), float(r), False)
     else:
-        la, lo, _ = world_to_geodetic(anchor, np.array([[float(x), float(y), 0.0]]))
-        dla = NEAR_Q_M / 111320.0
-        qla = round(float(la[0]) / dla) * dla
-        dlo = dla / max(0.05, dmath.cos(math.radians(qla)))
-        qlo = round(float(lo[0]) / dlo) * dlo
-        key = (lat0, lon0, z, qla, qlo, float(r), True)
+        fast.require_abi("TILE_SEARCH_ABI", 1, "nearby geotile search")
+        x, y, r = float(x), float(y), float(r)
+        qla, qlo, reach = _ef().geo_snap_search(lat0, lon0, x, y, r, NEAR_Q_M)
+        key = (lat0, lon0, z, qla, qlo, r, True)
     with _near_lock:
         got = _near_memo.get(key)
         if got is not None:
@@ -155,9 +151,9 @@ def tiles_near(anchor, x, y, r, z=Z, exact=False):
     if exact:
         got = _ef().geo_tiles_near(lat0, lon0, z, float(x), float(y), float(r))
     else:
-        qx, qy, _ = geodetic_to_world(anchor, np.array([key[3]]), np.array([key[4]]))
-        # (the snap's largest offset on the ground: one answer for every point of the cell)
-        got = _ef().geo_tiles_near(lat0, lon0, z, float(qx[0]), float(qy[0]), float(r) + NEAR_Q_M * 0.7072)
+        # Use this anchor's actual origin, including any nonzero height.
+        qx, qy, _ = anchor.geodetic_to_enu(qla, qlo, 0.0)
+        got = _ef().geo_tiles_near(lat0, lon0, z, float(qx), float(qy), reach)
     with _near_lock:
         _near_memo[key] = got
         while len(_near_memo) > NEAR_MEMO:
