@@ -78,3 +78,11 @@ class CliffProject(unittest.TestCase):
         with patch.object(self.ef, "CLIFF_PROJECT_ABI", 0):
             with self.assertRaises(fast.NativeMissing):
                 farcliffs.projected(tile, SimpleNamespace(lat0=0), None, None, None, object(), object())
+
+    def test_single_precision_mask_updates_source(self):
+        weights = self.weights.astype(np.float32)
+        idx, sample = self.ef.cliff_project_sample(self.tri, weights)
+        self.assertEqual((len(idx), len(sample)), (49, 3))
+        labels = np.zeros(len(idx), np.int8)
+        self.assertIsNone(self.ef.cliff_project_split(self.tri, labels, weights, np.array([3], np.int64)))
+        self.assertFalse(weights.any())
