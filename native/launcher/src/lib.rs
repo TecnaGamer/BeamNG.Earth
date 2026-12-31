@@ -5,6 +5,7 @@ pub mod app_paths;
 pub mod shader_stamp;
 pub mod steam;
 pub mod approvals;
+pub mod collada;
 
 #[cfg(feature = "app")]
 pub mod app_settings;

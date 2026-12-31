@@ -110,6 +110,7 @@ mod texture_output;
 mod textureinstall;
 mod textureplan;
 mod texturestamp;
+mod trafficdae;
 mod installfiles;
 mod installerplan;
 mod stockassets;
@@ -7458,6 +7459,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     textureinstall::register(m)?;
     textureplan::register(m)?;
     texturestamp::register(m)?;
+    trafficdae::register(m)?;
     installfiles::register(m)?;
     installerplan::register(m)?;
     stockassets::register(m)?;
