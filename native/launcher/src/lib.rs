@@ -63,6 +63,7 @@ pub mod catalogs;
 pub mod monitor;
 #[cfg(feature = "app")]
 pub mod multiplayer;
+pub mod model_arrays;
 #[cfg(feature = "app")]
 pub mod notices;
 #[cfg(feature = "app")]

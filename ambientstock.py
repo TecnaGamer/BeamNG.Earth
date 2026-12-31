@@ -3,6 +3,7 @@
 Only the eight standard configurations listed below are read. The generated
 TSStatic shapes belong in the player's temporary VFS, never in the mod tree.
 """
+from functools import cache
 from pathlib import Path
 import hashlib
 import json
@@ -19,6 +20,14 @@ ARCHIVE = 'content/vehicles/simple_traffic.zip'
 PREFIX = 'vehicles/simple_traffic/'
 CACHE = 'temp/beamngEarth/shapes/ambient_stock'
 RECIPE = 2
+
+
+@cache
+def _traffic_fast():
+    # Standalone model readers may start outside the launcher's server path.
+    # Cache the module only. Each binding still checks its own ABI.
+    import apppaths
+    return apppaths._fast()
 
 
 def read(z, name, limit=4_000_000, prefix=PREFIX):
@@ -121,8 +130,11 @@ class Library:
 
     def _read(self, name):
         import numpy as np
+        arrays_api = _traffic_fast()
+        arrays_api.require_abi("TRAFFIC_ARRAY_ABI", 1, "traffic model arrays")
+        native = arrays_api._ef
         node = self.nodes[name]
-        matrix = np.fromstring(node.findtext('{*}matrix'), sep=' ').reshape(4, 4)
+        matrix = native.traffic_floats(node.findtext('{*}matrix')).reshape(4, 4)
         instance = node.find('{*}instance_geometry')
         bindings = {m.get('symbol'): self.materials[m.get('target')]
                     for m in instance.findall('.//{*}instance_material')}
@@ -130,7 +142,7 @@ class Library:
         arrays = {}
         for source in mesh.findall('{*}source'):
             stride = int(source.find('.//{*}accessor').get('stride'))
-            arrays['#'+source.get('id')] = np.fromstring(source.findtext('{*}float_array'), sep=' ').reshape(-1,stride)
+            arrays['#'+source.get('id')] = native.traffic_floats(source.findtext('{*}float_array')).reshape(-1,stride)
         for v in mesh.findall('{*}vertices'):
             arrays['#'+v.get('id')] = arrays[v.find('{*}input').get('source')]
         for triangles in mesh.findall('{*}triangles') + mesh.findall('{*}polylist'):
@@ -139,11 +151,11 @@ class Library:
                 continue
             fields = triangles.findall('{*}input')
             width = max(int(f.get('offset')) for f in fields)+1
-            idx = np.fromstring(triangles.findtext('{*}p'), dtype=np.int32, sep=' ').reshape(-1,width)
+            idx = native.traffic_indices(triangles.findtext('{*}p')).reshape(-1,width)
             if triangles.tag.endswith('polylist'):
                 # COLLADA interleaves position, normal and UV indices. Fan each
                 # face as complete corners to preserve winding and UV seams.
-                sizes = np.fromstring(triangles.findtext('{*}vcount'), dtype=np.int64, sep=' ')
+                sizes = native.traffic_sizes(triangles.findtext('{*}vcount'))
                 if (len(sizes)!=count or sizes.min()<3 or sizes.max()>64 or sizes.sum()!=len(idx)):
                     raise ValueError('invalid polygon counts')
                 start = np.repeat(np.cumsum(sizes)-sizes, sizes-2)
