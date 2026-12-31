@@ -253,8 +253,8 @@ class LookChangeTest(unittest.TestCase):
                  (1, "bare"): SimpleNamespace(material=None, texture=None, stale=False)}
         queued = []
         srv = SimpleNamespace(tiles=tiles, near_visual="detail", anchors={1: object()}, base_stale=set(),
-                              photo_shown={k: earthd.Shown("a.jpg", None) for k in ((1, 0, 0), (2, 0, 0))}, tex_size=lambda level: 1024,
-                              map_on=lambda: False)
+                              photo_shown={k: earthd.Shown("a.jpg", None) for k in ((1, 0, 0), (2, 0, 0))},
+                              hm={(1, 0, 0): {}, (2, 0, 0): {}}, tex_size=lambda level: 1024, map_on=lambda: False)
         srv.retex_request = lambda ck, pump=True: queued.append(ck)
         srv._retex_pump = lambda: None
         srv._retex_viewers = lambda ck: ck[1] != "hidden"
@@ -756,9 +756,10 @@ class DrawnFromTest(unittest.TestCase):
         self.S._base_snow_note(srv, name, gen0, self.sc.drawn(snow))
         return name
 
-    def refresh(self, key, at=None, fails=None):
+    def refresh(self, key, at=None, fails=None, park=False):
         """The real Connection.base_refresh of block key, listed. at: called while it is rendered, after its photo is
-        written, before it is sent. fails: it raises, "early" (nothing rendered) or "late" (rendered, not sent)."""
+        written, before it is sent. fails: it raises, "early" (nothing rendered) or "late" (rendered, not sent). park: it
+        has a revisit key and stops where it keeps the photo there, on the entry and not sent; -> what ends it."""
         import asyncio
         srv, E, tasks, raised = self.srv, self.earthd, [], []
         committed, sent = getattr(srv, "hm_committed", []), getattr(srv, "hm_sent", [])
@@ -775,7 +776,9 @@ class DrawnFromTest(unittest.TestCase):
         srv.hm_committed, srv.hm_sent = [key], [key]
         srv.base_rev, srv.base_skipped, srv.base_backoff, srv.imagery = itertools.count(1), set(), {}, object()
         srv.photo_pool, srv.block_pools, srv.hm_pool = object(), None, None
-        srv._base_from_revisit, srv.base_revisit_key = (lambda *a, **k: (None, None)), (lambda *a, **k: None)
+        srv._base_from_revisit = lambda *a, **k: (None, None)
+        srv.base_revisit_key = lambda *a, **k: "bk" if park else None
+        srv._base_keep = self.PARK
         srv._base_elsewhere, srv.base_name = elsewhere, lambda key: "hm_base"
         conn = SimpleNamespace(s=srv, base_busy=False, send=self.send, spawn=tasks.append, loop=SimpleNamespace(
             run_in_executor=self.now))
@@ -787,13 +790,21 @@ class DrawnFromTest(unittest.TestCase):
             E.Connection.base_refresh(conn, 1)
             self.assertEqual(len(tasks), 1)
             # (its steps end at once: driven to its end here, also inside the loop of a swap)
-            with self.assertRaises(StopIteration):
-                tasks[0].send(None)
+            def end():
+                with self.assertRaises(StopIteration):
+                    tasks[0].send(None)
+            tasks[0].send(None) if park else end()
         self.assertEqual([str(e) for e in raised], {None: [], "early": ["no render"], "late": ["not kept"]}[fails])
         srv.hm_committed, srv.hm_sent = committed, sent
+        return end
+
+    PARK = object()
 
     @staticmethod
     async def now(_pool, fn, *a):
+        if fn is DrawnFromTest.PARK:
+            await asyncio.sleep(0)      # (a bare yield)
+            return None
         return fn(*a)
 
     def late_photo(self, key, name=None):
@@ -819,12 +830,13 @@ class DrawnFromTest(unittest.TestCase):
             done()
         return info
 
-    def swap(self, key, how, out=None, photo=None, staged=None, late=None, **made):
+    def swap(self, key, how, out=None, photo=None, begun=None, staged=None, heard=None, late=None, **made):
         """The real Connection.stale_swap of block key, shown from the older version. how: "committed", "same" (it came
         out the same), "refused" (the mod's ok false), "failed" (no block, its photo done), "late" (done after the
         build's time) or "late failed". Called on the way, each once: out (the shown block's entry out of hm, before the
-        new photo), photo (the new photo done, its entry not in hm yet), staged (the old entry back in hm, the new block
-        sent), late (the swap given up, the build still going). made: of the new block (block's no_photo, naip, done)."""
+        new photo), photo (the new photo done, its entry not in hm yet), begun (all built, the old entry back in hm),
+        staged (the new block sent after it), heard (the mod has committed, the server not heard of it yet),late (the
+        swap given up, the build still going). made: of the new block (block's no_photo, naip, done)."""
         import asyncio
         srv, anchor, S = self.srv, self.anchor, self.S
         old = srv.hm[key]
@@ -865,6 +877,7 @@ class DrawnFromTest(unittest.TestCase):
 
         def answer():
             self.commit(how != "refused")
+            call(heard)
             conn.swap_done.set_result(how != "refused")
 
         def send(m):
@@ -873,6 +886,8 @@ class DrawnFromTest(unittest.TestCase):
                 call(lambda: self.shows((how, "staged")))
                 call(staged)
                 call(lambda: self.shows((how, "sent while staged")))
+            elif m["type"] == "swap_begin":
+                call(begun)
             elif m["type"] == "swap_end":
                 loop.call_soon(answer)
         srv.ui_pool, srv.out_dir, srv.terrain = Inline(), "/nowhere", terrain
@@ -901,9 +916,8 @@ class DrawnFromTest(unittest.TestCase):
             raise wrong[0]
         self.assertEqual(ok, how in ("committed", "same"))
         self.assertEqual(srv.hm[key]["ter"] == old["ter"], how != "committed", "the block the mod shows")
-        self.shows(how)
-        if how != "committed":      # (its next terrain message shows the same, or names none)
-            self.assertIn(srv.hm[key]["base"], (None, self.mod[key]), how)
+        if heard is None:           # (else the server cannot know which of two photos is shown)
+            self.shows(how)
         self.drawn[key] = self.made[self.mod[key]]
 
     def listed(self, key):
@@ -1043,9 +1057,7 @@ class DrawnFromTest(unittest.TestCase):
                             self.swap(key, how, out=lambda: self.away(*(("east",) if new_short else ())))
                             old = how != "committed"
                             self.assertEqual(self.marked(key), old_short if old else new_short)
-                            if old and why == "pending":
-                                self.assertEqual(self.srv.base_pending[key], {"naip"})
-                            self.settled(key, old and why is not None)
+                            self.settled(key, old and why == "snow")    # (imagery: by the key alone, tq 886)
 
     def test_a_swap_drops_the_other_photos_mark(self):
         """The candidate's mark (the wide lakes' ice came while it was made: drawn short it reads it, the old one does not)
@@ -1170,31 +1182,6 @@ class DrawnFromTest(unittest.TestCase):
             key = self.begin((8, 0))
             self.swap(key, "committed", naip=naip)
             self.assertEqual(self.listed(key), bool(naip))
-
-    def test_after_a_given_up_swap_a_terrain_message_shows_the_same_photo(self):
-        """The shown photo lacks imagery; during a swap, given up later, the mod is sent another photo with all of it, by a
-        refresh or as the new block's late one, which takes the mark off the list. The block sent again after that (its
-        rock, asked for again) names its entry's photo: the one shown, not the older one, on no list, for good."""
-        late, refresh = (lambda: self.late_photo(key)), (lambda: self.refresh(key))
-        for how, when, what in (("refused", "done", refresh), ("same", "done", refresh), ("late", "done", refresh),
-                                ("refused", "staged", refresh), ("refused", "staged", late), ("late", "done", late),
-                                ("refused", "after", late), ("late", "after", late)):
-            with self.subTest(how, when=when, late=what is late):
-                key, srv = self.begin((8, 0)), self.srv
-                old = self.mod[key]
-                srv.base_pending[key] = frozenset(("naip",))
-                srv.base_stale.add(key)
-                self.swap(key, how, no_photo=what is late, naip=("naip",), **({} if when == "after" else {when: what}))
-                if when == "after":
-                    self.assertTrue(self.listed(key))
-                    what()
-                shown = self.mod[key]
-                self.assertNotEqual(shown, old)
-                self.assertNotIn("naip", srv.base_pending[key])
-                self.assertFalse(self.listed(key))
-                self.send({"type": "terrain_refresh", "anchorId": key[0], **self.terrain_msg(key, srv.hm[key])})
-                self.shows()
-                self.assertEqual(self.mod[key], shown, "the photo without its imagery, for good")
 
     def test_a_failed_builds_late_photo_takes_no_mark_away(self):
         """A swap's build fails before its own photo is done: that photo, done later and never sent, takes the block off
@@ -1465,6 +1452,157 @@ class DrawnFromTest(unittest.TestCase):
                 self.shows((seed, name, n, do))
                 self.check((seed, name, n, do), looked)
         self.assertTrue(all(v > 20 for v in steps.values()), steps)
+
+
+class SwapPhotoTest(unittest.TestCase):
+    """What a refresh, a late photo and a version swap of one block leave (tq 728): the block's entry names the photo the
+    mod shows, or the block is listed, but for the faults dev has (tq 886)."""
+
+    earthd = earthd
+
+    def setUp(self):
+        self.m = DrawnFromTest()        # (its model of the server and the mod)
+        self.m.setUp()
+        self.addCleanup(self.m.doCleanups)
+
+    def shown_again(self, key, name):
+        """The block sent again leaves the mod on photo name, which has its imagery."""
+        m = self.m
+        self.assertEqual((m.srv.hm[key]["base"], m.mod[key]), (name, name))
+        m.send({"type": "terrain_refresh", "anchorId": key[0], **m.terrain_msg(key, m.srv.hm[key])})
+        m.shows()
+        self.assertEqual((m.mod[key], m.srv.base_pending[key], m.listed(key)), (name, frozenset(), False))
+
+    def begin(self):
+        """A block shown whose photo lacks imagery, listed."""
+        key = self.m.begin((8, 0))
+        self.lacks_imagery(key)
+        return key
+
+    def lacks_imagery(self, key):
+        self.m.srv.base_pending[key] = frozenset(("naip",))
+        self.m.srv.base_stale.add(key)
+
+    def test_a_refresh_that_ends_after_a_swap_that_changed_nothing(self):
+        """The new block's photo comes late, without its imagery, and is sent; the refresh with all of it is on the entry
+        and being kept when the swap ends, the block the same; then it is sent."""
+        m, key, on_entry = self.m, self.begin(), []
+
+        def both():
+            m.late_photo(key, m.paint(key, naip=("naip",)))
+            on_entry.append((m.refresh(key, park=True), m.srv.hm[key]["base"]))
+        m.swap(key, "same", begun=both, no_photo=True)
+        (end, name), = on_entry
+        self.assertNotEqual(m.mod[key], name)
+        end()
+        self.shown_again(key, name)
+
+    def test_a_late_photo_while_a_refresh_is_kept_after_a_swap_given_up(self):
+        m, key = self.m, self.begin()
+        m.swap(key, "refused", no_photo=True)
+        self.lacks_imagery(key)
+        end = m.refresh(key, park=True)
+        name = m.srv.hm[key]["base"]
+        m.late_photo(key)
+        self.assertNotEqual(m.mod[key], name)
+        end()
+        self.shown_again(key, name)
+
+    def test_a_mark_made_while_a_block_is_staged_stays(self):
+        """A render thread marks the block for imagery while the new block's message is made; the shown photo's record,
+        with what its snow owes, is not the staged photo's business."""
+        m, key = self.m, self.m.begin((0, 0))
+        m.weather(m.field_of(8, 0))
+        rec = m.srv.photo_shown[key]
+        self.assertTrue(rec.owed)
+        real, seen = m.terrain_msg, []
+
+        def terrain_msg(key, info):
+            self.assertNotIn(key, m.srv.base_stale)     # (the new photo's render took it off)
+            out = real(key, info)
+            m.srv.base_stale.add(key)
+            seen.append(key)
+            return out
+
+        def staged():
+            self.assertIn(key, m.srv.base_stale)
+            self.assertIs(m.srv.photo_shown[key], rec)
+        m.terrain_msg = terrain_msg
+        m.swap(key, "refused", staged=staged)
+        self.assertEqual(seen, [key])
+        self.assertIn(key, m.srv.base_stale)
+        self.assertIs(m.srv.photo_shown[key], rec)
+        self.assertTrue(rec.owed)
+
+    def test_a_message_for_the_banks_alone_leaves_the_record(self):
+        """The block's rock comes late (banks_later): the mod takes only that from the message for the block in use
+        (core.lua: its .ter is loaded already), all of it for one not committed yet."""
+        for committed in (True, False):
+            with self.subTest(committed=committed):
+                m, key = self.m, self.m.begin((8, 0))
+                m.swap(key, "same", no_photo=True)
+                srv, info, first = m.srv, m.srv.hm[key], m.srv.hm[key]["base"]
+                m.away("east")
+                m.late_photo(key)           # (a late photo, drawn short: the entry keeps its own)
+                late = m.mod[key]
+                self.assertNotEqual(late, first)
+                self.assertTrue(m.marked(key))
+                srv.hm_committed, srv.hm_sent = [key] if committed else [(1, 9.0, 9.0)], [key]
+                m.anchor.stale, m.anchor.swap_gate = (), None
+                tasks, out = [], []
+
+                def add(info, _dir):
+                    info["cutBanks"] = "banks"
+                conn = SimpleNamespace(s=srv, active=1, rim_skirt=True, loop=SimpleNamespace(run_in_executor=m.now),
+                                       spawn=tasks.append, terrain_msg=m.terrain_msg, send=out.append)
+                import cliffsettings
+                import cutbanks
+                with mock.patch.object(cutbanks, "add", add), \
+                        mock.patch.object(cliffsettings, "SETTINGS", SimpleNamespace(projected=True)):
+                    self.earthd.Connection.banks_later(conn, key, info)
+                    with self.assertRaises(StopIteration):
+                        tasks[0].send(None)
+                self.assertEqual([msg["base"] for msg in out], [first])
+                if not committed:
+                    m.send(out[0])
+                self.assertEqual(m.mod[key], late if committed else first)
+                m.shows()
+                m.away()
+                self.assertEqual(m.look(), {key} if committed else set())
+
+    def test_a_block_never_sent_is_listed_for_a_snow_change(self):
+        """A block built ahead with a stand-in photo, whose refresh failed and took both marks: a snow change lists it as
+        on dev, and its first message leaves it listed."""
+        m, key = self.m, self.m.begin((0, 0))
+        ahead = m.BLOCKS[1]
+        m.srv.hm[ahead] = {"base": "quick", "heightmap": "h.png", "ter": "h.ter"}
+        self.assertNotIn(ahead, m.srv.base_stale)
+        m.weather(m.field_of(8, 0))
+        self.assertNotIn(ahead, m.srv.photo_shown)
+        self.assertIn(ahead, m.srv.base_stale)
+        m.terrain_msg(ahead, m.srv.hm[ahead])
+        self.assertIn(ahead, m.srv.photo_shown)
+        self.assertIn(ahead, m.srv.base_stale)
+
+    def test_the_paint_after_a_commit_is_asked_for_until_it_is_sent(self):
+        """The mod commits the new block, drawn whole, then takes a refresh drawn short which the server sent before it
+        heard of the commit. Which of the two is shown the server cannot know: owed, also when its next paint fails."""
+        m, key = self.m, self.m.begin((8, 0))
+
+        def refresh():
+            m.away("east")
+            self.lacks_imagery(key)
+            m.refresh(key)
+            m.away()
+        m.swap(key, "committed", heard=refresh)
+        self.assertTrue(m.sc.drawn(m.made[m.mod[key]]).short)
+        for _ in range(3):
+            self.assertTrue(m.listed(key))
+            m.refresh(key, fails="early")
+        self.assertTrue(m.listed(key))
+        m.refresh(key)
+        m.shows()
+        self.assertFalse(m.listed(key))
 
 
 class DrawnRecordTest(_ServerCase):
