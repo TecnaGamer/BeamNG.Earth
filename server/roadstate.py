@@ -45,6 +45,12 @@ def _ef():
     return fast._ef
 
 
+def _delivery():
+    ef = _ef()
+    fast.require_abi("ROAD_DELIVERY_ABI", 1, "road patch delivery")
+    return ef
+
+
 def layout():
     """(P_PAINT, P_DECK, P_WALK, P_BANK, P_DIRT) of the levels."""
     return tuple(int(v) for v in _ef().ROADSTATE_LAYOUT)
@@ -123,19 +129,23 @@ class RoadState:
         lat, lon, h = (float(v) for v in frame.enu_to_geodetic(x, y, z))
         if not all(map(math.isfinite, (lat, lon, h))):
             return
+        ef = _delivery()
         old = self.players.get(conn)
         jumped = aid is not None and aid == getattr(conn, "road_cover_aid", None)
         if jumped:
             conn.road_cover_aid = None
-        if jumped or (old and weather.distance_m(*old.latlon, lat, lon) > snow.NEW_PLACE_M):
+        distance = weather.distance_m(*old.latlon, lat, lon) if old and not jumped else 0.
+        teleport, first, reload_frame = ef.road_pose(None if old is None else old.frame is frame,
+                                                    jumped, distance, snow.NEW_PLACE_M)
+        if teleport:
             self.teleports.add(conn)
         self.players[conn] = Pose(frame, x, y, geotiles.tile_of(lat, lon), (lat, lon), getattr(conn, "view_at", None))
-        if old is None:
+        if first:
             self._send(conn, ())
-        elif old.frame is not frame:
+        elif reload_frame:
             self.sent.pop(conn, None)  # a reloaded level may have discarded an identical patch
         now = self.clock()
-        if self.task is not None or now - self.last < TICK_S:
+        if not ef.road_tick_due(self.task is not None, now, self.last, TICK_S):
             return
         self.last = now
         loop, server = conn.loop, conn.s
@@ -174,10 +184,13 @@ class RoadState:
 
     def _send(self, conn, patch):
         import geotiles
+        ef = _delivery()
         with self.lock:
-            cur = {geotiles.key(*k): self.tiles[k]["wet"] for k in sorted(patch) if k in self.tiles}
-        if self.sent.get(conn) != cur:
-            conn.send({"type": "roadpatch", "v": VERSION, "steps": int(_ef().ROADSTATE_WET_STEPS),
+            keys = [k for k in patch if k in self.tiles]
+            wet = [self.tiles[k]["wet"] for k in keys]
+        cur = ef.road_patch(keys, wet, geotiles.Z, self.sent.get(conn))
+        if cur is not None:
+            conn.send({"type": "roadpatch", "v": VERSION, "steps": int(ef.ROADSTATE_WET_STEPS),
                        "tiles": cur, "field": self.field or ""})
             self.sent[conn] = cur
             self.stats["patches"] += 1

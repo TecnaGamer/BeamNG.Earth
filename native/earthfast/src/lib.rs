@@ -198,6 +198,7 @@ mod townsigns_de;
 mod cacheindex;
 mod dirsigns;
 mod signlayout;
+mod roaddelivery;
 mod dirsigns_face;
 mod threedshape;
 mod threedyaw;
@@ -7155,6 +7156,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(places::roof_corners, m)?)?;
     m.add_function(wrap_pyfunction!(places::grid_marks, m)?)?;
     signlayout::register(m)?;
+    roaddelivery::register(m)?;
     directions::register(m)?;
     geocode_providers::register(m)?;
     geocode_ranking::register(m)?;
