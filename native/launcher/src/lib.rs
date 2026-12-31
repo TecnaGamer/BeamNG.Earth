@@ -96,7 +96,7 @@ pub mod service;
 #[cfg(feature = "app")]
 pub mod session;
 #[cfg(feature = "app")]
-mod settings_file;
+pub mod settings_file;
 #[cfg(feature = "app")]
 pub mod shutdown;
 #[cfg(feature = "app")]
