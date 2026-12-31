@@ -18,6 +18,7 @@ pub mod checks;
 pub mod childenv;
 #[path = "../../earthfast/src/lifetime/core.rs"]
 pub mod parent_guard;
+pub mod offsets;
 #[cfg(feature = "app")]
 pub mod cli;
 #[cfg(feature = "app")]

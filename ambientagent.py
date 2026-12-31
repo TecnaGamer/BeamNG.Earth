@@ -46,14 +46,9 @@ def selection(z, prefix, model, key):
     for slot, default in re.findall(r'\[\s*"('+family+r'_\w+)"\s*,\s*"(\w+)"', body):
         if default in db:
             selected.setdefault(slot, default)
-    chassis = '\n'.join(db.get(part, '') for part in selected.values())
-    hubs, rows = {}, []
-    for end in 'FR':
-        tag = '"'+model+'_suspension_'+end+'"'
-        line = next((line for line in chassis.splitlines() if tag in line and '"nodeOffset"' in line), None)
-        if not line:
-            raise ValueError('missing axle offset')
-        hubs[end] = stock.vector(line, 'nodeOffset')
+    chassis = [db.get(part, '') for part in selected.values()]
+    hubs = dict(stock._offsets().traffic_agent_hubs(chassis, model))
+    rows = []
     for slot, part in selected.items():
         axle = slot[-1] if slot in (model+'_wheels_F', model+'_wheels_R') else None
         if axle:
