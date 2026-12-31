@@ -227,25 +227,26 @@ def _weight_inputs(built, up):
     import fast
     fast.require(742, "distant cliff weights")
     fast.require_abi("CLIFF_WEIGHT_ABI", 1, "distant cliff weights")
-    return fast._ef, np.require(built.planar, float, "CA"), np.require(up, float, "CA")
+    precision = built.planar.dtype == np.float32, up.dtype == np.float32
+    return fast._ef, np.require(built.planar, float, "CA"), np.require(up, float, "CA"), precision
 
 
 def _wall_weight(built, step, up):
     import colormatch
-    ef, xy, slope = _weight_inputs(built, up)
-    core, radius, sigma = ef.cliff_apron(xy, slope, built.grid.shape, step)
+    ef, xy, slope, precision = _weight_inputs(built, up)
+    core, radius, sigma = ef.cliff_apron(xy, slope, built.grid.shape, step, precision)
     # Keep the blur's pacing loop outside both native calls.
     apron = colormatch.dilate(core, radius)
     field = colormatch.dt_blur(apron[:, :, None], sigma)
-    return ef.cliff_wall_weights(xy, slope, built.size, field[:, :, 0])
+    return ef.cliff_wall_weights(xy, slope, built.size, field[:, :, 0], precision)
 
 
 def _ledge_weight(built, step, up):
     """Recover short outcrops missed by averaged normals on the two finest grids."""
     import sheerrock
-    ef, xy, slope = _weight_inputs(built, up)
+    ef, xy, slope, precision = _weight_inputs(built, up)
     rise = sheerrock._rise_squared(built.grid)
-    return ef.cliff_ledge_weights(xy, slope, step, np.require(rise, requirements="CA"))
+    return ef.cliff_ledge_weights(xy, slope, step, np.require(rise, requirements="CA"), precision)
 
 
 ROCK_FACTOR = 1.6      # the far rock layer's baseColorFactor (cliffmaterials.lua); the near wall's is 1

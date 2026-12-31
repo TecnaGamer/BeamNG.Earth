@@ -69,3 +69,13 @@ class CliffWeight(unittest.TestCase):
         with patch.object(fast._ef, "CLIFF_WEIGHT_ABI", 0):
             with self.assertRaises(fast.NativeMissing):
                 farcliffs._wall_weight(None, 4., None)
+
+    def test_single_precision_wall_fade(self):
+        xy = np.array([[0., .5], [1., .5]], np.float32)
+        tile = SimpleNamespace(planar=xy, grid=np.zeros((5, 5), np.float32), size=44.)
+        up = np.array([.72, .83], np.float32)
+        wall = np.clip((.89 - up) / .39, 0., 1.)
+        expected = wall * np.clip((.99 - up) / .22, 0., 1.)
+        result = farcliffs._wall_weight(tile, 11., up)
+        self.assertEqual(result.dtype, np.float32)
+        self.assertEqual(result.tobytes(), expected.tobytes())
