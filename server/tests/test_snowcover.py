@@ -530,6 +530,20 @@ class LookTest(unittest.TestCase):
         self.assertEqual(ef.snowlook_selftest(1, 8, 96, [float(v) for v in snowcover.PARAMS]), LOOK_SELFTEST)
         self.assertNotEqual(ef.snowlook_selftest(2, 8, 96), LOOK_SELFTEST)
 
+    def test_a_teal_lake_takes_no_snow(self):
+        """Seneca Lake, 2025-01-28 (tq728): a wide open lake, teal in the photo (G - R 0.094), beside ground half under snow.
+        It had the land's white patches."""
+        photo = np.clip(np.array((60, 84, 87)) + np.random.default_rng(5).integers(-3, 4, (256, 256, 1)), 0, 255).astype(np.uint8)
+        with winter("real") as sc:
+            self.addCleanup(sc.set_packs, None)
+            for share in (200, 243):
+                sc.set_packs(self.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, share)))
+                self.s1(sc, 8, 0, cover=4)
+                sq = (self.frame, -2000.0, -2000.0, 4000.0)
+                out = sc.apply(sc.spec_for_square(*sq, water=False), photo, *sq, np.full((17, 17), 300.0), -2000.0, -2000.0, 250.0)
+                self.assertTrue((out <= photo).all(), (share, float((out > photo).mean())))
+                self.assertLess(int(out.max()), int(photo.max()), "darker, under a winter sky")
+
     def test_forest_in_a_pond_s_cell(self):
         """A pond's cell has land too. Green forest in it, and dark forest where little of the cell is water, keep their
         look. Dark grey forest in a cell with more water is drawn as that water, open or frozen (one decision: pack_water),
@@ -937,15 +951,28 @@ class IslandTest(unittest.TestCase):
             sp, kept = drawn(sc, frame, 3000.0, lambda j, i: np.full(j.shape, 255), None)
             self.assertEqual((sp.woods, kept), (False, True), "the open sea")
         with winter("real") as sc:
-            # (a great lake that stays open while the ponds beside it are frozen)
-            for ice, woods in (((8, 0), False), ((0, 8), True), ((0, 0), False)):
+            # (a great lake, frozen or open: its islands are told from it either way)
+            for ice in ((8, 0), (0, 8), (0, 0)):
                 sp, kept = drawn(sc, self.frame, 1500.0, lambda j, i: np.full(j.shape, 240), ice)
-                self.assertEqual((sp.woods, kept), (woods, not woods), ice)
+                self.assertEqual((sp.woods, kept), (True, False), ice)
 
-    def test_read_only_for_a_frozen_lake(self):
+    def test_an_open_lake_s_island(self):
+        """The lake open: dark water, and the island's wood with the land's snow."""
+        with winter("real") as sc:
+            for share in (180, 243):
+                a, d = self.drawn(sc, -1500.0, -1500.0, 3000.0, 256, self.heights, ice=0, share=share)
+                land, _ = self.drawn(sc, -1500.0, -1500.0, 3000.0, 256, None, ice=0, share=share,
+                                     mask=np.zeros((256, 256), np.uint8))
+                inside, lake = d < self.R - 70.0, (d > self.R + 40.0) & (d < 1500.0)
+                self.assertLess(np.abs(a - land)[inside].max(), 3, "as any wood with this snow")
+                self.assertLess(a[lake].max(), 45)
+
+    def test_read_only_for_a_lake(self):
         with winter("real") as sc:
             sq = (-1500.0, -1500.0, 3000.0, 128)
             self.drawn(sc, *sq, self.heights, ice=0)
+            self.assertEqual(len(self.asked), 1, "an open lake has islands too")
+            self.asked.clear()
             self.drawn(sc, *sq, self.heights, mask=np.full((128, 128), 2, np.uint8))
             self.assertEqual(self.asked, [])
             self.drawn(sc, *sq, self.heights)
@@ -957,11 +984,11 @@ class IslandTest(unittest.TestCase):
             sc.apply(sp, np.zeros((128, 128, 3), np.uint8), self.frame, *sq[:3], np.zeros((17, 17)), *sq[:2], 187.5,
                      heights=self.heights)
             self.assertEqual(self.asked, [], "no lake")
-            # (a wide lake whose ice is none while the small ones' is thick, and the other way round; small lakes the same)
-            for share, small, wide, reads in ((240, 8, 0, 0), (240, 0, 8, 1), (180, 8, 0, 1), (180, 0, 8, 0)):
+            # (whatever the ice of a wide lake and of a small one: once)
+            for share, small, wide in ((240, 8, 0), (240, 0, 8), (180, 8, 0), (180, 0, 8)):
                 self.asked.clear()
                 self.drawn(sc, *sq, self.heights, ice=small, wide=wide, share=share)
-                self.assertEqual(len(self.asked), reads, (share, small, wide))
+                self.assertEqual(len(self.asked), 1, (share, small, wide))
         with winter("heavy") as sc:
             self.asked.clear()
             self.drawn(sc, *sq, self.heights, ice=None, share=255)
@@ -976,11 +1003,11 @@ class IslandTest(unittest.TestCase):
             self.assertLess(a[d < self.R - 70.0].max(), 130, "the island's wood")
             self.assertGreater(a[(d > self.R + 40.0) & (d < 1500.0)].min(), 150, "its lake is frozen")
         with winter("real") as sc:
-            for ice, reads in ((0, 0), (8, 1)):
+            for ice in (0, 8):
                 self.asked.clear()
                 sc.set_provider(lambda *_: sc.Field(0.1, uniform=sc.Table(((0, 8, 4, 0),), sc.NO_ROAD, ice)))
                 self.drawn(sc, *sq, self.heights, ice=None)
-                self.assertEqual(len(self.asked), reads, ice)
+                self.assertEqual(len(self.asked), 1, ice)
 
     def test_the_ground_is_its_height_above_the_sea(self):
         """... not the frame's z, which falls away with the earth's curve: 15 m in 14 km, more than an island is high."""
