@@ -3,6 +3,7 @@
 Only the eight standard configurations listed below are read. The generated
 TSStatic shapes belong in the player's temporary VFS, never in the mod tree.
 """
+from functools import cache
 from pathlib import Path
 import hashlib
 import json
@@ -19,6 +20,14 @@ ARCHIVE = 'content/vehicles/simple_traffic.zip'
 PREFIX = 'vehicles/simple_traffic/'
 CACHE = 'temp/beamngEarth/shapes/ambient_stock'
 RECIPE = 2
+
+
+@cache
+def _traffic_fast():
+    # Standalone model readers may start outside the launcher's server path.
+    # Cache the module only. Each binding still checks its own ABI.
+    import apppaths
+    return apppaths._fast()
 
 
 def read(z, name, limit=4_000_000, prefix=PREFIX):
@@ -235,7 +244,7 @@ def material(name, known):
 
 
 def _mesh_kernel():
-    import fast
+    fast = _traffic_fast()
     fast.require_abi("AMBIENT_MESH_ABI", 1, "ambient vehicle geometry")
     return fast._ef
 
