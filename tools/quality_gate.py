@@ -2,7 +2,7 @@
 """Bounded foundation regression gate. Uses synthetic data, not a gameplay benchmark.
 
 Run after installing server/requirements.txt, lupa and scipy and building tools/build_native.py.
-The existing full server suite remains available through tools/run_tests.py.
+The existing full server suite remains available through tools/run_tests.py; GitHub runs it on Linux (tools/ci_tests.py).
 """
 import argparse
 import os
@@ -80,6 +80,7 @@ MODULES = (
     "test_cliffstock", "test_cliff_compiled_stock", "test_cliff_stock_cache", "test_installer_kernels",
     "test_v2host", "test_quick_once", "test_prov_refresh", "test_provisional_follow", "test_terrain_files",
     "test_seatretry", "test_stockwaits_port", "test_provisional_port",
+    # (GitHub runs these on Windows and every module on Linux: tools/ci_tests.py)
     # The far field and the mod's bridge decks. Not here: test_farglobal's rebase tests and four of test_far_mask_sidecar
     # read real elevation tiles over the network.
     "test_deckspans", "test_deckspans_port", "test_bridgelane304", "test_farrestore", "test_farwaits_port",
@@ -97,6 +98,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--par", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=600, help="seconds per Python test module")
+    ap.add_argument("--without-modules", action="store_true",
+                    help="all but the Python test modules (CI runs those in shards: tools/ci_tests.py)")
     args = ap.parse_args()
     if args.par < 1 or args.timeout < 1:
         ap.error("--par and --timeout must be positive")
@@ -124,13 +127,15 @@ def main():
         [sys.executable, "tools/native_server_gate.py"],
         [sys.executable, "tools/native_drift.py"],
         [sys.executable, "tools/native_compare.py"],
-        [sys.executable, "-m", "unittest", "tools.test_build_offline"],
+        [sys.executable, "-m", "unittest", "tools.test_build_offline", "tools.test_ci_tests"],
         ["node", "--test", "mod/tests/test_mapmath.mjs", "server/tests/test_mapmath.mjs", "mod/tests/test_ui_lifecycle.mjs",
          "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs", "mod/tests/test_i18n.mjs", "mod/tests/test_autodrive_speed.mjs",
          "mod/tests/test_map3d_screen.mjs"],
         ["cargo", "test", "--locked", "--manifest-path", "native/serverlist/Cargo.toml"],
         [sys.executable, "tools/package.py", "--beammp", "--out", "build/quality-packages"],
     ]
+    if args.without_modules:
+        commands = [c for c in commands if "tools/run_tests.py" not in c]
     for command in commands:
         print("+ " + " ".join(command), flush=True)
         result = subprocess.run(command, cwd=ROOT)

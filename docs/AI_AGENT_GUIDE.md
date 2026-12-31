@@ -116,8 +116,8 @@ git diff --stat upstream/dev...                       # only files you meant to 
 ```
 
 Rust: for `native/earthfast` follow CONTRIBUTING.md's "The Rust kernels"; for another crate, run the `cargo` steps
-`.github/workflows/quality.yml` has for it, with their feature flags. CI's gate (`tools/quality_gate.py`) runs only a
-selection of the server test modules, so passing it does not cover the area you changed. What CI runs, and with which
+`.github/workflows/quality.yml` has for it, with their feature flags. CI runs every server test module on Linux but
+only a selection on Windows, and not the tests listed in `tools/ci_tests.txt`. What CI runs, and with which
 environment, is defined in `.github/workflows/quality.yml`.
 
 Then check by hand, and answer each line in the PR:
