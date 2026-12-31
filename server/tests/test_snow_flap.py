@@ -630,10 +630,11 @@ class DrawnFromTest(unittest.TestCase):
         return out
 
     def ice(self, rnd, old):
-        """Old's cells with their lakes' ice alone made anew, as at the day's turn."""
-        out = {}
+        """Old's cells with their lakes' ice alone made anew, as at the day's turn: the small lakes', the wide ones' or both."""
+        out, which = {}, rnd.choice(("small", "wide", "both"))
         for c, t in old.items():
-            small, wide = rnd.choice((0, 8)), rnd.choice((0, 8))
+            small, wide = (rnd.choice((0, 8)) if which in (k, "both") else t.rows[0][n]
+                           for k, n in (("small", 6), ("wide", 7)))
             snow = any(r[1] for r in t.rows)
             out[c] = self.sc.Table(tuple(r[:6] + (small if snow else 0, wide) for r in t.rows), t.road, 1)
         return out
