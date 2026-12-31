@@ -46,14 +46,14 @@ def classify(built, frame, surface=None):
     qualify too; ordinary forest slopes and other known exclusions still win.
     """
     p, t = built.positions, built.tris
-    labels = np.full(len(t), -1, np.int8)
     import fast
     fast.require(CLIFF_KERNEL, "distant cliff selection")
+    fast.require_abi("FACE_AXIS_ABI", 1, "distant cliff selection")
     index, centers, forest_wall = fast._ef.cliff_far_candidates(
         np.ascontiguousarray(p, float), np.ascontiguousarray(t, np.int64),
         built.size / (built.grid.shape[0] - 1))
     if not len(index):
-        return labels
+        return np.full(len(t), -1, np.int8)
     centers += np.asarray(built.pos)
     lat,lon,_ = frame.enu_to_geodetic(*centers.T)
     classes = np.zeros(len(index),np.uint8)
@@ -63,10 +63,11 @@ def classify(built, frame, surface=None):
     # nearly vertical wall below as forest. Keep ordinary forest slopes excluded,
     # but allow its existing terrain faces to carry the lightweight rock surface.
     # This never permits crops, buildings, snow, water or wetlands.
-    families = clifftypes.far_families(lat, lon, classes, (*EXPOSED_CLASSES, FOREST_CLASS))
-    families[(classes == FOREST_CLASS) & ~forest_wall] = -1
-    labels[index] = families
-    return labels
+    families = clifftypes.select(lat, lon)
+    rules = [(r.family, r.far_slot, r.unknown_cover)
+             for r in clifftypes.TYPES if r.context == "natural"]
+    return fast._ef.cliff_far_labels(len(t), index, forest_wall, np.asarray(classes, np.uint8),
+                                    families, rules, EXPOSED_CLASSES, FOREST_CLASS)
 
 
 def projection_axes(positions, tris, labels):
