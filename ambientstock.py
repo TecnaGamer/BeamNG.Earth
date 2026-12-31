@@ -129,11 +129,12 @@ class Library:
         return self.saved[name]
 
     def _read(self, name):
-        import numpy as np
         fast = _traffic_fast()
+        fast.require_abi("TRAFFIC_ARRAY_ABI", 1, "traffic model arrays")
         fast.require_abi("TRAFFIC_DAE_ABI", 1, "traffic model faces")
+        native = fast._ef
         node = self.nodes[name]
-        matrix = np.fromstring(node.findtext('{*}matrix'), sep=' ').reshape(4, 4)
+        matrix = native.traffic_floats(node.findtext('{*}matrix')).reshape(4, 4)
         instance = node.find('{*}instance_geometry')
         bindings = {m.get('symbol'): self.materials[m.get('target')]
                     for m in instance.findall('.//{*}instance_material')}
@@ -141,7 +142,7 @@ class Library:
         arrays = {}
         for source in mesh.findall('{*}source'):
             stride = int(source.find('.//{*}accessor').get('stride'))
-            arrays['#'+source.get('id')] = np.fromstring(source.findtext('{*}float_array'), sep=' ').reshape(-1,stride)
+            arrays['#'+source.get('id')] = native.traffic_floats(source.findtext('{*}float_array')).reshape(-1,stride)
         for v in mesh.findall('{*}vertices'):
             arrays['#'+v.get('id')] = arrays[v.find('{*}input').get('source')]
         for triangles in mesh.findall('{*}triangles') + mesh.findall('{*}polylist'):
@@ -150,11 +151,11 @@ class Library:
                 continue
             fields = triangles.findall('{*}input')
             width = max(int(f.get('offset')) for f in fields)+1
-            idx = np.fromstring(triangles.findtext('{*}p'), dtype=np.int32, sep=' ').reshape(-1,width)
-            sizes = (np.fromstring(triangles.findtext('{*}vcount'), dtype=np.int64, sep=' ')
+            idx = native.traffic_indices(triangles.findtext('{*}p')).reshape(-1,width)
+            sizes = (native.traffic_sizes(triangles.findtext('{*}vcount'))
                      if triangles.tag.endswith('polylist') else None)
             fields_info = [(f.get('semantic'), f.get('set', '0') == '0') for f in fields]
-            faces, (vertex, normals, uv) = fast._ef.traffic_faces(count, len(idx), fields_info, sizes)
+            faces, (vertex, normals, uv) = native.traffic_faces(count, len(idx), fields_info, sizes)
 
             def channel(slot, size):
                 source = None
