@@ -142,8 +142,14 @@ fn main() {
         }
         process::exit(0);
     });
+    let mut asked = 0;
     loop {
         let head = next.recv().unwrap();
+        if !head["answer"].is_null() {
+            // It crossed the end of its job.
+            fake.seen(&json!({"late": head}));
+            continue;
+        }
         if head["kind"] == "bye" {
             fake.seen(&json!({"bye": process::id()}));
             if start == "stays" {
@@ -163,7 +169,49 @@ fn main() {
             continue;
         }
         let mut answer = json!({"n": n, "ok": block(args, &out, 3), "s": 0.1, "mb": 50});
+        let mut ask = || {
+            asked += 1;
+            let keys = json!([[14, asked, 5]]);
+            json!({"n": n, "ask": asked, "what": "files", "archive": "cells", "keys": keys})
+        };
+        // "ask 3": three questions, and a block once they are answered.
+        if let Some(count) = word.strip_prefix("ask ").and_then(|k| k.parse().ok()) {
+            for _ in 0..count {
+                send(&bytes(&ask()));
+            }
+            let mut files = true;
+            for _ in 0..count {
+                let head = next.recv().unwrap();
+                files &= head["ok"] == true;
+                fake.seen(&json!({"heard": head}));
+            }
+            if !files {
+                // Python goes on for a while, or gives up as it likes.
+                send(&bytes(&fault(n, "failed")));
+                continue;
+            }
+        }
         match word.as_str() {
+            "ask and die" => {
+                send(&bytes(&ask()));
+                process::exit(7);
+            }
+            // Whatever the answer is.
+            "ask and go on" => {
+                send(&bytes(&ask()));
+                fake.seen(&json!({"heard": next.recv().unwrap()}));
+                answer["ok"] = block(args, &out, 22);
+            }
+            "ask and be deaf" => {
+                send(&bytes(&ask()));
+                thread::sleep(HOUR);
+            }
+            "ask wrongly" => {
+                let mut head = ask();
+                head["ask"] = json!(9);
+                send(&bytes(&head));
+                continue;
+            }
             "die" => process::exit(7),
             "hang" => thread::sleep(HOUR),
             "spin" => loop {
@@ -211,6 +259,7 @@ fn main() {
         match word.as_str() {
             "then die" => process::exit(9),
             "talk" => send(&bytes(&answer)),
+            "ask later" => send(&bytes(&ask())),
             _ => {}
         }
     }

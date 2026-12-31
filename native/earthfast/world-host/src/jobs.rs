@@ -23,14 +23,17 @@ mod frame;
 #[cfg_attr(not(windows), path = "jobs/unix.rs")]
 mod os;
 mod process;
+mod questions;
 
 pub use build::{Block, Built, Options, Survey};
 pub use process::{environment, program, PROGRAM};
+pub use questions::{Key, Order, Reply, Supply};
 
 use abandon::{Abandoned, Running};
 use earth_world::host::pool::{due, overdue, process_cpu, Decision, Watch};
 use frame::End;
 use process::{say, whole, Process};
+use questions::Questions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -43,13 +46,15 @@ pub enum Kind {
     Failed,
     Died,
     Hung,
+    /// Files that the job needs do not come (see Supply).
+    Supply,
     /// The answer does not hold what was asked for.
     Answer,
     /// No worker can be started.
     Start,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Fault {
     pub kind: Kind,
     /// For the player's error message and the log.
@@ -148,6 +153,8 @@ impl Default for Limits {
 const CEILING: f64 = 3.;
 const BUSY: f64 = 0.05;
 const POLL: Duration = Duration::from_millis(100);
+/// While a job waits for files: it may ask for more a hundred times.
+const QUICK: Duration = Duration::from_millis(20);
 const STARTS: u32 = 3;
 
 pub struct Settings {
@@ -164,6 +171,7 @@ pub struct Settings {
 /// What all workers of one session share.
 pub struct Shared {
     settings: Settings,
+    supply: Option<Arc<dyn Supply>>,
     left: Abandoned,
     /// What the first worker decided for the whole session: part of the cache keys and of the output.
     run: Mutex<Value>,
@@ -171,7 +179,13 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(settings: Settings) -> Arc<Self> {
+        Self::with_supply(settings, None)
+    }
+
+    /// `supply`: where files come from that a job asks for.
+    pub fn with_supply(settings: Settings, supply: Option<Arc<dyn Supply>>) -> Arc<Self> {
         Arc::new(Self {
+            supply,
             left: Abandoned::new(&settings.options.out_dir),
             run: Mutex::new(Value::Null),
             settings,
@@ -205,6 +219,8 @@ pub struct Owner {
     replaced: Option<Instant>,
     /// Its memory after the last answer.
     mb: Option<f64>,
+    /// Its questions so far.
+    asked: u64,
     unknown: BTreeSet<String>,
 }
 
@@ -218,6 +234,7 @@ impl Owner {
             tried: None,
             replaced: None,
             mb: None,
+            asked: 0,
             unknown: BTreeSet::new(),
         }
     }
@@ -267,7 +284,7 @@ impl Owner {
                 self.replaced = Some(Instant::now());
             }
             self.started += 1;
-            self.mb = None;
+            (self.mb, self.asked) = (None, 0);
             let begun = Instant::now();
             let result = self.start(control);
             self.tried = Some(Instant::now());
@@ -391,7 +408,19 @@ impl Owner {
         let mut watch = Watch::default();
         let mut sampled = f64::NEG_INFINITY;
         let mut left: Option<Instant> = None;
+        let shared = self.shared.clone();
+        let supply = shared.supply.as_deref();
+        let mut questions = Questions::default();
+        // Files that will not come, and since when that is known.
+        let mut lacks: Option<(Fault, Instant)> = None;
         loop {
+            let (answers, why) = questions.answers(process.n);
+            for answer in answers {
+                process.send(frame::pack(&answer).expect("a short frame"));
+            }
+            if let Some(why) = why {
+                lacks.get_or_insert_with(|| (Fault::new(Kind::Supply, why), Instant::now()));
+            }
             // The limits are read before the channel: an answer that is there is always used.
             let now = start.elapsed().as_secs_f64();
             let mut verdict = None;
@@ -425,16 +454,41 @@ impl Owner {
                     again: start.elapsed() < limits.repeat,
                     ..Fault::new(Kind::Hung, format!("no answer after {now:.0} s, {why}"))
                 }));
+                if let Some((_, since)) = &lacks {
+                    // Else it would go on without them, or look for them elsewhere.
+                    running.cancel();
+                    if since.elapsed() >= limits.grace {
+                        verdict = verdict.or_else(|| Some(Fault::cancelled()));
+                    }
+                }
             } else if start.elapsed() >= limits.start {
                 verdict = Some(Fault::new(Kind::Hung, format!("no hello after {now:.0} s")));
             }
             let wait = if verdict.is_some() {
                 Duration::ZERO
-            } else {
+            } else if questions.is_empty() {
                 POLL.min(limits.job)
+            } else {
+                QUICK
+            };
+            // Whatever the worker says of a job whose files did not come.
+            let lack = |fault: Fault| match &lacks {
+                Some((lack, _)) if fault.kind != Kind::Died => lack.clone(),
+                _ => fault,
             };
             match process.receive(wait) {
+                Some(Ok(head)) if running.is_some() && head.contains_key("ask") => {
+                    let heard = questions.hear(&head, process.n, &mut self.asked, supply);
+                    if let Err(text) = heard {
+                        self.end(&text);
+                        return Err(Fault::new(Kind::Answer, text));
+                    }
+                }
                 Some(Ok(head)) => match self.reply(&head) {
+                    Ok(result) if lacks.is_some() => {
+                        let said = result.err().unwrap_or_else(Fault::cancelled);
+                        return Err(lack(said));
+                    }
                     Ok(result) => return result,
                     Err(text) => {
                         self.end(&text);
@@ -452,6 +506,7 @@ impl Owner {
                 }
                 None => {
                     if let Some(fault) = verdict {
+                        let fault = lack(fault);
                         self.end(&fault.text);
                         return Err(fault);
                     }

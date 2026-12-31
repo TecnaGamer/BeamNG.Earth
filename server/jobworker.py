@@ -10,6 +10,10 @@ job has a body yet, so any other length than 0 is refused. The JSON part is one 
 n counts up by one, and one job runs at a time. A frame that breaks these rules ends the process (BROKEN): there is no
 search for the next frame. A sound frame whose job or fields are wrong is answered with a "refused" fault instead.
 
+While a job runs, it may ask for files that the host then brings into the cache (Questions), 16 times at once:
+  worker: {"n": n, "ask": k, "what": "files", "archive": "cells", "keys": [[14, x, y], ...]}, k counts up by one
+  host:   {"n": n, "answer": k, "ok": true} (each has a file now) or {"n": n, "answer": k, "ok": false, "why": "..."}
+
 Nothing that arrives can run code: a kind is looked up in KINDS, each field is checked (INIT, BUILD, SURVEY), and
 nothing is unpickled. The host names the files and removes them; this side only writes the ones it is told to, in the
 session's folder. Offline only so far: a start with "offline": false is refused.
@@ -119,12 +123,84 @@ def _send(f, data):
         os._exit(0)
 
 
+class NoFiles(OSError):
+    """The host did not bring the files."""
+
+
+class Questions:
+    """What the running job asks the host for, from any of its threads. No limit of time: the host ends the wait."""
+
+    KEYS, OPEN = 64, 16         # the most in one question, and the most questions at once
+    LOOK_S = 0.25               # between two looks whether the job is still wanted
+
+    def __init__(self, f):
+        self.f, self.turn = f, threading.Condition()
+        self.n, self.count, self.open = None, 0, {}     # open: {number: [its answer or None]}
+
+    def begin(self, n):
+        with self.turn:
+            self.n = n
+
+    def end(self, data):
+        """The job's last frame. A thread that it left behind asks no more: the host would take it for a fault."""
+        with self.turn:
+            self.n = None
+            for wait in self.open.values():
+                wait[0] = "the job has ended"
+            self.open.clear()
+            self.turn.notify_all()
+            _send(self.f, data)
+
+    def files(self, archive, keys):
+        """Return once the cache has a file for each of keys [(zoom, x, y)], 64 at most. NoFiles: it will not."""
+        import xproc
+        with self.turn:
+            n = self.n
+            while len(self.open) >= self.OPEN and self.n == n:
+                self.turn.wait(self.LOOK_S)
+                xproc.check_cancel()
+            if n is None or self.n != n:
+                raise NoFiles("no job runs")
+            self.count += 1
+            k, wait = self.count, [None]
+            self.open[k] = wait
+            _send(self.f, pack({"n": n, "ask": k, "what": "files", "archive": archive, "keys": [list(v) for v in keys]}))
+            try:
+                while wait[0] is None:
+                    self.turn.wait(self.LOOK_S)
+                    xproc.check_cancel()
+            finally:
+                self.open.pop(k, None)
+                self.turn.notify_all()
+        if wait[0] is not True:
+            raise NoFiles(wait[0])
+
+    def answered(self, head):
+        """A frame of the host. One that comes too late, for a question that nobody waits for any more, is no fault."""
+        ok, why = head.get("ok"), head.get("why")
+        if set(head) != ({"n", "answer", "ok"} | (set() if ok is True else {"why"})) or type(ok) is not bool or \
+                type(head["n"]) is not int or type(head["answer"]) is not int or \
+                not ok and (type(why) is not str or len(why) > TEXT_MAX):
+            raise ValueError(f"a wrong answer: {sorted(head)[:6]}"[:TEXT_MAX])
+        with self.turn:
+            if not 1 <= head["answer"] <= self.count:
+                raise ValueError(f"answer {head['answer']} after {self.count} questions")
+            wait = self.open.get(head["answer"])
+            if wait is not None:
+                if head["n"] != self.n:
+                    raise ValueError(f"an answer for job {head['n']} during {self.n}")
+                del self.open[head["answer"]]   # (the first answer counts)
+                wait[0] = ok or why
+                self.turn.notify_all()
+
+
 class _Frames(threading.Thread):
     """Reads frames for as long as the process lives, so the end of the host is seen during a job too."""
 
-    def __init__(self, f):
+    def __init__(self, f, questions):
         super().__init__(daemon=True, name="frames")
         self.f, self.jobs = f, queue.SimpleQueue()      # (no limit: a full queue would hide the end of the channel)
+        self.questions = questions
         self.busy = True                                # a frame is being worked on (the start, at first)
         self.leaving = False                            # the process is on its way out by itself
 
@@ -133,6 +209,9 @@ class _Frames(threading.Thread):
         try:
             while True:
                 head = receive(self.f)
+                if "answer" in head:
+                    self.questions.answered(head)
+                    continue
                 bye = head.get("kind") == "bye"
                 if set(head) != ({"n", "kind"} if bye else {"n", "kind", "args"}) or type(head["n"]) is not int \
                         or head["n"] != last + 1 or self.busy:
@@ -494,7 +573,11 @@ def _job(head, session):
     return pools._call(KINDS[head["kind"]], (head["args"], session), {})
 
 
+_questions = None                   # this process's Questions, from main's start on
+
+
 def main():
+    global _questions
     signal.signal(signal.SIGINT, signal.SIG_IGN)    # (Ctrl-C reaches the whole terminal group: the host decides)
     incoming, outgoing = take_channel()
     try:
@@ -506,7 +589,9 @@ def main():
     except Exception as e:
         _say(e)
         os._exit(BROKEN)
-    frames, session = _Frames(incoming), {}
+    questions, session = Questions(outgoing), {}
+    _questions = questions
+    frames = _Frames(incoming, questions)
 
     def begin():
         a = check_init(head["args"])
@@ -526,9 +611,10 @@ def main():
             head = frames.jobs.get()
             if head["kind"] == "bye":
                 break
+            questions.begin(head["n"])
             _done, data = answer(head["n"], lambda: _job(head, session))
             frames.busy = False
-            _send(outgoing, data)
+            questions.end(data)
     finally:
         serverlog = sys.modules.get("serverlog")
         if serverlog is not None:

@@ -1,0 +1,164 @@
+//! Files that a job asks for while it runs.
+use super::*;
+use earth_world_host::jobs::{Key, Order, Reply, Supply};
+use std::sync::{atomic::AtomicBool, Mutex};
+
+/// Says the same to every question, once it may. Counts the orders it still has.
+struct Source {
+    reply: Reply,
+    after: Duration,
+    asked: Mutex<Vec<(String, Vec<Key>)>>,
+    open: Arc<AtomicU64>,
+}
+
+struct Files(Reply, Instant, Arc<AtomicU64>);
+
+impl Order for Files {
+    fn state(&mut self) -> Reply {
+        if Instant::now() < self.1 {
+            return Reply::Waiting;
+        }
+        self.0.clone()
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        self.2.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Supply for Source {
+    fn order(&self, archive: &str, keys: &[Key]) -> Box<dyn Order> {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push((archive.into(), keys.to_vec()));
+        self.open.fetch_add(1, Ordering::Relaxed);
+        let due = Instant::now() + self.after;
+        Box::new(Files(self.reply.clone(), due, self.open.clone()))
+    }
+}
+
+fn bench(jobs: &[&str], reply: Reply, after: Duration) -> (Bench, Arc<Source>) {
+    let source = Arc::new(Source {
+        reply,
+        after,
+        asked: Mutex::default(),
+        open: Arc::default(),
+    });
+    let mut bench = Bench::new(json!({"jobs": jobs}), |_| ());
+    let settings = setup::settings(&bench.top, Path::new(FAKE));
+    let shared = Shared::with_supply(settings, Some(source.clone()));
+    bench.owner = Some(Owner::new(shared));
+    (bench, source)
+}
+
+/// The answers that the worker heard.
+fn heard(bench: &Bench) -> Vec<Value> {
+    let seen = bench.seen();
+    let heard = seen.iter().filter_map(|line| line.get("heard").cloned());
+    heard.collect()
+}
+
+const SOON: Duration = Duration::from_millis(100);
+
+#[test]
+fn a_job_goes_on_when_its_files_are_there() {
+    let (mut b, source) = bench(&["ask 3", "good", "ask 16"], Reply::Ready, SOON);
+    for _ in 0..3 {
+        b.good();
+    }
+    let asked = source.asked.lock().unwrap();
+    assert_eq!(asked.len(), 19);
+    // The number of the question goes on from job to job.
+    assert_eq!(asked[18], ("cells".into(), vec![(14, 19, 5)]));
+    let heard = heard(&b);
+    assert_eq!(heard[0], json!({"n": 1, "answer": 1, "ok": true}));
+    assert_eq!(heard[18], json!({"n": 3, "answer": 19, "ok": true}));
+    assert_eq!(b.counts(), (1, 3));
+    assert_eq!(source.open.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_job_without_its_files_fails_once_and_the_worker_goes_on() {
+    let why = "HTTP 503";
+    let (mut b, _) = bench(&["ask 1", "good"], Reply::Failed(why.into()), SOON);
+    let fault = b.build(&BLOCK, &WANTED).unwrap_err();
+    assert_eq!((fault.kind, &*fault.text), (Kind::Supply, why));
+    let answer = json!({"n": 1, "answer": 1, "ok": false, "why": why});
+    assert_eq!(heard(&b), [answer]);
+    b.good();
+    // Not repeated, and the anchor is off the list of left ones again.
+    assert_eq!(b.counts(), (1, 2));
+    assert_eq!(b.seen().last().unwrap()["listed"], "");
+}
+
+#[test]
+fn a_block_that_was_built_without_its_files_is_no_block() {
+    let (mut b, _) = bench(&["ask and go on"], Reply::Failed("gone".into()), SOON);
+    assert_eq!(b.bad(), Kind::Supply);
+    assert_eq!(heard(&b).len(), 1);
+    assert!(b.files().iter().all(|name| !name.starts_with("hm_")));
+}
+
+#[test]
+fn a_worker_that_does_not_stop_without_its_files_is_ended() {
+    let (mut b, _) = bench(&["ask and be deaf"], Reply::Failed("gone".into()), SOON);
+    let begin = Instant::now();
+    assert_eq!(b.bad(), Kind::Supply);
+    // After `grace`, long before the limit of a job.
+    assert!(begin.elapsed() < Duration::from_secs(10));
+    assert_eq!(b.owner().pid(), None);
+    b.good();
+    assert_eq!(b.counts(), (2, 2));
+}
+
+#[test]
+fn a_cancelled_job_leaves_its_questions() {
+    let (mut b, source) = bench(&["ask and be deaf"], Reply::Waiting, SOON);
+    let left = AtomicBool::new(false);
+    let cancelled = || left.load(Ordering::Relaxed);
+    let control = Control {
+        cancelled: &cancelled,
+        waiting: &|| true,
+        stop: &never,
+    };
+    thread::scope(|s| {
+        s.spawn(|| {
+            while source.open.load(Ordering::Relaxed) == 0 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            left.store(true, Ordering::Relaxed);
+        });
+        let fault = b.build(&BLOCK, &control).unwrap_err();
+        assert_eq!(fault.kind, Kind::Cancelled);
+    });
+    assert_eq!(source.open.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_worker_that_dies_while_it_waits_is_replaced() {
+    let (mut b, source) = bench(&["ask and die", "ask 1"], Reply::Ready, SOON);
+    b.good();
+    assert_eq!(b.counts(), (2, 2));
+    // The new worker counts from one again.
+    assert_eq!(source.asked.lock().unwrap().len(), 2);
+    assert_eq!(heard(&b), [json!({"n": 1, "answer": 1, "ok": true})]);
+}
+
+#[test]
+fn a_question_against_the_rules_ends_the_worker() {
+    let (mut b, source) = bench(&["ask wrongly"], Reply::Ready, SOON);
+    assert_eq!(b.bad(), Kind::Answer);
+    assert_eq!(b.owner().pid(), None);
+    assert!(source.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn between_two_jobs_nothing_is_asked() {
+    let (mut b, source) = bench(&["ask later", "good"], Reply::Ready, SOON);
+    b.good();
+    thread::sleep(SOON);
+    b.good();
+    assert_eq!(b.counts(), (2, 2));
+    assert!(source.asked.lock().unwrap().is_empty());
+}

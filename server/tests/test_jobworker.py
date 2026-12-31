@@ -443,6 +443,113 @@ jobworker.KINDS['f'] = f
         self.assertEqual(w.call("f", k="")["ok"], {"x": 1})
 
 
+class QuestionTest(Case):
+    """A job asks the host for files while it runs."""
+
+    ASK = """
+import threading, traceback
+def ask(a, s):
+    def one(i):
+        try:
+            jobworker._questions.files("cells", [(14, i, 2)])
+            out[i] = "there"
+        except Exception as e:
+            out[i] = f"{type(e).__name__}: {e}"
+    out, all = {}, [threading.Thread(target=one, args=(i,), daemon=True) for i in range(a["n"])]
+    if a.get("cancel"):
+        import xproc
+        end = threading.Event()
+        xproc.set_cancel(end.is_set)            # (as blockworker's jobs do)
+        threading.Timer(1.0, end.set).start()
+    [t.start() for t in all]
+    while len(jobworker._questions.open) < a.get("until", 0):
+        time.sleep(0.01)
+    [t.join() for t in all[:a.get("wait", len(all))]]
+    s["left"] = all
+    return {"out": [out.get(i) for i in range(len(all))]}
+def late(a, s):
+    [t.join(20) for t in s["left"]]
+    return ask({"n": 1}, s) if a["again"] else {}
+jobworker.KINDS.update(ask=ask, late=late)
+"""
+
+    def question(self, w, n, k):
+        got = w.read()
+        x = got["keys"][0][1]
+        self.assertEqual(got, {"n": n, "ask": k, "what": "files", "archive": "cells", "keys": [[14, x, 2]]})
+        return x
+
+    def reply(self, w, k, n=None, **more):
+        w.raw(frame({"n": w.n if n is None else n, "answer": k, "ok": True, **more}))
+
+    def test_questions_and_answers_in_any_order(self):
+        w = self.worker(script(self.ASK))
+        w.ask("ask", n=3)
+        xs = [self.question(w, 1, k) for k in (1, 2, 3)]
+        self.reply(w, 3)
+        self.reply(w, 1, ok=False, why="HTTP 503")
+        self.reply(w, 1)                                        # (too late: nobody waits for it)
+        self.reply(w, 2)
+        want = ["there"] * 3
+        want[xs[0]] = "NoFiles: HTTP 503"
+        got = w.read()
+        self.assertEqual((got["n"], got["ok"]), (1, {"out": want}))
+        w.ask("ask", n=1)                                       # (the number goes on in the next job)
+        self.question(w, 2, 4)
+        self.reply(w, 4)
+        self.assertEqual(w.read()["ok"], {"out": ["there"]})
+        self.assertEqual(w.bye()[0], 0)
+
+    def test_sixteen_at_once(self):
+        w = self.worker(script(self.ASK))
+        w.ask("ask", n=17)
+        for k in range(1, 17):
+            self.question(w, 1, k)
+        self.reply(w, 5)
+        self.question(w, 1, 17)
+        for k in range(1, 18):
+            self.reply(w, k)
+        self.assertEqual(w.read()["ok"], {"out": ["there"] * 17})
+
+    def test_the_end_of_the_job_ends_its_questions(self):
+        w = self.worker(script(self.ASK))
+        w.ask("ask", n=2, wait=0, until=2)
+        got = [w.read() for _ in range(3)]
+        self.assertEqual(sum("ask" in g for g in got[:2]), 2)   # (both before the job's own answer)
+        self.assertEqual(got[2]["ok"], {"out": [None, None]})
+        self.reply(w, 1)                                        # (crosses it)
+        w.ask("late", again=True)                               # (its threads have ended)
+        self.question(w, 2, 3)
+        self.reply(w, 2, n=1)
+        self.reply(w, 3)
+        self.assertEqual(w.read()["ok"], {"out": ["there"]})
+
+    def test_a_cancelled_job_waits_no_longer(self):
+        w = self.worker(script(self.ASK))
+        w.ask("ask", n=1, cancel=True)
+        self.question(w, 1, 1)
+        self.assertEqual(w.read()["ok"], {"out": ["Abandoned: "]})
+
+    def test_a_wrong_answer_ends_the_process(self):
+        right = {"n": 1, "answer": 1, "ok": True}
+        for name, over in {"another job": dict(n=2), "not asked": dict(answer=2), "number 0": dict(answer=0),
+                           "true": dict(answer=True), "ok 1": dict(ok=1), "no reason": dict(ok=False),
+                           "a reason for ok": dict(why="x"), "a long reason": dict(ok=False, why="x" * 501),
+                           "one more": dict(x=1)}.items():
+            with self.subTest(name):
+                w = self.worker(script(self.ASK))
+                w.ask("ask", n=1)
+                self.question(w, 1, 1)
+                w.raw(frame({**right, **over}))
+                self.assertEqual(w.p.wait(20), jobworker.BROKEN)
+                self.assertIn("broken channel", w.text())
+        w = self.worker(script(self.ASK))                       # (a job while one waits for files)
+        w.ask("ask", n=1)
+        self.question(w, 1, 1)
+        w.ask("ask", n=1)
+        self.assertEqual(w.p.wait(20), jobworker.BROKEN)
+
+
 class LifeTest(Case):
     SLOW = script("jobworker.KINDS['slow'] = lambda a, s: time.sleep(60)")
 
