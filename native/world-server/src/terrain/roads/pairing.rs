@@ -97,6 +97,16 @@ mod tests {
     }
 
     #[test]
+    fn a_too_short_neighbour_is_no_pair() {
+        // 11 samples, one every 10 m: 7 beside the neighbour are enough, 6 are not. At 45 m, the widest gap, none counts
+        // past the neighbour's end
+        let a = [[0., 0.], [100., 0.]];
+        assert!(measure(&a, &[[0., 45.], [60., 45.]]).is_some());
+        assert_eq!(measure(&a, &[[0., 45.], [59., 45.]]), None);
+        assert_eq!(measure(&a, &[[41., -45.], [100., -45.]]), None);
+    }
+
+    #[test]
     fn first_tied_segment_and_empty_geometry() {
         let a = [[0., 0.], [10., 0.]];
         let b = [[0., 8.], [10., 8.], [10., 12.]];

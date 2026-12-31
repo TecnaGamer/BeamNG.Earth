@@ -237,18 +237,14 @@ impl Packs {
             let regions = keys.iter().filter_map(|&key| lane.regions.get(&cell(key)));
             regions.into_iter().any(|(_, region)| !region.valid())
         };
-        // A download that has just ended would be used again, without a request.
-        // That must not count as a try, or the next one waits for RETRY.
-        let reused = {
-            let (board, now) = (inner.board(), inner.clock.now());
-            let end = board.flights.get(&Want::Bindings).copied().flatten();
-            end.is_some_and(|(_, at)| now - at < HOLD)
-        };
         let short = {
             let (mut bound, now) = (inner.bound(), inner.clock.now());
             let age = bound.now.as_ref().map(|(_, at)| now - at);
             let old = |age: f64| age >= AGE || changed;
-            if age.is_some_and(old) && !reused && now - bound.tried >= RETRY {
+            let due = age.is_some_and(old) && now - bound.tried >= RETRY;
+            // One on its way or just ended is used, without a request. That must
+            // not count as a try, or the next one waits for RETRY.
+            if due && Inner::began(inner, Want::Bindings) {
                 bound.tried = now;
             }
             match age {
@@ -1008,8 +1004,17 @@ mod tests {
             }
         });
         assert_eq!(s.get(&keys[3..4]), Ok(()));
+        // Still on its way after ten minutes: nobody waits, and it is no new try.
+        s.clock.sleep(RETRY);
+        assert_eq!(s.get(&keys[4..5]), Ok(()));
         assert_eq!(s.asked().matches("archives.json").count(), 1);
+        s.fail("archives.json");
         s.hang("");
+        s.quiet();
+        s.fail("");
+        s.clock.sleep(HOLD);
+        assert_eq!(s.get(&keys[5..6]), Ok(()));
+        assert!(s.asked().starts_with("archives.json"));
         s.quiet();
     }
 

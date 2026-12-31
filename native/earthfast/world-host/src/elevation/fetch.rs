@@ -391,17 +391,22 @@ impl Inner {
     }
 
     fn start(inner: &Arc<Self>, want: Want) {
+        Self::began(inner, want);
+    }
+
+    /// Whether this began a download. One on its way or just ended is used.
+    fn began(inner: &Arc<Self>, want: Want) -> bool {
         let now = inner.clock.now();
         let mut board = inner.board();
         let fresh = |end: &Option<(bool, f64)>| end.is_none_or(|(_, at)| now - at < HOLD);
         board.flights.retain(|_, end| fresh(end));
         if inner.stopped() || board.flights.contains_key(&want) {
-            return;
+            return false;
         }
         board.flights.insert(want, None);
         board.queue.push_back(want);
         if board.threads == THREADS {
-            return;
+            return true;
         }
         let own = Arc::clone(inner);
         let thread = thread::Builder::new().name("elevation".into());
@@ -412,6 +417,7 @@ impl Inner {
             board.queue.clear();
             board.flights.insert(want, Some((false, now)));
         }
+        true
     }
 
     fn work(&self) {

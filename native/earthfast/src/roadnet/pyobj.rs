@@ -53,23 +53,7 @@ pub fn py_float_strict(v: &Bound<'_, PyAny>) -> PyResult<f64> {
     v.py().get_type::<PyFloat>().call1((v,))?.extract::<f64>()
 }
 
-/// Python's str.isspace() of one character: Unicode White_Space, and the separators U+001C-U+001F (bidirectional
-/// class B / S), which Python counts and Rust's char::is_whitespace does not.
-pub fn py_isspace(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// Python's str.strip() (no argument).
-pub fn py_strip(s: &str) -> &str {
-    s.trim_matches(py_isspace)
-}
-
-/// Whether Python's s.lower() == key, for an ASCII key: only an ASCII s can lower to it (no other character lowers to
-/// an ASCII letter but the Kelvin sign's "k", which no key here holds; checked by the callers' keys).
-pub fn lower_is(s: &str, key: &str) -> bool {
-    debug_assert!(key.is_ascii() && !key.contains('k'));
-    s.is_ascii() && s.len() == key.len() && s.eq_ignore_ascii_case(key)
-}
+pub use super::words::{lower_is, strip as py_strip};
 
 /// Python's unpacking of x into exactly n names (`a, b, c = x`, `for a, b, c in ...`): its values; ValueError unless it
 /// holds n (its iterator asked for at most n + 1, as CPython's unpacking does), a non-iterable's TypeError.

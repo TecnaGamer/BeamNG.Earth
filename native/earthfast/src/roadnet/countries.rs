@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 
 use crate::countrymap::{map, Map};
+use super::places::maybe_europe;
 use super::pyobj::{CArr1, CArr2};
 
 /// numpy's a[i] on an axis of `len` (a negative i counts from the end): the index, IndexError past either end.
@@ -53,7 +54,7 @@ impl<'py> Borders<'py> {
 /// the eastern end of Russia), else countrybounds' code at the point (BandIndex.at: None where the lookup raised a
 /// ValueError, none was found or two territories overlap) when europeinfra.COUNTRIES has it.
 fn country_for(b: &mut Borders, lon: f64, lat: f64, countries: &BTreeSet<String>) -> PyResult<Option<String>> {
-    if lat < 25.0 || (-168.0 < lon && lon < -33.0) {
+    if !maybe_europe([lon, lat]) {
         return Ok(None);
     }
     let Some(m) = b.get()? else { return Ok(None) };
