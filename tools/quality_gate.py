@@ -44,6 +44,7 @@ MODULES = (
     "test_pull_reports", "test_check_player_reports",
     "test_stock_hedges",
     # The ports against the Python they replaced, bit for bit, on both systems
+    "test_rock_uv",
     "test_weather_port", "test_beaches_port", "test_lowroads_port", "test_portalclear_port", "test_bridgecurve_port",
     "test_native_frames", "test_sea_canopy_port", "test_fence_projection",
     "test_deckmerge", "test_surface", "test_beaches", "test_terrainprefill",

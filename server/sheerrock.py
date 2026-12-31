@@ -202,48 +202,26 @@ def _offset(up, step):
 
 
 def _compact(indices):
-    """Equivalent to unique with inverse for bounded grid and chart IDs.
-    No sorting. Largest possible ID is below four times the vertex count."""
-    used = np.flatnonzero(np.bincount(indices))
-    lut = np.empty(used[-1] + 1, dtype=np.int32)
-    lut[used] = np.arange(len(used))
-    return used, lut[indices]
+    """Return ascending vertex IDs and the inverse map in corner order."""
+    return _chart_native().rock_compact(np.require(indices, np.int64, "CA"))
 
 
 def chart(pos, tris, normals, lat, lon, z, offset):
     """Map both the near rock skin and existing terrain to the same bedding."""
     import farcliffs
-    # Elevation alone collapses the texture at the foot. Tilt each wall
-    # projection uphill so V includes horizontal run as the slope eases.
-    # Choose one sign per triangle. Opposite faces need separate UVs, but
-    # both use geographic coordinates so a tile boundary adds no phase.
+    native = _chart_native()
+    tris = np.require(tris, np.int64, "CA")
     axes = farcliffs.projection_axes(pos, tris, np.zeros(len(tris), np.int8))
-    downhill = normals[tris, (~axes).astype(np.intp)[:, None]]
-    charts = axes + 2 * (downhill.sum(axis=1) > 0)
-    keys, out = _compact((4 * tris + charts[:, None]).ravel())
-    vtx = keys // 4
-    chart = keys % 4
-    along = np.where(chart % 2, lat[vtx], lon[vtx]) * 111320.
-    u = (along + 0.14 * z[vtx]) / REPEAT
-    # Project the displaced surface, too. At the bend the shift can
-    # change the length of a single apron edge by several metres.
-    across = np.where(chart % 2, lon[vtx], lat[vtx]) * 111320.
-    # Approximate longitude scale at mid latitudes. A fixed scale
-    # keeps phase continuous along north/south tile joins.
-    across *= np.where(chart % 2, .34, .47)
-    across += .47 * np.where(chart % 2, offset[vtx, 0], offset[vtx, 1])
-    v = (.94 * (z[vtx] + offset[vtx, 2]) + np.where(chart < 2, across, -across) - .09 * along) / REPEAT
-    # Vary bed thickness and lateral scale over several repeats. Smooth
-    # long waves avoid kinks on triangles spanning a large height change.
-    a = along / REPEAT
-    uv = np.column_stack((u + .23 * dnp.sin(1.63*a) + .048 * dnp.sin(3.2*a + .47*v),
-                          v + .064 * dnp.sin(1.53*a + .63*v) + .032 * dnp.sin(4.3*a - .21*v)))
+    return native.rock_chart(tris, axes, np.require(normals, requirements="CA"),
+                             np.require(lat, np.float64, "CA"), np.require(lon, np.float64, "CA"),
+                             np.require(z, np.float64, "CA"), np.require(offset, np.float64, "CA"), REPEAT)
 
-    # Remove whole repeats per chart before converting to float32.
-    origins = np.full((4, 2), np.inf)
-    np.minimum.at(origins, chart, uv)
-    uv -= np.floor(origins)[chart]
-    return vtx, out.reshape(-1, 3), uv
+
+def _chart_native():
+    import fast
+    fast.require(742, "rock texture coordinates")
+    fast.require_abi("ROCK_UV_ABI", 1, "rock texture coordinates")
+    return fast._ef
 
 
 def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=None, until=None):
