@@ -970,7 +970,9 @@ class TileFiles:
         self._active = 0            # worker loops running
         self.stats = {"built": 0, "had": 0, "missing": 0, "failed": 0, "dropped": 0, "stand_in": 0}
         self._since_prune = PRUNE_EVERY             # a prune at the first request (old files of earlier sessions)
-        self.started = time.time()                  # (sweep_sat: files written before this)
+        self.started = time.time() - 0.05                  # (sweep_sat: files written before this)
+        # (0.05 s earlier: Linux stamps a file with the last kernel tick, up to 10 ms before the exact clock, and the sweep
+        # took a tile written right after the start for an old one)
         self._cert_lock = threading.Lock()
         self._certified = None                      # (_certify: whether final "sat" tiles may be written, once a run)
         self._pruning = False
