@@ -182,7 +182,7 @@ class SwapTest(unittest.TestCase):
             self.assertIsNone(a.bridges)
             self.assertNotIn("chain_stores", s.__dict__)
             with open(blockworker.late_file(tmp)) as f:
-                self.assertEqual(len(f.read().split()), 40)
+                self.assertEqual(len(f.read().split()), i + 1)       # (40, and the swaps after them)
 
 
 class OwnProcessTest(unittest.TestCase):
