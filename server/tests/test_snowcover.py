@@ -1705,7 +1705,8 @@ class LiveTest(unittest.TestCase):
             bare = SimpleNamespace(material=None, texture=None, stale=False)
             queued = []
             srv = SimpleNamespace(tiles={(1, "a"): shown, (1, "b"): bare}, near_visual="detail",
-                                  hm={(1, 0, 0): {}, (2, 0, 0): {}}, anchors={1: object()}, base_stale=set())
+                                  photo_shown={k: earthd.Shown("a.jpg", None) for k in ((1, 0, 0), (2, 0, 0))},
+                                  anchors={1: object()}, base_stale=set())
             srv.retex_request = lambda ck, pump=True: queued.append(ck)
             srv._retex_pump = lambda: None
             self.assertEqual(earthd.Server.snow_changed(srv), 1)

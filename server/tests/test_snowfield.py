@@ -1601,7 +1601,8 @@ class WiringTest(unittest.TestCase):
         where = {id(here.tile): (frame, -1000.0, -1000.0, 2000.0), id(far_.tile): (frame, 200000.0, 0.0, 2000.0)}
         queued = []
         srv = SimpleNamespace(tiles={(1, "a"): here, (1, "b"): far_}, near_visual="detail", anchors={1: SimpleNamespace(
-            frame=frame)}, hm={(1, 0.0, 0.0): {}, (1, 300000.0, 0.0): {}}, base_stale=set(),
+            frame=frame)}, base_stale=set(),
+            photo_shown={k: earthd.Shown("a.jpg", None) for k in ((1, 0.0, 0.0), (1, 300000.0, 0.0))},
             layout=SimpleNamespace(block=256))
         srv.tile_where = lambda anchor, tile: where[id(tile)]
         srv.retex_request = lambda ck, pump=True: queued.append(ck)

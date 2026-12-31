@@ -249,8 +249,8 @@ class LookChangeTest(unittest.TestCase):
         tiles = {(1, "far"): info(tile_far), (1, "near"): info(tile_near), (1, "hidden"): info(tile_near),
                  (1, "bare"): SimpleNamespace(material=None, texture=None, stale=False)}
         queued = []
-        srv = SimpleNamespace(tiles=tiles, near_visual="detail", hm={(1, 0, 0): {}, (2, 0, 0): {}},
-                              anchors={1: object()}, base_stale=set(), tex_size=lambda level: 1024,
+        srv = SimpleNamespace(tiles=tiles, near_visual="detail", anchors={1: object()}, base_stale=set(),
+                              photo_shown={k: earthd.Shown("a.jpg", None) for k in ((1, 0, 0), (2, 0, 0))}, tex_size=lambda level: 1024,
                               map_on=lambda: False)
         srv.retex_request = lambda ck, pump=True: queued.append(ck)
         srv._retex_pump = lambda: None

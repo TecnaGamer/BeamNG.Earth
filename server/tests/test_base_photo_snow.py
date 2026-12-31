@@ -9,7 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
-from collections import deque
+from collections import OrderedDict, deque
 from types import SimpleNamespace
 from unittest import mock
 
@@ -80,7 +80,7 @@ class BasePhotoSnowSnapshotTest(unittest.TestCase):
         srv = self.srv = fake_server(self.tmp.name)
         srv.hm_committed, srv.base_rev, srv.deshadow, srv.colormatch, srv.base_worker = deque(), itertools.count(1), \
             None, None, 0
-        srv.near_visual = "detail"
+        srv.near_visual, srv.base_shown = "detail", OrderedDict()
         for name in ("_base_elsewhere", "_base_in", "block_fuel_pads"):
             setattr(srv, name, getattr(S, name).__get__(srv))
         self.anchor = SimpleNamespace(id=1, lat=ALPS[0], lon=ALPS[1], zooms=[17], frame=geodesy.EnuFrame(*ALPS))
