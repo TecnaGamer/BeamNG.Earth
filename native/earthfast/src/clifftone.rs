@@ -83,7 +83,7 @@ fn cliff_tone<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("CLIFF_TONE_ABI", 1)?;
+    m.add("CLIFF_TONE_ABI", 2)?;
     m.add_function(wrap_pyfunction!(cliff_balance, m)?)?;
     m.add_function(wrap_pyfunction!(cliff_tone, m)?)
 }

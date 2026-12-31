@@ -13,7 +13,7 @@ import fast
 
 class CliffTone(unittest.TestCase):
     def setUp(self):
-        fast.require_abi("CLIFF_TONE_ABI", 1, "cliff mineral tint")
+        fast.require_abi("CLIFF_TONE_ABI", 2, "cliff mineral tint")
 
     def test_mineral_precision(self):
         for dtype in (np.float32, np.float64, np.uint8):

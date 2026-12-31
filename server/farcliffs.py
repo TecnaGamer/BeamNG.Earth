@@ -227,7 +227,7 @@ PROJECTED = 'bne_sheer_ground'
 def _weight_inputs(built, up):
     import fast
     fast.require(744, "distant cliff weights")
-    fast.require_abi("CLIFF_WEIGHT_ABI", 1, "distant cliff weights")
+    fast.require_abi("CLIFF_WEIGHT_ABI", 2, "distant cliff weights")
     precision = built.planar.dtype == np.float32, up.dtype == np.float32
     return fast._ef, np.require(built.planar, float, "CA"), np.require(up, float, "CA"), precision
 
@@ -332,7 +332,7 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
     else:
         values = normals[:, 2]
     # Preserve the array cast for invalid colour samples and NumPy's error policy.
-    fast.require_abi("CLIFF_TONE_ABI", 1, "projected cliff colours")
+    fast.require_abi("CLIFF_TONE_ABI", 2, "projected cliff colours")
     colors, fade = fast._ef.cliff_tone(np.require(photo, float, "CA"), np.require(target, float, "CA"),
                                        np.require(weight, float, "CA"), np.require(values, float, "CA"),
                                        ROCK_FACTOR if broad else None, weight.dtype == np.float32,

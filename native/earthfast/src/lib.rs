@@ -8277,6 +8277,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // #2494, #2495 and #2496), WALL_FIELD_ABI 2, ROCK_UV_ABI 2, ROCK_GRID_ABI 1, ROCK_RIDGE_ABI 1 and ROCK_BANDS_ABI 1; the
     // cliff faces' choice (PR #2492), FACE_AXIS_ABI 1; the far cliffs' weights (PR #2497), CLIFF_WEIGHT_ABI 1; the projected faces' choice
     // (PR #2500), CLIFF_PROJECT_ABI 1, and the rock tint and cliff colours (PR #2502), CLIFF_TONE_ABI 1. Road rules shared with the native server (PRs #2483, #2488 and #2498): the same roads, no new name.
+    // 745: CLIFF_WEIGHT_ABI 2 and CLIFF_TONE_ABI 2: the inputs' precision as arguments (later commits of PRs #2497, #2502).
     // 745: the fifth tunnel batch (PR #2389, with PR #2398), TUNNEL_SHAPE_ABI 2: tunnel_ramp_feet, tunnel_open_at_ramps,
     // tunnel_open_in_lanes, tunnel_floor_reach and tunnel_mouth_mates are new; LevelLayer.rules has other tunnel ends,
     // tunnel_cover_askew says which roads run along, tunnel_clear_lanes and arch_beside take more. The level rules the native

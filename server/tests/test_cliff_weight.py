@@ -14,7 +14,7 @@ import fast
 
 class CliffWeight(unittest.TestCase):
     def setUp(self):
-        fast.require_abi("CLIFF_WEIGHT_ABI", 1, "distant cliff weights")
+        fast.require_abi("CLIFF_WEIGHT_ABI", 2, "distant cliff weights")
 
     def test_shared_edge_and_strided_normals(self):
         xy = np.array([[0., .5], [.5, .5], [1., .5]])

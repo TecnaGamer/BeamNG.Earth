@@ -122,7 +122,7 @@ fn cliff_ledge_weights<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("CLIFF_WEIGHT_ABI", 1)?;
+    m.add("CLIFF_WEIGHT_ABI", 2)?;
     m.add_function(wrap_pyfunction!(cliff_apron, m)?)?;
     m.add_function(wrap_pyfunction!(cliff_wall_weights, m)?)?;
     m.add_function(wrap_pyfunction!(cliff_ledge_weights, m)?)

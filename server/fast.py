@@ -103,7 +103,8 @@ MIN_VERSION = 745 # (745: the fifth tunnel batch (PR #2389), TUNNEL_SHAPE_ABI 2;
 # The baked packs' and the turbine index's files (PRs #2431 and #2433) are listed, locked, read and written in
 # Python: BAKE_PACK_ABI 3 and WIND_TURBINE_ABI 3.
 # 745: roads.py, roadmesh.py and grading.py: the fifth tunnel batch (PR #2389), TUNNEL_SHAPE_ABI 2 (ROAD_ABIS). PR #2503's
-# shared level rules have no new name.
+# shared level rules have no new name. farcliffs.py, cliffcolors.py: CLIFF_WEIGHT_ABI 2 and CLIFF_TONE_ABI 2, new arguments
+# (later commits of PRs #2497 and #2502).
 # 744: imagery.py: WARM_POLICY_ABI 1 (PR #2482) and TEXTURE_GUTTER_ABI 1 (PR #2485); farfield.py: SKIRT_UV_ABI 1 (PR #2486);
 # sheerrock.py: ROCK_MASK_ABI 1 (PR #2487), WALL_FIELD_ABI 2 (PR #2490), ROCK_UV_ABI 2 (PR #2491), ROCK_GRID_ABI 1 (PR #2494),
 # ROCK_RIDGE_ABI 1 (PR #2495) and ROCK_BANDS_ABI 1 (PR #2496); farcliffs.py: CLIFF_WEIGHT_ABI 1 (PR #2497), CLIFF_PROJECT_ABI 1 (PR #2500)
