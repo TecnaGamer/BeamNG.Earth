@@ -1276,9 +1276,10 @@ class TileInfo:
     grid_size: float | None = None      # a global tile's grid's own edge (m, farfield.Built.size), with grid (_retexture)
     tex_faults: tuple | None = None     # its texture's fault record (revisit.record) when a retexture made it (_retexture):
     # retexture keeps the cliff shape tinted from that texture only with it, whole (rule K; None: none, not kept)
-    snow_short: bool = False    # its texture was drawn from a short read of the winter packs (snowcover Spec.short, the
-    # spec of that render): listed to be drawn again once its spec is whole (Server.snow_short_probe). On the record, so
-    # it goes where the texture goes and ends with it
+    snow_drawn: tuple | None = None     # what its texture was drawn from (snowcover.Drawn, of the spec of that render):
+    # the lakes whose ice it reads (_snow_tile_changed), and whether a read of the winter packs was short for it: then
+    # listed to be drawn again once its spec is whole (Server.snow_short_probe). On the record, so it goes where the
+    # texture goes and ends with it. None (no snow, the bulk restore's): not known, all ice counts
 
 
 def warm_cell_key(frame, key, x, y, vx, vy):
@@ -6345,7 +6346,8 @@ class Server:
 
     def _snow_tile_changed(self, fields, uni, ck, tile, info):
         """Does far tile ck's snow look differ between a change's (old, new) fields (None: every texture changes; uni:
-        snowcover.uniform_changes of them)? Called as Server._snow_tile_changed(self, ...)."""
+        snowcover.uniform_changes of them)? Of the lakes' ice what the texture info shows was drawn from counts
+        (TileInfo.snow_drawn). Called as Server._snow_tile_changed(self, ...)."""
         if fields is None:
             return True
         try:
@@ -6354,7 +6356,9 @@ class Server:
             roads = Server._snow_roads_of(self, tile, info)
             if uni is not None:
                 return uni[0] if roads else uni[1]
-            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_tile_box(self, ck, tile), roads)
+            d = getattr(info, "snow_drawn", None)
+            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_tile_box(self, ck, tile), roads,
+                                             None if d is None else (d.small, d.wide))
         except Exception as e:          # (no frame for it: as before, made again)
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
@@ -6408,13 +6412,13 @@ class Server:
     def _base_drawn(self, key, short):
         """(event loop) The photo block key shows now was painted from a short read of the winter packs (snowcover
         Spec.short), or not: base_short, the blocks whose photo snow_short_probe lists once their spec is whole. By
-        block, set with each photo shown: what that photo was painted from, as TileInfo.snow_short is a far texture's.
+        block, set with each photo shown: what that photo was painted from, as TileInfo.snow_drawn is a far texture's.
         Called as Server._base_drawn(self, ...)."""
         marks = self.__dict__.setdefault("base_short", set())
         (marks.add if short else marks.discard)(key)
 
     def snow_short_probe(self):
-        """(event loop: the net tick) The shown textures drawn from a short read of the winter packs (TileInfo.snow_short,
+        """(event loop: the net tick) The shown textures drawn from a short read of the winter packs (TileInfo.snow_drawn,
         the far tiles'; base_short, the blocks' photos) whose spec is whole now: listed to be drawn again, a far tile as
         for a new input (far_stale: live, nearest first), a photo in base_stale. This is the second half of the INVARIANT
         (snowcover.look_changes): a shown texture is listed whenever the spec made for it now differs from the one it
@@ -6432,7 +6436,7 @@ class Server:
         # (a global tile's square is every anchor's: tile_where; another's tile whose anchor is gone is on its way out)
         of = lambda aid: next(iter(self.anchors.values()), None) if aid == GLOBAL_AID else self.anchors.get(aid)
         tiles = [(ck, info, of(ck[0])) for ck, info in self.tiles.items()
-                 if getattr(info, "snow_short", False) and of(ck[0]) is not None]
+                 if getattr(getattr(info, "snow_drawn", None), "short", False) and of(ck[0]) is not None]
         blocks = [(k, self.anchors[k[0]]) for k in marks]
         if not tiles and not blocks:
             return
@@ -6446,10 +6450,11 @@ class Server:
                 return False
 
         def look():         # (a worker thread, the loop's own: the tile pool is the far writers', farowner)
-            return ([(ck, info) for ck, info, anchor in tiles
-                     if whole(Server.far_snow, anchor, info.tile if getattr(info, "tile", None) is not None
-                              else farfield.tile_of(ck[1]), getattr(info, "tex_px", 0) or None)],
-                    [k for k, anchor in blocks if whole(Server.base_snow, anchor, k[1], k[2])])
+            with revisitmod.scope():    # (a read that fails again is this look's fault, not every running build's)
+                return ([(ck, info) for ck, info, anchor in tiles
+                         if whole(Server.far_snow, anchor, info.tile if getattr(info, "tile", None) is not None
+                                  else farfield.tile_of(ck[1]), getattr(info, "tex_px", 0) or None)],
+                        [k for k, anchor in blocks if whole(Server.base_snow, anchor, k[1], k[2])])
 
         def done(fut):
             self._snow_probe_at = time.monotonic() + winterpacks.RETRY_S
@@ -6457,8 +6462,8 @@ class Server:
                 return
             far, base = fut.result()
             for ck, info in far:
-                if self.tiles.get(ck) is info and info.snow_short:      # (still the texture that was looked at)
-                    info.snow_short = False         # (listed from here on: stale)
+                if self.tiles.get(ck) is info and info.snow_drawn.short:    # (still the texture that was looked at)
+                    info.snow_drawn = info.snow_drawn._replace(short=False)     # (listed from here on: stale)
                     Server.far_stale(self, ck, info, pump=False, event=True)
             for k in base:
                 if k in marks and k in self.hm:
@@ -8730,7 +8735,7 @@ class Server:
         if material is not None:
             info.rev = self.tex_rev.get(ck, 0)
             info.cm_pending = frozenset(pending or ())
-            info.snow_short = bool(getattr(snow, "short", False))    # (the one spec of this texture, wherever it was made)
+            info.snow_drawn = snowcovermod.drawn(snow)      # (the one spec of this texture, wherever it was made)
             if ck in self.degraded:
                 info.stale = True
         return info
@@ -9191,7 +9196,7 @@ class Server:
                 return replace(prev, texture=texture, tex_bytes=got[0], tex_seconds=time.perf_counter() - t0,
                                cm_pending=frozenset(), stale=False, rev=prev.rev + 1, tex_px=px, coarse=False,
                                tex_faults=getattr(got, "revisit_faults", None),     # (the worker's record)
-                               snow_short=bool(getattr(snow, "short", False)))
+                               snow_drawn=snowcovermod.drawn(snow))
         if self.worker_retex() and self.far_pool is not None and self.imagery is not None and \
                 type(tile) is farfield.Tile and tile.level > 0:
             # the 3D map: the sharper texture (its photos in now) from the raw photos in a far-tile process, many at
@@ -9214,7 +9219,7 @@ class Server:
                 return replace(prev, texture=texture, tex_bytes=got[0], tex_seconds=time.perf_counter() - t0,
                                cm_pending=frozenset(), stale=False, rev=prev.rev + 1, tex_px=px, coarse=False,
                                tex_faults=None,     # (no record carried back: none, not prev's)
-                               snow_short=bool(getattr(snow, "short", False)))
+                               snow_drawn=snowcovermod.drawn(snow))
         with revisitmod.scope() as f0:      # (this render's faults: kept only when whole, rule K)
             try:
                 rgb, used = self.render_tile(anchor, tile, px, pending)
@@ -9238,7 +9243,7 @@ class Server:
                 | snowcovermod.credit_ids(snow)
         return replace(prev, texture=texture, tex_bytes=tex_bytes, tex_seconds=time.perf_counter() - t0,
                        cm_pending=frozenset(pending), stale=False, rev=prev.rev + 1, credits=sources, tex_px=px,
-                       coarse=False, tex_faults=revisitmod.record(f0), snow_short=bool(getattr(snow, "short", False)))
+                       coarse=False, tex_faults=revisitmod.record(f0), snow_drawn=snowcovermod.drawn(snow))
 
     def start_world_warm(self, anchor):
         """The rough earth (the user, 2026-11-07: "keep a very rough version of earth that we can easaly load at all times
@@ -14929,6 +14934,29 @@ async def serve(srv, server, restart=None):
             await asyncio.sleep(0.2)
 
 
+async def net_log(server, net):
+    """main_async's slow tick, every NET_TICK_S for as long as the server runs: the summary lines in the log, and what is
+    looked at again now and then."""
+    while True:
+        await asyncio.sleep(NET_TICK_S)
+        line = await asyncio.get_running_loop().run_in_executor(None, net.tick)
+        if line:
+            rate = net.throughput()     # (a slow connection shows here: GitHub #241's stuck-looking roads)
+            log.info("net: %s%s", line, "" if rate is None else f"; large downloads at {rate:.2f} MB/s")
+        if server.host is not None:     # (the game connection in Rust: its traffic and the lane's waits)
+            hl = server.host.summary()
+            if hl:
+                log.info("%s", hl)
+        sl = v2host.summary()           # (BNE_V2_HOST: the scheduler's lateness per class, its CPU target)
+        if sl:
+            log.info("%s", sl)
+        for c in list(server.connections):     # a host that came back while nobody posed
+            c.refresh_status()
+        if server.degraded and not server.imagery_down():
+            server.retex_degraded()
+        server.snow_short_probe()       # (textures drawn without a part of a winter pack: is it had now?)
+
+
 async def main_async(args, restart=None):
     """The server's run. restart: a list main() reads after it returns: True appended when it stopped for the settings
     page's "Restart world server" (srvrestart.py)."""
@@ -15256,26 +15284,7 @@ async def main_async(args, restart=None):
     server.boost_cpus, server.catchup_cpus = lend_sets(getattr(args, "load_boost", "on"), server.server_cpus,
                                                        server.game_cpus)
 
-    async def net_log():
-        while True:
-            await asyncio.sleep(NET_TICK_S)
-            line = await asyncio.get_running_loop().run_in_executor(None, net.tick)
-            if line:
-                rate = net.throughput()     # (a slow connection shows here: GitHub #241's stuck-looking roads)
-                log.info("net: %s%s", line, "" if rate is None else f"; large downloads at {rate:.2f} MB/s")
-            if server.host is not None:     # (the game connection in Rust: its traffic and the lane's waits)
-                hl = server.host.summary()
-                if hl:
-                    log.info("%s", hl)
-            sl = v2host.summary()           # (BNE_V2_HOST: the scheduler's lateness per class, its CPU target)
-            if sl:
-                log.info("%s", sl)
-            for c in list(server.connections):     # a host that came back while nobody posed
-                c.refresh_status()
-            if server.degraded and not server.imagery_down():
-                server.retex_degraded()
-            server.snow_short_probe()       # (textures drawn without a part of a winter pack: is it had now?)
-    ticker = asyncio.create_task(net_log())
+    ticker = asyncio.create_task(net_log(server, net))
     profile_task = asyncio.create_task(runtimeprofiler.stream(server))
 
     # Debug: event-loop stalls (every message the game sends waits for them). The loop beats; a thread

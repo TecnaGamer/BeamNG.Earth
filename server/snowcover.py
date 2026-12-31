@@ -237,14 +237,19 @@ def field_for(south, west, north, east):
 
 # field: (res, ci0, cj0, idx int32 (nj, ni), tables, counts) or None; leaf, wsh: the winter packs' grids round the box
 # (pack_grid: (values uint8, north, west, res, scale, nodata)) or None; credits: the data credits' ids of what it used
-Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry west woods",
-                  defaults=(None, None, frozenset(), None, False, b"", False, None, False))
+Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry west woods lakes",
+                  defaults=(None, None, frozenset(), None, False, b"", False, None, False, (True, True)))
 # (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K,
 # and whoever shows it marks it and draws it again once the read is whole (earthd.Server.snow_short_probe);
 # head: what sig hashes before the field, _sig; dry: without a water mask its lake ice is never read, snow_lakes_in;
 # west: its box's west longitude, which the field's and the packs' windows start from (look: nodes past the date line);
 # woods: a lake can be frozen in it without a water mask, so look() reads the ground its woods are told by; it follows from
-# the packs and the field, both in sig)
+# the packs and the field, both in sig;
+# lakes: (small, wide): which of the field's lake ice it reads, _ice_read's; told from the packs, so not in sig: drawn)
+
+# What a texture was drawn from, as whoever shows it keeps it with that texture (earthd.TileInfo.snow_drawn) and gives it
+# back to look_changes: its spec's lakes, and whether a pack read failed for it (Spec.short)
+Drawn = namedtuple("Drawn", "small wide short")
 
 # The winter packs (winterpacks.py, the data repo's leaftype / watershare: ESA CCI's evergreen share, JRC's water share),
 # set by the server's main process (set_packs); without them the climate's evergreen share and the photo's water.
@@ -605,10 +610,16 @@ def without_roads(spec):
 def without_ice(spec):
     """A spec (spec_for_box's, or None) for a texture of the same box whose render has no water mask: spec_for_box's with
     water False."""
-    if spec is None or spec.field is None or not spec.dry:
+    if spec is None or not spec.dry:
         return spec
+    spec = spec._replace(lakes=(False, False))      # (also where there is no ice to take out: tomorrow's is not read either)
     win = _ice_read(spec.field, False, False)
     return spec if win is spec.field else spec._replace(sig=_sig(spec.head, win), field=win)
+
+
+def drawn(spec):
+    """What a texture made with spec (None: without snow) was drawn from (Drawn), or None: not known, all ice counts."""
+    return None if spec is None else Drawn(*spec.lakes, bool(spec.short))
 
 
 # A render reads at most this share of its square past it (the gutter, 3 % a side, and snowlook.rs's coarse grid, a step
@@ -654,44 +665,48 @@ def spec_for_box(south, west, north, east, roads=True, water=True, level_m=None)
     # (a small lake, or a wide one's narrow end, with the small lakes' ice; a wide one with its own)
     ice = _has_ice(win)
     woods = narrow and ice[0] or broad and ice[1]
-    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, not small, west, woods)
+    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, not small, west, woods, (True, wide))
     if not roads:
         spec = without_roads(spec)
     return spec if water else without_ice(spec)
 
 
-def _look_of(field, box, roads):
-    """What of a Field any texture over box can read for its snow look: its window (_window), without its road shares
-    (roads False: texels too coarse for the roads' plow classes, no road mask), all its lakes' ice within reach of its
-    ground (_ice_read). None: no cover there."""
+def _look_of(field, box, roads, small=True, wide=True):
+    """What of a Field a texture over box reads for its snow look: its window (_window), without its road shares
+    (roads False: texels too coarse for the roads' plow classes, no road mask), the ice of its lakes (small, wide:
+    Spec.lakes) within reach of its ground (_ice_read). None: no cover there."""
     win = _window(field, *box)
     if win is None:
         return None
     # (without: else a share moving in one cell of the snow field changed every coarse texture round it)
-    win = _ice_read(win if roads else _without_roads(win), True, True, field.lake_heights(*box))
+    win = _ice_read(win if roads else _without_roads(win), small, wide, field.lake_heights(*box))
     res, ci0, cj0, idx, tables, counts = win
     return (res, ci0, cj0, idx.shape, idx.tobytes(), tables.shape, tables.tobytes(), counts.tobytes())
 
 
-def look_changes(old, new, box, roads):
+def look_changes(old, new, box, roads, lakes=None):
     """Can a texture over box (south, west, north, east deg) look different under Field new than under Field old
     (either None: no snow known)? Its spec's other parts (the permanent snow, the winter packs) are the same under both:
     only the tables round it count, the road shares only with roads (its texels fine enough for them). No cover before
     and after: no change (the server's snow_changed re-renders only where this is True).
+    lakes: (small, wide), the ice that texture reads: its own record's (Drawn), never another's over the same box; None:
+    not known, all the ice in the tables counts.
     INVARIANT: a shown texture is listed to be drawn again whenever the spec made for it now differs from the one it was
-    drawn from. So this is decided from the change alone, and all the ice in the tables counts, lake in the box or
-    none: which lakes a texture has is known from the packs, and nothing remembered here about a box is what each
-    texture shown over it was drawn from (a part of a pack not had for one, had for its sibling: three faults in a row,
-    tq728). The other half is its owner's: a texture drawn from a short read (Spec.short) is marked and listed once the
-    part is had (earthd.Server.snow_short_probe). Its price: a change of the ice alone, once a day at midnight UTC or
-    with a day's new map, draws the textures without a lake again as well."""
-    return _look_of(old, box, roads) != _look_of(new, box, roads)
+    drawn from. What it was drawn from is stored with it and goes where it goes (earthd.TileInfo.snow_drawn): nothing is
+    remembered here about a box, which was the last answer for the box and not what each texture shown over it was drawn
+    from (a part of a pack not had for one, had for its sibling: three faults in a row, tq728). A texture drawn from a
+    short read (Spec.short) reads any lake's ice, and its owner lists it once the part is had
+    (earthd.Server.snow_short_probe). So a change of the ice alone, once a day at midnight UTC or with a day's new map,
+    draws only textures that read it."""
+    lakes = (True, True) if lakes is None else lakes
+    return _look_of(old, box, roads, *lakes) != _look_of(new, box, roads, *lakes)
 
 
 def uniform_changes(old, new):
     """(with roads, without) look_changes for two fields with one table everywhere (or None): the same for every
-    texture. None when either has tables by cell (then per texture)."""
-    if any(f is not None and f.uniform is None for f in (old, new)):
+    texture. None when either has tables by cell, or a table of the S1 kind, whose lake ice only some textures read
+    (_ice_read; snow.Service and the presets make none): then per texture."""
+    if any(f is not None and (f.uniform is None or _is_s1(f.uniform)) for f in (old, new)):
         return None
     box = (0.0, 0.0, 0.0, 0.0)          # (a uniform window's cell is the box's: the same one under both)
     return look_changes(old, new, box, True), look_changes(old, new, box, False)
