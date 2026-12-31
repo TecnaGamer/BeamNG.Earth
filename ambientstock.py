@@ -3,6 +3,7 @@
 Only the eight standard configurations listed below are read. The generated
 TSStatic shapes belong in the player's temporary VFS, never in the mod tree.
 """
+from functools import cache
 from pathlib import Path
 import hashlib
 import json
@@ -21,6 +22,14 @@ CACHE = 'temp/beamngEarth/shapes/ambient_stock'
 RECIPE = 2
 
 
+@cache
+def _traffic_fast():
+    # Standalone model readers may start outside the launcher's server path.
+    # Cache the module only. Each binding still checks its own ABI.
+    import apppaths
+    return apppaths._fast()
+
+
 def read(z, name, limit=4_000_000, prefix=PREFIX):
     item = z.getinfo(prefix + name)
     if item.file_size > limit:
@@ -29,7 +38,7 @@ def read(z, name, limit=4_000_000, prefix=PREFIX):
 
 
 def _jbeam():
-    import fast
+    fast = _traffic_fast()
     fast.require_abi("TRAFFIC_JBEAM_ABI", 1, "traffic model definitions")
     return fast._ef
 
