@@ -14,9 +14,14 @@ use earth_world_host::{
     },
     jobs,
 };
-use std::{ffi::OsString, io, path::Path, sync::Arc};
+use std::{ffi::OsString, io, path::Path, sync::Arc, time::Duration};
 
 const OPTION: &str = "BNGEARTH_FETCH_ELEVATION";
+
+/// The time to connect and for each read. As in the Python server for the
+/// tile host. It gives the hosts of the regional archives 30 s: here a host
+/// that hangs is given up earlier.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -147,7 +152,7 @@ pub(super) fn open(
     };
     let (mut transport, mut says) = (None, "OFFLINE".to_owned());
     if mode == Mode::Download {
-        let base = env("BNGE_CDN_BASE").unwrap_or_else(|| "https://tiles.tgforever.net".into());
+        let base = env("BNGE_CDN_BASE").unwrap_or_else(|| super::cells::TILES.into());
         config.base = base.into_string().map_err(|_| invalid("BNGE_CDN_BASE"))?;
         let (host, web) = connect(&config.base)?;
         says = format!("ELEVATION via {host}");
@@ -159,13 +164,22 @@ pub(super) fn open(
     Ok((Supplied { layout, supply }, Some((packs, says))))
 }
 
+/// The host's name for the log, and the way to the tile host.
+fn connect(base: &str) -> io::Result<(String, Arc<dyn Transport>)> {
+    connect_to("BNGE_CDN_BASE", base, PATIENCE)
+}
+
 #[cfg(not(feature = "elevation-http"))]
-fn connect(_: &str) -> io::Result<(String, Arc<dyn Transport>)> {
-    Err(invalid(OPTION))
+pub(super) fn connect_to(
+    name: &str,
+    _: &str,
+    _: Duration,
+) -> io::Result<(String, Arc<dyn Transport>)> {
+    Err(invalid(name))
 }
 
 #[cfg(feature = "elevation-http")]
-use web::connect;
+pub(super) use web::connect_to;
 
 #[cfg(feature = "elevation-http")]
 mod web {
@@ -181,11 +195,6 @@ mod web {
         Agent, Body, Error,
     };
 
-    /// The time to connect and for each read. As in the Python server for the
-    /// tile host. It gives the hosts of the regional archives 30 s: here a host
-    /// that hangs is given up earlier.
-    const PATIENCE: Option<Duration> = Some(Duration::from_secs(20));
-
     /// A body may take this time, and a second more for each SLOWEST bytes that
     /// have come: 532 s for the longest range of 4 MiB, but little over 20 s if a
     /// host sends a byte now and then. Python has no such limit. Here six threads
@@ -196,18 +205,24 @@ mod web {
     /// The agent, and the GRACE.
     struct Web(Agent, Duration);
 
-    /// The host's name for the log, and the way to it.
-    pub(super) fn connect(base: &str) -> io::Result<(String, Arc<dyn Transport>)> {
+    /// The host's name for the log, and the way to it. `name` is the setting
+    /// with the address, `patience` the time to connect and for each read.
+    pub(in super::super) fn connect_to(
+        name: &str,
+        base: &str,
+        patience: Duration,
+    ) -> io::Result<(String, Arc<dyn Transport>)> {
         let (host, local) = place(base)
-            .ok_or_else(|| invalid("BNGE_CDN_BASE needs https, or http to this computer"))?;
+            .ok_or_else(|| invalid(&format!("{name} needs https, or http to this computer")))?;
+        let patience = Some(patience);
         let config = super::super::http::config()
             .https_only(!local)
             .accept("")
             .accept_encoding("identity")
-            .timeout_resolve(PATIENCE)
-            .timeout_connect(PATIENCE)
-            .timeout_recv_response(PATIENCE)
-            .timeout_per_read(PATIENCE)
+            .timeout_resolve(patience)
+            .timeout_connect(patience)
+            .timeout_recv_response(patience)
+            .timeout_per_read(patience)
             // A slow line may take long for a pack. Too slow a body ends
             // earlier (GRACE). This is the limit for everything else.
             .timeout_global(Some(Duration::from_secs(600)));
@@ -297,7 +312,10 @@ mod web {
 
         fn range(&self, url: &str, bytes: Range<u64>, if_match: &str) -> Result<Part, Lost> {
             let last = bytes.end.saturating_sub(1);
-            let request = self.0.get(url).header("If-Match", if_match);
+            let mut request = self.0.get(url);
+            if !if_match.is_empty() {
+                request = request.header("If-Match", if_match);
+            }
             let request = request.header("Range", format!("bytes={}-{last}", bytes.start));
             let response = request.call().map_err(cause)?;
             // Any other answer can bring the whole file.
@@ -312,7 +330,7 @@ mod web {
 
     #[cfg(test)]
     mod tests {
-        use super::*;
+        use super::{super::connect, *};
         use std::{
             io::{BufRead, BufReader, Write},
             net::TcpListener,

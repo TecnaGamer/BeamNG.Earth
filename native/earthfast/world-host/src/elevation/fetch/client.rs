@@ -16,13 +16,35 @@ const RATE: f64 = 50.;
 const BURST: f64 = 200.;
 /// Tokens that a wanted tile leaves in the bucket.
 const SPARE: f64 = 2.;
+
+/// What this process allows itself at one host.
+#[derive(Clone, Copy)]
+pub(crate) struct Rules {
+    pub rate: f64,
+    pub burst: f64,
+    /// At most `burst` less one, or no request ever goes out.
+    pub spare: f64,
+    pub attempts: u32,
+    /// Seconds, at most, before the second attempt. Then twice as long.
+    pub delay: f64,
+}
+
+impl Rules {
+    /// The project's tile host.
+    pub(crate) const TILES: Self = Self {
+        rate: RATE,
+        burst: BURST,
+        spare: SPARE,
+        attempts: 3,
+        delay: 0.5,
+    };
+}
+
 /// A token short by rounding counts.
 const EPSILON: f64 = 1e-4;
 /// The longest wait for a token.
 const MAX_WAIT: f64 = 30.;
 
-const ATTEMPTS: u32 = 3;
-const BASE_DELAY: f64 = 0.5;
 const MAX_DELAY: f64 = 60.;
 
 /// This many failures in the window open the breaker.
@@ -32,7 +54,7 @@ const OPEN: f64 = 30.;
 const MAX_OPEN: f64 = 900.;
 
 /// Time and chance come from outside, so that no test has to wait.
-pub(super) trait Clock: Send + Sync {
+pub(crate) trait Clock: Send + Sync {
     /// Seconds that never go backwards.
     fn now(&self) -> f64;
     /// Seconds since 1970.
@@ -42,7 +64,7 @@ pub(super) trait Clock: Send + Sync {
     fn sleep(&self, seconds: f64);
 }
 
-pub(super) struct System(pub Instant);
+pub(crate) struct System(pub Instant);
 
 impl Clock for System {
     fn now(&self) -> f64 {
@@ -67,6 +89,7 @@ impl Clock for System {
 struct Bucket {
     rate: f64,
     burst: f64,
+    spare: f64,
     tokens: f64,
     at: f64,
     paused_until: Option<f64>,
@@ -77,6 +100,7 @@ impl Bucket {
         Self {
             rate,
             burst,
+            spare: SPARE,
             tokens: burst,
             at: now,
             paused_until: None,
@@ -104,7 +128,7 @@ impl Bucket {
         if self.paused_until.is_some() {
             return None;
         }
-        let missing = 1. + SPARE - self.tokens;
+        let missing = 1. + self.spare - self.tokens;
         if missing <= EPSILON {
             self.tokens -= 1.;
             return Some(0.);
@@ -313,7 +337,8 @@ struct Host {
     breaker: Breaker,
 }
 
-pub(super) struct Client {
+pub(crate) struct Client {
+    rules: Rules,
     transport: Arc<dyn Transport>,
     clock: Arc<dyn Clock>,
     host: Mutex<Host>,
@@ -333,21 +358,38 @@ impl Drop for Probe<'_> {
 
 impl Client {
     /// For the project's tile host.
-    pub(super) fn new(transport: Arc<dyn Transport>, clock: Arc<dyn Clock>) -> Self {
-        Self::with_limits(transport, clock, RATE, BURST)
+    pub(crate) fn new(transport: Arc<dyn Transport>, clock: Arc<dyn Clock>) -> Self {
+        Self::with_rules(transport, clock, Rules::TILES)
     }
 
+    /// As for the tile host, but slower.
     pub(super) fn with_limits(
         transport: Arc<dyn Transport>,
         clock: Arc<dyn Clock>,
         rate: f64,
         burst: f64,
     ) -> Self {
+        let rules = Rules {
+            rate,
+            burst,
+            ..Rules::TILES
+        };
+        Self::with_rules(transport, clock, rules)
+    }
+
+    pub(crate) fn with_rules(
+        transport: Arc<dyn Transport>,
+        clock: Arc<dyn Clock>,
+        rules: Rules,
+    ) -> Self {
+        let mut bucket = Bucket::new(rules.rate, rules.burst, clock.now());
+        bucket.spare = rules.spare;
         let host = Host {
-            bucket: Bucket::new(rate, burst, clock.now()),
+            bucket,
             breaker: Breaker::new(),
         };
         Self {
+            rules,
             transport,
             clock,
             host: Mutex::new(host),
@@ -390,7 +432,7 @@ impl Client {
     }
 
     /// The body of this address, or the cause for the log.
-    pub(super) fn get(
+    pub(crate) fn get(
         &self,
         url: &str,
         limit: usize,
@@ -407,17 +449,17 @@ impl Client {
         Ok(part.answer.body)
     }
 
-    /// A good answer after at most three attempts, each of them one `ask`. The
+    /// A good answer after a few attempts (Rules), each of them one `ask`. The
     /// caller checks what the answer says: that is no fault of the host.
     /// Blocks: call it on a thread of its own.
-    pub(super) fn send(
+    pub(crate) fn send(
         &self,
         limit: usize,
         stop: &AtomicBool,
         ask: impl Fn() -> Result<Part, Lost>,
     ) -> Result<Part, String> {
         let mut probe = Probe(self, self.admit()?);
-        let attempts = if probe.1 { 1 } else { ATTEMPTS };
+        let attempts = if probe.1 { 1 } else { self.rules.attempts };
         let mut attempt = 0;
         loop {
             self.token(stop)?;
@@ -459,7 +501,7 @@ impl Client {
                 _ if !again || attempt == attempts => return Err(cause),
                 _ => {}
             }
-            let most = MAX_DELAY.min(BASE_DELAY * f64::from(1 << (attempt - 1)));
+            let most = MAX_DELAY.min(self.rules.delay * f64::from(1 << (attempt - 1)));
             self.pause(most * self.clock.chance(), stop)?;
             // Another request may have opened the breaker meanwhile.
             probe.1 = self.admit()?;
@@ -468,11 +510,11 @@ impl Client {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Time that only passes when somebody sleeps.
-    pub(in super::super) struct Manual(pub Mutex<f64>);
+    pub(crate) struct Manual(pub Mutex<f64>);
     impl Clock for Manual {
         fn now(&self) -> f64 {
             *self.0.lock().unwrap()
@@ -489,7 +531,7 @@ pub(super) mod tests {
     }
 
     /// A short name for each answer of the tests.
-    pub(in super::super) fn answer(name: &str) -> Result<Answer, Lost> {
+    pub(crate) fn answer(name: &str) -> Result<Answer, Lost> {
         let (status, retry_after, content_type, body) = match name {
             "io" => return Err(Lost::Io("reset".into())),
             "big" => return Err(Lost::TooLarge),

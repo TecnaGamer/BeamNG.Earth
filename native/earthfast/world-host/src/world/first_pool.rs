@@ -41,6 +41,14 @@ struct Pending {
     follow: bool,
 }
 
+/// Hears of each new block, on the host's thread: it must not wait for anything.
+pub trait Watch: Send {
+    /// `outline`: latitude and longitude of points on the edge of the block.
+    fn begins(&mut self, connection: u64, outline: &[(f64, f64)]);
+    /// The client leaves its place, or the server.
+    fn leaves(&mut self, connection: u64);
+}
+
 pub struct Pool {
     submit: Option<mpsc::SyncSender<Work>>,
     results: mpsc::Receiver<(Flag, Box<Completion>)>,
@@ -51,6 +59,7 @@ pub struct Pool {
     reuse: Arc<OnceLock<Mutex<Reuse>>>,
     clock: (f64, Instant),
     pending: Vec<Pending>,
+    watch: Option<Box<dyn Watch>>,
 }
 
 /// The queue as the only worker sees it, also in the middle of a job.
@@ -243,8 +252,13 @@ impl Pool {
             reuse: Arc::default(),
             clock: (epoch, Instant::now()),
             pending: Vec::with_capacity(capacity),
+            watch: None,
         };
         Ok((pool, queue, done))
+    }
+
+    pub fn watch(&mut self, watch: Box<dyn Watch>) {
+        self.watch = Some(watch);
     }
 
     /// Enable only when the host has budgeted WINDOW_MIB for the entire pool.
@@ -293,6 +307,7 @@ impl Pool {
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         let (follow, teleport) = (job.is_follow(), job.is_teleport());
+        let outline = self.watch.as_ref().map(|_| job.outline());
         let work = Work {
             job,
             cancelled: cancelled.clone(),
@@ -314,6 +329,9 @@ impl Pool {
             self.admit(id, cancelled);
         }
         self.pending.last_mut().expect("just added").follow = follow;
+        if let (Some(watch), Some(outline)) = (&mut self.watch, outline) {
+            watch.begins(id, &outline);
+        }
         Ok(())
     }
 
@@ -344,6 +362,9 @@ impl Pool {
     pub fn cancel(&mut self, id: u64) {
         for own in self.of(id) {
             own.cancelled.store(true, Ordering::Relaxed);
+        }
+        if let Some(watch) = &mut self.watch {
+            watch.leaves(id);
         }
     }
 
@@ -431,6 +452,23 @@ mod tests {
         assert!(!pool.can_submit(44));
         pool.release(&other);
         assert_eq!(pool.pending(), 0);
+    }
+
+    #[test]
+    fn a_watch_hears_who_leaves() {
+        struct Spy(Arc<Mutex<Vec<u64>>>);
+        impl Watch for Spy {
+            fn begins(&mut self, _: u64, _: &[(f64, f64)]) {}
+            fn leaves(&mut self, connection: u64) {
+                self.0.lock().unwrap().push(connection);
+            }
+        }
+        let mut pool = Pool::new(session(), PathBuf::new(), 4, 1, 2).unwrap();
+        let left = Arc::new(Mutex::new(Vec::new()));
+        pool.watch(Box::new(Spy(left.clone())));
+        pool.supersede(42);
+        pool.cancel(43);
+        assert_eq!(*left.lock().unwrap(), [43]);
     }
 
     #[test]
