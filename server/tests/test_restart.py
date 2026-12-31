@@ -231,7 +231,10 @@ class SessionAdoptionTest(unittest.TestCase):
             me = threading.get_ident()
             gone = await self.s.sweep_sessions_async()
             for _ in range(400):
-                seen.append(len(os.listdir(self.a[0])) if os.path.exists(self.a[0]) else -1)
+                try:
+                    seen.append(len(os.listdir(self.a[0])))
+                except FileNotFoundError:        # (the delete queue's thread removed the folder just now)
+                    seen.append(-1)
                 if not any(os.path.exists(p) for p in self.a + self.b):
                     break
                 await asyncio.sleep(0.005)

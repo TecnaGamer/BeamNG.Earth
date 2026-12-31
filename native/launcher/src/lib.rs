@@ -1,5 +1,6 @@
 //! Launcher logic shared by the source and packaged startup paths.
 //! The caller supplies the platform's clock, process actions and UI.
+pub mod ambient;
 pub mod app_paths;
 #[cfg(all(unix, feature = "shader-stamp"))] // (only the native Linux start asks)
 pub mod shader_stamp;
@@ -96,7 +97,7 @@ pub mod service;
 #[cfg(feature = "app")]
 pub mod session;
 #[cfg(feature = "app")]
-mod settings_file;
+pub mod settings_file;
 #[cfg(feature = "app")]
 pub mod shutdown;
 #[cfg(feature = "app")]

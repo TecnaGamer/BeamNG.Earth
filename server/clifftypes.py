@@ -95,13 +95,3 @@ def compact(families):
     """Keep the common single-family tile on its existing scalar fast path."""
     a = np.asarray(families)
     return int(a.flat[0]) if a.size and np.all(a == a.flat[0]) else a
-
-def far_families(lat, lon, classes, exposed):
-    """Map the winning natural family to its far renderer, with cover exclusions."""
-    family = select(lat, lon)
-    labels = np.full(family.shape, -1, np.int8)
-    for rule in TYPES:
-        if rule.context == "natural" and rule.far_slot >= 0:
-            allowed = np.isin(classes, exposed) | ((np.asarray(classes) == 0) & rule.unknown_cover)
-            labels[(family == rule.family) & allowed] = rule.far_slot
-    return labels

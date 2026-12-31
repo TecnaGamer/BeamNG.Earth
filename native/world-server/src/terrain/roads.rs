@@ -3,6 +3,7 @@
 pub mod attributes;
 pub mod bends;
 mod connectors;
+pub mod decks;
 pub mod dimensions;
 pub mod europe;
 pub mod flow;
@@ -17,7 +18,7 @@ pub mod levels;
 pub mod locations;
 pub mod measured;
 mod pairing;
-mod parallel;
+mod passes;
 pub mod policy;
 pub mod preview;
 pub mod regional;

@@ -108,7 +108,7 @@ impl Default for Options {
 }
 
 pub struct Prepared<'a> {
-    input: &'a Input<'a>,
+    pub(super) input: &'a Input<'a>,
     pub attributes: attributes::Layer,
     pub spans: Vec<Vec<Span>>,
     pub values: Vec<widths::Values>,

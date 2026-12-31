@@ -1891,8 +1891,9 @@ class Surface:
                     self._cover[k] = self._cover_pool.submit(self._fetch_cover, k)
             waits = [self._cover[k] for k in missing]
         t0 = time.monotonic()
-        concurrent.futures.wait(waits, timeout=left)
-        self._wait.left = left - (time.monotonic() - t0)
+        late = concurrent.futures.wait(waits, timeout=left).not_done
+        # (its whole time is spent when it gave up: Windows ends a wait up to a clock tick, ~15 ms, early)
+        self._wait.left = 0.0 if late else left - (time.monotonic() - t0)
         failed = any(w.done() and not self.md.has(k, "landcover") for k, w in zip(missing, waits))
         if failed or (self._wait.left <= 0.0 and left >= self._wait.whole and not all(w.done() for w in waits)):
             self._cover_rest = time.monotonic() + COVER_REST_S

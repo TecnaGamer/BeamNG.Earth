@@ -1,22 +1,24 @@
 //! Regional gravel vote for untagged minor roads. Count each mapped feature
 //! once across the home cell and its neighbours, in input order.
 
-use super::{
-    attributes::strip,
-    surfaces::{is_unpaved, REGIONAL_CLASSES},
-};
-use std::collections::HashSet;
+use super::surfaces::{compensated_sum, is_unpaved, words, REGIONAL_CLASSES};
+use std::convert::Infallible;
 
 // The Python server's own formula.
 #[rustfmt::skip]
 #[path = "../../../../earthfast/src/roadnet/regional.rs"]
 mod formula;
+#[cfg(test)]
+use formula::Votes;
 
 const N: usize = REGIONAL_CLASSES.len();
-const MIN_ROADS: usize = 3;
-const MIN_M: f64 = 3000.;
 const POOL_M: f64 = 1500.;
-const SHARE: f64 = 0.75;
+const LIMITS: formula::Limits = formula::Limits {
+    share: 0.75,
+    min_m: 3000.,
+    pool_m: POOL_M,
+    min_roads: 3,
+};
 const US_TAGGED: f64 = 0.35;
 
 #[derive(Clone, Copy)]
@@ -65,7 +67,7 @@ impl Decision {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key<'a> {
     Name(&'a str),
     Id(&'a str),
@@ -73,63 +75,13 @@ enum Key<'a> {
 
 impl<'a> Road<'a> {
     fn key(self) -> Key<'a> {
-        match strip(self.name.unwrap_or_default()) {
-            "" | "None" | "nan" => Key::Id(self.id),
-            name => Key::Name(name),
-        }
+        let name = self.name.and_then(formula::vote_name);
+        name.map_or(Key::Id(self.id), Key::Name)
     }
 }
 
-// Only the threshold matters. Stop comparing names as soon as it is met.
-#[derive(Default)]
-struct Roads<'a> {
-    keys: [Option<Key<'a>>; MIN_ROADS],
-}
-
-impl<'a> Roads<'a> {
-    fn enough(&self) -> bool {
-        self.keys[MIN_ROADS - 1].is_some()
-    }
-
-    fn add(&mut self, key: Key<'a>) {
-        if self.enough() {
-            return;
-        }
-        for slot in &mut self.keys {
-            if *slot == Some(key) {
-                return;
-            }
-            if slot.is_none() {
-                *slot = Some(key);
-                return;
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct Votes<'a> {
-    roads: [Roads<'a>; N],
-    metres: [f64; N],
-    order: [usize; N],
-    count: usize,
-}
-
-impl<'a> Votes<'a> {
-    fn add(&mut self, i: usize, key: Key<'a>, metres: f64) {
-        if self.roads[i].keys[0].is_none() {
-            self.order[self.count] = i;
-            self.count += 1;
-        }
-        self.roads[i].add(key);
-        self.metres[i] += metres;
-    }
-
-    // The reference sums each class normally, then uses compensated addition
-    // for the pool. The two pools can see classes in different orders.
-    fn pooled_metres(&self) -> f64 {
-        super::surfaces::compensated_sum(self.order[..self.count].iter().map(|&i| self.metres[i]))
-    }
+fn sum(terms: &[f64]) -> Result<f64, Infallible> {
+    Ok(compensated_sum(terms.iter().copied()))
 }
 
 /// Supply neighbours in map order, omitting missing and empty layers.
@@ -139,43 +91,32 @@ pub fn resolve<'a>(
 ) -> Decision {
     let others = neighbours();
     let complete = others.is_ok();
-    let mut seen = HashSet::new();
-    let mut all = Votes::default();
-    let mut dirt = Votes::default();
-    let mut pooled_roads = Roads::default();
-    for &road in home
+    let roads = home
         .iter()
-        .chain(others.unwrap_or_default().into_iter().flatten())
-    {
-        let (Some(value), Some(i)) = (road.surface, index(road.class)) else {
-            continue;
-        };
-        // Unsurfaced and non-regional copies never suppress a later vote.
-        if !seen.insert(road.id) {
-            continue;
-        }
-        let length = if road.length_m.is_nan() {
+        .chain(others.unwrap_or_default().into_iter().flatten());
+    // Unsurfaced and non-regional copies never suppress a later vote.
+    let rows = roads.filter_map(|road| {
+        let (value, class) = (road.surface?, index(road.class)?);
+        let metres = if road.length_m.is_nan() {
             0.
         } else {
             road.length_m.clamp(f64::MIN, f64::MAX)
         };
-        let key = road.key();
-        all.add(i, key, length);
-        if is_unpaved(road.class, value) {
-            dirt.add(i, key, length);
-            pooled_roads.add(key);
-        }
-    }
-    let total = all.pooled_metres();
-    let pooled = pooled_roads.enough() && total >= POOL_M && dirt.pooled_metres() >= SHARE * total;
-    let unpaved = std::array::from_fn(|i| {
-        if all.metres[i] >= MIN_M && all.roads[i].enough() {
-            dirt.metres[i] >= SHARE * all.metres[i] && (dirt.roads[i].enough() || pooled)
-        } else {
-            pooled
-        }
+        let unpaved = is_unpaved(road.class, value);
+        Some((road.id, class, metres, unpaved, road.key()))
     });
-    Decision { unpaved, complete }
+    let vote = formula::vote(rows, N, &LIMITS, sum).unwrap_or_else(|never| match never {});
+    Decision {
+        unpaved: std::array::from_fn(|i| vote[i]),
+        complete,
+    }
+}
+
+#[cfg(test)]
+impl Votes<Key<'_>> {
+    fn pooled_metres(&self) -> f64 {
+        compensated_sum(self.lengths().into_iter())
+    }
 }
 
 #[cfg(test)]

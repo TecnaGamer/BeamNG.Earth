@@ -3,6 +3,8 @@
 #[path = "../../earthfast/src/host/farstate/delivery.rs"]
 pub mod far_delivery;
 use std::io::{self, Write};
+#[path = "../../earthfast/src/gutter/core.rs"]
+pub mod gutter;
 pub mod anchor;
 #[path = "../../earthfast/src/farpvs/camera.rs"]
 pub mod camera;
@@ -16,6 +18,8 @@ pub mod lattice;
 #[path = "../../earthfast/src/tilevotes/core.rs"]
 pub mod tilevotes;
 pub mod read;
+#[path = "../../earthfast/src/rockmask/core.rs"]
+pub mod rockmask;
 #[path = "../../earthfast/src/relief/core.rs"]
 pub mod relief;
 #[path = "../../earthfast/src/host/farstate/jobs.rs"]
@@ -27,10 +31,14 @@ pub mod roads;
 #[path = "../../earthfast/src/farhorizon/sight.rs"]
 pub mod sight;
 pub mod slope;
+#[path = "../../earthfast/src/skirtuv/core.rs"]
+pub mod skirtuv;
 pub mod surface;
 #[path = "../../earthfast/src/farpvs/prepare/core.rs"]
 pub mod visibility;
 pub mod zoom;
+#[path = "../../earthfast/src/warm/core.rs"]
+pub mod warm;
 
 #[path = "../../earthfast/src/farpvs/sizing.rs"]
 pub mod sizing;
@@ -40,6 +48,9 @@ pub struct Quantizer {
     scale: f64,
     offset: f64,
 }
+
+#[path = "../../earthfast/src/clifftone/core.rs"]
+pub mod clifftone;
 
 impl Quantizer {
     pub fn new(q: f64, base: f64) -> Self {
@@ -53,6 +64,9 @@ impl Quantizer {
         ((height * self.scale).round_ties_even() - self.offset) as u16
     }
 }
+
+#[path = "../../earthfast/src/clifffar/selection.rs"]
+pub mod cliff_selection;
 
 pub fn params(
     lo: f64,
@@ -75,6 +89,9 @@ pub fn params(
     Ok((q, base, q * 65536.))
 }
 
+#[path = "../../earthfast/src/rockuv/core.rs"]
+pub mod rockuv;
+
 /// A row-major, strided or computed field. A contiguous little-endian
 /// height field may supply its encoded bytes to skip a conversion pass.
 pub trait Grid<T> {
@@ -90,6 +107,9 @@ pub trait Grid<T> {
     }
 }
 
+#[path = "../../earthfast/src/cliffweight/core.rs"]
+pub mod cliffweight;
+
 impl<T: Copy, const N: usize> Grid<T> for [[T; N]; N] {
     fn shape(&self) -> (usize, usize) {
         (N, N)
@@ -99,7 +119,13 @@ impl<T: Copy, const N: usize> Grid<T> for [[T; N]; N] {
     }
 }
 
+#[path = "../../earthfast/src/rockgrid/core.rs"]
+pub mod rockgrid;
+
 const HOLE: u8 = 255;
+
+#[path = "../../earthfast/src/rockbands/core.rs"]
+pub mod rockbands;
 
 /// Torque v9 writer. Validate all metadata before opening a destination.
 pub struct Terrain<'a, H, L> {
@@ -210,6 +236,10 @@ impl<'a, H: Grid<u16>, L: Grid<u8>> Terrain<'a, H, L> {
     }
 }
 
+// Visual rock mesh fields shared with the detailed terrain builder.
+#[path = "../../earthfast/src/wallfield/core.rs"]
+pub mod wallfield;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +343,9 @@ mod tests {
     }
 }
 
+#[path = "../../earthfast/src/rockridge/core.rs"]
+pub mod rockridge;
+
 /// Interpolation footprint inside the collidable part of the block.
 /// The last north and east samples belong to the grid, the strip beyond
 /// them does not. Avoid reading any heights for a point outside the block.
@@ -323,6 +356,9 @@ pub struct Contact {
     wx: f64,
     wy: f64,
 }
+
+#[path = "../../earthfast/src/cliffproject/core.rs"]
+pub mod cliffproject;
 
 impl Contact {
     pub fn locate(
@@ -365,6 +401,9 @@ impl Contact {
             + (h(y + 1, x)? * (1. - wx) + h(y + 1, x + 1)? * wx) * wy)
     }
 }
+
+#[path = "../../earthfast/src/cliffjoin/core.rs"]
+pub mod cliffjoin;
 
 #[cfg(test)]
 mod contact_tests {

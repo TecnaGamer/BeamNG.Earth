@@ -121,7 +121,7 @@ def _final(owner, points, why):
         return False
     tls = getattr(owner, "_tls", None)
     read = getattr(tls, "read", None)
-    if not read or len(read) >= roads.CHAIN_CELLS:
+    if not read or len(read) >= (roads.TUNNEL_CANON_CELLS if roads.TUNNEL_CANON else roads.CHAIN_CELLS):
         return False
     pts = np.asarray(points, np.float64).reshape(-1, 2)
     la, lo, _ = owner.frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.)
@@ -137,11 +137,101 @@ def _final(owner, points, why):
     return True
 
 
+def networks(comp, pool):
+    """[sorted part keys] of each network of comp's parts: those that share an end, or end inside another's carriageway
+    (earthfast tunnel_mid_joins), not those that only cross or lie beside it. In key order. Pure."""
+    keys = sorted(comp)
+    group = list(range(len(keys)))
+
+    def root(i):
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+    lines = [np.asarray(pool[k][1], np.float64)[:, :2] for k in keys]
+    at = {}
+    for i, xy in enumerate(lines):
+        for p in (xy[0], xy[-1]) if len(xy) else ():
+            at.setdefault(node(p), []).append(i)
+    for same in at.values():
+        for i in same[1:]:
+            group[root(i)] = root(same[0])
+    if len({root(i) for i in range(len(keys))}) > 1 and min(len(xy) for xy in lines) >= 2:
+        fast.require(667, "tunnel_mid_joins")
+        got = np.asarray(fast._ef.tunnel_mid_joins(
+            np.ascontiguousarray(np.concatenate(lines).reshape(-1)),
+            np.r_[0, np.cumsum([len(xy) for xy in lines])].astype(np.int64),
+            np.asarray([pool[k][0].width / 2 for k in keys], np.float64),
+            np.asarray([len(at[node(xy[e])]) == 1 for xy in lines for e in (0, -1)], bool),
+            float(MID_JOIN_M), int(MID_JOIN_SKIP)), np.int64).reshape(-1, 2)
+        for n, (i, _k) in enumerate(got.tolist()):
+            if i >= 0:
+                group[root(n // 2)] = root(int(i))
+    out = {}
+    for i, k in enumerate(keys):
+        out.setdefault(root(i), []).append(k)
+    return sorted(out.values())
+
+
 def profiles(owner, comp, pool, ground=None):
     """(floors, membership), or (floors, membership, approaches, joins, olds) (t1j: _one_profile solved it: the solved
     approaches per end part, the part ends joined to another bore inside the tunnel, per part its points on a pinned
     portal's side), LEFT_OUT, or None (awaiting).
-    ground: the network's ground roads ({(fid, "g"): [lines]}, roads.TunnelProfiles._resolve), for the approaches."""
+    ground: the network's ground roads ({(fid, "g"): [lines]}, roads.TunnelProfiles._resolve), for the approaches.
+    comp holds every tunnel that crosses or lies beside another too: where they cannot be solved together, each network
+    under water is solved alone, and one that cannot be is left out alone, not the dry tunnels beside it."""
+    got = _tried(owner, comp, pool, ground)
+    if (got is not None and got is not LEFT_OUT) or owner.water is None:
+        return got
+    nets = networks(comp, pool)
+    if len(nets) < 2:
+        return got
+    wet = [n for n in nets if owner._network_wet(n, pool)]
+    dry = [k for n in nets if n not in wet for k in n]
+    if not wet:
+        return got
+    solved = {}                         # (network -> its answer: _profiles' tuple)
+    for i, net in enumerate(wet):
+        one = got if len(wet) == 1 and dry else _tried(owner, net + dry, pool, ground)
+        if (one is None or one is LEFT_OUT) and dry:
+            one = _tried(owner, net, pool, ground)
+        if one is None:
+            import revisit
+            revisit.fault()             # (awaiting: what is built without it is short)
+        elif one is not LEFT_OUT:
+            solved[i] = one
+    if len(solved) > 1:                 # (those that can be, together again: tunnels side by side lie at one height)
+        mates = [k for i in solved for k in wet[i]]
+        both = _tried(owner, mates + dry, pool, ground)
+        if (both is None or both is LEFT_OUT) and dry:      # (a dry one that ends at the shore)
+            both = _tried(owner, mates, pool, ground)
+        if both is not None and both is not LEFT_OUT:
+            solved = dict.fromkeys(solved, both)
+    if not solved and not dry:
+        return got
+    floors, member, approaches, joins, olds, plain = {}, {k: False for k in dry}, {}, set(), {}, []
+    for i, net in enumerate(wet):
+        one = solved.get(i)
+        if one is None:
+            member.update((k, True) for k in net)
+            continue
+        # (a dry branch that joins the bore's middle is none of the bore's own with standard roads: _profiles says so)
+        member.update((k, bool(one[1].get(k, True))) for k in net)
+        floors.update((k, v) for k, v in one[0].items() if k in net)
+        if len(one) > 2:
+            approaches.update((k, v) for k, v in one[2].items() if k in net)
+            joins |= {j for j in one[3] if j[0] in net}
+            olds.update((k, v) for k, v in one[4].items() if k in net)
+        else:
+            plain += [k for k in net if k in one[0]]
+    if len(plain) == len(floors):
+        return floors, member
+    olds.update((k, np.ones(len(floors[k]), bool)) for k in plain)      # (not solved as one profile: no box)
+    return floors, member, approaches, joins, olds
+
+
+def _tried(owner, comp, pool, ground):
+    """_profiles, None where its inputs or the solver were not there."""
     try:
         return _profiles(owner, comp, pool, ground)
     except (ValueError, RuntimeError, OSError) as e:

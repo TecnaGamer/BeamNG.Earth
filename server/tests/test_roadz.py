@@ -970,7 +970,7 @@ class FloorAsDevTest(unittest.TestCase):
         roadz.PROVIDER = StubProvider(measured, level=-1)
         try:
             # (the import-time switches roads.py derives from the mode too, as a process started in that mode has them)
-            consts = {"UNDERWATER_BOX": flags["SURFACE"], "TUNNEL_CANON": flags["SURFACE"],
+            consts = {"UNDERWATER_BOX": flags["SURFACE"], "TUNNEL_CANON": True,
                       "MOUTH_HANDOVER": flags["SURFACE"] and flags["STRUCTURES"]}
             with mock.patch.multiple(roadsys, **flags), mock.patch.multiple(roads, **consts), \
                     mock.patch.object(roads, "CHAIN_PINS", chain_pins), \

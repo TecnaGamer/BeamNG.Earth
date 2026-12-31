@@ -1,39 +1,38 @@
 //! Road surfaces from the map's values (roads.surface_token, roads.surface_kind, roads._map_surface_values and
 //! _spec_inputs' surface columns), byte for byte the Python they replaced.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
-use super::pyobj::{items, lower_is, py_str, py_strip};
+use super::pyobj::{items, py_str, py_strip};
 use super::pyobj::CArr1;
-use super::regional::tagged_share;
+use super::regional::{self, tagged_share, Limits};
+use super::words::{self, missing, photo_surface, token, Host, List, Table, Tokens};
 
-/// Python's str.lower() of s: ASCII by itself, anything else by CPython's own (its Unicode tables and special
-/// casing: the token is an output, Spec.surf).
-fn py_lower(py: Python<'_>, s: &str) -> PyResult<String> {
-    if s.is_ascii() {
-        return Ok(s.to_ascii_lowercase());
+/// This Python's own str.lower() and sum().
+struct Python<'py>(pyo3::Python<'py>);
+
+impl Host for Python<'_> {
+    type Error = PyErr;
+
+    /// ASCII by itself, anything else by CPython's own (its Unicode tables and special casing: the token is an output,
+    /// Spec.surf).
+    fn lower<'a>(&self, s: &'a str) -> PyResult<Cow<'a, str>> {
+        if s.is_ascii() {
+            return Ok(if s.bytes().any(|b| b.is_ascii_uppercase()) { s.to_ascii_lowercase().into() } else { s.into() });
+        }
+        Ok(PyString::new(self.0, s).call_method0("lower")?.extract::<String>()?.into())
     }
-    PyString::new(py, s).call_method0("lower")?.extract::<String>()
+
+    fn sum(&self, terms: &[f64]) -> PyResult<f64> {
+        self.0.import("builtins")?.getattr("sum")?.call1((terms.to_vec(),))?.extract()
+    }
 }
 
-/// roads.surface_token of a value's str(): lower-cased, the part before the first ";", then before the first ":",
-/// stripped.
-fn token_of(py: Python<'_>, s: &str) -> PyResult<String> {
-    let low = py_lower(py, s)?;
-    let a = low.split(';').next().unwrap_or("");
-    let b = a.split(':').next().unwrap_or("");
-    Ok(py_strip(b).to_owned())
-}
-
-/// The kinds' codes (roads._KINDS): paved, cobble, gravel, dirt.
-const PAVED: i8 = 0;
-const COBBLE: i8 = 1;
-const GRAVEL: i8 = 2;
-const DIRT: i8 = 3;
+/// The names of the kinds by their codes (roads._KINDS).
 const KINDS: [&str; 4] = ["paved", "cobble", "gravel", "dirt"];
 
 /// roads' surface sets and STYLE's paved flags, made once per process (roads._surface_rules).
@@ -47,32 +46,15 @@ pub struct SurfaceRules {
     unknown_paved: bool,
 }
 
-impl SurfaceRules {
-    fn style_kind(&self, cls: Option<&str>) -> i8 {
-        let paved = cls.and_then(|c| self.style_paved.get(c).copied()).unwrap_or(self.unknown_paved);
-        if paved { PAVED } else { DIRT }
+impl Table for SurfaceRules {
+    fn list(&self, token: &str) -> Option<List> {
+        let sets = [(&self.paved, List::Paved), (&self.cobble, List::Cobble), (&self.gravel, List::Gravel),
+                    (&self.unpaved, List::Unpaved)];
+        sets.into_iter().find(|(set, _)| set.contains(token)).map(|(_, list)| list)
     }
 
-    /// roads.surface_kind(cls, surface) given surface's token (None: no value).
-    fn kind_of_token(&self, cls: Option<&str>, tok: Option<&str>) -> i8 {
-        if let Some(s) = tok {
-            if self.paved.contains(s) {
-                return PAVED;
-            }
-            if self.cobble.contains(s) {
-                return COBBLE;
-            }
-            if self.gravel.contains(s) {
-                return GRAVEL;
-            }
-            if s == "unpaved" && cls != Some("track") {
-                return GRAVEL;
-            }
-            if self.unpaved.contains(s) {
-                return DIRT;
-            }
-        }
-        self.style_kind(cls)
+    fn paved(&self, class: Option<&str>) -> bool {
+        class.and_then(|c| self.style_paved.get(c).copied()).unwrap_or(self.unknown_paved)
     }
 }
 
@@ -80,47 +62,28 @@ fn opt_str(v: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
     if v.is_none() { Ok(None) } else { Ok(Some(py_str(v)?)) }
 }
 
-/// Surface tokens in order of first appearance (_spec_inputs' token()).
-#[derive(Default)]
-struct Tokens {
-    list: Vec<String>,
-    at: BTreeMap<String, i32>,
-}
-
-impl Tokens {
-    fn index(&mut self, t: &str) -> i32 {
-        if let Some(&k) = self.at.get(t) {
-            return k;
-        }
-        let k = self.list.len() as i32;
-        self.at.insert(t.to_owned(), k);
-        self.list.push(t.to_owned());
-        k
-    }
-}
-
 #[pymethods]
 impl SurfaceRules {
     /// Pick the longest surface outside the joined way, in map order.
-    fn merged_surface<'py>(&self, py: Python<'py>, cls: &str, osm: &Bound<'py, PyAny>, own: Vec<(f64, f64)>,
+    fn merged_surface<'py>(&self, py: pyo3::Python<'py>, cls: &str, osm: &Bound<'py, PyAny>, own: Vec<(f64, f64)>,
                            rules: Vec<(Bound<'py, PyAny>, f64, f64)>, rock: BTreeSet<String>, grass: BTreeSet<String>)
                            -> PyResult<Bound<'py, PyAny>> {
-        let looks = SurfaceLooks { rules: self, rock, grass, sum: py.import("builtins")?.getattr("sum")? };
-        Ok(match looks.replacement(cls, &py_str(osm)?, &own, rules)? {
-            Some(v) => PyString::new(py, &v).into_any(),
+        let (looks, rules) = (Looks { py: Python(py), rules: self, rock, grass }, texts(rules)?);
+        Ok(match words::replacement(&looks, cls, &py_str(osm)?, &own, borrowed(&rules))? {
+            Some(v) => PyString::new(py, v).into_any(),
             None => osm.clone(),
         })
     }
 
     #[pyo3(signature = (col, records, classes, ways, surfaces, rock, grass))]
-    fn osm_surface_column<'py>(&self, py: Python<'py>, col: Bound<'py, PyAny>, records: Bound<'py, PyAny>,
+    fn osm_surface_column<'py>(&self, py: pyo3::Python<'py>, col: Bound<'py, PyAny>, records: Bound<'py, PyAny>,
                                classes: Option<&Bound<'py, PyAny>>, ways: Bound<'py, PyAny>, surfaces: Bound<'py, PyAny>,
                                rock: BTreeSet<String>, grass: BTreeSet<String>) -> PyResult<Bound<'py, PyAny>> {
         if col.is_none() || records.is_none() || ways.is_none() || ways.getattr("feature")?.len()? == 0
             || surfaces.is_none() || surfaces.getattr("feature")?.len()? == 0 {
             return Ok(col);
         }
-        let looks = SurfaceLooks { rules: self, rock, grass, sum: py.import("builtins")?.getattr("sum")? };
+        let looks = Looks { py: Python(py), rules: self, rock, grass };
         let mut values: Option<Vec<String>> = None;
         let n = col.len()? as i64;
         let np = py.import("numpy")?;
@@ -131,7 +94,7 @@ impl SurfaceRules {
             if i >= n { continue; }
             let s = py_str(&col.get_item(i)?)?;
             let osm = py_strip(&s);
-            if missing_text(osm) { continue; }
+            if missing(osm) { continue; }
             let record = py_str(&records.get_item(i)?)?;
             let ways: Vec<(Bound<'_, PyAny>, f64, f64)> = ways.call_method1("for_feature", (i,))?.extract()?;
             let mut own = Vec::new();
@@ -141,12 +104,13 @@ impl SurfaceRules {
             let rules = surfaces.call_method1("for_feature", (i,))?.extract::<Vec<_>>()?;
             if own.is_empty() || rules.is_empty() { continue; }
             let cls = match classes { Some(c) => py_str(&c.get_item(i)?)?, None => "unknown".to_owned() };
-            if let Some(v) = looks.replacement(&cls, osm, &own, rules)? {
+            let rules = texts(rules)?;
+            if let Some(v) = words::replacement(&looks, &cls, osm, &own, borrowed(&rules))? {
                 if values.is_none() {
                     values = Some(col.call_method0("tolist")?.try_iter()?.map(|x| py_str(&x?)).collect::<PyResult<_>>()?);
                 }
                 let index = if i < 0 { n + i } else { i } as usize; // col[i] already checked the bounds
-                values.as_mut().unwrap()[index] = v;
+                values.as_mut().unwrap()[index] = v.to_owned();
             }
         }
         match values {
@@ -157,7 +121,7 @@ impl SurfaceRules {
 
     /// Select surfaced minor roads in feature order. Lengths are fetched only for these indices.
     #[pyo3(signature = (ids, classes, names, values, regional))]
-    fn regional_rows<'py>(&self, py: Python<'py>, ids: &Bound<'py, PyAny>,
+    fn regional_rows<'py>(&self, py: pyo3::Python<'py>, ids: &Bound<'py, PyAny>,
                           classes: Option<&Bound<'py, PyAny>>, names: Option<&Bound<'py, PyAny>>,
                           values: Option<&Bound<'py, PyList>>, regional: BTreeSet<String>)
                           -> PyResult<(Vec<String>, Vec<String>, Bound<'py, PyArray1<i64>>, Vec<bool>, Vec<String>)> {
@@ -178,14 +142,9 @@ impl SurfaceRules {
                     Some(col) => opt_str(&col.get_item(i)?)?.unwrap_or_default(),
                     None => String::new(),
                 };
-                let name = py_strip(&name);
-                keys.push(if name.is_empty() || name == "None" || name == "nan" {
-                    format!("i:{fid}")
-                } else {
-                    format!("n:{name}")
-                });
-                let token = token_of(py, &py_str(&value)?)?;
-                unpaved.push(matches!(self.kind_of_token(Some(&c), Some(&token)), GRAVEL | DIRT));
+                keys.push(regional::vote_name(&name).map_or_else(|| format!("i:{fid}"), |name| format!("n:{name}")));
+                let value = py_str(&value)?;
+                unpaved.push(self.kind_of(Some(&c), Some(&token(&Python(py), &value)?)).unpaved());
                 fids.push(fid);
                 kinds.push(c);
                 indices.push(i as i64);
@@ -209,52 +168,33 @@ impl SurfaceRules {
     }
 
     /// roads.surface_token(surface): None for None.
-    fn token(&self, py: Python<'_>, surface: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    fn token(&self, py: pyo3::Python<'_>, surface: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
         match opt_str(surface)? {
             None => Ok(None),
-            Some(s) => Ok(Some(token_of(py, &s)?)),
+            Some(s) => Ok(Some(token(&Python(py), &s)?.into_owned())),
         }
     }
 
     /// roads.surface_kind(cls, surface): "paved", "cobble", "gravel" or "dirt" (cls: STYLE's class, another or None
     /// as "unknown").
-    fn kind(&self, py: Python<'_>, cls: &Bound<'_, PyAny>, surface: &Bound<'_, PyAny>) -> PyResult<&'static str> {
-        let t = match opt_str(surface)? {
-            None => None,
-            Some(s) => Some(token_of(py, &s)?),
-        };
+    fn kind(&self, py: pyo3::Python<'_>, cls: &Bound<'_, PyAny>, surface: &Bound<'_, PyAny>) -> PyResult<&'static str> {
+        let s = opt_str(surface)?;
+        let t = s.as_deref().map(|s| token(&Python(py), s)).transpose()?;
         if let Ok(c) = cls.cast_exact::<PyString>() {
-            return Ok(KINDS[self.kind_of_token(Some(c.to_str()?), t.as_deref()) as usize]);
+            return Ok(KINDS[self.kind_of(Some(c.to_str()?), t.as_deref()) as usize]);
         }
         // (any other class value as the Python asked it, at its own points: `cls != "track"` its rich comparison,
         // STYLE.get(cls) a dict's lookup, its hash and ==; a str subclass's __str__ is never asked: Codex round 2 on
         // ec3397ee)
-        if let Some(s) = t.as_deref() {
-            if self.paved.contains(s) {
-                return Ok(KINDS[PAVED as usize]);
+        let paved = || {
+            let style = PyDict::new(py);
+            for (k, v) in &self.style_paved {
+                style.set_item(k, *v)?;
             }
-            if self.cobble.contains(s) {
-                return Ok(KINDS[COBBLE as usize]);
-            }
-            if self.gravel.contains(s) {
-                return Ok(KINDS[GRAVEL as usize]);
-            }
-            if s == "unpaved" && cls.ne("track")? {
-                return Ok(KINDS[GRAVEL as usize]);
-            }
-            if self.unpaved.contains(s) {
-                return Ok(KINDS[DIRT as usize]);
-            }
-        }
-        let style = pyo3::types::PyDict::new(py);
-        for (k, v) in &self.style_paved {
-            style.set_item(k, *v)?;
-        }
-        let paved = match style.get_item(cls)? {
-            Some(v) => v.is_truthy()?,
-            None => self.unknown_paved,
+            style.get_item(cls)?.map_or(Ok(self.unknown_paved), |v| v.is_truthy())
         };
-        Ok(KINDS[if paved { PAVED } else { DIRT } as usize])
+        let list = t.as_deref().and_then(|t| self.list(t));
+        Ok(KINDS[words::kind(t.as_deref(), list, || Ok(!cls.ne("track")?), paved)? as usize])
     }
 
     /// _spec_inputs' surface columns: {"skind" int8 (surface_kind of each class and value), "stok" int32 (its token's
@@ -265,7 +205,7 @@ impl SurfaceRules {
     /// another -> a paved photo verdict ("asphalt" for a track).
     #[pyo3(signature = (cls, vals, verdicts, unpaved, osm_lanes, good, regional_on, regional))]
     #[allow(clippy::too_many_arguments)]
-    fn spec_surfaces<'py>(&self, py: Python<'py>, cls: Vec<String>, vals: Bound<'py, PyList>,
+    fn spec_surfaces<'py>(&self, py: pyo3::Python<'py>, cls: Vec<String>, vals: Bound<'py, PyList>,
                           verdicts: Vec<(usize, i64)>, unpaved: i64, osm_lanes: CArr1<'py, f64>,
                           good: CArr1<'py, bool>, regional_on: bool, regional: Vec<String>)
                           -> PyResult<Bound<'py, PyDict>> {
@@ -284,28 +224,17 @@ impl SurfaceRules {
             if vals[i].is_some() {
                 continue;
             }
-            if v == unpaved {
-                if cls[i] != "track" {
-                    vals[i] = Some("gravel".to_owned());
-                }
-            } else {
-                photo[i] = true;
-                if cls[i] == "track" {
-                    vals[i] = Some("asphalt".to_owned());
-                }
-            }
+            photo[i] |= v != unpaved;
+            vals[i] = photo_surface(v == unpaved, &cls[i]).map(str::to_owned);
         }
         let regional: BTreeSet<String> = regional.into_iter().collect();
         let mut tokens = Tokens::default();
-        let mut toks: Vec<Option<String>> = Vec::with_capacity(n);
-        for v in &vals {
-            toks.push(match v {
-                None => None,
-                Some(s) => Some(token_of(py, s)?),
-            });
+        let (mut skind, mut stok) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        for (cls, v) in cls.iter().zip(&vals) {
+            let t = v.as_deref().map(|s| token(&Python(py), s)).transpose()?;
+            skind.push(self.kind_of(Some(cls), t.as_deref()) as i8);
+            stok.push(t.map_or(-1, |t| tokens.index(t)));
         }
-        let skind: Vec<i8> = (0..n).map(|i| self.kind_of_token(Some(&cls[i]), toks[i].as_deref())).collect();
-        let stok: Vec<i32> = toks.iter().map(|t| t.as_deref().map_or(-1, |t| tokens.index(t))).collect();
         // (numpy's broadcasting of the four operands, in order: equal lengths, or one of them 1 (which may stretch to
         // any length, 0 too); another pair is numpy's ValueError)
         let mut len = n;
@@ -337,7 +266,7 @@ impl SurfaceRules {
     /// _spec_inputs' Swedish surface columns: (se_tag bool, se_kind int8, se_tok int32, tokens): each road in Sweden
     /// (sweden) with an OSM surface tag (osm_surface[j]: not None, "", "None" or "nan") has its own kind and token,
     /// its index in tokens (spec_surfaces' list, gaining the new ones in road order).
-    fn sweden_surfaces<'py>(&self, py: Python<'py>, cls: Vec<String>, sweden: CArr1<'py, bool>,
+    fn sweden_surfaces<'py>(&self, py: pyo3::Python<'py>, cls: Vec<String>, sweden: CArr1<'py, bool>,
                             osm_surface: Option<Bound<'py, PyAny>>, tokens: Vec<String>)
                             -> PyResult<(Bound<'py, PyArray1<bool>>, Bound<'py, PyArray1<i8>>,
                                          Bound<'py, PyArray1<i32>>, Bound<'py, PyList>)> {
@@ -345,7 +274,7 @@ impl SurfaceRules {
         let n = se.len();
         let mut tok = Tokens::default();
         for t in &tokens {
-            tok.index(t);
+            tok.index(t.into());
         }
         let mut se_tag = vec![false; n];
         let mut se_kind = vec![0i8; n];
@@ -361,13 +290,13 @@ impl SurfaceRules {
                 continue;
             }
             let tag = py_str(&tag)?;
-            if tag.is_empty() || tag == "None" || tag == "nan" {
+            if !words::tagged(&tag) {
                 continue;
             }
-            let t = token_of(py, &tag)?;
+            let t = token(&Python(py), &tag)?;
             se_tag[j] = true;
-            se_kind[j] = self.kind_of_token(cls.get(j).map(|c| c.as_str()), Some(&t));
-            se_tok[j] = tok.index(&t);
+            se_kind[j] = self.kind_of(cls.get(j).map(|c| c.as_str()), Some(&t)) as i8;
+            se_tok[j] = tok.index(t.into_owned().into());
         }
         Ok((se_tag.into_pyarray(py), se_kind.into_pyarray(py), se_tok.into_pyarray(py), PyList::new(py, tok.list)?))
     }
@@ -378,14 +307,14 @@ impl SurfaceRules {
 /// str), else None.
 #[pyfunction]
 #[pyo3(signature = (n, osm_surface, table))]
-pub fn map_surface_values<'py>(py: Python<'py>, n: usize, osm_surface: Option<Bound<'py, PyAny>>,
+pub fn map_surface_values<'py>(py: pyo3::Python<'py>, n: usize, osm_surface: Option<Bound<'py, PyAny>>,
                                table: Option<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyList>> {
     let mut out: Vec<Option<Bound<'py, PyAny>>> = vec![None; n];
     if let Some(vals) = items(osm_surface.as_ref())? {
         for (i, v) in vals.iter().enumerate().take(n) {
             let s = py_str(v)?;
             let s = py_strip(&s);
-            if !s.is_empty() && !lower_is(s, "nan") && !lower_is(s, "none") {
+            if !missing(s) {
                 out[i] = Some(PyString::new(py, s).into_any());
             }
         }
@@ -407,7 +336,7 @@ pub fn map_surface_values<'py>(py: Python<'py>, n: usize, osm_surface: Option<Bo
 
 /// _spec_inputs' "aisle": the subclass rule's majority value is "parking_aisle" (==), for the roads in Sweden.
 #[pyfunction]
-pub fn aisles<'py>(py: Python<'py>, sweden: CArr1<'py, bool>, table: Option<Bound<'py, PyAny>>)
+pub fn aisles<'py>(py: pyo3::Python<'py>, sweden: CArr1<'py, bool>, table: Option<Bound<'py, PyAny>>)
                    -> PyResult<Bound<'py, PyArray1<bool>>> {
     let se = sweden.as_slice()?;
     let n = se.len();
@@ -428,66 +357,47 @@ pub fn aisles<'py>(py: Python<'py>, sweden: CArr1<'py, bool>, table: Option<Boun
     Ok(out.into_pyarray(py))
 }
 
-fn missing_text(value: &str) -> bool {
-    value.is_empty() || lower_is(value, "nan") || lower_is(value, "none")
+/// The surfaces along a road as text.
+fn texts(rules: Vec<(Bound<'_, PyAny>, f64, f64)>) -> PyResult<Vec<(String, f64, f64)>> {
+    rules.into_iter().map(|(value, a, b)| Ok((py_str(&value)?, a, b))).collect()
 }
 
-struct SurfaceLooks<'a, 'py> {
+fn borrowed(rules: &[(String, f64, f64)]) -> impl Iterator<Item = (&str, f64, f64)> {
+    rules.iter().map(|(value, a, b)| (value.as_str(), *a, *b))
+}
+
+struct Looks<'a, 'py> {
+    py: Python<'py>,
     rules: &'a SurfaceRules,
     rock: BTreeSet<String>,
     grass: BTreeSet<String>,
-    sum: Bound<'py, PyAny>,
 }
 
-impl SurfaceLooks<'_, '_> {
-    fn look(&self, cls: &str, token: &str) -> usize {
-        if self.rock.contains(token) { 4 }
-        else if self.grass.contains(token) { 5 }
-        else { self.rules.kind_of_token(Some(cls), Some(token)) as usize }
+impl Host for Looks<'_, '_> {
+    type Error = PyErr;
+    fn lower<'a>(&self, s: &'a str) -> PyResult<Cow<'a, str>> {
+        self.py.lower(s)
     }
-
-    // sum() changed its rounding in Python 3.12. Use the host sum for multiple terms.
-    fn sum_ranges(&self, ranges: &[(f64, f64)], f: impl Fn(f64, f64) -> f64) -> PyResult<f64> {
-        match ranges {
-            [] => Ok(0.0),
-            &[(a, b)] => Ok(0.0 + f(a, b)),
-            _ => self.sum.call1((ranges.iter().map(|&(a, b)| f(a, b)).collect::<Vec<_>>(),))?.extract(),
-        }
+    fn sum(&self, terms: &[f64]) -> PyResult<f64> {
+        self.py.sum(terms)
     }
+}
 
-    fn replacement(&self, cls: &str, osm: &str, own: &[(f64, f64)], rules: Vec<(Bound<'_, PyAny>, f64, f64)>)
-                   -> PyResult<Option<String>> {
-        let py = self.sum.py();
-        let mine = self.look(cls, &token_of(py, osm)?);
-        let mut order = vec![mine];
-        let mut share = [0.0; 6];
-        let mut best = [0.0; 6];
-        let mut values: [Option<String>; 6] = Default::default();
-        share[mine] = self.sum_ranges(own, |a, b| b - a)?;
-        for (value, s, e) in rules {
-            let text = py_str(&value)?;
-            let v = py_strip(&text);
-            if missing_text(v) || py_lower(py, v)? == "unknown" { continue; }
-            let w = (e - s) - self.sum_ranges(own, |a,b| {
-                let left = if a > s { a } else { s };
-                let right = if b < e { b } else { e };
-                (right - left).max(0.0)
-            })?;
-            if w <= 0.0 { continue; }
-            let token = token_of(py, v)?;
-            let look = if mine >= GRAVEL as usize && token == "unpaved" { mine } else { self.look(cls, &token) };
-            if !order.contains(&look) { order.push(look); }
-            share[look] += w;
-            if w > best[look] {
-                best[look] = w;
-                values[look] = Some(v.to_owned());
-            }
-        }
-        let mut winner = mine;
-        for &look in &order[1..] {
-            if share[look] > share[winner] { winner = look; }
-        }
-        Ok(if winner == mine { None } else { values[winner].take() })
+impl Table for Looks<'_, '_> {
+    fn list(&self, token: &str) -> Option<List> {
+        self.rules.list(token)
+    }
+    fn paved(&self, class: Option<&str>) -> bool {
+        self.rules.paved(class)
+    }
+}
+
+impl words::Ground for Looks<'_, '_> {
+    fn rockish(&self, token: &str) -> bool {
+        self.rock.contains(token)
+    }
+    fn grassy(&self, token: &str) -> bool {
+        self.grass.contains(token)
     }
 }
 
@@ -524,51 +434,26 @@ mod tagged_share_tests {
     }
 }
 
-/// Pool each feature's first copy. Keep both dictionaries' first-insertion order for
-/// Python's built-in sum, including its version-specific float accumulation.
+/// roads._regional_unpaved_made's vote: the classes (of `classes`) whose roads without a surface are unpaved. layers:
+/// (ids, classes, lengths m, unpaved, names or ids) of a cell and those round it. Summed by Python's built-in sum, with
+/// its version-specific float accumulation.
 #[pyfunction]
-pub fn regional_unpaved<'py>(py: Python<'py>, layers: Vec<(Vec<String>, Vec<String>, CArr1<'py, f64>, Vec<bool>, Vec<String>)>,
+pub fn regional_unpaved<'py>(py: pyo3::Python<'py>, layers: Vec<(Vec<String>, Vec<String>, CArr1<'py, f64>, Vec<bool>, Vec<String>)>,
                              classes: Vec<String>, share: f64, min_m: f64, pool_m: f64, min_roads: usize)
                              -> PyResult<Vec<String>> {
-    use std::collections::HashSet;
-    #[derive(Default)]
-    struct Class {
-        total: f64,
-        unpaved: f64,
-        roads: HashSet<String>,
-        unpaved_roads: HashSet<String>,
+    // (a class that nobody asks about counts in the pool, too)
+    let mut codes = BTreeMap::new();
+    for kind in classes.iter().chain(layers.iter().flat_map(|l| &l.1)) {
+        let next = codes.len();
+        codes.entry(kind.as_str()).or_insert(next);
     }
-    let mut stats = BTreeMap::<String, Class>::new();
-    let mut seen = HashSet::new();
-    let mut total_order = Vec::new();
-    let mut unpaved_order = Vec::new();
-    let mut pooled_roads = HashSet::new();
-    for (ids, kinds, lens, unpaved, keys) in layers {
-        let lens = lens.as_slice()?;
-        for ((((id, kind), &length), unpaved), key) in ids.into_iter().zip(kinds).zip(lens).zip(unpaved).zip(keys) {
-            if !seen.insert(id) { continue; }
-            let stat = stats.entry(kind.clone()).or_insert_with(|| {
-                total_order.push(kind.clone());
-                Class::default()
-            });
-            stat.total += length;
-            if unpaved {
-                if stat.unpaved_roads.is_empty() { unpaved_order.push(kind); }
-                stat.unpaved += length;
-                stat.unpaved_roads.insert(key.clone());
-                pooled_roads.insert(key.clone());
-            }
-            stat.roads.insert(key);
+    let mut rows = Vec::new();
+    for (ids, kinds, lens, unpaved, keys) in &layers {
+        for ((((id, kind), &length), &unpaved), key) in ids.iter().zip(kinds).zip(lens.as_slice()?).zip(unpaved).zip(keys) {
+            rows.push((id.as_str(), codes[kind.as_str()], length, unpaved, key.as_str()));
         }
     }
-    let sum = py.import("builtins")?.getattr("sum")?;
-    let total: f64 = sum.call1((total_order.iter().map(|c| stats[c].total).collect::<Vec<_>>(),))?.extract()?;
-    let unpaved: f64 = sum.call1((unpaved_order.iter().map(|c| stats[c].unpaved).collect::<Vec<_>>(),))?.extract()?;
-    let pooled = total >= pool_m && unpaved >= share * total && pooled_roads.len() >= min_roads;
-    Ok(classes.into_iter().filter(|c| match stats.get(c) {
-        Some(s) if s.total >= min_m && s.roads.len() >= min_roads => {
-            !(s.unpaved < share * s.total) && (s.unpaved_roads.len() >= min_roads || pooled)
-        }
-        _ => pooled,
-    }).collect())
+    let limits = Limits { share, min_m, pool_m, min_roads };
+    let got = regional::vote(rows.into_iter(), codes.len(), &limits, |terms| Python(py).sum(terms))?;
+    Ok(classes.iter().filter(|c| got[codes[c.as_str()]]).cloned().collect())
 }

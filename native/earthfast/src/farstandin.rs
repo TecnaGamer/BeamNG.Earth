@@ -12,10 +12,7 @@
 use numpy::{ndarray::Array3, IntoPyArray, PyArray3, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
-/// imagery.gutter(px): texels each side of a far texture outside its tile's footprint.
-fn gutter(px: usize) -> usize {
-    (px / 32).clamp(1, 8)
-}
+use crate::gutter::core::border;
 
 struct Dds<'a> {
     w: usize,
@@ -132,10 +129,10 @@ fn prepare(tile: &Tile, x0: f64, y0: f64, size: f64, px: usize) -> Option<Ready>
     }
     let bytes = std::fs::read(path).ok()?;      // (evicted meanwhile: the others)
     let d = parse(&bytes)?;
-    if d.w <= 2 * gutter(d.w) {
+    if d.w <= 2 * border(d.w as i64) as usize {
         return None;
     }
-    let g = gutter(d.w) as f64;
+    let g = border(d.w as i64) as f64;
     let ts = fs / (d.w as f64 - 2.0 * g);                       // its mip 0 texel (m)
     let mut k = 0;
     while k + 1 < d.levels && ts * (1u64 << (k + 1)) as f64 <= t * 1.0001 {

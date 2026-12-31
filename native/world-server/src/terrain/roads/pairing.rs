@@ -1,206 +1,28 @@
-//! Directional pairing of carriageways. A feature can have a different
-//! closest partner from the one that chooses it. Resolve all winners in a
-//! group before changing either road's width or direction.
+//! The two carriageways of a divided road are found and sized by the Python
+//! server's own rules. Here the layer's typed values become theirs.
 use super::{
-    dimensions::dual_cap,
-    levels::{np_sum, Point},
-    parallel,
+    dimensions::formulas as width,
+    levels::np_sum,
+    passes,
     specs::{Feature, Ground, Pairing, Spec},
 };
 
-#[derive(Clone, Copy)]
-struct Partner {
-    index: usize,
-    side: f64,
-    gap: f64,
-    width: f64,
-    lanes: Option<u8>,
-}
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../../../../earthfast/src/roadnet/dualpair.rs"]
+mod dualpair;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../../../../earthfast/src/specs/dual.rs"]
+mod shared;
+use shared::{Beside, Dual, Road};
 
-struct Line {
-    index: usize,
-    first: usize,
-    end: usize,
-    min: Point,
-    max: Point,
-    partner: Option<Partner>,
-}
-
-impl Line {
-    fn consider(
-        &mut self,
-        other: &Self,
-        xy: &[Point],
-        ground: &[Option<Ground<'_>>],
-        options: Pairing<'_>,
-    ) {
-        let (i, j) = (self.index, other.index);
-        let a = ground[i].as_ref().unwrap().spec.road;
-        let b = &ground[j].as_ref().unwrap().spec;
-        if a.class == "tertiary"
-            && !(a.oneway && b.road.oneway)
-            && options.european_tertiary.is_some_and(|v| v[i])
-        {
-            return;
-        }
-        let street = options.street_overlap && a.urban && a.oneway && a.class == "trunk";
-        let Some((side, gap)) = parallel::measure(
-            &xy[self.first..self.end],
-            &xy[other.first..other.end],
-            street,
-        ) else {
-            return;
-        };
-        // The spatial sweep is independent of input order. Break exact
-        // ties by original feature index, as in the exhaustive scan.
-        if self
-            .partner
-            .is_none_or(|p| gap < p.gap || (gap == p.gap && j < p.index))
-        {
-            self.partner = Some(Partner {
-                index: j,
-                side,
-                gap,
-                width: b.width,
-                lanes: b.road.lanes,
-            });
-        }
-    }
-}
-
-fn limit(sp: &Spec<'_>, gap: f64, width: f64) -> f64 {
-    let width = if sp.road.urban && sp.parking && gap <= 24. {
-        (gap - 1.5).max(width).min(12.)
-    } else {
-        width
-    };
-    dual_cap(gap, width, None, None)
-}
-
-fn adjust(f: &Feature<'_>, g: &mut Ground<'_>, partner: Partner, named: bool, left_hand: bool) {
-    let sp = &mut g.spec;
-    let gap = partner.gap;
-    if !named {
-        if (sp.width + partner.width) / 2. + 0.6 > gap {
-            sp.width = dual_cap(gap, sp.width, sp.road.lanes, partner.lanes);
-        }
-        return;
-    }
-    if !sp.road.oneway {
-        if f.generated.count.is_some_and(|c| c > 0) {
-            return;
-        }
-        sp.direction = if (partner.side > 0.) ^ left_hand {
-            1
-        } else {
-            -1
-        };
-        sp.road.oneway = true;
-        if sp.parking && !f.mapped() {
-            sp.width = sp.road.carriageway(None);
-        }
-    }
-    sp.median = Some(gap);
-    if !f.mapped() {
-        sp.width = limit(sp, gap, sp.width);
-    }
-    // Divided primaries need development on both sides, even when
-    // their initial vote was urban. Use raw width, including rule NaNs.
-    if sp.road.class == "primary" && gap != 0. && sp.road.urban && !g.developed_both {
-        sp.road.urban = false;
-        sp.width = sp.road.carriageway(f.values.raw_width());
-        if !f.mapped() {
-            sp.width = limit(sp, gap, sp.width);
-        }
-    }
-}
-
-#[derive(Default)]
-struct Scratch {
-    lat: Vec<f64>,
-    xy: Vec<Point>,
-    lines: Vec<Line>,
-}
-
-impl Scratch {
-    fn group(
-        &mut self,
-        ids: &[(i64, &str, usize)],
-        features: &[Feature<'_>],
-        ground: &mut [Option<Ground<'_>>],
-        options: Pairing<'_>,
-    ) {
-        self.lat.clear();
-        self.xy.clear();
-        self.lines.clear();
-        for &(_, _, i) in ids {
-            self.lat.extend(features[i].points.iter().map(|p| p[1]));
-        }
-        let Some(&origin) = ids.iter().find_map(|&(_, _, i)| features[i].points.first()) else {
-            return;
-        };
-        let mean = np_sum(&self.lat) / self.lat.len() as f64;
-        let kx = 111320. * libm::cos(mean.to_radians());
-        self.xy.reserve(self.lat.len());
-        let mut extent = [0f64; 2];
-        for &(_, _, i) in ids {
-            let points = features[i].points;
-            if points.len() < 2 {
-                continue;
-            }
-            let mut min = [f64::INFINITY; 2];
-            let mut max = [f64::NEG_INFINITY; 2];
-            let first = self.xy.len();
-            for p in points {
-                let q = [(p[0] - origin[0]) * kx, (p[1] - origin[1]) * 110540.];
-                for k in 0..2 {
-                    min[k] = min[k].min(q[k]);
-                    max[k] = max[k].max(q[k]);
-                    extent[k] = extent[k].max(q[k].abs());
-                }
-                self.xy.push(q);
-            }
-            self.lines.push(Line {
-                index: i,
-                first,
-                end: self.xy.len(),
-                min,
-                max,
-                partner: None,
-            });
-        }
-        let axis = usize::from(extent[1] > extent[0]);
-        let cross = 1 - axis;
-        self.lines
-            .sort_unstable_by(|a, b| a.min[axis].total_cmp(&b.min[axis]));
-        for k in 0..self.lines.len() {
-            let (first, rest) = self.lines[k..].split_first_mut().unwrap();
-            for other in rest {
-                // Leave a metre of slack for interpolation at the ends.
-                const REACH: f64 = 46.;
-                if other.min[axis] - first.max[axis] > REACH {
-                    break;
-                }
-                if other.min[cross] - first.max[cross] > REACH
-                    || first.min[cross] - other.max[cross] > REACH
-                {
-                    continue;
-                }
-                first.consider(other, &self.xy, ground, options);
-                other.consider(first, &self.xy, ground, options);
-            }
-        }
-        for l in &self.lines {
-            if let Some(p) = l.partner {
-                adjust(
-                    &features[l.index],
-                    ground[l.index].as_mut().unwrap(),
-                    p,
-                    ids[0].0 >= 0,
-                    options.left_hand,
-                );
-            }
-        }
+/// DUAL_GAP_M, DUAL_SHARE and DUAL_COS.
+fn beside() -> Beside {
+    Beside {
+        gap: (4., 45.),
+        share: 0.6,
+        cos: libm::cos(25f64.to_radians()),
     }
 }
 
@@ -210,26 +32,87 @@ pub(super) fn apply(
     options: Pairing<'_>,
 ) {
     let Some(names) = options.names else { return };
-    let mut ids = Vec::new();
-    for (i, g) in ground.iter().enumerate() {
-        let Some(g) = g else { continue };
-        let r = g.spec.road;
-        if !matches!(
-            r.class,
-            "motorway" | "trunk" | "primary" | "secondary" | "tertiary"
-        ) {
-            continue;
+    let rules = passes::rules();
+    let mut specs: Vec<_> = (ground.iter())
+        .map(|g| {
+            let sp = g.as_ref()?.spec.shared();
+            rules.widths.has(sp.cls, width::F_DUAL).then_some(sp)
+        })
+        .collect();
+    let dual = Dual {
+        rules,
+        beside: beside(),
+        left_hand: options.left_hand,
+        revamped: None,
+    };
+    let road = |i: usize| Road {
+        name: names[i],
+        generated: features[i].generated.count.is_some_and(|n| n > 0),
+        strict: options.european_tertiary.is_some_and(|v| v[i]),
+        mapped: features[i].values.mapped(),
+        both_sides: ground[i].as_ref().is_none_or(|g| g.developed_both),
+    };
+    let pairs = dual.pair(&mut specs, &road, |i| features[i].points.iter().copied());
+    dual.one_sided(&mut specs, &pairs, &road);
+    for (g, sp) in ground.iter_mut().zip(specs) {
+        if let (Some(g), Some(sp)) = (g, sp) {
+            g.spec = Spec::from_shared(g.spec.road.class, sp);
         }
-        if names[i] < 0 && (!r.oneway || r.link || r.class == "motorway") {
-            continue;
-        }
-        ids.push((names[i].max(-1), r.class, i));
     }
-    ids.sort_unstable();
-    let mut scratch = Scratch::default();
-    for group in ids.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
-        if group.len() > 1 {
-            scratch.group(group, features, ground, options);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn measure(a: &[[f64; 2]], b: &[[f64; 2]]) -> Option<(f64, f64)> {
+        shared::measure(a, b, &beside())
+    }
+
+    #[test]
+    fn inclusive_limits_and_direction() {
+        let a = [[0., 0.], [100., 0.]];
+        for d in [4., 45.] {
+            let b = [[100., d], [0., d]];
+            assert_eq!(measure(&a, &b), Some((1., d)));
+            assert_eq!(measure(&[a[1], a[0]], &b), Some((-1., d)));
         }
+        for d in [3.999, 45.001] {
+            assert_eq!(measure(&a, &[[0., d], [100., d]]), None);
+        }
+    }
+
+    #[test]
+    fn overlap_and_original_vertex_median() {
+        let a = [[0., 0.], [40., 0.]];
+        let b = [[10., 10.], [30., 10.]];
+        assert_eq!(measure(&a, &b), Some((1., 200f64.sqrt())));
+        let shifted = [[10.1, 10.], [30., 10.]];
+        assert!(measure(&a, &shifted).is_some());
+        let sparse = [[0., 0.], [400., 0.]];
+        assert_eq!(
+            measure(&sparse, &[[50., 10.], [350., 10.]]),
+            Some((1., 2600f64.sqrt()))
+        );
+    }
+
+    #[test]
+    fn a_too_short_neighbour_is_no_pair() {
+        // 11 samples, one every 10 m: 7 beside the neighbour are enough, 6 are not. At 45 m, the widest gap, none counts
+        // past the neighbour's end
+        let a = [[0., 0.], [100., 0.]];
+        assert!(measure(&a, &[[0., 45.], [60., 45.]]).is_some());
+        assert_eq!(measure(&a, &[[0., 45.], [59., 45.]]), None);
+        assert_eq!(measure(&a, &[[41., -45.], [100., -45.]]), None);
+    }
+
+    #[test]
+    fn first_tied_segment_and_empty_geometry() {
+        let a = [[0., 0.], [10., 0.]];
+        let b = [[0., 8.], [10., 8.], [10., 12.]];
+        assert_eq!(measure(&a, &b), Some((1., 8.)));
+        assert!(measure(&a, &[]).is_none());
+        assert!(measure(&[[0., 0.]; 3], &b).is_none());
+        assert!(measure(&a, &[[0., 8.]; 3]).is_none());
     }
 }

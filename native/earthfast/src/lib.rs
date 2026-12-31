@@ -7,29 +7,39 @@
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
 mod childenv;
 mod cliffcuts;
+mod cliffweight;
 mod powerplants;
 mod cellgrid;
+mod clifftone;
 mod mapcells;
+mod cliffproject;
 mod runwaymarks;
 mod busbays;
 mod climate;
 mod cliffsurface;
 mod cliffappearance;
+mod wallfield;
 mod cliffphoto;
 mod lifetime;
 mod cliffplacement;
+mod rockmask;
 mod clifffar;
+mod rockuv;
 mod cliffstock;
 mod gameinstall;
 mod cliffground;
 mod cliffselect;
+mod rockridge;
 mod clifflod;
+mod rockgrid;
 mod cliffdetail;
 mod cliffstream;
 mod deckfit;
 mod deckpieces;
 mod cliffstrips;
+mod rockbands;
 mod clifftransition;
+mod cliffjoin;
 use crate::dm::Dm;
 mod companion;
 mod dm;
@@ -113,6 +123,7 @@ mod texturestamp;
 mod installfiles;
 mod installerplan;
 mod stockassets;
+mod ambientmesh;
 mod clearance;
 mod riverindex;
 mod f32z;
@@ -169,6 +180,7 @@ mod tunnelstreet;
 mod tunnelsill;
 mod decktube;
 mod tunnelwhole;
+mod tunnelramp;
 mod tunnelrec;
 mod portal;
 mod portalclear;
@@ -247,6 +259,7 @@ mod mpwire;
 mod finished_tile;
 mod farglobal;
 mod farowner;
+mod skirtuv;
 mod farlocal;
 mod farcover;
 mod farpvs;
@@ -316,6 +329,7 @@ mod railseam;
 mod stageshare;
 mod terrainio;
 mod terrainpacks;
+mod warm;
 mod terraintex;
 mod classgrid;
 mod frontage;
@@ -422,6 +436,7 @@ mod blockgrid;
 mod chunkcache;
 mod blockphoto;
 mod terrainfresh;
+mod gutter;
 mod farstandin;
 mod landcover;
 mod roadsurf;
@@ -626,7 +641,7 @@ fn polyline_dist<'py>(py: Python<'py>, line: PyReadonlyArray2<'py, f64>, pts: Py
     polyline_dist_core(line.as_array(), pts.as_array()).into_pyarray(py)
 }
 
-/// polyline_dist on views (roads' spec kernels call it in Rust).
+/// polyline_dist on views.
 pub(crate) fn polyline_dist_core(l: numpy::ndarray::ArrayView2<f64>, q: numpy::ndarray::ArrayView2<f64>) -> Vec<f64> {
     let k = l.nrows();
     q.rows().into_iter().map(|r| {
@@ -656,93 +671,6 @@ fn clear_of(segs: PyReadonlyArray2<f64>, half: PyReadonlyArray1<f64>, owner: PyR
         }
     }
     true
-}
-
-/// roads._dual_side: (share of a's ~10 m samples with b beside it gap_min..gap_max apart and parallel within
-/// cos_par, mean side of b over those: +1 left of a's direction, -1 right). a (k, 2), b (m, 2).
-#[pyfunction]
-fn dual_side(a: PyReadonlyArray2<f64>, b: PyReadonlyArray2<f64>, gap_min: f64, gap_max: f64, cos_par: f64)
-             -> (f64, f64) {
-    dual_side_core(a.as_array(), b.as_array(), gap_min, gap_max, cos_par)
-}
-
-/// dual_side on views (roads' spec kernels call it in Rust).
-pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarray::ArrayView2<f64>, gap_min: f64,
-                             gap_max: f64, cos_par: f64) -> (f64, f64) {
-    let ka = a.nrows();
-    let kb = b.nrows();
-    if ka < 2 || kb < 2 {
-        return (0.0, 0.0);
-    }
-    let nseg = ka - 1;
-    let mut s = vec![0.0f64; ka];
-    let mut seg = vec![[0.0f64; 2]; nseg];
-    let mut len = vec![0.0f64; nseg];
-    for i in 0..nseg {
-        let dx = a[[i + 1, 0]] - a[[i, 0]];
-        let dy = a[[i + 1, 1]] - a[[i, 1]];
-        seg[i] = [dx, dy];
-        len[i] = (dx * dx + dy * dy).sqrt();
-        s[i + 1] = s[i] + len[i];
-    }
-    let total = s[ka - 1];
-    if total < 1.0 {
-        return (0.0, 0.0);
-    }
-    let n = std::cmp::max(2, (total / 10.0).floor() as usize + 1);
-    let mb = kb - 1;
-    let mut bs = vec![[0.0f64; 2]; mb];
-    let mut bl2 = vec![0.0f64; mb];
-    for i in 0..mb {
-        let dx = b[[i + 1, 0]] - b[[i, 0]];
-        let dy = b[[i + 1, 1]] - b[[i, 1]];
-        bs[i] = [dx, dy];
-        bl2[i] = (dx * dx + dy * dy).max(1e-12);
-    }
-    let (mut ok_n, mut side_sum) = (0usize, 0.0f64);
-    let step = total / ((n - 1) as f64);
-    for si in 0..n {
-        // np.linspace: i * step, the last exactly the end
-        let t = if si == n - 1 { total } else { (si as f64) * step };
-        // np.searchsorted(s, t, side="right") - 1, clipped to a segment
-        let mut k = s.partition_point(|&v| v <= t) as isize - 1;
-        k = k.clamp(0, nseg as isize - 1);
-        let k = k as usize;
-        // np.interp(t, s, a): linear within the segment holding t (the last point at the end)
-        let (qx, qy) = if t >= total {
-            (a[[ka - 1, 0]], a[[ka - 1, 1]])
-        } else {
-            let f = if len[k] > 0.0 { (t - s[k]) / len[k] } else { 0.0 };
-            (a[[k, 0]] + seg[k][0] * f, a[[k, 1]] + seg[k][1] * f)
-        };
-        let lk = len[k].max(1e-9);
-        let (tax, tay) = (seg[k][0] / lk, seg[k][1] / lk);
-        let (mut best, mut bj, mut nx, mut ny) = (f64::INFINITY, 0usize, 0.0, 0.0);
-        for j in 0..mb {
-            let f = (((qx - b[[j, 0]]) * bs[j][0] + (qy - b[[j, 1]]) * bs[j][1]) / bl2[j]).clamp(0.0, 1.0);
-            let (px, py) = (b[[j, 0]] + bs[j][0] * f, b[[j, 1]] + bs[j][1] * f);
-            let d = (px - qx).dhypot(py - qy);    // (as np.hypot: ties at a shared vertex pick the same segment)
-            if d < best {
-                best = d;
-                bj = j;
-                nx = px;
-                ny = py;
-            }
-        }
-        let bn = bl2[bj].sqrt();
-        let (tbx, tby) = (bs[bj][0] / bn, bs[bj][1] / bn);
-        let par = (tax * tbx + tay * tby).abs() >= cos_par;
-        if best >= gap_min && best <= gap_max && par {
-            ok_n += 1;
-            let (vx, vy) = (nx - qx, ny - qy);
-            let c = tax * vy - tay * vx;
-            side_sum += if c > 0.0 { 1.0 } else if c < 0.0 { -1.0 } else { 0.0 };
-        }
-    }
-    if ok_n == 0 {
-        return (0.0, 0.0);
-    }
-    (ok_n as f64 / n as f64, side_sum / ok_n as f64)
 }
 
 /// The GPU the kernels run on ("name (backend)"), or None (no usable GPU, or BNGE_GPU=0): callers keep their CPU
@@ -1033,53 +961,6 @@ fn segment_crossings_scan<const RAIL_RUNS: bool>(pa: numpy::ndarray::ArrayView2<
     }
 }
 
-/// (line index, arc m along ma, sin of the angle) where each of the polylines ga (gs (L + 1,): where each begins,
-/// the last: its length) crosses polyline ma; per line, per segment of ma, per segment of the line in order:
-/// numpy's float64 arithmetic of the Python it replaced (roads._bridge_reach's crossings, 2026-10-25;
-/// levelrules.rs).
-pub(crate) fn seg_hits_core(ma: &[[f64; 2]], ga: &[[f64; 2]], gs: &[usize]) -> Vec<(usize, f64, f64)> {
-    let nm = ma.len();
-    let ng = gs.len().saturating_sub(1);
-    let mut out = Vec::new();
-    if nm < 2 { return out; }
-    let mut sm = vec![0.0f64; nm];
-    for k in 1..nm {
-        sm[k] = sm[k - 1] + (ma[k][0] - ma[k - 1][0]).dhypot(ma[k][1] - ma[k - 1][1]);
-    }
-    let (mut mx0, mut my0, mut mx1, mut my1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for k in 0..nm {
-        mx0 = mx0.min(ma[k][0]); mx1 = mx1.max(ma[k][0]);
-        my0 = my0.min(ma[k][1]); my1 = my1.max(ma[k][1]);
-    }
-    for g in 0..ng {
-        let (j0, j1) = (gs[g], gs[g + 1]);
-        if j1 < j0 + 2 { continue; }
-        let (mut gx0, mut gy0, mut gx1, mut gy1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for k in j0..j1 {
-            gx0 = gx0.min(ga[k][0]); gx1 = gx1.max(ga[k][0]);
-            gy0 = gy0.min(ga[k][1]); gy1 = gy1.max(ga[k][1]);
-        }
-        if gx1 < mx0 || gx0 > mx1 || gy1 < my0 || gy0 > my1 { continue; }
-        for k in 0..nm - 1 {
-            let (px, py_) = (ma[k][0], ma[k][1]);
-            let (rx, ry) = (ma[k + 1][0] - px, ma[k + 1][1] - py_);
-            for n in j0..j1 - 1 {
-                let (cx, cy) = (ga[n][0], ga[n][1]);
-                let (sx, sy) = (ga[n + 1][0] - cx, ga[n + 1][1] - cy);
-                let den = rx * sy - ry * sx;
-                if !(den.abs() > 1e-12) { continue; }
-                let (wx, wy) = (cx - px, cy - py_);
-                let t = (wx * sy - wy * sx) / den;
-                let u = (wx * ry - wy * rx) / den;
-                if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
-                    let sin = den.abs() / (rx.dhypot(ry) * sx.dhypot(sy)).max(1e-12);
-                    out.push((g, sm[k] + t * (sm[k + 1] - sm[k]), sin));
-                }
-            }
-        }
-    }
-    out
-}
 
 /// roads._under_decks: which points (xy (k, 2), road heights z (k,)) lie under a bridge deck: per deck chunk (its
 /// points pts (n, 3) one chunk after another, starts (C + 1,)), the point's nearest segment (the first of equals, as
@@ -1290,31 +1171,6 @@ fn clip_polyline<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, x0: f64,
     (numpy::ndarray::Array2::from_shape_vec((n, dim), data).unwrap().into_pyarray(py), starts.into_pyarray(py))
 }
 
-/// Which points p lie within (tx, ty) of a target t along both axes (a box test, through a grid of the targets):
-/// roads._skew_decks' pre-check of the features' ends against the bridges' ends (lon / lat; levelrules.rs).
-pub(crate) fn ends_near_core(p: &[[f64; 2]], t: &[[f64; 2]], tx: f64, ty: f64) -> Vec<bool> {
-    let n = p.len();
-    if t.is_empty() || !(tx > 0.0 && ty > 0.0) { return vec![false; n]; }
-    let mut map: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
-    for (j, q) in t.iter().enumerate() {
-        let (x, y) = (q[0], q[1]);
-        if !(x.is_finite() && y.is_finite()) { continue; }
-        map.entry(((x / tx).floor() as i64, (y / ty).floor() as i64)).or_default().push(j);
-    }
-    (0..n).map(|i| {
-        let (x, y) = (p[i][0], p[i][1]);
-        if !(x.is_finite() && y.is_finite()) { return false; }
-        let (kx, ky) = ((x / tx).floor() as i64, (y / ty).floor() as i64);
-        for gx in kx - 1..=kx + 1 {
-            for gy in ky - 1..=ky + 1 {
-                if let Some(v) = map.get(&(gx, gy)) {
-                    if v.iter().any(|&j| (t[j][0] - x).abs() <= tx && (t[j][1] - y).abs() <= ty) { return true; }
-                }
-            }
-        }
-        false
-    }).collect()
-}
 
 /// roads._deck_crossings: (i, j, arc on i, arc on j) where polylines i < j cross away from their end points.
 /// pts (n, 2) all lines one after another, starts (L + 1,) where each begins (the last: n). The pairs whose boxes
@@ -6669,8 +6525,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     vegvines::register(m)?;
     m.add_function(wrap_pyfunction!(bc7_encode_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelramp::tunnel_ramp_feet, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelramp::tunnel_open_at_ramps, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_askew, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelcover::tunnel_open_in_lanes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
     bakepack::register(m)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
@@ -6687,7 +6546,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_squares_across, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_nodes_between, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelwhole::tunnel_whole_line, m)?)?;
-    m.add("TUNNEL_SHAPE_ABI", 1)?;    // (fast.ROAD_ABIS: the tunnel kernels' results by name)
+    m.add("TUNNEL_SHAPE_ABI", 2)?;    // (fast.ROAD_ABIS: the tunnel kernels' results by name; 2: LevelLayer.rules' tunnel ends too)
     m.add_function(wrap_pyfunction!(tunnelsill::tunnel_sill, m)?)?;
     m.add_function(wrap_pyfunction!(decktube::deck_tube_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
@@ -6699,6 +6558,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(openclear::tunnel_floor_under, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelopen::tunnel_open_rooms, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelopen::tunnel_end_walls, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelopen::tunnel_floor_reach, m)?)?;
     m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_bores, m)?)?;
     m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_joined, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
@@ -6765,7 +6625,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_inside, m)?)?;
     m.add_function(wrap_pyfunction!(polyline_dist, m)?)?;
     m.add_function(wrap_pyfunction!(clear_of, m)?)?;
-    m.add_function(wrap_pyfunction!(dual_side, m)?)?;
     m.add_function(wrap_pyfunction!(deck_crossings, m)?)?;
     m.add_function(wrap_pyfunction!(point_inside, m)?)?;
     m.add_function(wrap_pyfunction!(geodetic_to_enu, m)?)?;
@@ -7380,6 +7239,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ruralbank::register(m)?;
     followprof::register(m)?;
     raildeck::register(m)?;
+    skirtuv::register(m)?;
     farlocal::register(m)?;
     farcover::register(m)?;
     terrainready::register(m)?;
@@ -7461,6 +7321,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     installfiles::register(m)?;
     installerplan::register(m)?;
     stockassets::register(m)?;
+    ambientmesh::register(m)?;
     // 287 (on 285; 286 is the stage-sharing branch's, 284 the governor branch's): the per-sample kernels on threads
     // under one cap per process (par: set_native_threads, native_threads; grade_points_binned's bins, the mip levels,
     // the CPU BC1 / BC7 encoders), the far textures' DDS on the CPU (bc1fast: dds_levels' integer mips and ISPC's BC1
@@ -7549,15 +7410,19 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // out (Codex review of 308)
     // 616 (608-615 kept for other branches): PR #1412's opt-in dynamic cliffs (BNE_CLIFFS; server/cliffsettings.py
     // CLIFF_KERNEL): generation, placement, material preparation, canyon contact strips on the terrain-blended rim
+    rockridge::register(m)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_edges, m)?)?;
+    cliffweight::register(m)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_trial, m)?)?;
+    cliffproject::register(m)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_validate, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_retreat, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_ground, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_clearance, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_reduce, m)?)?;
     m.add_function(wrap_pyfunction!(cliffdetail::cliff_detail_subdivide, m)?)?;
+    rockgrid::register(m)?;
     m.add_function(wrap_pyfunction!(cliffdetail::cliff_detail_weights, m)?)?;
     m.add_function(wrap_pyfunction!(cliffdetail::cliff_detail_displace, m)?)?;
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_height_sample, m)?)?;
@@ -7568,6 +7433,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_layout, m)?)?;
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_surface_uv, m)?)?;
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_finish, m)?)?;
+    cliffjoin::register(m)?;
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_clip, m)?)?;
     m.add_function(wrap_pyfunction!(cliffcuts::cliff_cut_toes, m)?)?;
     gameinstall::register(m)?;
@@ -7586,6 +7452,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffstrips::cliff_terrain_faces, m)?)?;
     m.add_function(wrap_pyfunction!(cliffstrips::cliff_strip_tint, m)?)?;
     m.add_function(wrap_pyfunction!(cliffstrips::cliff_strip_mesh, m)?)?;
+    rockbands::register(m)?;
     m.add_function(wrap_pyfunction!(clifftransition::cliff_transition_surface, m)?)?;
     m.add_function(wrap_pyfunction!(clifftransition::cliff_transition_attributes, m)?)?;
     m.add_function(wrap_pyfunction!(clifftransition::cliff_transition_relief_weights, m)?)?;
@@ -7595,8 +7462,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffselect::cliff_select, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_families, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_rock_tints, m)?)?;
+    clifftone::register(m)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_color_transfer, m)?)?;
     m.add_function(wrap_pyfunction!(cliffappearance::cliff_material_tints, m)?)?;
+    wallfield::register(m)?;
     m.add_function(wrap_pyfunction!(cliffphoto::cliff_photo_queries, m)?)?;
     m.add_function(wrap_pyfunction!(cliffphoto::cliff_photo_tints, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_base_seeds, m)?)?;
@@ -7604,15 +7473,19 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_sample_surface, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_footprint_queries, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_rough_faces, m)?)?;
+    rockuv::register(m)?;
     m.add_function(wrap_pyfunction!(cliffstock::cliff_contact_maps, m)?)?;
     m.add_function(wrap_pyfunction!(cliffstock::cliff_contact_color_factor, m)?)?;
     m.add_function(wrap_pyfunction!(cliffground::cliff_ground_maps, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_outcrop_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_surface_normals, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_seat_companions, m)?)?;
+    rockmask::register(m)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_layout, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_boundaries, m)?)?;
+    m.add("FACE_AXIS_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(clifffar::cliff_far_labels, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_sample_colors, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_detail_row, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_photo_field, m)?)?;
@@ -8066,6 +7939,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(blockphoto::block_rgba, m)?)?;
     markrules::register(m)?;
     m.add_class::<blockphoto::BlockPhotoOverlap>()?;
+    gutter::register(m)?;
     m.add_function(wrap_pyfunction!(farstandin::far_standin, m)?)?;   // 597
     m.add_function(wrap_pyfunction!(landcover::landcover_samples, m)?)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_cached_grid, m)?)?;
@@ -8150,6 +8024,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // and one-time wipe of our photo packs in the game's terrain texture cache, server/terrainpacks.py)
     routemarker::register(m)?;
     terrainpacks::register(m)?;
+    warm::register(m)?;
     // foot_landing_points, foot_landing (footlanding.rs, #1605: footbridges.add calls them)
     footlanding::register(m)?;
     launchcrash::register(m)?;
@@ -8238,6 +8113,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_own_ends, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_lower, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_high, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_mates, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelroom::tunnel_first_metres, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelroom::tunnel_portal_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_mid_joins, m)?)?;
@@ -8399,6 +8275,18 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // snapshots, taken before the texture services are asked (PR #2479), FAR_REVEAL_ABI 1; the finished far tiles' claims and
     // send order (PR #2480), FAR_COLLECT_ABI 1; the live retextures' schedule, terrain jobs asked outside the state lock (PR
     // #2481), FAR_JOBS_ABI 1.
-    m.add("VERSION", 743)?;  // (743: the cliff assets, the provisional terrain, the scheduler and the far field without waits, the bridge decks' kernels, note above; 742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 744: the background imagery's order and limits (PR #2482), WARM_POLICY_ABI 1; the terrain textures' borders (PR
+    // #2485), TEXTURE_GUTTER_ABI 1; the texture folded down the skirts (PR #2486), SKIRT_UV_ABI 1; steep rock faces (PR
+    // #2487), ROCK_MASK_ABI 1; the rock walls' fields, chart coordinates, triangles, normals and colours (PRs #2490, #2491,
+    // #2494, #2495 and #2496), WALL_FIELD_ABI 2, ROCK_UV_ABI 2, ROCK_GRID_ABI 1, ROCK_RIDGE_ABI 1 and ROCK_BANDS_ABI 1; the
+    // cliff faces' choice (PR #2492), FACE_AXIS_ABI 1; the far cliffs' weights (PR #2497), CLIFF_WEIGHT_ABI 1; the projected faces' choice
+    // (PR #2500), CLIFF_PROJECT_ABI 1, and the rock tint and cliff colours (PR #2502), CLIFF_TONE_ABI 1. Road rules shared with the native server (PRs #2483, #2488 and #2498): the same roads, no new name.
+    // 745: CLIFF_WEIGHT_ABI 2 and CLIFF_TONE_ABI 2: the inputs' precision as arguments (later commits of PRs #2497, #2502);
+    // CLIFF_JOIN_ABI 1 (PR #2504) and AMBIENT_MESH_ABI 1 (PR #2508).
+    // 745: the fifth tunnel batch (PR #2389, with PR #2398), TUNNEL_SHAPE_ABI 2: tunnel_ramp_feet, tunnel_open_at_ramps,
+    // tunnel_open_in_lanes, tunnel_floor_reach and tunnel_mouth_mates are new; LevelLayer.rules has other tunnel ends,
+    // tunnel_cover_askew says which roads run along, tunnel_clear_lanes and arch_beside take more. The level rules the native
+    // server shares (PR #2503) have no new name.
+    m.add("VERSION", 745)?;  // (745: the fifth tunnel batch, note above; 744:the shared road rules, the background imagery's order and the terrain textures' borders, note above; 743: the cliff assets, the provisional terrain, the scheduler and the far field without waits, the bridge decks' kernels, note above; 742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

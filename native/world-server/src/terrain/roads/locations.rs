@@ -1,6 +1,14 @@
 //! Latitude and longitude rules used before resolving road specifications.
 use super::levels::{Point, Ring};
 
+// The Python server's own rules. The outline and the box are this file's.
+#[rustfmt::skip]
+#[path = "../../../../earthfast/src/roadnet/places.rs"]
+pub(super) mod places;
+
+/// First latitude and longitude, then the last ones.
+const JAPAN: (f64, f64, f64, f64) = (24., 122.9, 45.6, 146.);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Region {
@@ -76,15 +84,7 @@ pub fn sweden([x, y]: Point) -> bool {
     if !(10.95..=24.15).contains(&x) || !(55.2..=69.06).contains(&y) {
         return false;
     }
-    let mut inside = false;
-    let mut a = SWEDEN[SWEDEN.len() - 1];
-    for &b in SWEDEN {
-        if (a[1] > y) != (b[1] > y) && x < a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) {
-            inside = !inside;
-        }
-        a = b;
-    }
-    inside
+    places::inside(SWEDEN, [x, y])
 }
 
 /// The earlier middle vertex sets US markings and regional widths. The
@@ -94,9 +94,9 @@ pub fn classify(points: Ring<'_>, state_at: impl FnOnce(Point) -> Option<[u8; 2]
     let Some(&first) = points.first() else {
         return Location::default();
     };
-    let [x, y] = points[(points.len() - 1) / 2];
+    let [x, y] = points[places::width_point(points.len())];
     let state = state_at([x, y]);
-    let region = if (24.0..=45.6).contains(&y) && (122.9..=146.).contains(&x) {
+    let region = if places::in_box(JAPAN, [x, y]) {
         Region::Japan
     } else if state.is_some() {
         Region::Us

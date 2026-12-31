@@ -1,6 +1,9 @@
 //! Typed layer inputs to the provisional road spec resolver. Caller provides
 //! style names in STYLE order and original flags in source order per feature.
-use super::levels::{Span, Tags, MIN_PART};
+use super::{
+    levels::{Span, Tags, MIN_PART},
+    surfaces::words,
+};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -38,26 +41,8 @@ pub struct Layer {
     pub connectors: Option<Vec<i64>>,
 }
 
-pub(super) fn strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-}
-
 pub(super) fn sidewalk(text: &str) -> i8 {
-    let s = strip(text);
-    if s.eq_ignore_ascii_case("both") {
-        0
-    } else if s.eq_ignore_ascii_case("left") {
-        1
-    } else if s.eq_ignore_ascii_case("right") {
-        2
-    } else if ["no", "none", "separate"]
-        .iter()
-        .any(|t| s.eq_ignore_ascii_case(t))
-    {
-        3
-    } else {
-        -1
-    }
+    words::sidewalk(text).unwrap_or(-1)
 }
 
 fn construction(tags: &Tags<'_>) -> bool {
@@ -115,10 +100,9 @@ impl Columns<'_> {
             names
                 .iter()
                 .map(|value| {
-                    let name = strip(value);
-                    if name.is_empty() || name == "None" {
+                    let Some(name) = words::name(value) else {
                         return -1;
-                    }
+                    };
                     let next = seen.len() as i64;
                     *seen.entry(name).or_insert(next)
                 })
@@ -139,17 +123,10 @@ impl Columns<'_> {
                     || construction(t);
                 let road = self.subtype.is_none_or(|s| s[i] == "road");
                 let eligible_pre = class >= 0 && !unbuilt && road;
-                let sides = self.sidewalk.map_or(-1, |c| sidewalk(c[i]));
-                let eligible = eligible_pre && (class_name != "cycleway" || matches!(sides, 0..=2));
-                let ring = self
-                    .junction
-                    .is_some_and(|j| matches!(j[i], "roundabout" | "circular"));
-                let good = self.smoothness.is_some_and(|s| {
-                    let value = strip(s[i]);
-                    ["excellent", "good", "intermediate"]
-                        .iter()
-                        .any(|t| value.eq_ignore_ascii_case(t))
-                });
+                let sides = self.sidewalk.and_then(|c| words::sidewalk(c[i]));
+                let eligible = eligible_pre && (class_name != "cycleway" || words::walked(sides));
+                let ring = self.junction.is_some_and(|j| words::ring(j[i]));
+                let good = self.smoothness.is_some_and(|s| words::smooth(s[i]));
                 Row {
                     class,
                     road,
@@ -158,7 +135,7 @@ impl Columns<'_> {
                     eligible,
                     ring,
                     good,
-                    sides,
+                    sides: sides.unwrap_or(-1),
                 }
             })
             .collect();
