@@ -92,6 +92,21 @@ class PartKeysTest(unittest.TestCase):
             self.assertEqual(len(roads._part_keys_new(f, 0, "ground")), 1)
         self.assertEqual((tuple(ground[0]), tuple(ground[-1])), (tuple(f.parts(0)[0][0][0]), tuple(f.parts(0)[0][0][-1])))
 
+    def test_two_short_pieces_in_a_row_are_no_bridge_either(self):
+        """Each is up to MIN_PART, both together longer: the kernel looks at each piece alone and builds none, so the road
+        goes on over both. One of exactly MIN_PART is not built, one just longer is."""
+        f = features([[(0., 0.), (10000., 0.)]], ["motorway"])
+        for kind in ("bridge", "tunnel"):
+            two = [(.5, .5008, kind), (.5008, .5016, kind)]
+            self.assertEqual(roads._interval_kernel().road_level_parts(f, 0, kind, two, roads.MIN_PART), [])
+            self.assertEqual(roads._parts_by_level_new(f, 0, kind, two), [])
+            self.assertEqual(roads.ground_ranges(two), [(0., 1.)])
+            just, longer = (0., roads.MIN_PART, kind), (0., np.nextafter(roads.MIN_PART, 1.), kind)
+            for row, built in ((just, 0), (longer, 1)):
+                self.assertEqual(len(roads._interval_kernel().road_level_parts(f, 0, kind, [row], roads.MIN_PART)), built)
+                self.assertEqual(len(roads._parts_by_level_new(f, 0, kind, [row])), built)
+                self.assertEqual(roads._built_ranges([row]), [row] * built)
+
 
 if __name__ == "__main__":
     unittest.main()

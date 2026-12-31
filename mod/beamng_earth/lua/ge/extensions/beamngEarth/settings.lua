@@ -421,7 +421,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'teleportPriority', 'maxRamGb', 'devOutlineKm',
   'devMapKm',
   'standalonePaths', 'localPois', 'expStorefronts', 'expPitches',
-  -- (the Experimental page's: server/experimental.py FEATURES, in its order; roadSigns is above)
+  -- (the Experimental page's: server/experimental.py FEATURES, in its order; roadSigns is above, smoothRoads is server/smoothroads.py's)
   'expNlRoadSigns', 'expRoadRevamp', 'smoothRoads', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank',
   'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
