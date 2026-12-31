@@ -77,6 +77,7 @@ MODULES = (
     "test_terrainpatch", "test_snow_flap",
     # PR #2335's car shapes. No network or game (each skips its one look at an installed game or Agent Traffic).
     "test_ambientagent", "test_ambientstock",
+    "test_ambientmesh",
 )
 
 

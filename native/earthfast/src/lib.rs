@@ -113,6 +113,7 @@ mod texturestamp;
 mod installfiles;
 mod installerplan;
 mod stockassets;
+mod ambientmesh;
 mod clearance;
 mod riverindex;
 mod f32z;
@@ -7461,6 +7462,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     installfiles::register(m)?;
     installerplan::register(m)?;
     stockassets::register(m)?;
+    ambientmesh::register(m)?;
     // 287 (on 285; 286 is the stage-sharing branch's, 284 the governor branch's): the per-sample kernels on threads
     // under one cap per process (par: set_native_threads, native_threads; grade_points_binned's bins, the mip levels,
     // the CPU BC1 / BC7 encoders), the far textures' DDS on the CPU (bc1fast: dds_levels' integer mips and ISPC's BC1
