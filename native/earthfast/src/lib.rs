@@ -6856,6 +6856,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(snowlook::snow_ice_as_read, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snowlook_selftest, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_water_grids, m)?)?;
+    m.add_function(wrap_pyfunction!(snowlook::near_ice_points, m)?)?;
+    m.add("NEAR_ICE_ABI", snowlook::NEAR_ICE_ABI)?;  // (server/seaice.py: near_ice_points and SnowLook.lake_sheet)
     m.add("SNOW_WATER_REACH", snowlook::REACH)?;    // (snowcover.WATER_PAD)
     m.add("SNOWLOOK_ABI", snowlook::ABI)?;   // (fast.SNOWLOOK_ABI: SnowLook's interface by name: the lake ice branch built more than one 713)
     m.add_function(wrap_pyfunction!(fartex::dds_levels, m)?)?;

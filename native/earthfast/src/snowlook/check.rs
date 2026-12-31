@@ -5,7 +5,7 @@ use super::*;
 
 /// snowcover.PARAMS (test_snowcover.py: the selftest's hash with either is one).
 #[rustfmt::skip]
-const PARAMS: [f64; N_PARAMS] = [
+pub(super) const PARAMS: [f64; N_PARAMS] = [
     300.0, 0.7, 1.19, 150.0, 250.0, 3.0, 20.0, 0.4, 0.15, 1.4, 0.2, 0.2, 0.34, 0.92, 0.97, 1.0, 0.12, 0.8, 0.45, 1.04,
     236.0, 240.0, 246.0, 222.0, 225.0, 230.0, 204.0, 207.0, 212.0, 186.0, 183.0, 178.0, 0.0, 0.6, 0.85, 1.0, 1.0, 1.0, 1.0,
     4.0, 256.0, 6.0, 1.0, 0.7, 0.98, -0.012, 0.012, 250.0, -0.06, 0.0, 0.7, 0.85, 0.22, 0.38, 0.02, 0.06, 0.08, 0.2, 0.65,
@@ -16,7 +16,7 @@ const AT: (f64, f64) = (45.0, 10.0);
 
 /// The look of a square of `size` m about AT: snow everywhere, the lakes' ice (small, wide) in eighths, the water shares v
 /// (0..250, 255 no data; AT at the middle of the grid), heights u (geodetic m, a square grid over the square).
-fn country(p: SnowParams, size: f64, v: Array2<u8>, ice: (i32, i32), u: Array2<f64>) -> SnowLook {
+pub(super) fn country(p: SnowParams, size: f64, v: Array2<u8>, ice: (i32, i32), u: Array2<f64>) -> SnowLook {
     let (nj, ni) = v.dim();
     let m_lat = 111320.0;
     let m_lon = m_lat * AT.0.to_radians().dcos();

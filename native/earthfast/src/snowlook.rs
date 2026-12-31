@@ -24,6 +24,8 @@ use pyo3::prelude::*;
 use crate::dm::Dm;
 
 mod check;
+mod sheet;
+pub use sheet::{near_ice_points, NEAR_ICE_ABI};
 pub use check::{snow_water_grids, snowlook_selftest};
 
 /// SnowLook's interface as snowcover.py calls it (fast.SNOWLOOK_ABI; the lake ice branch built more than one 713): 4: its
@@ -223,6 +225,40 @@ impl SnowParams {
         })
     }
 }
+
+/// What the photos (apply_core) and the sheets on the lakes near the car (sheet.rs) both paint by.
+impl SnowParams {
+    /// even()'s scale.
+    fn even_scale(&self) -> f64 {
+        1.0 / (self.gain - self.bias).max(1e-6)
+    }
+
+    /// The share of the ground a cover hides where no patches are drawn (scale: even_scale()).
+    fn even(&self, c: f64, scale: f64) -> f64 {
+        ((c * self.gain - self.bias) * scale).clamp(0.0, 1.0)
+    }
+
+    /// The snow's colour (sRGB) at an age of 0..3, before its brightness.
+    fn snow_colour(&self, age: f64) -> [f64; 3] {
+        let ka = (age.floor() as usize).min(2);
+        let wa = age - ka as f64;
+        [0usize, 1, 2].map(|ch| self.colour[ka][ch] + (self.colour[ka + 1][ch] - self.colour[ka][ch]) * wa)
+    }
+
+    /// Its brightness over a photo's luminance (0..1): full on ice.
+    fn snow_shade(&self, lum: f64, ice: f64) -> f64 {
+        let sh = (self.shade.0 + self.shade.1 * lum).min(self.shade.2);
+        sh + (self.shade.2 - sh) * ice
+    }
+}
+
+/// How white a lake is (0..1): by the small lakes' share, the wide ones' in a wide body (wlake: WaterShare.lake), to its shore.
+fn ice_white(small: f64, wide: f64, wlake: f64) -> f64 {
+    smooth(small + (wide - small) * smooth(wlake, WIDE_LAKE.0, WIDE_LAKE.1), 0.0, ICE_WHITE)
+}
+
+/// A photo's luminance weights (r, g, b).
+const LUM: (f64, f64, f64) = (0.299, 0.587, 0.114);
 
 /// A raster cell (SnowField.idx) whose state is not known: not loaded yet, or past the field.
 const UNKNOWN: i32 = -2;
@@ -1542,8 +1578,17 @@ impl SnowLook {
         (q.c * q.steep, q.d, q.g, q.rd)
     }
 
-    /// Everything the photo's grid wants at a frame point.
+    /// Everything the photo's grid wants at a frame point, on its height grid.
     fn point_slope(&self, x: f64, y: f64) -> Pt {
+        let (ux0, uy0, usp) = self.uarea;
+        let (uy, ux) = ((y - uy0) / usp, (x - ux0) / usp);
+        let z = bil(&self.u.view(), uy, ux);
+        let (dx, dy) = (bil(&self.gx.view(), uy, ux), bil(&self.gy.view(), uy, ux));
+        self.point_on(x, y, z, dx, dy)
+    }
+
+    /// ... at frame height z on ground of the gradient (dx, dy).
+    fn point_on(&self, x: f64, y: f64, z: f64, dx: f64, dy: f64) -> Pt {
         let (x0, y0, size) = self.area;
         let gn = (self.geo[0].shape()[0] - 1) as f64;
         let (fy, fx) = ((y0 + size - y) / size * gn, (x - x0) / size * gn);
@@ -1552,10 +1597,6 @@ impl SnowLook {
         let zoff = bil(&self.geo[2].view(), fy, fx);
         let ela = bil(&self.geo[3].view(), fy, fx);
         let ever_climate = bil(&self.geo[4].view(), fy, fx);
-        let (ux0, uy0, usp) = self.uarea;
-        let (uy, ux) = ((y - uy0) / usp, (x - ux0) / usp);
-        let z = bil(&self.u.view(), uy, ux);
-        let (dx, dy) = (bil(&self.gx.view(), uy, ux), bil(&self.gy.view(), uy, ux));
         let h = z + zoff;
         let tan2 = dx * dx + dy * dy;
         // the slope facing the pole (+1 straight down a 90 deg wall toward it): -(gradient toward the pole) / |n|
@@ -1727,8 +1768,8 @@ impl SnowLook {
         let road_own = road.map(|r| r.as_standard_layout().into_owned());
         let road_s = road_own.as_ref().map(|r| r.as_slice().expect("standard layout"));
         let full = (1.0 + p.bias + p.soft * 0.5) / p.gain;     // cover at which every texel is white
-        let lin_k = 1.0 / (p.gain - p.bias).max(1e-6);
-        let lw = (0.299f64, 0.587f64, 0.114f64);
+        let lin_k = p.even_scale();
+        let lw = LUM;
         let s = cg.s;
         let nk = cg.nk;
         let inv_s = 1.0 / s as f64;
@@ -1807,11 +1848,11 @@ impl SnowLook {
                 // partial cover: world-anchored patches where the texel can show them, else an even share (a road's
                 // share is the traffic's, even across it: no grass-tip patches)
                 let a = if wn <= 0.0 || road_zone.is_some() {
-                    ((c * p.gain - p.bias) * lin_k).clamp(0.0, 1.0)
+                    p.even(c, lin_k)
                 } else if c >= full && wn >= 1.0 {
                     1.0
                 } else {
-                    let a_lin = ((c * p.gain - p.bias) * lin_k).clamp(0.0, 1.0);
+                    let a_lin = p.even(c, lin_k);
                     let ex = ex0 + (j as f64 + 0.5) * t;
                     let mut n = 0.0;
                     if w1 > 0.0 { n += w1 * vnoise(ex / p.patch_m.0, ny / p.patch_m.0, 11); }
@@ -1835,11 +1876,7 @@ impl SnowLook {
                     None => (r, g, b, v, 0.0),
                 };
                 let tree = hl(5);
-                // (how white a lake is here: by the small lakes' share, the wide ones' in a wide body, to its shore)
-                let ice = || {
-                    let small = hr(ICE_SLOT);
-                    smooth(small + (hr(ICE_WIDE) - small) * smooth(hl(18), WIDE_LAKE.0, WIDE_LAKE.1), 0.0, ICE_WHITE)
-                };
+                let ice = || ice_white(hr(ICE_SLOT), hr(ICE_WIDE), hl(18));
                 // water first (it wins over a crown): the map's where known; else the photo's dark blue water, or a
                 // hydro-flattened DEM surface where the photo is no brighter than water (a lake whatever its colour).
                 // Each texel is asked once whether it is water (0..1), and its body whether that is still water, a lake
@@ -1942,10 +1979,8 @@ impl SnowLook {
                 }
                 let lum = (lw.0 * r + lw.1 * g + lw.2 * b) * inv255;
                 let age = (hl(3) + road_zone.map_or(0.0, |z| ROAD_AGE[z])).clamp(0.0, 3.0);
-                let ka = (age.floor() as usize).min(2);
-                let wa = age - ka as f64;
-                let sh = (p.shade.0 + p.shade.1 * lum).min(p.shade.2);
-                let sh = sh + (p.shade.2 - sh) * ice_w;
+                let colour = p.snow_colour(age);
+                let sh = p.snow_shade(lum, ice_w);
                 let dim = (1.0 - p.ever_dark * crown_k * c.min(1.0)) * water_dim;
                 let sh = sh * road_zone.map_or(1.0, |z| ROAD_DIM[z]);
                 let amt = amt.max(0.0);
@@ -1953,7 +1988,7 @@ impl SnowLook {
                 // (a bare stand keeps its texture: crowns and gaps, lighter and darker than the stand's mean)
                 let bare_tex = (v / vml).clamp(0.5, 1.4);
                 for ch in 0..3 {
-                    let snow = (p.colour[ka][ch] + (p.colour[ka + 1][ch] - p.colour[ka][ch]) * wa) * sh;
+                    let snow = colour[ch] * sh;
                     let col = snow + (p.bare[ch] * bare_tex - snow) * bt;
                     let sv = src[q + ch] as f64;
                     out[q + ch] = ((sv + (col - sv) * amt) * dim + 0.5).floor().clamp(0.0, 255.0) as u8;
@@ -2229,6 +2264,20 @@ impl SnowLook {
                 }
             }
         }).into_pyarray(py))
+    }
+
+    /// The sheets of ice of lake tiles: (tiles, 4) uint8 of (r, g, b, 255), sRGB, or zeros where the water stays water.
+    /// xs, ys, zs: the tiles' points (near_ice_points, per_tile of them each, tile after tile), moving: 1 where one lies in
+    /// moving water (sheet.rs).
+    fn lake_sheet<'py>(&self, py: Python<'py>, xs: PyReadonlyArray1<'py, f64>, ys: PyReadonlyArray1<'py, f64>,
+                       zs: PyReadonlyArray1<'py, f64>, moving: PyReadonlyArray1<'py, u8>, per_tile: usize)
+                       -> PyResult<Bound<'py, PyArray2<u8>>> {
+        let (xs, ys, zs, moving) = (xs.as_slice()?, ys.as_slice()?, zs.as_slice()?, moving.as_slice()?);
+        if per_tile == 0 || xs.len() % per_tile != 0 || [ys.len(), zs.len(), moving.len()].iter().any(|&n| n != xs.len()) {
+            return Err(PyValueError::new_err("SnowLook.lake_sheet: xs, ys, zs and moving of one length, per_tile points a tile"));
+        }
+        let out = py.detach(|| self.lake_sheet_core(xs, ys, zs, moving, per_tile));
+        Ok(out.into_pyarray(py))
     }
 
     /// Any snow on the square at all (the coarse grid of a px texture)?
