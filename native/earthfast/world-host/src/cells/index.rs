@@ -235,7 +235,7 @@ impl Tags {
         }
         let built = doc["built"]
             .as_str()
-            .filter(|b| (1..=64).contains(&b.len()));
+            .filter(|b| (1..=64).contains(&b.len()) && b.bytes().all(|c| c.is_ascii_graphic()));
         let built = built.ok_or(Damaged("built"))?.to_owned();
         let cells = cells_of(TAGS_ZOOM);
         // All files lie in one folder: there is one way to them.

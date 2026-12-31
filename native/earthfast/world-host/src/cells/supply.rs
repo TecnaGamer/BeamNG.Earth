@@ -85,6 +85,9 @@ pub struct ForJobs {
     /// Of the tile host, which has all archives but the ground cover.
     away: Arc<AtomicBool>,
     refused: AtomicBool,
+    /// The build of the road tags, if they are brought.
+    tags: Option<String>,
+    no_tags: AtomicBool,
 }
 
 impl ForJobs {
@@ -101,6 +104,8 @@ impl ForJobs {
             patience,
             away,
             refused: AtomicBool::new(false),
+            tags: None,
+            no_tags: AtomicBool::new(false),
         }
     }
 
@@ -125,8 +130,9 @@ impl ForJobs {
         self
     }
 
-    /// And the road tags, from the tile host.
-    pub fn and_tags(mut self, cells: Cells) -> Self {
+    /// And the road tags of `build`, from the tile host.
+    pub fn and_tags(mut self, build: String, cells: Cells) -> Self {
+        self.tags = Some(build);
         self.archives.push(Archive {
             name: TAGS,
             cells,
@@ -138,6 +144,11 @@ impl ForJobs {
     /// The worker does not take this build: nothing is needed ahead of it.
     pub fn refused(&self) -> bool {
         self.refused.load(Ordering::Relaxed)
+    }
+
+    /// The same of the road tags.
+    pub fn no_tags(&self) -> bool {
+        self.no_tags.load(Ordering::Relaxed)
     }
 }
 
@@ -191,6 +202,20 @@ impl Supply for ForJobs {
         let _ = writeln!(
             stderr(),
             "earthd: map cells: the worker does not take build {build}, blocks have what is on disk: {why}"
+        );
+    }
+
+    fn tags(&self, build: &Value) {
+        let Some(own) = &self.tags else {
+            return;
+        };
+        let taken = build.as_str() == Some(own);
+        if self.no_tags.swap(!taken, Ordering::Relaxed) || taken || self.refused() {
+            return;
+        }
+        let _ = writeln!(
+            stderr(),
+            "earthd: map cells: the worker does not take the road tags of {own}, blocks have what is on disk: it says {build}"
         );
     }
 }

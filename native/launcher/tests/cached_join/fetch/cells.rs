@@ -362,6 +362,16 @@ fn a_worker_gets_the_road_tags() {
         log.contains("map cells: road tags of 2026-12-27T22:36:48Z"),
         "{log}"
     );
+    assert!(!log.contains("does not take"), "{log}");
+    // A worker without them. The line comes once.
+    let plan = json!({"starts": ["good", "other tags"]});
+    let Session(mut server, _, mut player) = worker(&root, &tiles, plan, "");
+    receive(&mut player, "anchor_ready");
+    stop(&mut server);
+    let log = self::log(&root);
+    let line = "the worker does not take the road tags of 2026-12-27T22:36:48Z, \
+                blocks have what is on disk: it says null";
+    assert_eq!(log.matches(line).count(), 1, "{log}");
     // Switched off as for the Python server.
     tiles.1.lock().unwrap().clear();
     fs::write(root.0.join("plan.json"), "{}").unwrap();

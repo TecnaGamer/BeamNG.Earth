@@ -674,10 +674,12 @@ def _ask_for_tags():
     another one pinned, or whose host has none, takes what is on disk: its roads may lack their tags, and such a block
     is not kept."""
     import osmtagshards
+    import pools
     host = os.environ.get("BNGEARTH_ASK_TAGS")
     if not host:
         return
     plain_tile, plain_fetch = osmtagshards.TagShards.tile, osmtagshards.TagShards._fetch
+    plain_down = osmtagshards.TagShards.down
     brought = set()             # tiles that the host has seen to
 
     def tile(shards, key, kind="demand"):
@@ -704,12 +706,29 @@ def _ask_for_tags():
         """(a tile that is there but damaged: its file is dropped, so that the host brings it again)"""
         if shards.NAME != osmtagshards.NAME or built != host:
             return plain_fetch(shards, built, m, z, x, y, kind)
+        gone = _questions.lose("the road tags are damaged")     # (first: another cell's thread would ask again)
         try:
             os.remove(os.path.join(shards._dir(built), "tiles", f"{x}_{y}.otg"))
         except OSError:
             pass
-        raise _questions.lose("the road tags are damaged")
+        raise gone
+
+    def down(shards, e):
+        """(mapdata goes on without tags after any error: not when the job is lost, or for lack of memory)"""
+        if shards.NAME == osmtagshards.NAME:
+            if _no_memory(e):
+                raise e
+            if _questions.lost is not None:
+                raise pools.Abandoned() from e
+        plain_down(shards, e)
     osmtagshards.TagShards.tile, osmtagshards.TagShards._fetch = tile, fetch
+    osmtagshards.TagShards.down = down
+
+
+def _tags(maps):
+    """The hello's word on the road tags: the build that this process reads, None: it reads none."""
+    shards = maps._osm_shards() if maps is not None else None
+    return shards.build_in_use(network=False) or None if shards is not None else None
 
 
 def _cells_under(lat, lon, cx, cy, half):
@@ -819,7 +838,8 @@ def start(a):
     if have != want:            # (a module was imported before its value was set: the next worker's keys would differ)
         raise RuntimeError(f"values read at import differ from the environment: {have}, {want}")
     return {"pid": os.getpid(), "kinds": sorted(KINDS), "run": {k: env.get(k) for k in RUN},
-            "start_s": round(time.perf_counter() - t0, 3), **({"cells": _cells()} if asks else {})}
+            "start_s": round(time.perf_counter() - t0, 3), **({"cells": _cells()} if asks else {}),
+            **({"tags": _tags(maps)} if asks and env.get("BNGEARTH_ASK_TAGS") else {})}
 
 
 # ---- the jobs

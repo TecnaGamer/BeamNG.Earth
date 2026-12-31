@@ -445,7 +445,9 @@ impl Part {
     }
 
     /// Not if another thread has done so and reads a newer version by now.
-    /// Python leaves the leaves, which are named by their place alone.
+    /// Python leaves the leaves, which are named by their place alone. Of the
+    /// road tags it drops the tiles, too. Here they stay, as cells do: the files
+    /// of a build are not changed once they are published.
     pub(super) fn forget(&self, version: u64) {
         let mut opened = self.archive();
         if opened.version != version {

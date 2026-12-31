@@ -7,7 +7,7 @@ use crate::{
         source::Source,
     },
     elevation::fetch::{client::tests::Manual, store::tests::Temp, Transport},
-    jobs::Reply,
+    jobs::{Reply, Supply},
     pmtiles::archive::checked_tile_id,
 };
 use serde_json::{json, Value};
@@ -106,6 +106,9 @@ fn the_manifest_names_a_build_and_its_files() {
         ("/format", json!(2), Refused::Other("format")),
         ("/zoom", json!(13), Refused::Other("zoom")),
         ("/built", json!(""), Refused::Damaged("built")),
+        // It goes into the worker's environment and into the log.
+        ("/built", json!("2026\0"), Refused::Damaged("built")),
+        ("/built", json!("\u{1b}[2J"), Refused::Damaged("built")),
         ("/parts", json!([]), Refused::Damaged("parts")),
         (
             "/parts/1/first",
@@ -146,7 +149,7 @@ fn tags_come_where_python_looks_for_them() {
     let all = [(first, packed("a")), (first + 2, packed("c"))];
     web.has(&format!("{TILES}/osmtags-000.pmtiles"), &file(&all));
     let (cells, folder) = cells(&temp, &web);
-    let supply = supply(&set).and_tags(cells);
+    let supply = supply(&set).and_tags(BUILT.into(), cells);
     // Two of the file, one of its gaps, and one that no file has.
     let keys = [(12, 8, 8), (12, 9, 8), (12, 8, 9), (12, 9, 9), (12, 0, 0)];
     assert_eq!(ask(&supply, "osmtags", &keys), Reply::Ready);
@@ -194,7 +197,7 @@ fn damaged_tags_are_not_kept() {
         let all = [(id(8, 8), bad)];
         web.has(&format!("{TILES}/osmtags-000.pmtiles"), &file(&all));
         let (cells, folder) = cells(&temp, &web);
-        let supply = supply(&set).and_tags(cells);
+        let supply = supply(&set).and_tags(BUILT.into(), cells);
         assert_eq!(
             ask(&supply, "osmtags", &[(12, 8, 8)]),
             failed("a damaged cell"),
@@ -216,7 +219,7 @@ fn an_empty_file_is_asked_for_again() {
     let (cells, folder) = cells(&temp, &web);
     fs::create_dir_all(folder.join("tiles")).unwrap();
     fs::write(folder.join("tiles/8_8.otg"), "").unwrap();
-    let supply = supply(&set).and_tags(cells);
+    let supply = supply(&set).and_tags(BUILT.into(), cells);
     assert_eq!(ask(&supply, "osmtags", &[(12, 8, 8)]), Reply::Ready);
     assert_eq!(fs::read(folder.join("tiles/8_8.otg")).unwrap(), all[0].1);
 }
@@ -283,4 +286,24 @@ fn a_late_manifest_is_not_kept() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(web.asked().len(), 1);
     assert!(temp.files().is_empty(), "{:?}", temp.files());
+}
+
+#[test]
+fn a_worker_with_other_tags_is_known() {
+    let (set, temp) = (Set::new("other-tags"), Temp::new("other-tags"));
+    let (cells, _) = cells(&temp, &Arc::default());
+    let supply = supply(&set);
+    supply.tags(&json!(null));
+    assert!(!supply.no_tags(), "none are brought");
+    let supply = supply.and_tags(BUILT.into(), cells);
+    for (said, other) in [
+        (json!(BUILT), false),
+        (json!("2027-01-03T22:00:00Z"), true),
+        (json!(BUILT), false),
+        (json!(null), true),
+    ] {
+        supply.tags(&said);
+        assert_eq!(supply.no_tags(), other, "{said}");
+        assert!(!supply.refused());
+    }
 }

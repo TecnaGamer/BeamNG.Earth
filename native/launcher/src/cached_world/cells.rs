@@ -95,7 +95,8 @@ impl Watch for Ahead {
         }
         let own = self.tickets.entry(connection).or_default();
         let cells = near::around(outline);
-        let tags = self.tags.as_ref().map(|t| t.ahead(&near::tags(&cells)));
+        let taken = !self.worker.as_ref().is_some_and(|w| w.no_tags());
+        let tags = (self.tags.as_ref().filter(|_| taken)).map(|t| t.ahead(&near::tags(&cells)));
         own.push_back((self.cells.ahead(&cells), tags));
         if own.len() > BLOCKS {
             own.pop_front();
@@ -203,7 +204,8 @@ impl Begun {
         Some(Downloads {
             second: second.unwrap_or_default(),
             cover: (self.cover).map(|(base, way)| Cells::cover(cache, (&base, way))),
-            tags: (self.tags).map(|(tags, way)| Cells::tags(cache, tags, way)),
+            tags: (self.tags)
+                .map(|(tags, way)| (tags.built.clone(), Cells::tags(cache, tags, way))),
             build: build.name.clone(),
             cells: Cells::new(cache, build, Some((&base, way))),
         })
@@ -216,7 +218,8 @@ pub(super) struct Downloads {
     build: String,
     second: Vec<(&'static str, Cells)>,
     cover: Option<Cells>,
-    pub tags: Option<Cells>,
+    /// Of this build.
+    pub tags: Option<(String, Cells)>,
 }
 
 impl Downloads {
@@ -230,7 +233,7 @@ impl Downloads {
             None => jobs,
         };
         match &self.tags {
-            Some(tags) => jobs.and_tags(tags.clone()),
+            Some((built, tags)) => jobs.and_tags(built.clone(), tags.clone()),
             None => jobs,
         }
     }
@@ -238,7 +241,8 @@ impl Downloads {
     pub(super) fn stop(&self) {
         self.cells.stop();
         self.second.iter().for_each(|(_, cells)| cells.stop());
-        self.cover.iter().chain(&self.tags).for_each(Cells::stop);
+        let tags = self.tags.iter().map(|(_, tags)| tags);
+        self.cover.iter().chain(tags).for_each(Cells::stop);
     }
 }
 
@@ -352,11 +356,17 @@ pub(super) fn open(
             let off = |key: &str| text(key).map(|set| set == "off");
             if !off("BNE_OSMTAGS_SHARDS")? && !off("BNE_RAILTAGS")? {
                 let pages = text("BNE_DATA_PAGES")?;
-                let pages = if pages.is_empty() { PAGES } else { &pages };
-                let host = way(true, TAGS, &format!("{pages}/osmtags"))?.expect("wanted");
+                let set = text(TAGS)?;
+                let (name, base) = match (set.trim(), &*pages) {
+                    ("", "") => (TAGS, format!("{PAGES}/osmtags")),
+                    ("", pages) => ("BNE_DATA_PAGES", format!("{pages}/osmtags")),
+                    (set, _) => (TAGS, set.to_owned()),
+                };
+                let host = (base.clone(), connect(name, &base, PATIENCE)?.1);
                 let tags = source.tags(&host).and_then(|tags| {
                     // The manifest names the host of its files.
-                    let way = connect(TAGS, &tags.url, PATIENCE).map_err(|e| e.to_string())?;
+                    let way = connect("the address in their manifest", &tags.url, PATIENCE);
+                    let way = way.map_err(|e| e.to_string())?;
                     Ok((tags, way.1))
                 });
                 start.notes.push(match &tags {
@@ -453,16 +463,22 @@ mod tests {
         Ok((release, start.notes.join("|"), asked))
     }
 
-    /// Cells without a way to their host.
-    fn cells(temp: &Temp) -> Cells {
+    const RELEASE: &str = "2026-12-16.0";
+    const BUILD: &str = "201352aeb0de6437";
+
+    fn index() -> serde_json::Value {
         let inputs = include_str!("../../../earthfast/world-host/src/cells/tests/inputs.json");
         let inputs: serde_json::Value = serde_json::from_str(inputs).unwrap();
-        let (release, build) = ("2026-12-16.0", "201352aeb0de6437");
-        let doc = json!({
-            "format": "cip", "version": 1, "archive": "cells", "release": release,
-            "build": build, "inputs": inputs, "coverage": [[0, 0, 16383, 16383]],
+        json!({
+            "format": "cip", "version": 1, "archive": "cells", "release": RELEASE,
+            "build": BUILD, "inputs": inputs, "coverage": [[0, 0, 16383, 16383]],
             "parts": [{"file": "a.pmtiles", "bytes": 200, "first": 89478485, "last": 357913940}],
-        });
+        })
+    }
+
+    /// Cells without a way to their host.
+    fn cells(temp: &Temp) -> Cells {
+        let (release, build, doc) = (RELEASE, BUILD, index());
         let want = Wanted {
             overture: release,
             build,
@@ -632,5 +648,43 @@ mod tests {
             got.1,
             "cdn.json: HTTP 404|map cells: not used: no elevation release is known"
         );
+    }
+
+    #[test]
+    fn the_road_tags_follow_the_settings() {
+        let doc = json!({
+            "dem": {"bngmt": {"enabled": true, "release": "0.0.13"}},
+            "overture": {"release": RELEASE}, "cip": {"enabled": true, "release": RELEASE},
+        });
+        let cells = format!("{TILES}/cip1/{RELEASE}/{BUILD}/cells.index.json");
+        // The addresses asked for road tags, and what the log says of them.
+        let run = |more: &[(&str, &str)]| {
+            let temp = Temp::new("tags");
+            let mut env = vec![("BNGEARTH_JOB_WORKER", "[]"), ("BNE_V2_CIP_BUILD", BUILD)];
+            env.extend_from_slice(more);
+            let files = [(SWITCH, doc.clone()), (&*cells, index())];
+            let (_, notes, mut asked) = start(&temp, BOTH, &env, &files).unwrap();
+            assert!(
+                notes.contains(&format!("build {BUILD}, 1 parts")),
+                "{notes}"
+            );
+            asked.retain(|url| url.ends_with("/manifest.json"));
+            let said = notes
+                .split('|')
+                .any(|n| n == "map cells: no road tags: HTTP 404");
+            assert_eq!(said, !asked.is_empty(), "{notes}");
+            asked.join("|")
+        };
+        let pages = ("BNE_DATA_PAGES", "https://p.example/data");
+        let base = ("BNE_OSMTAGS_BASE", "https://t.example/tags");
+        assert_eq!(run(&[]), format!("{PAGES}/osmtags/manifest.json"));
+        assert_eq!(
+            run(&[pages]),
+            "https://p.example/data/osmtags/manifest.json"
+        );
+        assert_eq!(run(&[pages, base]), "https://t.example/tags/manifest.json");
+        for off in ["BNE_OSMTAGS_SHARDS", "BNE_RAILTAGS"] {
+            assert_eq!(run(&[pages, base, (off, "off")]), "", "{off}");
+        }
     }
 }

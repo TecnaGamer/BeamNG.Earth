@@ -510,7 +510,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     }
     if let Some(cells) = &ahead {
         let ahead = cells::Ahead::new(cells.cells.clone(), supply);
-        pool.watch(Box::new(ahead.and_tags(cells.tags.clone())));
+        pool.watch(Box::new(ahead.and_tags(cells.tags.as_ref().map(|(_, tags)| tags.clone()))));
     }
     let service = Cached {
         winter: preset,

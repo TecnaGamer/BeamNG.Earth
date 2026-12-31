@@ -140,6 +140,7 @@ fn main() {
         .collect();
     if cells.get("BNGEARTH_ASK_CELLS") == Some(&json!("1")) {
         hello["cells"] = json!({"build": cells["BNE_V2_CIP_BUILD"]});
+        hello["tags"] = json!(std::env::var("BNGEARTH_ASK_TAGS").ok());
     }
     fake.seen(
         &json!({"start": init["args"], "pid": process::id(), "names": names, "cells": cells,
@@ -152,6 +153,7 @@ fn main() {
         "ask" => send(&bytes(&json!({"n": 0, "ask": 1, "what": "files",
             "archive": "cells", "keys": [[14, 1, 1]]}))),
         "other run" => hello["run"] = json!({"V0": "y"}),
+        "other tags" => hello["tags"] = Value::Null,
         "other cells" => hello["cells"] = json!({"refused": "pipeline differ"}),
         _ => {}
     }
