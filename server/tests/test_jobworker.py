@@ -643,11 +643,28 @@ class CellTest(Case):
         self.assertEqual(sorted(mine), sorted(want))
         self.assertEqual([k for k in want if mine[k] != want[k]], [])
 
+    @staticmethod
+    def put(path, data):
+        """As the host does: in one step, for other threads read. What is there already stays, and Windows is asked
+        again when it holds a file that is being read (store.rs)."""
+        with contextlib.suppress(OSError):
+            if path.read_bytes() == data:
+                return
+        new = path.with_suffix(".new")
+        new.write_bytes(data)
+        for wait in (0.02, 0.05, 0.1, 0.25, 0.5, None):
+            try:
+                return os.replace(new, path)
+            except PermissionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
+
     def bring(self, keys):
         for z, x, y in keys:
             path = self.cell_file((z, x, y))
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(self.cells[z, x, y])
+            self.put(path, self.cells[z, x, y])
 
     def finish(self, w, answer):
         """(the job's answer, all keys asked for). answer(keys) -> fields of the host's answer."""
@@ -891,12 +908,6 @@ jobworker.start = start""", start=True)
     def raw(self, *names):
         return Path(self.at[0], "mapdata", "raw", *names)
 
-    @staticmethod
-    def put(path, data):
-        """In one step, as the host does: other threads read."""
-        path.with_suffix(".new").write_bytes(data)
-        os.replace(path.with_suffix(".new"), path)
-
     def tile_file(self, name, k):
         return self.raw("bnwt", self.RELEASE, name, "tiles", str(k[0]), str(k[1]), f"{k[2]}.bnwt")
 
@@ -938,7 +949,7 @@ jobworker.start = start""", start=True)
             for k in ((14, x * side + i, y * side + j) for i in range(side) for j in range(side)):
                 path = self.tile_file(archive, k)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(self.others.get((archive, k), b""))
+                self.put(path, self.others.get((archive, k), b""))
 
     def answered(self, w, but=None, how=None):
         """(the job's answer, {archive: keys}). but: the archive with another answer, how(keys)."""
