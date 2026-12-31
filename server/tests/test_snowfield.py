@@ -606,6 +606,99 @@ class FieldTest(FieldFakes, unittest.TestCase):
         srv.snow_changed = lambda **k: earthd.Server.snow_changed(srv, **k)
         return srv
 
+    @staticmethod
+    def ground_of(sf, k, z):
+        """A cell's map pixels (SnowField.provider's ground), all at z m."""
+        s, w, n, e = sf.cell_box(*k)
+        la, lo = np.meshgrid(np.linspace(s + 0.01, n - 0.01, 6), np.linspace(w + 0.01, e - 0.01, 6))
+        return (np.full(la.size, z, np.int32),
+                *(np.ascontiguousarray(np.round(a.ravel() * 1e5), np.int32) for a in (la, lo)))
+
+    def placed(self, sf, f0, keys):
+        """A field of the cells at these keys, none of them loaded."""
+        f = sf.SnowField(None, None, None, f0.dir, clock=lambda: 1e9)
+        for k in keys:
+            s, w, n, e = sf.cell_box(*k)
+            f.cells[k] = sf._Cell(k, ((s + n) / 2, (w + e) / 2))
+        return f
+
+    @staticmethod
+    def near_named(sf, named, box):
+        """Is a texture's box within Server.snow_changed's reach of a named cell?"""
+        import snowcover
+        pad = (snowcover.FIELD_PAD_CELLS + 1) * sf.CELL_DEG
+        s, w, n, e = box
+        return any(s <= b[2] + pad and n >= b[0] - pad and w <= b[3] + pad and e >= b[1] - pad
+                   for b in (sf.cell_box(*k) for k in named))
+
+    def test_a_late_bare_cell_moves_the_heights_of_the_lakes(self):
+        """The review's witness (icemerge1.txt, P2-2): a cell with small lakes open at 900 m and half frozen at 1,200 m,
+        none wide; the cell beside it comes in bare. Its ground tells how high the lakes of a texture over both can lie."""
+        import snowcover
+        need()
+        sf, f0 = self.field(0.0, 0.0, 0)
+        a = sf.cell_of(46.375, -87.375)
+        b = (a[0] + 1, a[1])
+        rows = ((900, 8, 4, 8, 4, 0, 0, 0), (1200, 8, 4, 8, 4, 0, 4, 0))
+        s, w, n, e = sf.cell_box(*b)
+        box = (s + 0.1, w - 0.01, s + 0.12, w + 0.01)
+        for ice in (True, False):
+            f = self.placed(sf, f0, (a, b))
+            t = snowcover.Table(rows if ice else tuple(r[:6] + (0, 0) for r in rows), snowcover.NO_ROAD, 0)
+            f.publish({"tables": {a: (t, [], 1500, None, 1e9, None, ([], None, self.ground_of(sf, a, 1500)))}})
+            old = f.provider(0, 0, 0, 0)
+            self.assertIsNone(old.lake_heights(*box))
+            named = f.publish({"tables": {b: (None, [], 1500, None, 1e9, None, ([], None, self.ground_of(sf, b, 1500)))}})
+            new = f.provider(0, 0, 0, 0)
+            self.assertEqual(new.lake_heights(*box), (1200, 1800))
+            self.assertEqual(snowcover.look_changes(old, new, box, False), ice)
+            self.assertEqual(self.near_named(sf, named, box), ice, "without ice nothing is named, as before")
+
+    def test_publish_names_every_cell_whose_ground_shows(self):
+        """Random ground, ice by height and cells that come (with a table or bare), go or get another ground under an equal
+        table: where a texture's look changes, up to ones many cells wide, a cell publish() names is within reach."""
+        import random
+        import snowcover
+        need()
+        rnd = random.Random(11)
+        sf, f0 = self.field(0.0, 0.0, 0)
+        at = sf.cell_of(46.375, -87.375)
+        keys = [(at[0] + i, at[1] + j) for i in range(-15, 16) for j in range(-10, 11)]
+        west, north = sf.cell_box(at[0] - 15, at[1])[1], sf.cell_box(at[0], at[1] - 10)[2]
+        height, heights = lambda: rnd.choice((300, 900, 1500, 2100)), (0, 600, 1200, 1800)
+
+        def table(ice):
+            if rnd.random() < 0.3:
+                return None
+            pick = lambda: tuple(rnd.choice((0, 4, 8)) for _ in heights) if ice else (0,) * 4
+            return snowcover.Table(tuple((z, 8, 4, 8, 4, 0, a, b) for z, a, b in zip(heights, pick(), pick())),
+                                   snowcover.NO_ROAD, 0)
+        moved, wide = 0, 0
+        for turn in range(60):
+            ice = turn % 6 > 0
+            f = self.placed(sf, f0, keys)
+            # (one height everywhere but for the cells that move: else what one of them says is hidden by the others)
+            base, kind = height(), {k: table(ice) for k in keys}
+            staged = lambda k, z: (kind[k], [], 183, None, 1e9, None, ([], None, self.ground_of(sf, k, z)))
+            some = rnd.sample(keys, rnd.choice((1, 1, 2, 5)))
+            how = rnd.choice(("late", "gone", "ground"))
+            f.publish({"tables": {k: staged(k, base) for k in keys if how != "late" or k not in some}})
+            old = f.provider(0, 0, 0, 0)
+            named = f.publish({"gone": some} if how == "gone" else {"tables": {k: staged(k, height()) for k in some}})
+            new = f.provider(0, 0, 0, 0)
+            if not ice and how == "ground":
+                self.assertEqual(named, [], "no ice: nothing moved")
+            for _ in range(12):
+                dx, dy = rnd.choice(((0.02, 0.02), (0.3, 0.2), (5.6, 1.5), (6.2, 3.0)))
+                w, n = west + rnd.uniform(0, 7.75 - dx), north - rnd.uniform(0, 5.25 - dy)
+                box = (n - dy, w, n, w + dx)
+                if snowcover.look_changes(old, new, box, False):
+                    moved += 1
+                    wide += dx > 5 and not any(self.near_named(sf, [k], box) for k in some)
+                    self.assertTrue(self.near_named(sf, named, box), (turn, how, some, box))
+        self.assertGreater(moved, 40)
+        self.assertGreater(wide, 0, "a texture that no cell of the change is within reach of")
+
     def test_a_late_bare_cell_beside_a_lake_seen_frozen(self):
         """Mild weather, no model ice anywhere: the near ring has a lake the maps saw frozen, the far ring brings in the
         cells round it, bare and without a lake. Until then nothing is known of a lake there and the ice keeps out

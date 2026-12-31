@@ -396,6 +396,80 @@ mod tests {
         }
     }
 
+    /// A road texel looks the same whatever the lakes' ice is, by every rule that finds water: the map's mask, the pack's
+    /// shares, the photo and the heights (no pack); with crowns, bare stands and a wood in the lake about it. Over the
+    /// map's lakes it is the photo's own (a bridge, a causeway), as before there was any ice.
+    #[test]
+    fn a_road_over_a_lake_takes_no_ice() {
+        let mut r = Random(41);
+        let (mut iced, mut kept) = ([0usize; 3], 0);
+        for round in 0..36 {
+            let (rule, size) = (round % 3, [600.0, 3000.0, 12000.0][round / 3 % 3]);
+            let v = shares(&mut r, N);
+            let img = photo(&mut r, size, PX, &v);
+            let road = Array2::from_shape_fn((PX, PX), |(i, j)| if (i / 8 + j / 8) % 2 == 0 {
+                1 + ((i / 16 * 5 + j / 16) % ROAD_SLOTS) as u8 } else { 0 });
+            let mask = Array2::from_shape_fn((PX, PX), |(i, j)| ((i / 32 + j / 64) % 4) as u8);
+            // (hydro-flattened lakes in hilly ground: what the rule without a pack goes by)
+            let u = Array2::from_shape_fn((65, 65), |(j, i)| if (j / 16 + i / 16) % 2 == 0 { 300.0 } else {
+                300.0 + ((j * 7 + i * 3) % 16) as f64 });
+            let look = |ice: (i32, i32)| {
+                let mut look = country(params(), size, v.clone(), ice, u.clone());
+                for s in look.field.as_mut().unwrap().road.iter_mut() {
+                    for (k, x) in s.iter_mut().enumerate().take(ROAD_SLOTS) {
+                        *x = (k % 9) as f64 / 8.0;
+                    }
+                }
+                match rule {
+                    0 => look.water = Some(mask.clone()),
+                    2 => look.wsh = None,
+                    _ => {}
+                }
+                look.ground = Some(ground(size, size / 64.0, |x, y| if x * y > 0.0 { 300.0 } else { 325.0 }));
+                look.road = Some(road.clone());
+                look.apply_core(img.view(), None).expect("snow")
+            };
+            let open = look((0, 0));
+            for ice in [(8, 0), (0, 8), (3, 5), (8, 8)] {
+                let now = look(ice);
+                for (q, &x) in now.indexed_iter() {
+                    let at = (q.0, q.1);
+                    if road[at] == 0 {
+                        iced[rule] += (x != open[q]) as usize;
+                        continue;
+                    }
+                    assert_eq!(x, open[q], "round {round}, rule {rule}, ice {ice:?}, {q:?}, mask {}", mask[at]);
+                    if rule == 0 && mask[at] == WATER_STILL {
+                        assert_eq!(x, img[q], "round {round}, {q:?}: not the photo's own");
+                        kept += 1;
+                    }
+                }
+            }
+        }
+        assert!(kept > 10_000 && iced.iter().all(|&n| n > 10_000), "{kept} {iced:?}");
+    }
+
+    /// The review's witness (icemerge1.txt, P2-1): a grey texel in road slot 3 on a mapped lake, no pack, one S1 row.
+    #[test]
+    fn a_causeway_does_not_whiten_with_the_lake() {
+        let img = Array3::from_elem((PX, PX, 3), 100u8);
+        for road in [3u8, 0] {
+            let drawn: Vec<[u8; 3]> = [0, 8].iter().map(|&small| {
+                let mut look = country(params(), 600.0, Array2::zeros((N, N)), (small, 0), Array2::from_elem((33, 33), 150.0));
+                look.field.as_mut().unwrap().road[0][2] = 1.0;
+                (look.wsh, look.water) = (None, Some(Array2::from_elem((PX, PX), WATER_STILL)));
+                look.road = Some(Array2::from_elem((PX, PX), road));
+                let out = look.apply_core(img.view(), None).unwrap_or_else(|| img.clone());
+                [0, 1, 2].map(|ch| out[(PX / 2, PX / 2, ch)])
+            }).collect();
+            if road > 0 {
+                assert_eq!(drawn, [[100; 3]; 2]);
+            } else {
+                assert_eq!(drawn, [[45, 45, 45], [222, 225, 230]], "the lake beside it");
+            }
+        }
+    }
+
     #[test]
     fn a_part_water_shore_is_white() {
         // a lake, its shore cells 0.3 to 0.6 water; the photo's water there greenish and rough, as a real shore's is
