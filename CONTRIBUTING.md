@@ -63,7 +63,8 @@ folders and exact locations before posting a log.
 
 Use the installer's `.venv` Python, not the system one: `.venv/bin/python` on Linux and macOS,
 `.\.venv\Scripts\python` on Windows (written `.venv/bin/python` below; on Windows use the other). Install the test
-packages into it once: `.venv/bin/python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard`.
+packages into it once:
+`.venv/bin/python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard fonttools==4.68.0`.
 
 | What you changed | Run (from the repo root) |
 |---|---|
@@ -73,17 +74,19 @@ packages into it once: `.venv/bin/python -m pip install -r server/requirements.t
 | Rust | `native/earthfast`: [The Rust kernels](#the-rust-kernels). Another crate: the `cargo` commands quality.yml runs for it, with their feature flags (`native/radio`, `native/weathersynth`); a crate it does not test: `cargo test --locked --manifest-path native/<crate>/Cargo.toml` |
 | OSM tags read | `.venv/bin/python tools/build_taginfo.py --check` |
 
-Always run the test modules for the area you changed and for the code that imports it. CI does not run them all:
-its Python gate selects 64 of the 600+ server test modules (`test_areas` and `test_addons`, for example, are outside).
+Always run the test modules for the area you changed and for the code that imports it. CI runs every server test module
+on Linux (a new `test_*.py` is picked up by itself) and the ones in `tools/quality_gate.py` on Windows. The tests it
+cannot run and the skips it accepts are in `tools/ci_tests.txt`: a new skip needs a line there, with its reason.
 
 To see, check and compare what a server change does to a place without the game: `tools/worldlab`
 ([docs/WORLDLAB.md](docs/WORLDLAB.md)). It does not replace a drive in the game.
 
-**What CI runs** is defined in `.github/workflows/quality.yml`, the source of truth; every job in it must pass. Its
-`regression` job (Linux and Windows) checks the checked-in Rust module, rebuilds it, then runs `tools/quality_gate.py`
-(the selected server modules, the Lua tests, `tools/native_server_gate.py`, `tools/native_drift.py` (a report only),
+**What CI runs** is defined in `.github/workflows/quality.yml`, the source of truth; its last job, `all checks`, is red
+unless every job passed and every planned test module has a result. For Linux and Windows it checks the checked-in Rust
+module and builds it once (`tests-os.yml`), then runs the server tests in shards (`tools/ci_tests.py`) and the rest of
+`tools/quality_gate.py` (the Lua tests, `tools/native_server_gate.py`, `tools/native_drift.py` (a report only),
 `tools/native_compare.py`, some `.mjs` tests, one more Rust crate's tests and a package build); other jobs test Rust
-crates with their own feature flags. To run the gate locally, build the Rust module (below), then run it with the
+crates with their own feature flags, when a pull request changes what they test. To run the gate locally, build the Rust module (below), then run it with the
 environment quality.yml gives that step and the whole workflow (today these two; check the file):
 
 ```sh

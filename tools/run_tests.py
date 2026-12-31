@@ -199,15 +199,43 @@ class Runner:
         return 1 if bad else 0
 
 
+def leave_out(suite, names, found):
+    """The suite without the tests, classes or modules in names; found gets the names that were there."""
+    kept = []
+    for t in suite:
+        if hasattr(t, "__iter__"):
+            kept.append(leave_out(t, names, found))
+            continue
+        hit = [n for n in names if t.id() == n or t.id().startswith(n + ".")]
+        found.update(hit)
+        if not hit:
+            kept.append(t)
+    return type(suite)(kept)
+
+
 def worker(module, timeout):
     import faulthandler
     import unittest
+    t0 = time.monotonic()
+    # (tools/ci_tests.py: the tests not run on GitHub, and a folder for this module's result)
+    names = [n for n in json.loads(os.environ.pop("BNGE_TEST_LEAVE_OUT", "[]")) if n.split(".")[0] == module]
+    report, found = os.environ.pop("BNGE_TEST_REPORT", ""), set()
+
+    class Loader(unittest.TestLoader):
+        def loadTestsFromNames(self, *args, **kwargs):
+            return leave_out(super().loadTestsFromNames(*args, **kwargs), names, found)
     sys.path.insert(0, os.getcwd())  # parent starts each worker in the tests directory
     faulthandler.dump_traceback_later(max(1, timeout - 10))
     argv = ["unittest", "-v", module]
     if sys.version_info >= (3, 12):
         argv.append("--durations=5")
-    result = unittest.main(module=None, argv=argv, exit=False).result
+    result = unittest.main(module=None, argv=argv, exit=False, testLoader=Loader() if names else
+                           unittest.defaultTestLoader).result
+    if report:
+        with open(os.path.join(report, module + ".json"), "w", encoding="utf-8") as f:
+            json.dump({"module": module, "ok": result.wasSuccessful(), "ran": result.testsRun,
+                       "seconds": time.monotonic() - t0, "skipped": [(t.id(), r) for t, r in result.skipped],
+                       "xfailed": [t.id() for t, _ in result.expectedFailures], "stale": sorted(set(names) - found)}, f)
     print(f"GATE unittest {result.testsRun} {len(result.skipped)}")
     if os.environ.get("BNGE_QUALITY_GATE") == "1":
         required = {"test_bake_formats", "test_determinism", "test_drivability", "test_fast",
