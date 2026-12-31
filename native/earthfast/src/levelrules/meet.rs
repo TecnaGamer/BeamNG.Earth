@@ -1,6 +1,6 @@
 //! Where the roads' lines cross, join and run beside each other, for the rules of the level ranges (core.rs) and their
 //! other users. Pure: the numbers of the numpy code they replaced, bit for bit. The native server compiles this same file
-//! (world-server's terrain/roads/levels.rs).
+//! (world-server's terrain/roads/decks.rs).
 use crate::dm::Dm;
 
 /// numpy's interp for one x over increasing xp (binary search for the last xp[j] <= x; x at xp[j] exactly: fp[j]; the

@@ -1,5 +1,5 @@
 //! The rules behind levelrules.rs (its notes tell what they are and how they were checked), without Python: the native
-//! server compiles this same file (world-server's terrain/roads/levels.rs).
+//! server compiles this same file (world-server's terrain/roads/decks.rs).
 use std::collections::HashMap;
 use std::sync::Mutex;
 

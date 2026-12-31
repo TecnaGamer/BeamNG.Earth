@@ -61,7 +61,13 @@ fn geo_of(lonlat: &PyReadonlyArray2<f64>, co: &PyReadonlyArray1<i64>, ro: &PyRea
     Ok(Geo { ll: (0..ll.nrows()).map(|k| [ll[[k, 0]], ll[[k, 1]]]).collect(), co: us(co), ro: us(ro), po: us(po) })
 }
 
-/// core::tunnel_ends_elsewhere.
+/// roads._portals_elsewhere: a road's ranges after the tunnel rule in its own cell (got; base: as they were before it)
+/// with the portals that lie in another cell where the rule put them there (theirs, theirs_base: that cell's copy's, as
+/// fractions of this one's length; within: per theirs_base range, do its two ends lie in that cell). A cell's rule knows
+/// the roads and tracks over a portal only where they are in the cell: I-895's, at home 3 km from the Harbor Tunnel's north
+/// mouths, did not see Keith Avenue there. tol: two ends this near (a fraction) are one. A portal either cell carries
+/// out goes with the one that carries it further; one that lies in the other cell is moved into the tunnel as there.
+/// Kinds as LevelLayer.rules. Pure. (core::tunnel_ends_elsewhere)
 #[pyfunction]
 pub fn tunnel_ends_elsewhere(base: Vec<R>, got: Vec<R>, theirs_base: Vec<R>, theirs: Vec<R>, within: Vec<(bool, bool)>,
                              tol: f64) -> PyResult<Vec<R>> {

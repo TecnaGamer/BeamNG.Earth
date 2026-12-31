@@ -2,9 +2,11 @@
 //! one-way bridge is at least. The rules for the ranges are the Python
 //! server's own; here a prepared layer becomes theirs.
 //!
-//! One map cell, without lidar: the bridges between lidar stretches, the
-//! separations found in the elevation, tunnel ends met in a neighbour cell
-//! and the home cell's answer for a road's other copies are the caller's.
+//! One map cell, without lidar. Not here yet: the bridges between lidar
+//! stretches, the separations found in the elevation, tunnel ends met in a
+//! neighbour cell, the home cell's answer for a road's other copies, the
+//! deck widths of India's own rules, and the map's plain ranges that the
+//! road system rewrite takes instead (BNE_ROADSYS=surface).
 use super::{
     dimensions::formulas::{F_PARK, F_PRIMARY},
     layer::Prepared,
@@ -202,8 +204,9 @@ impl Prepared<'_> {
         let there = neighbours.iter().map(|n| (n.layer, Some(n.cell)));
         for (layer, cell) in here.chain(there) {
             for (j, bridged) in layer.on_bridge().into_iter().enumerate() {
-                let row = layer.attributes.rows[j];
-                if !bridged || layer.values[j].oneway.is_none() || row.unbuilt || !row.road {
+                // A path beside it is not drawn as a road's bridge.
+                let drawn = layer.attributes.rows[j].eligible_pre;
+                if !bridged || layer.values[j].oneway.is_none() || !drawn {
                     continue;
                 }
                 let other = &layer.input.rows[j];
@@ -233,9 +236,12 @@ impl Prepared<'_> {
 
     /// Each road's bridges and tunnels: bridges go on past the roads that
     /// cross under them, short gaps between two decks are closed and tunnel
-    /// ends keep clear of the roads over them. ground: the width of every
-    /// road drawn on the ground; decks: every road's width as a bridge
-    /// (specs::Layer::deck_widths).
+    /// ends keep clear of the roads over them.
+    ///
+    /// ground: the width of every road drawn on the ground, from the map
+    /// alone (no land cover, no measured widths, right-hand traffic): the
+    /// ranges must not depend on what else has loaded. decks: every road's
+    /// width as a structure (specs::Layer::deck_widths).
     pub fn level_spans(
         &self,
         ground: &[Option<f64>],
@@ -253,16 +259,21 @@ impl Prepared<'_> {
             ll: Vec::with_capacity(rows.iter().map(|r| r.points.len()).sum()),
             co: vec![0],
             ro: Vec::with_capacity(n + 1),
-            po: (0..=n).collect(),
+            po: Vec::with_capacity(n + 1),
         };
         geo.ro.push(0);
+        geo.po.push(0);
         for r in rows {
             geo.ll.extend_from_slice(r.points);
             let whole = [r.points];
             for ring in if r.single { &whole } else { r.rings } {
                 geo.co.push(geo.co[geo.co.len() - 1] + ring.len());
             }
-            geo.ro.push(geo.co.len() - 1);
+            // A road without a line has no part, or it would take the next's.
+            if geo.co.len() - 1 > geo.ro[geo.ro.len() - 1] {
+                geo.ro.push(geo.co.len() - 1);
+            }
+            geo.po.push(geo.ro.len() - 1);
         }
         let raw: Vec<Vec<ranges::R>> = (self.spans.iter())
             .map(|s| s.iter().map(|&s| range_of(s)).collect())
@@ -488,6 +499,53 @@ mod tests {
     }
 
     #[test]
+    fn only_a_bridge_drawn_as_a_road_takes_room() {
+        let own = line(&[[0., -100.], [0., 100.]]);
+        for (class, subtype, highway, room) in [
+            ("service", "road", "service", 5.008430092888427),
+            ("path", "road", "path", f64::INFINITY),
+            ("service", "rail", "service", f64::INFINITY),
+            ("service", "road", "construction", f64::INFINITY),
+        ] {
+            let roads = [
+                ("tertiary", own.clone(), DECK),
+                (class, line(&[[5., 100.], [5., -100.]]), DECK),
+            ];
+            let map = Map::new(&roads, &[0, 1]);
+            let mut input = map.input();
+            let (subtypes, highways) = (["road", subtype], ["tertiary", highway]);
+            input.attributes.subtype = Some(&subtypes);
+            input.attributes.highway = Some(&highways);
+            let p = prepare(&input);
+            assert_eq!(p.deck_rooms(&[])[0], room, "{class} {subtype} {highway}");
+        }
+    }
+
+    #[test]
+    fn a_bridge_whose_width_is_known_needs_no_room() {
+        let roads = [
+            ("tertiary", line(&[[0., -100.], [0., 100.]]), DECK),
+            ("tertiary", line(&[[5., 100.], [5., -100.]]), DECK),
+        ];
+        let map = Map::new(&roads, &[0, 1]);
+        let input = map.input();
+        let room = |width: Option<f64>, osm: f64, link: bool| {
+            let mut p = prepare(&input);
+            p.values[0].width = width;
+            p.values[0].osm_width = osm;
+            p.generated[0].link = link;
+            p.deck_rooms(&[])[0]
+        };
+        let beside = 5.008430092888427;
+        assert_eq!(room(None, f64::NAN, false), beside);
+        assert_eq!(room(Some(4.), f64::NAN, false), f64::INFINITY);
+        // Not a width: as if the map had none.
+        assert_eq!(room(Some(0.5), f64::NAN, false), beside);
+        assert_eq!(room(None, 4., false), f64::INFINITY);
+        assert_eq!(room(None, f64::NAN, true), f64::INFINITY);
+    }
+
+    #[test]
     fn a_bridge_in_the_next_cell_takes_room_where_the_road_reaches_it() {
         let west = [("tertiary", line(&[[0., -100.], [0., 100.]]), DECK)];
         let east = [("tertiary", line(&[[5., 100.], [5., -100.]]), DECK)];
@@ -513,6 +571,17 @@ mod tests {
         }
     }
 
+    /// The ranges of every road, by the widths the map alone gives them.
+    fn all_spans(map: &Map<'_>) -> Vec<Vec<Span>> {
+        let input = map.input();
+        let p = prepare(&input);
+        let decks = decks(&p, &p.deck_rooms(&[]));
+        let ground: Vec<_> = (p.ground(specs::Options::default(), None).unwrap().iter())
+            .map(|g| g.map(|g| g.spec.width))
+            .collect();
+        assert!(p.level_spans(&ground[1..], &decks).is_err());
+        p.level_spans(&ground, &decks).unwrap()
+    }
     fn spans(
         first: &[[f64; 2]],
         levels: Levels<'_>,
@@ -523,16 +592,8 @@ mod tests {
             ("secondary", line(first), levels),
             (class, line(second), &[][..]),
         ];
-        let map = Map::new(&roads, &[]);
-        let input = map.input();
-        let p = prepare(&input);
-        let decks = decks(&p, &p.deck_rooms(&[]));
-        let ground: Vec<_> = (p.ground(specs::Options::default(), None).unwrap().iter())
-            .map(|g| g.map(|g| g.spec.width))
-            .collect();
-        let mut got = p.level_spans(&ground, &decks).unwrap();
+        let mut got = all_spans(&Map::new(&roads, &[]));
         assert!(got.pop().unwrap().is_empty());
-        assert!(p.level_spans(&ground[1..], &decks).is_err());
         got.pop().unwrap()
     }
     fn span(start: f64, end: f64, kind: Kind) -> Span {
@@ -572,5 +633,66 @@ mod tests {
         let over = [[-22., -80.], [-22., 80.]];
         let got = spans(&own, &[(0.40625, 0.6875, "-1")], "primary", &over);
         assert_eq!(got, [span(0.35006681478869905, 0.6875, Kind::Tunnel)]);
+    }
+
+    #[test]
+    fn two_roads_that_meet_are_one_way_for_their_decks() {
+        // A short gap at the first one's end, closed by the next one's deck.
+        let west = (
+            "secondary",
+            line(&[[-200., 0.], [0., 0.]]),
+            &[(0.25, 0.9375, "1")][..],
+        );
+        let east = (
+            "secondary",
+            line(&[[0., 0.], [200., 0.]]),
+            &[(0., 0.5, "1")][..],
+        );
+        let bridge = |a, b| vec![span(a, b, Kind::Bridge)];
+        let roads = [west.clone(), east.clone()];
+        let got = all_spans(&Map::new(&roads, &[]));
+        assert_eq!(got, [bridge(0.25, 1.), bridge(0., 0.5)]);
+        // A road without a line between them in the list changes nothing.
+        let roads = [west, ("secondary", Vec::new(), &[][..]), east];
+        let mut map = Map::new(&roads, &[]);
+        map.rows[1].single = false;
+        let got = all_spans(&map);
+        assert_eq!(got, [bridge(0.25, 1.), vec![], bridge(0., 0.5)]);
+        // Nor does one at the end of the list.
+        map.rows.swap(1, 2);
+        map.tags.swap(1, 2);
+        let got = all_spans(&map);
+        assert_eq!(got, [bridge(0.25, 1.), bridge(0., 0.5), vec![]]);
+        // A bridge that must go on past its road's end goes on onto the next.
+        let roads = [
+            (
+                "secondary",
+                line(&[[-100., 0.], [0., 0.]]),
+                &[(0.875, 1., "1")][..],
+            ),
+            ("secondary", line(&[[0., 0.], [100., 0.]]), &[]),
+            ("primary", line(&[[-3., -80.], [-3., 80.]]), &[]),
+        ];
+        let got = all_spans(&Map::new(&roads, &[]));
+        assert_eq!(
+            got,
+            [
+                bridge(0.8452087962133558, 1.0),
+                bridge(0.0, 0.09479120378933284),
+                vec![]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_short_gap_from_a_tunnel_to_a_bridge_is_bridge() {
+        let levels = &[(0.25, 0.5, "-1"), (0.5625, 0.75, "1")];
+        let away = [[0., 500.], [0., 600.]];
+        let got = spans(&[[-200., 0.], [200., 0.]], levels, "residential", &away);
+        let tunnel = span(0.25, 0.5, Kind::Tunnel);
+        assert_eq!(got, [tunnel, span(0.5, 0.7499999999999999, Kind::Bridge)]);
+        // Without any bridge or tunnel there is nothing to ask.
+        let none = spans(&[[-200., 0.], [200., 0.]], &[], "residential", &away);
+        assert!(none.is_empty());
     }
 }
