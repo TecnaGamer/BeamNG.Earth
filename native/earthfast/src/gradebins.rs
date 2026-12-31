@@ -746,8 +746,11 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
             // 7 m over I-895, sagged up to 1.9 m in its two outer lanes for 38 m, eased a third of the way down. A road
             // under sep_from up, a slip road or a track joining at the mouth, eases as before (from wall_cut a track's
             // step at Casagranda's portal grew from 0.45 to 0.73 m); on the higher road's own carriageway as before)
+            // (nor for the road at the mouth itself onto one a level over it, which runs on over the tunnel: where that one's
+            // shoulder reached over the lanes just before the mouth, a strip of them as wide as the shoulder was eased a
+            // quarter of the way up to it, a bank 1.1 to 1.5 m high across the outer lane, GitHub #450)
             let covered = if st.hcar { 0.0 } else {
-                st.mouth * smooth((target - hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6))
+                st.mouth * smooth(((target - hz).abs() - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6))
             };
             hyield * rf * align * cross * (1.0 - covered)
         };
@@ -1684,5 +1687,47 @@ mod tests {
             }
         }
         assert!(beside_a_mouth(true, 4.0, 6.0, 0.0) > 3.95 && beside_a_mouth(false, 4.0, 6.0, 0.0) < 3.0);
+    }
+
+    /// A street (0 m, rank 112) along -y to its tunnel's mouth at (0, 0), the tunnel's floor on from it, and a motorway up
+    /// m over it that crosses over the tunnel, its ground ending at its shoulder's edge (a wall there, no top): the
+    /// ground at the points. flag: the floor flagged TUNNEL_MOUTH.
+    fn under_a_shoulder(flag: bool, up: f64, pts: &[[f64; 2]]) -> Vec<f64> {
+        let nan = f64::NAN;
+        let (a, b) = (arr2(&[[0.0, -60.0], [0.0, 0.0], [-60.0, 5.5]]), arr2(&[[0.0, 0.0], [0.0, 4.0], [60.0, 5.5]]));
+        let z = arr1(&[0.0, 0.0, up]);
+        let (h, rh) = (arr1(&[9.0, 7.0, 7.7]), arr1(&[4.0, 7.0, 6.7]));
+        let (rid, rk) = (arr1(&[0i64, 1, 2]), arr1(&[RANK_HOLD_MAX - 2, -1, RANK_HOLD_MAX + 4]));
+        let (zero, flat) = (arr1(&[0u8, 0, 0]), arr1(&[0.0, 0.0, 0.0]));
+        let st = arr1(&[0u8, if flag { TUNNEL_MOUTH } else { 0 }, 0]);
+        let cut = arr2(&[[nan; 6], [nan; 6], [7.7, nan, nan, 7.7, nan, nan]]);
+        let abut_d = arr2(&[[nan, nan], [nan, nan], [nan, nan]]);
+        let s = Segs { a: a.view(), b: b.view(), za: z.view(), zb: z.view(), width_delta: None, h: h.view(), rh: rh.view(),
+                       rid: rid.view(), rk: rk.view(), abut: zero.view(), cut: cut.view(), ba: flat.view(), bb: flat.view(),
+                       steep: st.view(), link: zero.view(), abut_d: abut_d.view() };
+        let px = Array1::from_iter(pts.iter().map(|p| p[0]));
+        let py = Array1::from_iter(pts.iter().map(|p| p[1]));
+        let base = Array1::zeros(pts.len());
+        let got = bucketed(px.view(), py.view(), base.view(), &s, &prm(), None);
+        let bins = binned(px.view(), py.view(), base.view(), &s, &prm(), None, 8.0);
+        assert!(got.iter().zip(&bins).all(|(u, v)| u.to_bits() == v.to_bits()));
+        got.to_vec()
+    }
+
+    /// (#450) The shoulder of a motorway over a tunnel, 6.7 to 7.7 m from its line, raises no bank across the lanes before
+    /// the mouth.
+    #[test]
+    fn a_road_over_a_tunnel_raises_no_bank_before_the_mouth() {
+        // (up to the motorway's own painted edge, y = -1.2)
+        let lanes: Vec<[f64; 2]> = (0..30).flat_map(|i| (0..5).map(move |j| [f64::from(j) * 1.9 - 3.8, f64::from(i) * -0.25 - 1.25])).collect();
+        let top = |z: Vec<f64>| z.into_iter().fold(0.0f64, f64::max);
+        let was = top(under_a_shoulder(false, 7.0, &lanes));
+        assert!(was > 1.0, "without the mouth the shoulder pulls the lanes up: {was}");
+        let now = top(under_a_shoulder(true, 7.0, &lanes));
+        assert!(now < 0.05, "{now}");
+        // (one at the road's own level, up to sep_from over it, has its say as before)
+        for up in [0.5, 2.0] {
+            assert!(under_a_shoulder(true, up, &lanes) == under_a_shoulder(false, up, &lanes), "{up}");
+        }
     }
 }

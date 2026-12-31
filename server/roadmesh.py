@@ -1682,7 +1682,7 @@ def _ground_runs(rs, ab):
 
 @profile_step('Road mesh generation')
 def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None, drawn=None, context=(),
-          clip_poly=None, puddles=False):
+          clip_poly=None, puddles=False, openings=()):
     """The road mesh of a tile (render only; on bridges it lies DECK_SKIN over deck()'s slab): (positions
     relative to origin, tris, uvs, materials, tri material index), or None; with a dirt or gravel strip in it (a
     FADE_PREFIX material) a sixth element, the fade uv (n, 2) (_fade_uv; write, plazas.merge), and those materials
@@ -1700,7 +1700,8 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
     to instead of the box (a geotile's quad in the anchor's world: earthfast.clip_tris_convex, the neighbours' cuts
     along the very same lines); clip then only says where the ribbons reach past the tile (_reach_past). puddles: the
     mesh of the chunks marked "puddle" alone (roadwear.puddle_chunks: the skin's puddle part), else the road mesh
-    without them."""
+    without them. openings: the tunnel mouths' squares cut out of the ground (roads.mouth_openings): with follow, no surface
+    laid on the ground over them (skinholes.rs); the tunnels' own floors stay."""
     if puddles:
         chunks, context = [c for c in chunks if c.get("puddle")], ()
     else:
@@ -2014,6 +2015,12 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
                 for kk in range(3):
                     vl[fT[:, kk]] = lifts
                 fP[:, 2] += vl
+                for hole, hi, hj in openings:
+                    import fast
+                    fast.require(0, "tris_outside_holes")
+                    keep = np.asarray(fast._ef.tris_outside_holes(np.ascontiguousarray(fP, np.float64),
+                                                                  np.ascontiguousarray(fT, np.int64), hole, hi, hj, GRID_M))
+                    fT, src = fT[keep], src[keep]
                 points.append(fP)
                 uvs.append(fUV)
                 tris.append(fT + n0)
