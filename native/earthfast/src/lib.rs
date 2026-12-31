@@ -10,6 +10,7 @@ mod cliffcuts;
 mod powerplants;
 mod cellgrid;
 mod mapcells;
+mod cliffproject;
 mod runwaymarks;
 mod busbays;
 mod climate;
@@ -7611,6 +7612,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_edges, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_trial, m)?)?;
+    cliffproject::register(m)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_validate, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_retreat, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_ground, m)?)?;
