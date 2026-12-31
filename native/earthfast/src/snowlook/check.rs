@@ -313,21 +313,23 @@ mod tests {
         let mut r = Random(3);
         let mut q = || r.next(1001) as f64 / 1000.0;
         for _ in 0..20000 {
-            let (share, near, body) = (q(), q(), q());
+            let (share, near, body, full) = (q(), q(), q(), if q() < 0.5 { 0.0 } else { q() });
             let mut photo = || WaterPhoto { dim: q(), hue: q(), gr: q() * 0.3 - 0.1, gb: q() * 0.3 - 0.1, cvar: q() * 0.3, rel: q() * 1.5 };
-            let (water, lake, still) = pack_water(share, near, body, &photo());
-            assert_eq!(still, pack_water(share, near, body, &photo()).2, "a lake by its body, whatever the photo shows");
+            let (water, lake, still) = pack_water(share, near, body, full, &photo());
+            assert_eq!(still, pack_water(share, near, body, full, &photo()).2, "a lake by its body, whatever the photo shows");
             assert!((0.0..=1.0).contains(&water) && (water..=1.0).contains(&lake) && (0.0..=1.0).contains(&still));
             let frozen = q();
             let (ice, open) = water_split(water, lake, still, frozen);
             assert!(ice >= 0.0 && open >= 0.0 && ice + open <= 1.0 + 1e-12);
             assert!(ice + open >= water - 1e-12, "water that is neither ice nor open");
-            assert!(open <= water && (still * frozen < 1.0 || open == 0.0));
+            assert!((ice + open - (water + (lake - water) * still)).abs() < 1e-12, "a lake is as far water open as frozen");
+            assert!(water >= full && open <= lake + 1e-12 && (still * frozen < 1.0 || open == 0.0));
+            assert_eq!(water_split(water, water, still, frozen).1, water * (1.0 - still * frozen), "the map's water, to the bit");
             assert_eq!(water_split(water, lake, 1.0, 1.0), (lake, 0.0), "a frozen lake has no open water");
             assert_eq!(water_split(water, lake, 0.0, 1.0), (0.0, water), "a river no ice");
-            // a wood in it (Ground::wood takes it off the lake): the less ice for it, the open water as it was
+            // a wood in it (Ground::wood takes it off the lake): the less ice and the less open water for it
             let (less, same) = water_split(water, lake * (1.0 - q()), still, frozen);
-            assert!(less <= ice && same == open);
+            assert!(less <= ice && (0.0..=open).contains(&same));
         }
     }
 
@@ -766,9 +768,10 @@ mod tests {
     }
 
     #[test]
-    fn an_open_lake_and_a_river_ask_for_no_wood() {
+    fn a_lake_asks_for_woods_and_a_river_for_none() {
         let islands = [(-900.0, 400.0, 200.0, 6.0)];
-        assert_eq!(lake_with(&islands, 200, 0, WOOD, 45.0, None), lake_with(&islands, 200, 0, WOOD, 120.0, None));
+        // (the wood of an open lake is land too, where the heights tell it)
+        assert_ne!(lake_with(&islands, 200, 0, WOOD, 45.0, None), lake_with(&islands, 200, 0, WOOD, 120.0, None));
         // a river of 0.4 water through wooded banks 10 m up: no still water, so nothing asks
         let size = 6000.0;
         let v = Array2::from_shape_fn((N, N), |(j, _)| if j == 30 { 100 } else { 0 });
@@ -777,6 +780,109 @@ mod tests {
         let before = look.apply_core(img.view(), None).expect("snow");
         look.ground = Some(ground(size, 45.0, |_, y| 120.0 + (y.abs() * 0.1).min(10.0)));
         assert_eq!(look.apply_core(img.view(), None).expect("snow"), before);
+    }
+
+    const TEAL: [u8; 3] = [60, 84, 87];         // (Seneca Lake in the finished photos: G - R 0.094)
+    const PALE: [u8; 3] = [120, 190, 195];      // (a glacial lake: brighter than any dark water)
+    const SAND: [u8; 3] = [190, 182, 160];
+
+    /// A lake 24 cells high and wide of `full` cells in a rim of `rim` ones, all its water of one colour, fields round it.
+    fn coloured(full: u8, rim: u8, water: [u8; 3]) -> (Array2<u8>, Array3<u8>) {
+        let inside = |k: usize, by: usize| (18 + by..42 - by).contains(&k);
+        let v = Array2::from_shape_fn((N, N), |(j, i)| {
+            if inside(j, 1) && inside(i, 1) { full } else if inside(j, 0) && inside(i, 0) { rim } else { 0 }
+        });
+        let img = paint(9000.0, |c, _| if v[c] == 0 { FIELD } else { water });
+        (v, img)
+    }
+
+    #[test]
+    fn a_teal_lake_is_open_water() {
+        // its cells' water to the shore, darker than the photo's as open water is in winter; frozen it is white
+        for rim in [130u8, 180, 220] {
+            let (v, img) = coloured(243, rim, TEAL);
+            let (open, frozen) = (draw(9000.0, &v, 0, &img), draw(9000.0, &v, 8, &img));
+            for share in [243, rim] {
+                let of = |a: &Array3<u8>| mean(a, 9000.0, |c| v[c] == share);
+                assert!(of(&open) < if share == 243 { 60.0 } else { 90.0 }, "{share} of rim {rim}: {}", of(&open));
+                assert!(of(&frozen) > 200.0, "{share} of rim {rim}: {}", of(&frozen));
+            }
+            assert!(mean(&open, 9000.0, |c| v[c] == 0) > 200.0, "the fields are white");
+        }
+    }
+
+    #[test]
+    fn a_full_cell_is_water_whatever_its_colour() {
+        for water in [PALE, TEAL, [99, 128, 113], [235, 236, 238]] {
+            let (v, img) = coloured(243, 243, water);
+            let (open, frozen) = (draw(9000.0, &v, 0, &img), draw(9000.0, &v, 8, &img));
+            let lake = |c: (usize, usize)| (21..39).contains(&c.0) && (21..39).contains(&c.1);
+            for ((i, j, ch), &x) in open.indexed_iter() {
+                if lake(cell_of(9000.0, PX, (N, N), i, j)) {
+                    assert!(x < water[ch], "{water:?} at {i} {j}: {x}");
+                }
+            }
+            assert!(mean(&frozen, 9000.0, lake) > 220.0);
+        }
+        // where the cells are part land the photo decides: a pale field in them is no water
+        let (v, img) = coloured(180, 180, PALE);
+        assert!(mean(&draw(9000.0, &v, 0, &img), 9000.0, |c| (21..39).contains(&c.0) && (21..39).contains(&c.1)) > 200.0);
+        // and cells nobody measured are no water by themselves (the open sea is as dark as its photo; Greenland is not)
+        let (v, img) = (Array2::from_elem((N, N), 255), paint(9000.0, |_, _| SAND));
+        assert!(mean(&draw(9000.0, &v, 0, &img), 9000.0, |_| true) > 220.0);
+    }
+
+    #[test]
+    fn a_full_cell_s_water_fades_out() {
+        // no line where the cells' share says water and the photo does not: the whole change over some 50 m at least
+        let size = 1500.0;
+        let v = Array2::from_shape_fn((N, N), |(_, i)| if i < 29 { 243 } else { [200, 100, 0][(i - 29).min(2)] });
+        let img = paint(size, |_, _| PALE);
+        let open = draw(size, &v, 0, &img);
+        let row: Vec<i32> = (0..PX).map(|j| open[(PX / 2, j, 0)] as i32).collect();
+        let (low, high) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+        assert!(high - low > 90, "{low} {high}");
+        let most = row.windows(9).map(|w| (w[8] - w[0]).abs()).max().unwrap();
+        assert!(most * 100 < (high - low) * 98, "{most} of {} within 47 m", high - low);
+        assert!(row.windows(2).all(|w| (w[1] - w[0]).abs() * 100 < (high - low) * 30), "{row:?}");
+    }
+
+    #[test]
+    fn an_island_in_an_open_lake_is_land() {
+        // wooded in cells of any share, bare in full ones: what stands out of the lake takes the land's snow, its lake is dark
+        let islands = [(-900.0, 400.0, 200.0, 6.0), (700.0, -500.0, 350.0, 12.0)];
+        for (share, colour) in [(130, WOOD), (200, WOOD), (243, WOOD), (243, SAND)] {
+            let open = lake_with(&islands, share, 0, colour, 45.0, None);
+            let land = lake_with(&islands, share, 0, colour, 45.0, Some(WATER_LAND));
+            let lake = texel(0.0, 1500.0);
+            assert!(top(&open, lake.0, lake.1) < 52, "{}", top(&open, lake.0, lake.1));
+            for (x, y, _, _) in islands {
+                for (dx, dy) in [(0.0, 0.0), (80.0, 0.0), (0.0, -80.0)] {
+                    let (i, j) = texel(x + dx, y + dy);
+                    assert!((0..3).all(|ch| open[(i, j, ch)].abs_diff(land[(i, j, ch)]) <= 3), "share {share}, {colour:?}, {x} {y}");
+                }
+            }
+        }
+        // (the known limit: bare and no higher than the DEM tells from water, it is the lake's)
+        let low = lake_with(&[(700.0, -500.0, 60.0, 1.5)], 243, 0, SAND, 45.0, None);
+        let (i, j) = texel(700.0, -500.0);
+        assert!(top(&low, i, j) <= SAND[0] as i32);
+    }
+
+    #[test]
+    fn a_teal_river_and_a_road_over_the_lake_are_as_the_photo_has_them() {
+        // moving water in cells that are part land: green banks are as green, so its own gate stays (G - R)
+        let size = 6000.0;
+        let v = Array2::from_shape_fn((N, N), |(j, _)| if j == 30 { 110 } else { 0 });
+        let img = paint(size, |c, _| if v[c] == 0 { FIELD } else { [58, 86, 80] });
+        assert!(mean(&draw(size, &v, 0, &img), size, |c| c.0 == 30) > 150.0);
+        // a cleared road's bridge keeps its deck, a white one's is white: no water by the cell it crosses
+        let (v, img) = coloured(243, 243, SAND);
+        let mut look = country(params(), size, v, (0, 0), Array2::from_elem((33, 33), 300.0));
+        look.field.as_mut().unwrap().road[0][2] = 1.0;
+        look.road = Some(Array2::from_shape_fn((PX, PX), |(i, _)| if (120..136).contains(&i) { 3 } else { 0 }));
+        let out = look.apply_core(img.view(), None).expect("snow");
+        assert!(top(&out, 128, 128) > 225 && top(&out, 100, 128) < SAND[0] as i32, "{} {}", top(&out, 128, 128), top(&out, 100, 128));
     }
 
     #[test]

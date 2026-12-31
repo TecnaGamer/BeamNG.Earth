@@ -1846,8 +1846,12 @@ position; vehicles see water they drive into, but not water that appears around 
   **One rule** (`pack_water`, `water_split`): a texel is asked once how far it is water, and its body how far it is still;
   what of the water is frozen is ice, the rest of it open, the rest of the texel land. Two tests, a loose one for open
   water and a strict one for ice, had left all between them dark: rings at the shores, cuts across bays, lines on photo
-  seams. Under ice a lake is also what the photo has as dark as water and little greener than blue (`LAKE_GB`), which
-  the snow would take for a wood; with the lake open such texels keep their look. A texel whose cell has next to no
+  seams. A lake, open or frozen, is also what the photo has as dark as water and little greener than blue (`LAKE_GB`):
+  by the photo's G - R alone, which keeps green banks out of a river, a teal lake (Seneca, 0.094) was land and took the
+  land's patchy snow. And where the pack's cells are practically all water (`PACK_FULL`, 0.90 to 0.96, measured on 2.6
+  million texels of finished photos against the heights) a texel is water whatever its colour, a pale shallow one or a
+  glacial lake, unless the ground there stands out of the lake (`Ground::out_of_water`) or a road crosses it. The photo
+  decides only the cells that are part land. A texel whose cell has next to no
   water itself (`LAKE_SOME`) is no lake's: it is a brook or a wood's shade.
   **Woods in a lake's cells** (`Ground::wood`): an island or a wooded shore in a cell that is part water is as dark
   and as smooth in the summer photo as the lake, but it stands out of it. A texel is wood where the ground lies more
@@ -1860,8 +1864,8 @@ position; vehicles see water they drive into, but not water that appears around 
   which moves by whole ones, and are not blended across the lines 128 m apart on which any such photo can end. So what is
   decided at a texel is the same in every photo that has it, to its last row; the price is that a wood's soft edge is cut straight
   where it runs along such a line, up to half a block (4 texels) from where it was and as long as it runs there. Texels coarser than 10 m go by
-  the crowns' rule's colour, the mean of 5 x 5. Once the lake freezes such a texel is
-  land, with the land's snow; as long as it is open nothing changes. A global tile's texels are measured in its own frame,
+  the crowns' rule's colour, the mean of 5 x 5. Such a texel is
+  land, with the land's snow, whether the lake is frozen or open. A global tile's texels are measured in its own frame,
   so its snow is the same from every anchor and in a worker (`earthd.global_edge`, `Server.tile_where`).
   The heights are a read of their own (`snowcover.lake_ground`, an array: elevations 30 to 60 m apart, as far past the
   texture as the 235 m need, `ground_pad`), for a far tile's own nodes are up to 350 m apart and end at its edge. They
@@ -1870,8 +1874,8 @@ position; vehicles see water they drive into, but not water that appears around 
   tiles, each in its own frame, about the same; the four a zoom finer can read closer points and a finer DEM zoom, so
   their shores can differ a little from their parent's. A texture wider than 15.4 km has them farther apart; the rule
   fades out from 60 m on, and one wider than 25.6 km (drawn beyond roughly 20 to 40 km) has none. They are read only for
-  a texture that can have a frozen lake to draw and no map mask (`Spec.woods`, told with the spec from the pack's cells a
-  render blends and the ice in its tables; not the sea). Where the rule cannot tell (no heights, low ground, no green)
+  a texture that can have a lake to draw, frozen or open, and no map mask (`Spec.woods`, told with the spec from the pack's
+  cells a render blends; not the sea). Where the rule cannot tell (no heights, low ground, no green)
   the texel stays ice.
   **Across longitude 180:** `box_of` gives west > east there, and every window is cut from that box: the water share
   pack is read on both sides and joined, the leaf pack's and the snow field's columns wrap, and `look` counts its

@@ -44,7 +44,7 @@ MODE = (os.environ.get("BNE_SNOW", "") or ("real" if ON else "none")).strip().lo
 # spec is cut from a field)
 LOOK_VERSION = 5          # (2: W3's road zones; 3: road classes on every texture with painted roads; 5: S1's lake ice by
                           # height, a lake whole or not at all, by the water that joins it, the same in every texture of a
-                          # level; the map's open lakes dark as the photo's. 3 and 4 were the lake ice branch's own too)
+                          # level; open lakes dark, whatever the photo's colour. 3 and 4 were the lake ice branch's own too)
 GEO_N = 9               # nodes a side of the geodetic grid over a texture (lat, lon, curvature drop, snowline)
 FIELD_PAD_CELLS = 1     # cells past the square a spec holds (the texels near its edge blend with them)
 
@@ -244,8 +244,8 @@ Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry 
 # and whoever shows it marks it and draws it again once the read is whole (earthd.Server.snow_short_probe);
 # head: what sig hashes before the field, _sig; dry: without a water mask its lake ice is never read, snow_lakes_in;
 # west: its box's west longitude, which the field's and the packs' windows start from (look: nodes past the date line);
-# woods: a lake can be frozen in it without a water mask, so look() reads the ground its woods are told by; it follows from
-# the packs and the field, both in sig;
+# woods: it can have a lake of the pack's, without a water mask, so look() reads the ground its woods are told by; it follows
+# from the packs, in sig;
 # lakes: (small, wide): which of the field's lake ice it reads, _ice_read's; told from the packs, so not in sig: drawn)
 
 # What a texture was drawn from, as whoever shows it keeps it with that texture (earthd.TileInfo.snow_drawn) and gives it
@@ -550,16 +550,6 @@ def _ice_read(win, small, wide, heights=None):
     return _merged(*win[:3], idx, tables, counts)
 
 
-def _has_ice(win):
-    """Has any table of a field window (_window) frozen (small, wide) lakes?"""
-    if win is None:
-        return False, False
-    tables, counts = win[4], win[5]
-    if tables.shape[2] == S1_COLS:
-        return tuple(bool(tables[:, :, k].any()) for k in (S1_SNOW_COLS, S1_SNOW_COLS + 1))
-    return (bool(counts[:, 16].any()),) * 2
-
-
 def _merged(res, ci0, cj0, idx, tables, counts):
     """A field window with its equal tables one (in the raster's order) and those of no cell of it gone."""
     first, keep, at = {}, [], {}
@@ -659,9 +649,8 @@ def spec_for_box(south, west, north, east, roads=True, water=True, level_m=None)
         small = wide = True
     if win is not None:
         win = _ice_read(win, True, wide, field.lake_heights(*box))
-    # (a small lake, or a wide one's narrow end, with the small lakes' ice; a wide one with its own)
-    ice = _has_ice(win)
-    woods = narrow and ice[0] or broad and ice[1]
+    # (a lake of the pack's in it, frozen or open: what stands out of it is land)
+    woods = narrow or broad
     spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, not small, west, woods, (True, wide))
     if not roads:
         spec = without_roads(spec)
@@ -734,7 +723,7 @@ def spec_for_square(frame, x0, y0, size, roads=True, water=True, level_m=None):
     return spec_for_box(*box_of(frame, x0, y0, size), roads=roads, water=water, level_m=size if level_m is None else level_m)
 
 
-# The ground a frozen lake's woods are told by (snowlook.rs Ground: what rises out of the lake and is green in the photo is
+# The ground a lake's woods are told by (snowlook.rs Ground: what rises out of the lake and is green in the photo is
 # no ice): heights at most this far apart (m), but no more than WOOD_NODES a side, so a wide texture's are farther (from
 # WOOD_STEP_MAX on: none). Its nodes are those of the tile's own square, its side halved and halved again, whatever gutter
 # the texture has: a tile and its neighbours read the same points, and see the same shore. Those of the four tiles a zoom
@@ -787,7 +776,7 @@ def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None, hei
     uy0, i east from ux0], spacing usp: its tile's own square, without a gutter, or a terrain block's photo and some metres
     round it, rockface.block_axes), or None (no spec / no heights). road: its
     plow classes per texel (road_classes), or None. heights: the DEM's sampler for lake_ground, read only where the texture
-    can have a frozen lake to draw (Spec.woods) and no map mask (None: its woods are drawn as part of the lake)."""
+    can have a lake to draw (Spec.woods) and no map mask (None: its woods are drawn as part of the lake)."""
     if spec is None:
         return None
     if getattr(spec, "short", False):   # (made without a pack it should have had: not kept, rule K)
