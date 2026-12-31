@@ -1037,6 +1037,29 @@ class SurfaceTest(unittest.TestCase):
         s.urban(*at)                                    # (outside: never)
         self.assertEqual(len(asked), 1)
 
+    def test_a_wait_in_vain_that_ends_a_little_early_is_one(self):
+        """Windows ends a wait up to a clock tick early: a few ms seemed left, and every next tile waited in vain again."""
+        import concurrent.futures as cf
+        import threading
+        md = FakeMapData(lambda key: roads.URBAN_CLASS)
+        md.has = lambda key, layer: False
+        gate, waits, wait = threading.Event(), [], cf.wait
+        self.addCleanup(gate.set)
+        md.layer_arrays = lambda key, layer, kind: gate.wait(5)
+        s = sf.Surface(md)
+        self.addCleanup(s.close)
+        at = np.array([LAT]), np.array([LON])
+
+        def early(fs, timeout):
+            waits.append(timeout)
+            return wait(fs, timeout=timeout * 0.5)
+        with unittest.mock.patch.object(cf, "wait", early):
+            for _tile in range(2):
+                with s.covered(0.2):
+                    s.urban(*at)
+                    s.urban(*at)
+        self.assertEqual(waits, [0.2])
+
     def test_prefetch_queues_the_cells_around_once_per_move(self):
         md = FakeMapData(lambda key: 30)
         s = sf.Surface(md)
