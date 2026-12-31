@@ -856,7 +856,7 @@ class DrawnFromTest(unittest.TestCase):
         self.assertEqual((self.drawn[key].short, self.listed(key)), (bool(down), False))
         return key
 
-    def fail(self, *down):
+    def away(self, *down):
         self.down = set(down)
 
     def settled(self, key, listed):
@@ -888,7 +888,7 @@ class DrawnFromTest(unittest.TestCase):
                             elif why == "snow":
                                 self.weather(self.field_of(8, 0))
                                 self.assertTrue(self.listed(key))
-                            self.swap(key, how, out=lambda: self.fail(*(("east",) if new_short else ())))
+                            self.swap(key, how, out=lambda: self.away(*(("east",) if new_short else ())))
                             old = how != "committed"
                             self.assertEqual(self.marked(key), old_short if old else new_short)
                             if old and why == "pending":
@@ -903,17 +903,17 @@ class DrawnFromTest(unittest.TestCase):
         for how in self.HOW:
             with self.subTest("the candidate's", how=how):
                 key = self.begin((8, 0))
-                self.swap(key, how, out=lambda: self.fail("east"), photo=wide)
+                self.swap(key, how, out=lambda: self.away("east"), photo=wide)
                 self.settled(key, how == "committed")
         for how in ("committed", "same", "refused"):
             with self.subTest("the old one's, by a change", how=how):
                 key = self.begin((8, 0), ("east",))
-                self.swap(key, how, out=self.fail, staged=wide)
+                self.swap(key, how, out=self.away, staged=wide)
                 if how == "same":       # (nothing staged: the change comes after)
                     wide()
                 self.settled(key, how != "committed")
         key = self.begin((8, 0), ("east",))
-        self.swap(key, "committed", out=self.fail, staged=lambda: self.assertEqual(self.look(), {key}))
+        self.swap(key, "committed", out=self.away, staged=lambda: self.assertEqual(self.look(), {key}))
         self.settled(key, False)
 
     def test_a_change_during_a_swap_is_not_missed(self):
@@ -1149,7 +1149,7 @@ class DrawnFromTest(unittest.TestCase):
                     key, how = rnd.choice(self.BLOCKS), rnd.choice(self.HOW)
                     before = {k for k in keys if self.listed(k)}
                     down = set(rnd.sample(("east", "west"), rnd.choice((0, 0, 1, 2))))
-                    steps_at = {"out": lambda: self.fail(*down)}
+                    steps_at = {"out": lambda: self.away(*down)}
                     when = rnd.choice((None, None, "photo", "staged", "late"))
                     if when is not None:
                         steps_at[when] = lambda: self.weather(self.cells(rnd, self.field.cells, rnd.choice((0.1, 1.0))))
