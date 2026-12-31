@@ -33,6 +33,7 @@ import earthd  # noqa: E402
 S, C = earthd.Server, earthd.Connection
 KEY = (1, 0.0, 0.0)
 RECORD = hasattr(S, "_base_rec")        # (dev had no record of the shown photo: the walk runs against it too)
+SNOW = SimpleNamespace(lakes=(0, 0), short=False)       # (what a full photo is drawn from is known, a stand-in's is not)
 
 # The refresh: asked for; its photo rendered (a thread: the marks); that taken by the loop onto the entry; kept in the
 # revisit cache, then sent.
@@ -102,7 +103,7 @@ class Walk:
         self.made[name] = (srv.snow_gen, lacks)
         srv.base_pending[KEY] = frozenset(("naip",) if lacks else ())
         (srv.base_stale.add if lacks else srv.base_stale.discard)(KEY)
-        S._base_snow_note(srv, name, srv.snow_gen)
+        S._base_snow_note(srv, name, srv.snow_gen, *((earthd.snowcovermod.drawn(SNOW),) if RECORD else ()))
         return name
 
     def stand_in(self, *_a, **_k):
@@ -336,7 +337,7 @@ def walk():
     with contextlib.ExitStack() as cm:
         for obj, name, fn in (
                 (earthd.fast._ef, "photo_refresh_key", lambda *a: now[0].pick(*a)), (earthd.fast, "require", lambda *a: None),
-                (asyncio, "wait_for", lambda *a: now[0].wait_for(*a)), (S, "base_snow", lambda *a, **k: None),
+                (asyncio, "wait_for", lambda *a: now[0].wait_for(*a)), (S, "base_snow", lambda *a, **k: SNOW),
                 (C, "_base_backoff_probe", lambda *a: None), (log, "disabled", True),
                 (cutbanks, "add", lambda info, _dir: info.update(cutBanks="banks")),
                 (cliffsettings, "SETTINGS", SimpleNamespace(projected=True))):

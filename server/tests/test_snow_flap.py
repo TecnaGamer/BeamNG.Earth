@@ -1621,6 +1621,19 @@ class SwapPhotoTest(unittest.TestCase):
                     m.swap(key, how, photo=change)
                     self.assertEqual((m.mod, m.listed(key)), ({}, bool(change)))
 
+    def test_a_block_with_a_stand_in_is_listed_at_publication_too(self):
+        """A stand-in made after the snow changed may show the old snow (its far textures'), its record cannot say so: the
+        new block's outdated photo, published late, lists the block, as on dev."""
+        m, (key, _deliver) = self.m, self.bare()
+
+        def then():
+            self.snow()
+            m.refresh(key, fails="early")       # (the change's own mark is gone)
+            self.earthd.Server._quick_later(m.srv, m.anchor, *key[1:])
+            self.assertEqual((m.mod, m.listed(key)), ({key: "quick"}, False))
+        m.swap(key, "late", photo=then, heard=lambda: None)
+        self.assertEqual((m.mod, m.listed(key)), ({key: "quick"}, True))
+
     def test_a_refresh_looks_at_what_is_owed(self):
         """The photo of a swap given up took the block off the list; base_refresh itself puts it back for its snow."""
         for change in (None, self.snow):
