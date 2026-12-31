@@ -1390,6 +1390,7 @@ for _name in [n for n in dir(RestTest) if n.startswith("test_")]:
     for _case in (CutTest, TagTest):
         if _name not in vars(_case):
             setattr(_case, _name, None)
+del _case           # (a second name of a test class: its tests would run twice)
 
 
 class LifeTest(Case):
