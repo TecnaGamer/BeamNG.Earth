@@ -76,6 +76,8 @@ pub enum Kind {
     /// WebP heights, not compressed, as server/mtarchive.py reads them: an
     /// entry of length 0 is an absent tile, and leaves are read in file order.
     Elevation,
+    /// The project's map cells (server/bnwt.py, Part), not compressed again.
+    Cells,
 }
 
 /// Read header, directories and data through the same source. Supply
@@ -134,6 +136,7 @@ impl<S: Source> Archive<S> {
                 "vector",
             ),
             Kind::Elevation => ((h.tile_compression, h.tile_type) == (1, 4), "elevation"),
+            Kind::Cells => ((h.tile_compression, h.tile_type) == (1, 0), "cell"),
         };
         if !matches!(h.internal_compression, 1 | 2) || !tiles {
             return Err(format!("unsupported {what} archive"));
@@ -159,6 +162,10 @@ impl<S: Source> Archive<S> {
             leaves: Cache::new(leaf_bytes, 256),
             bodies: Cache::new(tile_bytes, 4096),
         })
+    }
+
+    pub fn source(&self) -> &S {
+        &self.source
     }
 
     pub fn header(&self) -> &Header {
@@ -211,7 +218,7 @@ impl<S: Source> Archive<S> {
             },
             |wanted| {
                 let mut order: Vec<(usize, Span)> = wanted.into_iter().enumerate().collect();
-                if kind == Kind::Elevation {
+                if kind != Kind::Vector {
                     order.sort_by_key(|&(_, span)| span);
                 }
                 let tables: Result<BTreeMap<_, _>, String> = order

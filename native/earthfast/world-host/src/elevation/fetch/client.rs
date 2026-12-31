@@ -452,7 +452,7 @@ impl Client {
     /// A good answer after a few attempts (Rules), each of them one `ask`. The
     /// caller checks what the answer says: that is no fault of the host.
     /// Blocks: call it on a thread of its own.
-    pub(super) fn send(
+    pub(crate) fn send(
         &self,
         limit: usize,
         stop: &AtomicBool,

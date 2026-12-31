@@ -312,7 +312,10 @@ mod web {
 
         fn range(&self, url: &str, bytes: Range<u64>, if_match: &str) -> Result<Part, Lost> {
             let last = bytes.end.saturating_sub(1);
-            let request = self.0.get(url).header("If-Match", if_match);
+            let mut request = self.0.get(url);
+            if !if_match.is_empty() {
+                request = request.header("If-Match", if_match);
+            }
             let request = request.header("Range", format!("bytes={}-{last}", bytes.start));
             let response = request.call().map_err(cause)?;
             // Any other answer can bring the whole file.

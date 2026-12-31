@@ -37,7 +37,7 @@ const SWITCH: Rules = Rules {
     delay: 0.,
 };
 /// The tile host, but given up earlier (netfetch's lane "cip").
-const CELLS: Rules = Rules {
+pub(super) const CELLS: Rules = Rules {
     attempts: 2,
     delay: 0.25,
     ..Rules::TILES

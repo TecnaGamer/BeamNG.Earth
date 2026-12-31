@@ -171,9 +171,14 @@ impl Index {
 
     /// The file that has the cell if it has any content.
     pub fn part(&self, x: u16, y: u16) -> Option<&Part> {
+        self.place(x, y).map(|i| &self.parts[i])
+    }
+
+    /// Its number in `parts`.
+    pub fn place(&self, x: u16, y: u16) -> Option<usize> {
         let id = checked_tile_id(ZOOM, x.into(), y.into())? as u32;
         let after = self.parts.partition_point(|p| p.first <= id);
-        self.parts[..after].last().filter(|p| id <= p.last)
+        after.checked_sub(1).filter(|&i| id <= self.parts[i].last)
     }
 }
 
@@ -187,7 +192,7 @@ fn rectangle(v: &Value) -> Option<[u16; 4]> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -216,6 +221,11 @@ mod tests {
                  "first": 352365855, "last": 352423242, "sha256": "e83a"},
             ],
         })
+    }
+
+    /// For the tests of the downloads.
+    pub(in super::super) fn doc() -> (Value, Wanted<'static>) {
+        (published(), WANT)
     }
 
     fn read(doc: &Value) -> Result<Index, Refused> {
