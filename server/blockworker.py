@@ -5670,6 +5670,10 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     k = _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex)
     got = revisit.load(_s.cache_dir, "far", k)
     quick = bool(tex.get("quick"))      # (the 3D map's quick render: never kept, its sharper one comes later)
+    # Driving through new cells: still read prebuilt geometry and textures. Only
+    # suppress the second, persistent copy of a finished anchor tile. The caller
+    # writes the normal full-detail game shape. Global and spawn tiles stay warm.
+    moving = tex.get("moving") and tex.get("keep_fin") and getattr(getattr(_s, "md", None), "cip", None) is not None
     if got is not None:
         blobs, extra = got
         # (a kept file: hard-linked, nothing written; the entry's mask or none, never a file left before: r276a P1)
@@ -5677,13 +5681,13 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
         revisit.place(blobs["tex.dds"], tex["path"])
         built, got = _built_from(blobs["built.npz"], extra), (int(extra["tex_bytes"]), extra["used"])
         built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
-        if not quick:
+        if not quick and not moving:
             _keep_fin(k, built, tex, mask_here, got, lat, lon, revisit.taken(built.revisit_faults))
         return built, got
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         built, got = _far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask)
     mask_here = getattr(built, "road_mask", None)       # (the render's own mask: _far_tile_, put_road_mask)
-    if got is not None and revisit.ON and f0.complete and not quick:
+    if got is not None and revisit.ON and f0.complete and not quick and not moving:
         try:
             import cip
             where = _where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),

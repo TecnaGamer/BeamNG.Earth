@@ -67,11 +67,11 @@ def replay(folder, ter, jpg, runs):
         _, _, _, reference, _ = surface._read_ter(str(ref))
         changed = grid != reference
         touched = {int(i) for i in set(grid[changed]) | set(reference[changed])}
-        info = dict(ter=src.name, layers=surface.mask_names("original"))
+        info = dict(ter=src.name, layers=surface.write_masks(grid, tmp, "original", south_first=True))
         for i in range(runs):
             names = f"late_{i}.png", f"late_{i}.ter"
             result = []
-            times.append(measure(lambda: result.append(surface.photo_revision(tmp, info, names, rgb))))
+            times.append(measure(lambda: result.append(surface.photo_revision(tmp, dict(info), names, rgb))))
             out = result[0]
             if not count:
                 if out is not None or (d / names[1]).exists():

@@ -5965,11 +5965,11 @@ class Server:
         pool = _provisional_pool(self)
         defer_photo = False
         if native.provisional_photo(detail, detail and self.imagery is not None, None):
-            # On a cold CIP start the generated photo and the provisional worker
+            # On a cold CIP start the detailed photo and the provisional worker
             # both decode and join the same city roads. Let the worker publish
             # its joins before starting the full photo. The preview still runs
             # beside the heights. Warm photos keep their original head start.
-            defer_photo = (staging.DEFER_PHOTO and pool is not None and PROVISIONAL_ELSEWHERE and genground.ON
+            defer_photo = (staging.DEFER_PHOTO and pool is not None and PROVISIONAL_ELSEWHERE
                            and getattr(getattr(self, "mapdata", None), "cip", None) is not None
                            and getattr(self, "speed", 0.) < QUICK_SYNC_MAX_V
                            and not Server.base_kept(self, anchor, x, y))
@@ -6954,7 +6954,7 @@ class Server:
                 info["stages"]["baseWait"] = time.perf_counter() - t1
                 info["stages"]["baseLater"] = 1.0
                 key = (anchor.id, cx, cy)
-                if staging.GROUND and info.get("ter") and info.get("layers"):
+                if (staging.GROUND or plancachemod.CIP_PLANS) and info.get("ter") and info.get("layers"):
                     # The same first photo can serve the provisional and graded
                     # builds. Only its graded callback may correct materials.
                     base.add_done_callback(lambda f: self._base_later(key, f, expected=info))
@@ -6971,11 +6971,14 @@ class Server:
                 self.base_stale.add((anchor.id, cx, cy))
                 self.base_skipped.add((anchor.id, cx, cy))
                 self.quick_pool.submit(self._quick_later, anchor, cx, cy)
-            prepared = "_terrain" in info and surfacemod.finish_terrain(self.out_dir, info, photo[0] if photo else None)
+            remember = (staging.GROUND or plancachemod.CIP_PLANS) and not info.get("provisional")
+            prepared = "_terrain" in info and surfacemod.finish_terrain(
+                self.out_dir, info, photo[0] if photo else None, remember=remember)
             if photo and info.get("layers") and info.get("ter"):
                 if not prepared:
                     try:                # lawns only where the photo is green (before the game reads the block)
-                        surfacemod.photo_lawns(self.out_dir, info["ter"], info["layers"], photo[0])
+                        surfacemod.photo_lawns(self.out_dir, info["ter"], info["layers"], photo[0],
+                                               remember=info if remember else None)
                     except Exception as e:
                         log.info("photo lawns %s: %s", (anchor.id, cx, cy), e)
                 Server._snow_layers(self, anchor, cx, cy, info, got[3] if len(got) > 3 else None)
@@ -7102,7 +7105,8 @@ class Server:
             if not current():
                 self.retire_terrain(new - old)
                 return
-            info.update(ter=ter, layers=layers)
+            info.update(ter=ter, layers=layers, _photo_sources=snapshot["_photo_sources"],
+                        _photo_masks=snapshot["_photo_masks"])
             self.retire_terrain(old - new)
             log.info("photo revision %s: %d samples corrected", key, count)
             for c in list(self.connections):
@@ -8638,6 +8642,8 @@ class Server:
                     tex["fin"] = {s.name: im._fin_sigs.setdefault(s.name, im._fin_sig(s)) for s in im.chain}
                 if not raw_quick and self.fin_name_len():   # (a final texture: kept for the bulk restore)
                     tex["keep_fin"] = self.fin_name_len()
+                    if staging.DRIVE and not quick and getattr(self, "speed", 0.) > 2.0:
+                        tex["moving"] = True
                 if raw_quick:
                     tex["quick"] = quick        # (driving: every photo, fetched first if missing; the map: what is there)
                 elif quick:     # (the 3D map: what is on disk now, the slow hosts' photos downloaded meanwhile)
@@ -10457,6 +10463,8 @@ def _collect_far(self, conn, server, aid, first_ramp, vfs_dir, fmt4):
         # The published record may disappear between the error and delivery reads.
         action = batch.publication(failed, cached, info is not None, renew)
         if action == "failed":
+            if staging.DRIVE and isinstance(exc, demmod.DemUnavailable):
+                _far_dem_failed(conn, aid, ck, time.monotonic())
             logger.error("far tile %s of anchor %d failed: %r", tile.key, ck[0], exc,
                          exc_info=exc if _far_result(batch.first_failure, i) else None)
             _far_result(batch.fail, i)
@@ -10546,6 +10554,31 @@ ANCHOR_TILE_FILES = ("roads", "road", "walks", "walkcol", "deck", "bld", "bldcol
                      "rs", "rx", "rail", "railcol", "tunnel", "buscol")
 
 
+def _far_dem_failed(conn, aid, ck, now):
+    """A regroup can immediately ask again for the same missing elevation. Only delay
+    this connection's far builds. Never cache a failed height or hold the near terrain."""
+    if getattr(conn, "_dem_retry_anchor", None) != aid:
+        conn._dem_retry_anchor, conn._dem_retry = aid, {}
+    retry = conn._dem_retry
+    until, delay = retry.pop(ck, (now, 0.))
+    delay = min(10., 2 * delay) if delay and now - until < 30. else 1.
+    if len(retry) >= 256:
+        retry.pop(next(iter(retry)))
+    retry[ck] = now + delay, delay
+
+
+def _far_dem_wait(conn, aid, tiles, now):
+    if getattr(conn, "_dem_retry_anchor", None) != aid:
+        return set()
+    waiting = set()
+    for ck, (until, _) in list(conn._dem_retry.items()):
+        if ck in tiles or now - until >= 30.:
+            del conn._dem_retry[ck]
+        elif now < until:
+            waiting.add(ck)
+    return waiting
+
+
 def _pump_far(self, conn, server, anchor, aid, teleport, workers, g_cap, graded_top, restoring, prefetch):
     """Run host effects between the far scheduler's decisions on the connection loop."""
     if anchor is None:
@@ -10556,6 +10589,9 @@ def _pump_far(self, conn, server, anchor, aid, teleport, workers, g_cap, graded_
         # The server owns a live set of (anchor, key) reservations. Use only plain sets in Rust.
         if type(restoring) is not set:
             restoring = set(restoring)
+        if staging.DRIVE and getattr(conn, "_dem_retry", None):
+            # A private exclusion set for this pass. Do not reserve server slots.
+            restoring = restoring | _far_dem_wait(conn, aid, server.tiles, time.monotonic())
         while (tile := builds.select(restoring)) is not None:
             future = server.tile(anchor, tile)
             builds.submitted(future, bool(future.done()))
@@ -13947,8 +13983,9 @@ class Connection:
                 gen0, snow = getattr(s, "snow_gen", 0), Server.base_snow(s, anchor, key[1], key[2])
                 # (its final photo kept in the revisit cache, this version's: taken, not painted again; a block built
                 # again whose photo was skipped (a fast player's prefetch) had it painted again every time)
+                photo = []
                 name, _bk = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                    s._base_from_revisit, anchor, key[1], key[2], [], rev, False, snow=snow))
+                    s._base_from_revisit, anchor, key[1], key[2], photo, rev, False, snow=snow))
                 kept = name is not None
                 # (each step's own faults, in the thread it runs in: revisit.scoped_call)
                 bk, f0 = (s.base_revisit_key(anchor, key[1], key[2], snow=snow) if not kept else None), []
@@ -13956,12 +13993,12 @@ class Connection:
                     # (in the block process: from the finished tiles with the analyses on; they were all rendered
                     # here, 121 of a warm 8 min drive at 150 mph, beside the event loop, 2026-11-04)
                     name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                        revisitmod.scoped_call, s._base_elsewhere, anchor, key[1], key[2], pool, [], False, rev,
+                        revisitmod.scoped_call, s._base_elsewhere, anchor, key[1], key[2], pool, photo, False, rev,
                         snow=snow))
                     f0.append(b)
                 if name is None and not kept:
                     name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                        revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, snow=snow))
+                        revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, photo=photo, snow=snow))
                     f0.append(b)
                 snowed = False
                 if name is not None and not kept and Server._snow_block_since(s, gen0, key):
@@ -13991,6 +14028,12 @@ class Connection:
                                                and after is not None and after == before, gen0, pick)
                 if bk is not None:          # (the place's final photo: a later visit's first takes it, revisit)
                     await self.loop.run_in_executor(s.hm_pool, s._base_keep, anchor, key[1], key[2], bk, name, f0)
+                # The original photo may have been skipped or only a partial render.
+                # Use the final full-resolution RGB before JPEG quantisation.
+                if ((staging.GROUND or plancachemod.CIP_PLANS) and photo and snow is None and not snowed
+                        and info is pick["info"] and info.get("ter") and info.get("layers")
+                        and not info.get("provisional") and not after and info.get("base") == name):
+                    s._photo_revision(key, info, photo[-1])
                 # A predicted block still on the server carries this photo in its first terrain message.
                 if key in getattr(s.hm_sent, "ever", s.hm_sent) or key in s.hm_committed:
                     s.note_base(key, name)

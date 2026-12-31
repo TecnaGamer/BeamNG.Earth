@@ -121,6 +121,26 @@ class BaseRefreshBackoff(unittest.TestCase):
             self.pose(dt)
 
     # --- the loop ---------------------------------------------------------------------------------------------------
+    def test_plan_mode_corrects_only_the_final_photo_of_the_same_block(self):
+        info = self.s.hm[KEY]
+        info.update(ter="here.ter", layers=["mask"])
+        photo = object()
+        self.s._photo_revision = mock.Mock()
+        original = self.s._base_elsewhere
+
+        def render(*args, **kwargs):
+            name = original(*args, **kwargs)
+            args[4].append(photo)
+            return name
+        self.s._base_elsewhere = render
+        self.pending[KEY] = [frozenset({GEN}), frozenset()]
+        with mock.patch.object(earthd.plancachemod, "CIP_PLANS", True):
+            self.pose()
+            self.s._photo_revision.assert_not_called()
+            self.clock.t = 1005.
+            self.pose()
+            self.s._photo_revision.assert_called_once_with(KEY, info, photo)
+
     def test_no_progress_renders_at_most_twice(self):
         """base_ready True and every render back with the same pending: 50 poses in 5 s, one render (at the first
         pose: never none) and the next at 5 s (before: one a pose)."""

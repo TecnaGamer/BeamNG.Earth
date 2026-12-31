@@ -227,6 +227,23 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await s._photo_revision(key, info, rgb))
         self.assertEqual(len(sent), 2)
 
+    async def test_a_replacement_photo_restores_only_original_lawn_and_masks(self):
+        import surface
+        _, key, info, sent, rgb = self.late_photo()
+        s = self.s
+        original = Path(s.out_dir, info["ter"]).read_bytes()
+        layers = [Path(s.out_dir, n).read_bytes() for n in info["layers"]]
+        await s._photo_revision(key, info, rgb)
+        await asyncio.sleep(0)
+        self.assertNotEqual(Path(s.out_dir, info["ter"]).read_bytes(), original)
+        rgb[:, :, 1] = 200
+        await s._photo_revision(key, info, rgb)
+        await asyncio.sleep(0)
+        self.assertEqual(Path(s.out_dir, info["ter"]).read_bytes(), original)
+        self.assertEqual([Path(s.out_dir, n).read_bytes() for n in info["layers"]], layers)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(len(info["_photo_sources"][surface.LAWN]), 64 * 64 // 8)
+
     async def test_old_photo_callback_cannot_replace_current_base(self):
         _, key, info, sent, rgb = self.late_photo()
         future = Future()

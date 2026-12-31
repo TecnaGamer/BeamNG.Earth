@@ -203,6 +203,54 @@ class FarRestoreTest(unittest.TestCase):
                 blockworker.far_tile(*args)
             self.assertTrue(revisit.has(self.cache, "far", "other"))
 
+    def test_motion_reads_existing_tiles_without_populating_new_anchor_entries(self):
+        import blockworker
+        from types import SimpleNamespace
+        from unittest import mock
+
+        state = SimpleNamespace(cache_dir=self.cache, md=SimpleNamespace(cip=object(), versions=lambda: {}))
+        tex = {"path": self.tex_src, "px": self.PX, "chain": ["usgs"], "tone": 1.0,
+               "leaf_on": True, "season_mode": "auto", "keep_fin": len(self.NAME), "moving": True}
+        args = (1, LAT0, LON0, ff.Tile(3, 1, 2), 14, None, 13, False, self.LAYOUT, tex)
+        with (mock.patch.object(blockworker, "_s", state),
+              mock.patch.object(blockworker, "_far_tile_key", return_value="drive"),
+              mock.patch.object(blockworker, "_far_tile", return_value=(self.built, (850, {"usgs": 3}))) as render):
+            built, got = blockworker.far_tile(*args)
+            self.assertIs(built, self.built)
+            self.assertEqual(got, (850, {"usgs": 3}))
+            self.assertFalse(revisit.has(self.cache, "far", "drive"))
+            self.assertFalse(farrestore.has(self.cache, farrestore.key("drive", self.PX, len(self.NAME))))
+            state.md.cip = None
+            blockworker.far_tile(*args)
+            self.assertTrue(revisit.has(self.cache, "far", "drive"))
+            state.md.cip = object()
+            tex["path"] = os.path.join(self.root, "read.dds")
+            _, restored = blockworker.far_tile(*args)
+            self.assertEqual(render.call_count, 2)
+            self.assertEqual(restored, got)
+            self.assertEqual(Path(tex["path"]).read_bytes(), Path(self.tex_src).read_bytes())
+
+    def test_far_elevation_wait_expires_and_does_not_hide_recovered_tiles(self):
+        import earthd
+        from types import SimpleNamespace
+        c = SimpleNamespace()
+        key = (0, "global")
+        t = 0.
+        for delay in (1, 2, 4, 8, 10, 10):
+            earthd._far_dem_failed(c, 1, key, t)
+            t += delay
+            self.assertEqual(earthd._far_dem_wait(c, 1, {}, t - .01), {key})
+            self.assertEqual(earthd._far_dem_wait(c, 1, {}, t), set())
+        earthd._far_dem_failed(c, 1, key, t)
+        self.assertEqual(earthd._far_dem_wait(c, 2, {}, t), set())
+        self.assertEqual(earthd._far_dem_wait(c, 1, {key: object()}, t), set())
+        self.assertEqual(c._dem_retry, {})
+        for i in range(300):
+            earthd._far_dem_failed(c, 2, (2, i), t)
+        self.assertEqual(len(c._dem_retry), 256)
+        self.assertEqual(earthd._far_dem_wait(c, 2, {}, t + 31), set())
+        self.assertEqual(c._dem_retry, {})
+
     def test_texture_kept_with_its_regions_to_come(self):
         """Server.keep_texture keeps a far texture whose only corrections to come are colour-match / de-shadow regions
         with them (kept_pending gives them back), not one with a quick render's photos to come."""

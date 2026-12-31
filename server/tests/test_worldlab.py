@@ -1954,6 +1954,24 @@ class CaptureTest(Base):
         np.testing.assert_allclose([ask["px"], ask["py"]], [p.x, p.y])
         np.testing.assert_allclose([p.x, p.y], [-293.4, 377.5], atol=1.0)
 
+    def test_follow_does_not_request_an_extra_block_while_approaching_the_new_centre(self):
+        sent = []
+        p = self.player(sent)
+        p.aid, p.block = 1, (0., 384., 1024.)
+        p._origin = lambda *args: False
+        # 24 m/s north, just committed the block at y=384. A symmetric distance
+        # check alone requests y=512, even though the player is driving into 384.
+        for p.y in (249., 256., 384., 512.):
+            p.follow(0., 24.)
+        self.assertFalse(sent)
+        p.y = 513.
+        p.follow(0., 24.)
+        self.assertEqual([m["cy"] for m in sent], [768.])
+        self.assertTrue(capture.centre_ahead(0, 0, 0, 3, 0, 384))
+        for args in ((0, 2, 0, 384), (0, -24, 0, 384), (24, 0, 0, 384),
+                     (0, 51.2, 0, 384), (0, 24, 0, 385), (0, 24, 0, 384, True)):
+            self.assertFalse(capture.centre_ahead(0, 0, *args))
+
     def test_the_origin_moves_as_the_mods(self):
         """rebase.lua: asked for 300 m before the distance, shown at it, asked again 5 s after an error, and again when
         the block that came is not round the car."""

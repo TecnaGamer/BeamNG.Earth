@@ -1,5 +1,7 @@
 """A pre-generated plan may substitute only for its own complete local result."""
+import hashlib
 import json
+import shutil
 import os
 from pathlib import Path
 import struct
@@ -121,6 +123,38 @@ class InstructionsTest(unittest.TestCase):
         self.assertTrue(self.client.is_short(KEY))
         self.client.fresh = True
         self.assertIsNone(self.client.load(KEY))
+
+    def test_multiple_runs_are_order_independent_and_each_range_decodes(self):
+        other = self.run.with_name("other")
+        shutil.copytree(self.run, other)
+        second = (14, KEY[1] + 1, KEY[2])
+        self.write(second)
+        first = build_cip_plans.build(self.run, self.dest, include=[other], ranges=True)
+        packed = self.pack.read_bytes()
+        self.assertEqual(first["sha256"], hashlib.sha256(packed).hexdigest())
+        self.assertEqual((first["cells"], first["duplicates"]), (2, 1))
+        at = first["index_bytes"]
+        for identity, item in sorted(first["ranges"].items(), key=lambda kv: kv[1]["offset"]):
+            self.assertEqual(at, item["offset"])
+            record = packed[at:at + item["length"]]
+            self.assertEqual(record[:32], cipplans.digest(identity, record[32:]))
+            key = tuple(map(int, item["cell"].split("_")))
+            self.assertIn(key, (KEY, second))
+            self.assertTrue(cipplans.decode(key, record[32:]))
+            at += len(record)
+        self.assertEqual(at, len(packed))
+        build_cip_plans.build(other, self.dest, include=[self.run])
+        self.assertEqual(self.pack.read_bytes(), packed)
+
+    def test_conflicting_runs_do_not_publish(self):
+        other = self.run.with_name("other")
+        shutil.copytree(self.run, other)
+        packed = self.pack.read_bytes()
+        self.heights[0] = 10.
+        self.write(KEY)
+        with self.assertRaisesRegex(ValueError, "conflicting plans"):
+            build_cip_plans.build(self.run, self.dest, include=[other])
+        self.assertEqual(self.pack.read_bytes(), packed)
 
     def test_ineligible_marker_not_exported(self):
         with patch.object(revisit, "endpoint_session", return_value=True):

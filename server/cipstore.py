@@ -11,6 +11,7 @@ import hashlib
 import os
 import struct
 import tempfile
+import time
 
 import fast
 import pmtiles
@@ -30,7 +31,7 @@ class Store:
         self.identity = f"cips1/{release}/{build}/".encode()
         # Bounded per reader (at most 8 MiB of BCIP payloads). Still stat on
         # each lookup so a pruning pass immediately makes a pack a miss.
-        self._load = lru_cache(maxsize=16)(self._load)
+        self._load = lru_cache(maxsize=16)(self._read_file)
         self.bad = set()
 
     def path(self, px, py):
@@ -40,11 +41,14 @@ class Store:
         path = self.path(px, py)
         try:
             st = os.stat(path)
-            return self._load(path, px, py, st.st_size, st.st_ino, st.st_mtime_ns)
+            # A same-size rewrite within one filesystem timestamp tick can
+            # otherwise hide damage in the LRU. Verify very recent files afresh.
+            read = self._load if time.time_ns() - st.st_mtime_ns > 20_000_000 else self._read_file
+            return read(path, px, py, st.st_size, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
         except (OSError, ValueError):
             return {}
 
-    def _load(self, path, px, py, length, inode, mtime):
+    def _read_file(self, path, px, py, length, inode, mtime, ctime):
         # inode and mtime are part of the cache key. Never cache I/O failures.
         if not 36 < length <= MAX_PACK:
             return {}

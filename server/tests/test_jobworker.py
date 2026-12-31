@@ -933,7 +933,13 @@ jobworker.start = start""", start=True)
             self.cover_file("").mkdir(parents=True, exist_ok=True)
             if self.sea:
                 return self.cover_file("404").write_bytes(b"")
-            self.put(self.cover_file("size"), str(self.size).encode())
+            # Separate block requests share this immutable size. Windows may
+            # still have the first copy open when the next request arrives.
+            size = self.cover_file("size")
+            if size.exists():
+                self.assertEqual(size.read_bytes(), str(self.size).encode())
+            else:
+                self.put(size, str(self.size).encode())
             for z, file, i in keys:
                 self.assertEqual((z, file), (16, (90 - 48) // 3 * 120 + (6 + 180) // 3))
                 if i in self.blocks:

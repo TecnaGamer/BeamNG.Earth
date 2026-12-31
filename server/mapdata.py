@@ -2826,7 +2826,9 @@ class _Measuring(MapData):
         return self
 
     def layer_arrays(self, key, layer, kind="demand", together=()):
-        return self._base.layer_arrays(key, layer, kind, together)
+        if together:
+            return self._base.layer_arrays(key, layer, kind, together)
+        return self._base.layer_arrays(key, layer, kind)
 
     def osm_tags_build(self, network=True):
         return self._base.osm_tags_build(network)

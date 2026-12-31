@@ -300,6 +300,14 @@ def follow_target(x, y, vx=0.0, vy=0.0, big=False):
     return centre_near(x + vx * k, y + vy * k, x, y, big)
 
 
+def centre_ahead(x, y, vx, vy, cx, cy, big=False):
+    """follow.lua centreAhead. After a commit the new centre can still be in front of the car."""
+    grid, _, _, _, ahead, least = FOLLOW[big]
+    v2 = vx * vx + vy * vy
+    return (least > 0 and v2 > 4 and v2 * ahead * ahead < least * least
+            and (cx - x) * vx + (cy - y) * vy > 0 and max(abs(cx - x), abs(cy - y)) <= least + grid)
+
+
 def centre_near(tx, ty, x, y, big=False):
     """The block centre nearest to (tx, ty) that a car at (x, y) is within reach of (follow.lua centreNear)."""
     grid, reach = FOLLOW[big][0], FOLLOW[big][3]
@@ -675,9 +683,9 @@ class Player:
         away = max(abs(self.x - cx), abs(self.y - cy))
         _grid, ask, show = FOLLOW[self._big()][:3]
         if self.next is not None:
-            if away >= show:
+            if away > show:
                 self.commit_block(self.next)
-        elif away >= ask:
+        elif away > ask and not centre_ahead(self.x, self.y, vx, vy, cx, cy, self._big()):
             tx, ty = follow_target(self.x, self.y, vx, vy, self._big())
             if (tx, ty) != (cx, cy):
                 self.req += 1

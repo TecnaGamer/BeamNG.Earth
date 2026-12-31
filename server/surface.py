@@ -1667,7 +1667,28 @@ SNOW_GREY = 40              # ... with at most this spread between its channels 
 LAWN_GREEN = 10             # 2g - r - b of the ground photo above which a lawn candidate stays a lawn
 
 
-def photo_lawns(out_dir, ter_name, mask_names_, rgb):
+def _remember_photo_sources(info, lay):
+    """Keep only the candidates, never the RGB. A better photo can restore a lawn
+    that an earlier photo turned into dirt, but must never change native dirt."""
+    if info is not None and "_photo_sources" not in info:
+        info["_photo_sources"] = {i: np.packbits(lay == i).tobytes() for i in (LAWN, SNOW)
+                                  if i in (info.get("mats") or (LAWN, SNOW))}
+
+
+def _remember_photo_masks(out_dir, info, changes):
+    # The original PNGs can contain samples under terrain holes. They cannot be
+    # reconstructed from a .ter if a later photo restores the original material.
+    if info is None or changes is None:
+        return
+    masks = dict(info.get("_photo_masks", {}))
+    for i in changes[2]:
+        if i not in masks:
+            with open(os.path.join(out_dir, info["layers"][i]), "rb") as f:
+                masks[i] = f.read()
+    info["_photo_masks"] = masks
+
+
+def photo_lawns(out_dir, ter_name, mask_names_, rgb, *, remember=None):
     """Detail mode: the block's LAWN samples where the ground photo (rgb (px, px, 3), row 0 = north, the
     block's footprint) is not green turn DIRT (paved yards, lots and driveways: the grass layer's blades
     over a pale photo looked like snow, Lancaster 2026-10-14). Patches the .ter's layer map and the two
@@ -1676,7 +1697,10 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     white blur where the orthophoto has grey-brown gravel, the user's reports #40 / #44, 2026-10-17)."""
     path = os.path.join(out_dir, ter_name)
     data, _, off, lay, to_local = _read_ter(path)
-    return _write_changes(out_dir, path, mask_names_, data, off, lay, _photo_changes(lay, to_local, rgb))
+    _remember_photo_sources(remember, lay)
+    changes = _photo_changes(lay, to_local, rgb)
+    _remember_photo_masks(out_dir, remember, changes)
+    return _write_changes(out_dir, path, mask_names_, data, off, lay, changes)
 
 
 def photo_revision(out_dir, info, names, rgb):
@@ -1684,19 +1708,29 @@ def photo_revision(out_dir, info, names, rgb):
     replacements. Unchanged masks and the height PNG keep their existing leases."""
     data, _, off, lay, to_local = _read_ter(os.path.join(out_dir, info["ter"]))
     previous = lay.copy()
-    changes = _photo_changes(lay, to_local, rgb)
-    if changes is None:
-        return None
-    # The kernel can return both material pairs even when only one changed.
+    _remember_photo_sources(info, lay)
+    for i, packed in info["_photo_sources"].items():
+        mask = np.unpackbits(np.frombuffer(packed, np.uint8), count=lay.size).reshape(lay.shape)
+        lay[mask.view(bool)] = i
+    applied = _photo_changes(lay, to_local, rgb)
+    # Compare against the published revision, including restorations for which
+    # the native classifier itself made zero changes to the original candidates.
     diff = previous != lay
-    touched = set(previous[diff]) | set(lay[diff])
-    if not touched:
+    count = int(np.count_nonzero(diff))
+    if not count:
         return None
-    changes = changes[0], changes[1], [i for i in changes[2] if i in touched]
+    touched = sorted(set(np.unique(previous[diff])) | set(np.unique(lay[diff])))
+    _remember_photo_masks(out_dir, info, applied)
+    redraw = applied[2] if applied is not None else ()
+    changes = count, to_local[lay].tobytes(), [i for i in touched if i in redraw]
     masks = mask_names(os.path.splitext(names[0])[0])
     layers = list(info["layers"])
-    for i in changes[2]:
+    for i in touched:
         layers[i] = masks[i]
+        if i not in redraw:
+            with staging.staged_write(os.path.join(out_dir, masks[i])) as tmp:
+                with open(tmp, "wb") as f:
+                    f.write(info["_photo_masks"][i])
     _write_changes(out_dir, os.path.join(out_dir, names[1]), masks, data, off, lay, changes)
     return names[1], layers, changes[0]
 
@@ -1866,7 +1900,7 @@ def defer_terrain():
         _terrain_job.reset(token)
 
 
-def finish_terrain(out_dir, info, rgb=None):
+def finish_terrain(out_dir, info, rgb=None, *, remember=False):
     """Publish a worker's deferred block once, before any client or late photo job can read it.
     The same writer inserts the hole border and maps global to local material IDs in both paths."""
     pending = info.pop("_terrain", None)
@@ -1879,6 +1913,8 @@ def finish_terrain(out_dir, info, rgb=None):
     if rgb is not None and info.get("layers"):
         lay = idx.copy(order="C")
         lay[[0, -1], :] = lay[:, [0, -1]] = heightmap.TER_HOLE
+        if remember:
+            _remember_photo_sources(info, lay)
         local = np.full(256, heightmap.TER_HOLE, np.uint8)
         local[used] = np.arange(len(used), dtype=np.uint8)
         try:
@@ -1889,6 +1925,8 @@ def finish_terrain(out_dir, info, rgb=None):
             idx = lay
     heightmap.write_ter(path, qgrid, idx, [MATERIALS[i][0] for i in used], used)
     if changes is not None:
+        if remember:
+            _remember_photo_masks(out_dir, info, changes)
         _changed_masks(out_dir, info["layers"], idx, changes[2])
     return True
 

@@ -119,7 +119,8 @@ def write_photo(f, rgb):
 
 def _bc7_bytes(px):
     # DX10 DDS, one 16-byte block per 4x4 pixels, including the two smallest mips.
-    return 148 + 16 * sum(max(1, (px >> i) // 4) ** 2 for i in range(px.bit_length()))
+    sides = (max(1, (px >> i) // 4) for i in range(px.bit_length()))
+    return 148 + 16 * sum(side * side for side in sides)
 
 
 def keep_pack(blobs, data, px):
