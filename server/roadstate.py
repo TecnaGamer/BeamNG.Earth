@@ -251,77 +251,76 @@ class RoadState:
     def _outputs(self, sites, utc):
         if self.pack is not None:
             return self._pack_outputs(sites, self.pack.hour(utc))
-        by_cell = {}
-        for cell, *key in set(sites.values()):
-            by_cell.setdefault(cell, []).append(tuple(key))
-        confirmed = set(self.sites.values())
-        kept, outputs = {}, {}
-        for cell in sorted(by_cell):
-            forcing = self._forcing(cell, utc)
-            if forcing is None:
-                continue
-            recs, upto, z, lat, regime, token, complete = forcing
-            if not complete:
-                continue
-            due = []
-            for key in sorted(by_cell[cell]):
-                site = (cell, *key)
-                cache_key = (site, token)
-                if complete and cache_key in self.keys:
-                    outputs[site] = kept[cache_key] = self.keys[cache_key]
-                else:
-                    due.append(key)
-            if due:
-                results = _ef().roadstate_eval(recs, upto, z, lat, regime, due, not self.field)
-                self.stats["evals"] += len(due)
-                for key, result in zip(due, results):
-                    site = (cell, *key)
-                    outputs[site] = result
-                    if complete and site in confirmed:
-                        kept[site, token] = result
-        self.keys = kept
-        self.fail_at = {k: v for k, v in self.fail_at.items() if k[0] in by_cell and k[1] == int(utc // 3600)}
-        return outputs
+        return self._levels(sites, utc, None)
 
     def _pack_outputs(self, sites, hour):
-        from snowpack import NativePanic, native_call
-
-        zero = [0] * _ef().ROADSTATE_NL
         if hour is None:
             self.keys = {}
             return {}
-        by_cell = {}
-        for cell, *key in sorted(set(sites.values())):
-            by_cell.setdefault(cell, []).append(tuple(key))
-        confirmed = set(self.sites.values())
-        kept, outputs = {}, {}
+        return self._levels(sites, None, hour)
+
+    def _levels(self, sites, utc, hour):
+        ef = _ef()
+        fast.require_abi("ROAD_LEVELS_ABI", 1, "road weather requests")
         pack = self.pack
-        token = (pack.identity, hour)
-        for cell, keys in by_cell.items():
-            due = []
-            for key in keys:
-                site = (cell, *key)
-                if (site, token) in self.keys:
-                    outputs[site] = kept[site, token] = self.keys[site, token]
-                else:
-                    due.append(key)
-            if not due:
+        if pack is not None:
+            from snowpack import NativePanic, native_call
+            zero = [0] * ef.ROADSTATE_NL
+            token = (pack.identity, hour)
+
+        unique = list(set(sites.values()))
+        groups = ef.road_level_groups(unique)
+        confirmed = None  # Worker-owned, only needed for newly evaluated sites.
+        kept, outputs = {}, {}
+        for indices in groups:
+            rows = [unique[i] for i in indices]
+            cell = rows[0][0]
+            if pack is None:
+                forcing = self._forcing(cell, utc)
+                if forcing is None:
+                    continue
+                recs, upto, z, lat, regime, token, complete = forcing
+                if not complete:
+                    continue
+
+            hits, pending = ef.road_level_batch([(site, token) in self.keys for site in rows])
+            for i in hits:
+                site = rows[i]
+                outputs[site] = kept[site, token] = self.keys[site, token]
+            if not pending:
                 continue
-            shard_key = pack.shard_of(*cell)
-            shard = pack.shard(shard_key)
-            try:
-                results = native_call(shard.road_levels, *cell, hour, due) if shard is not None else None
-            except NativePanic as e:
-                pack.fail_shard(shard_key, e)
-                shard, results = None, None
-            if results is not None:
-                self.stats["evals"] += len(due)
-            for i, key in enumerate(due):
-                site = (cell, *key)
-                result = outputs[site] = results[i] if results is not None else (zero, zero, 0)
-                if site in confirmed and (shard is not None or shard_key not in pack.refs):
+            due = [rows[i][1:] for i in pending]
+            if confirmed is None:
+                confirmed = set(self.sites.values())
+            known = [rows[i] in confirmed for i in pending]
+            missing_reference = False
+            if pack is None:
+                results = ef.roadstate_eval(recs, upto, z, lat, regime, due, not self.field)
+            else:
+                shard_key = pack.shard_of(*cell)
+                shard = pack.shard(shard_key)
+                try:
+                    results = native_call(shard.road_levels, *cell, hour, due) if shard is not None else None
+                except NativePanic as e:
+                    pack.fail_shard(shard_key, e)
+                    shard, results = None, None
+                missing_reference = shard is None and any(known) and shard_key in pack.refs
+
+            count, retain = ef.road_level_finish(known, results is not None, missing_reference)
+            self.stats["evals"] += count
+            for j, i in enumerate(pending):
+                if pack is None and j >= len(results):  # live evaluations use zip semantics
+                    break
+                site = rows[i]
+                result = outputs[site] = results[j] if results is not None else (zero, zero, 0)
+                if retain[j]:
                     kept[site, token] = result
+
         self.keys = kept
+        if pack is None and self.fail_at:
+            failed = list(self.fail_at)
+            keep = ef.road_level_retries([unique[g[0]][0] for g in groups], int(utc // 3600), failed)
+            self.fail_at = {failed[i]: self.fail_at[failed[i]] for i in keep}
         return outputs
 
     @staticmethod

@@ -25,7 +25,7 @@ MODULES = (
     "test_far_rays",
     "test_catchup", "test_gpu_service",
     "test_revisit", "test_revisit_side", "test_revisitpack", "test_plancache", "test_bake_formats", "test_chunkcache", "test_pools",
-    "test_photo_budget",
+    "test_photo_budget", "test_road_levels",
     "test_plan_neutral", "test_seamprobe", "test_ground_rules", "test_cip_pin",
     "test_prefetch_chain", "test_preload_place", "test_demand", "test_roadwidth", "test_roadcorners",
     "test_sketchfab_assets", "test_subsea_tunnels", "test_tunnels",

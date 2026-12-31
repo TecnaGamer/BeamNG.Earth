@@ -140,6 +140,7 @@ mod ambience;
 mod riverlines;
 mod weather_derive;
 mod snow_tables;
+mod roadlevels;
 mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow.py)
 mod gradeguard;
 mod turbines;
@@ -8132,6 +8133,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     snow::py::register(m)?;
     weather_derive::register(m)?;
     snow_tables::py::register(m)?;
+    roadlevels::register(m)?;
     // 640 (W3, see the end): snowroad.rs, server/snowroad.py
     snow_clock::py::register(m)?;
     snowroad::py::register(m)?;

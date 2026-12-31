@@ -7,6 +7,7 @@ This library supplies the shared server code for the Rust migration in [#1809](h
 | Source | Responsibility | What the caller supplies |
 | --- | --- | --- |
 | `server_flags`, `startup` | Parse options, resolve paths and settings, produce command help | Process arguments, environment and app defaults |
+| `road_levels` | Order road weather requests and decide cache retention | Site keys, prior hits, source availability and active hour |
 | `cpu_detection`, `cpu_split`, `placement`, `membudget` | Plan worker placement, cache budgets and memory pressure responses | Hardware and memory observations |
 | `host` | Classify frames, track stream and block ownership, plan queue and retirement work | Socket and worker events, leases, session timers |
 | `geodesy`, `terrain` | Local coordinate frames, elevation levels, relief surveys, height sampling, quantization and terrain bytes | A validated layout, elevation tiles or tile sources, cancellation and output buffers |
