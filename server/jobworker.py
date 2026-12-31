@@ -533,8 +533,8 @@ def _ask_for_cells():
 
 
 def _cells_under(lat, lon, cx, cy, half):
-    """The build's cells under a block, before it is begun. The ground's paint only takes the cells that are there,
-    and leaves a missing one to a later refresh that no block of this process gets."""
+    """The build's cells under a block, whole and here before it is begun. The ground's paint only takes the cells that
+    are there, and leaves a missing or damaged one to a later refresh that no block of this process gets."""
     import bnwt
     import cip
     import geodesy
@@ -547,12 +547,16 @@ def _cells_under(lat, lon, cx, cy, half):
         arch = r.archive().open("demand")
     except bnwt.Unavailable:            # (the build is refused, as the hello has said: what is on disk)
         return
-    along = np.linspace(-half, half, 65)            # (64 m at the most: less than a cell anywhere on the map)
+    along = np.linspace(-half, half, 65)
     x, y = np.meshgrid(cx + along, cy + along)
     la, lo, _ = geodesy.EnuFrame(lat, lon).enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
-    xs, ys = mapcells.owner(lo, la)
-    cells = {(cip.ZOOM, int(x), int(y)) for x, y in zip(xs, ys)}
-    r.fetch_squares(arch, sorted(sq for sq in cells if arch.covers_xy(sq)), "demand")
+    # (the paint reads the land cover up to 11 m beside its points: surface.WARP_OCTAVES)
+    pad = 16.0 / 111_000.0
+    pad_lon = pad / max(0.01, float(np.cos(np.radians(np.abs(la).max()))))
+    keys = [k for k in mapcells.cells_for_points(la, lo, pad, pad_lon) if arch.covers_xy((k.z, k.x, k.y))]
+    r.fetch_squares(arch, [(k.z, k.x, k.y) for k in keys], "demand")
+    for k in keys:
+        r._cell_bytes(k, "demand")
 
 
 def start(a):

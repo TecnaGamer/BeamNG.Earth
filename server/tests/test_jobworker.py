@@ -685,6 +685,46 @@ class CellTest(Case):
         self.assertTrue(got["ok"]["surfaceComplete"], got)
         self.assertIn(sorted(self.cells)[len(self.cells) // 2], asked)
         self.assertEqual(self.files(w.out, "hm_"), self.files(plain.out, "hm_"))
+        self.place(self.cells)
+        middle = sorted(self.cells)[len(self.cells) // 2]
+        self.cell_file(middle).write_bytes(self.cells[middle][:9])
+        w = self.next_worker(**only)
+        w.ask("build", **job(0))
+        got, _ = self.finish(w, None)
+        self.assertEqual(got.get("fault", {}).get("text"), "a map cell is damaged", got)
+        self.assertFalse(self.cell_file(middle).exists())
+
+    def test_the_cells_beside_a_block_that_its_paint_reads(self):
+        """The land cover's border wavers by up to 11 m (surface.WARP_OCTAVES)."""
+        import cip
+        import surface
+        self.assertLessEqual(sum(size for _, size in surface.WARP_OCTAVES), 16.0)
+        got = []
+
+        class Reader:
+            def archive(self):
+                return self
+
+            def open(self, _kind):
+                return self
+
+            def covers_xy(self, _sq):
+                return True
+
+            def fetch_squares(self, _arch, squares, _kind):
+                got.extend(squares)
+
+            def _cell_bytes(self, key, _kind):
+                self.read.append((key.z, key.x, key.y))
+        x, lat = 8555, 46.5
+        for beside, both in ((5.0, True), (40.0, False)):       # (from the block's east edge to the next cell, m)
+            with self.subTest(beside=beside), mock.patch.object(cip, "any_reader", Reader):
+                got.clear()
+                Reader.read = []
+                lon = (x + 1) / 2 ** cip.ZOOM * 360 - 180 - (512 + beside) / (111_320 * math.cos(math.radians(lat)))
+                jobworker._cells_under(lat, lon, 0.0, 0.0, 512.0)
+                self.assertEqual({k[1] for k in got}, {x, x + 1} if both else {x})
+                self.assertEqual(Reader.read, got)
 
     def given_up(self, w, answer, said):
         """The job ends in a fault with this reason, and the session's next worker builds the block whole."""
@@ -728,6 +768,24 @@ class CellTest(Case):
         self.assertEqual((asked, "ok" in got), ([east], True), got.get("fault"))
         w.ask("build", **job(1))
         self.assertEqual(self.finish(w, None)[1], [])
+
+    def test_an_empty_cell_is_not_remembered_as_one_without_content(self):
+        """The reader keeps what a cell holds. The host brings those beside a block at any time."""
+        middle = sorted(self.cells)[len(self.cells) // 2]
+        self.place(self.cells)
+        self.cell_file(middle).write_bytes(b"")
+        w = self.next_worker(cmd=script("""
+def has(a, _session):
+    import cip, mapcells
+    cip.any_reader().archive().open("demand")
+    return {"has": cip.any_reader().has_section(mapcells.CellKey(*a["key"]), a["name"])}
+jobworker.KINDS["has"] = has""", start=True))
+        import cip
+        name = next(n for n, *_ in cip.cell_sections(self.cells[middle]) if n.split(".")[0] == "m:roads")
+        look = lambda: w.call("has", key=middle, name=name)["ok"]["has"]        # noqa: E731
+        self.assertFalse(look())
+        self.bring([middle])
+        self.assertTrue(look())
 
     def test_a_cancelled_job_leaves_nothing_short(self):
         middle = sorted(self.cells)[len(self.cells) // 2]
