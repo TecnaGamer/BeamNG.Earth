@@ -62,6 +62,9 @@ impl Quantizer {
     }
 }
 
+#[path = "../../earthfast/src/clifffar/selection.rs"]
+pub mod cliff_selection;
+
 pub fn params(
     lo: f64,
     hi: f64,

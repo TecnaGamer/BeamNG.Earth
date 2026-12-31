@@ -7539,6 +7539,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_layout, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_boundaries, m)?)?;
+    m.add("FACE_AXIS_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(clifffar::cliff_far_labels, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_sample_colors, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_detail_row, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_photo_field, m)?)?;
