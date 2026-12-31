@@ -7444,12 +7444,18 @@ DRIVEWAY_W = 3.2            # m
 DRIVEWAY = {"m": "road_asphalt_2lane", "tl": 11.0, "p": 19}     # a road tile chunk's look (roads.LOOK)
 
 
-def _front_room(a, d, out, along, A, D, L2, HALF):
-    """How far steps STOOP_W wide may reach out from a wall (a: its start, d: along it, out: its outward normal) at
-    `along` m before they stand in a carriageway (its segments A + t D, half widths) or within ROAD_CLEAR_TOL_M of it."""
-    reach = STOOP_LANDING + (STOOP_MAX_STEPS - 1) * STOOP_TREAD + STOOP_TREAD
-    deep = np.arange(int(reach / 0.05) + 1) * 0.05
-    side = np.array([-0.5, -0.25, 0.0, 0.25, 0.5]) * STOOP_W + along
+def _front_room(a, d, out, along, A, D, L2, HALF, width=STOOP_W, reach=None):
+    """How far a projection `width` m wide may reach out from a wall (a: its start, d: along it, out: its outward
+    normal) at `along` m before it stands in a carriageway (its segments A + t D, half widths) or within
+    ROAD_CLEAR_TOL_M of it."""
+    if reach is None:
+        reach = STOOP_LANDING + (STOOP_MAX_STEPS - 1) * STOOP_TREAD + STOOP_TREAD
+        side = np.array([-0.5, -0.25, 0.0, 0.25, 0.5]) * width + along
+        deep = np.arange(int(reach / 0.05) + 1) * 0.05
+    else:
+        n_side = max(5, int(width / 0.4) + 1)
+        side = (np.arange(n_side, dtype=np.float64) / (n_side - 1) - 0.5) * width + along
+        deep = np.arange(int(reach / 0.05 + 1e-9) + 1) * 0.05
     P = a + side[:, None, None] * d + deep[None, :, None] * out
     x, y = P[:, :, 0, None] - A[:, 0], P[:, :, 1, None] - A[:, 1]
     t = np.clip((x * D[:, 0] + y * D[:, 1]) / L2, 0.0, 1.0)
@@ -7506,7 +7512,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
         return []
     S = np.concatenate(segs)                             # (n, 4) x0 y0 x1 y1
     SMAIN, SHALF, SMINOR = np.concatenate(smain), np.concatenate(shalf), np.concatenate(sminor)
-    SCAR = np.concatenate(scar)         # (a car's road: no stoop stands in it)
+    SCAR = np.concatenate(scar)         # (a car's road: no stoop or front porch stands in it)
     A, B = S[:, :2], S[:, 2:]
     D = B - A
     L2 = np.maximum((D * D).sum(1), 1e-12)
@@ -7619,6 +7625,17 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
                         break
             else:
                 spec.stoop = (edge, Le * f)
+        if has_porch(spec) and Le >= 4.0:
+            pw = min(Le * 0.75, 7.5)
+            c0 = float(np.clip(Le * f, pw / 2.0, Le - pw / 2.0))
+            roof_w, roof_d = pw + 0.3, PORCH_DEPTH_M + 0.2
+            mid = a + d * c0
+            r = roof_w / 2.0 + roof_d + SHALF + ROAD_CLEAR_TOL_M
+            near = np.flatnonzero(SCAR & (np.minimum(A[:, 0], B[:, 0]) - r <= mid[0]) & (np.maximum(A[:, 0], B[:, 0]) + r >= mid[0])
+                                  & (np.minimum(A[:, 1], B[:, 1]) - r <= mid[1]) & (np.maximum(A[:, 1], B[:, 1]) + r >= mid[1]))
+            if len(near) and _front_room(a, d, out, c0, A[near], D[near], L2[near], SHALF[near],
+                                         width=roof_w, reach=roof_d) < roof_d:
+                spec.porch = False
         spec.door = (edge, Le * f)          # _walls leaves the ground floor's band plain there
         if spec.fr_house and spec.fr_house.get("kit") == "es":
             continue                    # (its own door; Spain's houses stand on the street: no front fence, no drive)

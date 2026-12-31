@@ -7,6 +7,7 @@
 //! Comparisons, IEEE products, sums and sqrt only, no hash order: the same on every machine.
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
+use crate::dm::Dm;
 
 use crate::tunnelapproach::{arm_heights, Walked};
 
@@ -125,6 +126,17 @@ pub fn high(p: &[[f64; 2]], z: &[f64], q: &[[f64; 2]], h: &[f64], least: f64) ->
         }).fold(f64::NEG_INFINITY, |m, (_, &h)| m.max(h));
         top == f64::NEG_INFINITY || top - z >= least
     }).collect()
+}
+
+/// The approaches (their lines from the portal outward) that go with a kept one: the open metres between two tunnels are
+/// one road, lowered from both of its portals or left with a hump before the one whose own end the plan met. An approach
+/// up to `short` m long whose line runs from about one portal to about the other's (`near` m), the other kept.
+pub fn mates(l: &[&[[f64; 2]]], kept: &[bool], near: f64, short: f64) -> Vec<bool> {
+    let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).dhypot(a[1] - b[1]);
+    let fits = |a: &[[f64; 2]]| a.len() >= 2 && a.windows(2).map(|w| d(w[0], w[1])).sum::<f64>() <= short;
+    l.iter().zip(kept).map(|(a, &k)| k || fits(a) && l.iter().zip(kept).any(|(b, &kb)| {
+        kb && fits(b) && d(a[0], b[b.len() - 1]) <= near && d(b[0], a[a.len() - 1]) <= near
+    })).collect()
 }
 
 /// Does another road cross the approach p where it is cut by more than `deep`? It would be left hanging over the cut or
@@ -633,6 +645,21 @@ pub fn tunnel_mouth_high<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z
     Ok(high(&p, &z, &q, &h, least).into_iter().map(i64::from).collect::<Vec<_>>().into_pyarray(py))
 }
 
+/// mates: the approaches' lines (xy flat, starts m + 1 offsets) and which are kept (0 / 1). 1 / 0 per approach.
+#[pyfunction]
+pub fn tunnel_mouth_mates<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                               kept: PyReadonlyArray1<'py, i64>, near: f64, short: f64)
+                               -> PyResult<Bound<'py, PyArray1<i64>>> {
+    let p: Vec<[f64; 2]> = xy.as_array().to_vec().chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+    let (st, k) = (starts.as_array().to_vec(), kept.as_array().to_vec());
+    if st.len() != k.len() + 1 || st[0] != 0 || st.windows(2).any(|w| w[1] < w[0]) || st[k.len()] as usize != p.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_mouth_mates: the arrays do not fit"));
+    }
+    let l: Vec<&[[f64; 2]]> = st.windows(2).map(|w| &p[w[0] as usize..w[1] as usize]).collect();
+    let k: Vec<bool> = k.iter().map(|&v| v != 0).collect();
+    Ok(mates(&l, &k, near, short).into_iter().map(i64::from).collect::<Vec<_>>().into_pyarray(py))
+}
+
 /// m over a tunnel's floor that its lanes need clear, and that the ground in front may stand over it.
 const LANE_CLEAR_M: f64 = 4.0;
 const LANE_LEVEL_M: f64 = 1.0;
@@ -690,6 +717,19 @@ mod tests {
 
     const R: Rules = Rules { window: 20.0, near: 60.0, least: 1.0, most: 20.0, past: 90.0, radius: 600.0 };
     const MOTORWAY: Class = Class { grade: 0.06, climb: 0.09 };
+
+    /// A harbour motorway: 20 m of open road between two roofs, lowered from the first portal alone.
+    #[test]
+    fn the_road_between_two_portals_is_lowered_from_both() {
+        let one = [[0.0, 0.0], [5.0, 0.0], [10.0, 0.0], [15.0, 0.0]];
+        let back = [[19.0, 0.5], [14.0, 0.5], [9.0, 0.5], [4.0, 0.5]];
+        let away = [[19.0, 0.5], [24.0, 0.5], [29.0, 0.5], [34.0, 0.5]];      // (the other way out: another road)
+        let far = [[40.0, 0.0], [35.0, 0.0], [30.0, 0.0], [25.0, 0.0]];
+        let m = |l: &[&[[f64; 2]]], k: &[bool]| mates(l, k, 6.0, 40.0);
+        assert_eq!(m(&[&one, &back, &away, &far], &[true, false, false, false]), [true, true, false, false]);
+        assert_eq!(m(&[&one, &back], &[false, false]), [false, false]);
+        assert_eq!(mates(&[&one, &back], &[true, false], 6.0, 10.0), [true, false]);        // (a long way between them)
+    }
 
     fn at(f: impl Fn(f64) -> f64) -> (Vec<f64>, Vec<f64>) {
         let d: Vec<f64> = (0..=30).map(|i| 5.0 * i as f64).collect();

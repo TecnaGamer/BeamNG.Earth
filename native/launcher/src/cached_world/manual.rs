@@ -1,7 +1,7 @@
 //! Offline sessions. With bundled-mod the launcher prepares the
 //! installed copy from its own bundle unless --keep-mod was selected.
 mod status;
-use super::{invalid, platform::Shutdown};
+use super::{invalid, platform::Shutdown, preference::Change};
 use earth_launcher::{
     app_settings::{self, AppSettings},
     catalogs::Catalog,
@@ -24,6 +24,7 @@ struct Manual<'a> {
     install: Installation<'a>,
     graphics: gpu::Variables,
     first: Option<(Plan, AppSettings)>,
+    preference: Change,
     home: &'a Path,
     app: &'a Path,
     status: Status,
@@ -42,7 +43,6 @@ fn invalid_option(err: Error) -> io::Error {
 
 impl Host for Manual<'_> {
     fn prepare(&mut self, generation: Generation<'_>) -> io::Result<Command> {
-        #[cfg(feature = "bundled-mod")]
         let first = generation.first;
         #[cfg(feature = "bundled-mod")]
         let install = first && !generation.options.keep_mod;
@@ -58,7 +58,7 @@ impl Host for Manual<'_> {
                 .map_err(invalid_option)?;
             (plan, saved)
         };
-        let cache = saved.cache_dir();
+        let cache = self.preference.selected(saved.cache_dir());
         let snapshot = plan.snapshot();
         #[cfg(feature = "bundled-mod")]
         let running = (install || self.game.is_some())
@@ -96,6 +96,10 @@ impl Host for Manual<'_> {
         });
         let resolved = settings.resolve(&args).map_err(invalid_option)?;
         super::validate(&resolved)?;
+        if first {
+            self.preference.commit(self.app)?;
+            self.preference = Change::Keep;
+        }
         #[cfg(feature = "bundled-mod")]
         if install && !self.cancelled() {
             prepare_mod(&command, &resolved, &self.shutdown)?;
@@ -311,7 +315,6 @@ fn request_stop(child: &Child) -> io::Result<bool> {
 
 pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed) -> io::Result<()> {
     if options.clear_cache
-        || options.cache_dir.is_some()
         || options.choose_game
         || (options.no_game && options.game_dir.is_some())
         || options.beammp_launcher.is_some()
@@ -341,6 +344,7 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         cwd: &cwd,
         user_dir: &user,
     };
+    let mut preference = Change::Keep;
     let first = install
         .prepare(
             Generation {
@@ -349,7 +353,13 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
                 forwarded: options.forwarded(),
             },
             false,
-            |_| Ok(saved.cache_dir().map(Path::to_owned)),
+            |given| {
+                if let Some(raw) = given {
+                    preference = Change::parse(raw, &home, &cwd)
+                        .map_err(|err| Error::Invalid(format!("--cache-dir: {err}")))?;
+                }
+                Ok(preference.selected(saved.cache_dir()).map(Path::to_owned))
+            },
         )
         .map_err(invalid_option)?;
     if !first.profile.is_dir() {
@@ -388,6 +398,7 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
             )?)
         },
         first: Some((first, saved)),
+        preference,
         install,
         graphics,
         home: &home,

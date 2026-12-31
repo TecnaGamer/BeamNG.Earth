@@ -1,10 +1,13 @@
 //! Launcher logic shared by the source and packaged startup paths.
 //! The caller supplies the platform's clock, process actions and UI.
+pub mod ambient;
 pub mod app_paths;
 #[cfg(all(unix, feature = "shader-stamp"))] // (only the native Linux start asks)
 pub mod shader_stamp;
 pub mod steam;
+pub mod vehicle;
 pub mod approvals;
+pub mod collada;
 
 #[cfg(feature = "app")]
 pub mod app_settings;
@@ -16,8 +19,10 @@ pub mod cache;
 #[cfg(feature = "app")]
 pub mod checks;
 pub mod childenv;
+pub mod jbeam;
 #[path = "../../earthfast/src/lifetime/core.rs"]
 pub mod parent_guard;
+pub mod offsets;
 #[cfg(feature = "app")]
 pub mod cli;
 #[cfg(feature = "app")]
@@ -63,6 +68,7 @@ pub mod catalogs;
 pub mod monitor;
 #[cfg(feature = "app")]
 pub mod multiplayer;
+pub mod model_arrays;
 #[cfg(feature = "app")]
 pub mod notices;
 #[cfg(feature = "app")]
@@ -96,7 +102,7 @@ pub mod service;
 #[cfg(feature = "app")]
 pub mod session;
 #[cfg(feature = "app")]
-mod settings_file;
+pub mod settings_file;
 #[cfg(feature = "app")]
 pub mod shutdown;
 #[cfg(feature = "app")]

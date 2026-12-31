@@ -3,7 +3,8 @@
 //! server's own; here a prepared layer becomes theirs.
 //!
 //! One map cell, without lidar. Not here yet: the bridges between lidar
-//! stretches, the separations found in the elevation, tunnel ends met in a
+//! stretches, the separations found in the elevation, a tunnel's joint that
+//! stays a portal beside a ramp (roads.RAMP_JOINTS), tunnel ends met in a
 //! neighbour cell, the home cell's answer for a road's other copies, the
 //! deck widths of India's own rules, and the map's plain ranges that the
 //! road system rewrite takes instead (BNE_ROADSYS=surface).

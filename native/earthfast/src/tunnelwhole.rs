@@ -29,6 +29,37 @@ fn nearest(l: &[P], p: P) -> Option<(f64, usize, P)> {
     best
 }
 
+/// Whether each place is within tol of a line, as nearest tells it: the line in runs, each with its box (two copies of a
+/// 24 km tunnel are 36 million distances).
+struct Near<'a> {
+    line: &'a [P],
+    boxes: Vec<[f64; 4]>,
+    tol: f64,
+}
+
+impl<'a> Near<'a> {
+    const RUN: usize = 32;
+
+    fn new(line: &'a [P], tol: f64) -> Self {
+        let pad = tol * (1.0 + 1e-9) + 1e-6;
+        let boxes = (0..line.len().saturating_sub(1)).step_by(Self::RUN).map(|a| {
+            let b = line[a..=(a + Self::RUN).min(line.len() - 1)].iter()
+                .fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+                      |b, v| [b[0].min(v[0]), b[1].min(v[1]), b[2].max(v[0]), b[3].max(v[1])]);
+            [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]
+        }).collect();
+        Near { line, boxes, tol }
+    }
+
+    fn at(&self, p: P) -> bool {
+        self.boxes.iter().enumerate().any(|(n, b)| {
+            p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
+                && nearest(&self.line[n * Self::RUN..=((n + 1) * Self::RUN).min(self.line.len() - 1)], p)
+                    .is_some_and(|d| d.0 <= self.tol)
+        })
+    }
+}
+
 /// How nearly the same way a copy runs where it goes on: within 45 degrees.
 const SAME_WAY_COS: f64 = 0.7071067811865476;
 
@@ -40,6 +71,7 @@ fn grown(mut line: Vec<P>, copies: &[Vec<P>], tol: f64, least: f64) -> Vec<P> {
         let n = line.len();
         let (end, dir) = (line[n - 1], [line[n - 1][0] - line[n - 2][0], line[n - 1][1] - line[n - 2][1]]);
         let mut best: Option<(f64, Vec<P>)> = None;
+        let near = Near::new(&line, tol);
         for c in copies {
             let Some((d, k, q)) = nearest(c, end) else { continue };
             let on = [c[k + 1][0] - c[k][0], c[k + 1][1] - c[k][1]];
@@ -51,7 +83,7 @@ fn grown(mut line: Vec<P>, copies: &[Vec<P>], tol: f64, least: f64) -> Vec<P> {
             if left < least || best.as_ref().is_some_and(|b| left <= b.0) {
                 continue;
             }
-            let back = rest.iter().filter(|&&p| nearest(&line, p).is_some_and(|b| b.0 <= tol)).count();
+            let back = rest.iter().filter(|&&p| near.at(p)).count();
             if 2 * back > rest.len() {
                 continue;
             }
@@ -104,6 +136,18 @@ pub fn tunnel_whole_line<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_by_runs_is_nearest() {
+        let line: Vec<P> = (0..150).map(|k| k as f64).map(|k| [4.0 * k, 3.0 * ((k as i64 * 7) % 5) as f64]).collect();
+        for n in [2usize, 32, 33, 34, 150] {
+            let near = Near::new(&line[..n], 2.5);
+            for k in 0..1500 {
+                let p = [(k * 37 % 640) as f64 - 10.0, (k * 11 % 40) as f64 * 0.5 - 4.0];
+                assert_eq!(near.at(p), nearest(&line[..n], p).is_some_and(|d| d.0 <= 2.5));
+            }
+        }
+    }
 
     fn road(a: f64, b: f64) -> Vec<P> {
         let n = ((b - a) / 4.0).ceil() as usize;

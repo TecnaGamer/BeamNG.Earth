@@ -123,8 +123,25 @@ fn configured_surface(
     spawn_ready(cmd)
 }
 
+/// Starts a program that a test may just have written. Linux refuses it as busy
+/// while a child that another test's thread forked meanwhile still holds the
+/// file open for writing, until that child runs its own program.
+fn when_not_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match start() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < end =>
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 fn spawn_ready(mut cmd: Command) -> (Server, u16, String) {
-    let mut server = Server(cmd.spawn().unwrap());
+    let mut server = Server(when_not_busy(|| cmd.spawn()));
     let stdout = server.0.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
     // Continue draining the pipe after readiness so logging cannot block exit.
@@ -1409,7 +1426,7 @@ fn missing_or_invalid_sources_and_unusable_mirror_never_replace_the_mod() {
     fs::create_dir_all(marker.parent().unwrap()).unwrap();
     fs::write(&marker, b"installed").unwrap();
     let refuses = |mut command: Command, message: &str| {
-        let out = command.output().unwrap();
+        let out = when_not_busy(|| command.output());
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(message), "{err}");
         assert!(out.stdout.is_empty());
@@ -1583,4 +1600,127 @@ fn profile_warning_is_private_and_never_changes_the_output_path() {
     assert!(!other.join("temp").exists());
     assert_eq!(fs::read(prefs).unwrap(), saved);
     stop(&mut server);
+}
+
+fn cache_command(root: &Path, choice: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_earth-launcher"));
+    cmd.current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .env("LOCALAPPDATA", root)
+        .env("BNE_DEM_ZOOM", "14")
+        .env("BNGE_PINNED_DEM", root.join("dem"))
+        .args([
+            "--no-game",
+            "--keep-mod",
+            "--user-dir",
+            "game",
+            "--cache-dir",
+            choice,
+            "--",
+            "--port",
+            "0",
+            "--offline",
+            "--imagery",
+            "off",
+            "--surface",
+            "off",
+            "--airports",
+            "off",
+            "--near-visual",
+            "terrain",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    #[cfg(windows)]
+    cmd.env("SystemRoot", env::var_os("SystemRoot").unwrap());
+    cmd
+}
+
+#[test]
+fn supervisor_remembers_and_resets_only_the_explicit_cache_choice() {
+    let scratch = fixture();
+    let root = &scratch.0;
+    let app = earth_launcher::app_settings::data_dir(root, Some(root.as_os_str()), cfg!(windows))
+        .unwrap();
+    fs::create_dir_all(&app).unwrap();
+    let file = app.join("app.json");
+    fs::write(
+        &file,
+        r#"{"z":[true,{"a":"雪"}],"cacheDir":"old","gameDir":"keep"}"#,
+    )
+    .unwrap();
+    let (mut server, port, sid) = spawn_ready(cache_command(root, "  \"~/other/../new folder\"  "));
+    let mut peer = connect(port);
+    hello(&mut peer, &sid);
+    let path = root.join("new folder");
+    assert!(path.is_dir());
+    assert!(!root.join("other").exists());
+    assert_eq!(
+        earth_launcher::app_settings::AppSettings::read(&app).cache_dir(),
+        Some(path.as_path())
+    );
+    let saved = fs::read(&file).unwrap();
+    // A second supervisor cannot commit a different choice while this one runs.
+    let conflict = cache_command(root, "another").output().unwrap();
+    assert!(!conflict.status.success());
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    assert!(!root.join("another").exists());
+    drop(peer);
+    stop(&mut server);
+    let mut cmd = cache_command(root, "X:bad");
+    cmd.args(["--cache-d", "cache"]);
+    let (mut once, _, _) = spawn_ready(cmd);
+    stop(&mut once);
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    let (mut reset, _, _) = spawn_ready(cache_command(root, " DeFaUlt "));
+    stop(&mut reset);
+    assert_eq!(fs::read_to_string(&file).unwrap().replace("\r\n","\n"),
+        "{\n  \"z\": [\n    true,\n    {\n      \"a\": \"\\u96ea\"\n    }\n  ],\n  \"gameDir\": \"keep\"\n}");
+    assert!(path.is_dir());
+}
+
+#[test]
+fn failed_cache_changes_do_not_discard_settings() {
+    let scratch = fixture();
+    let root = &scratch.0;
+    let app = earth_launcher::app_settings::data_dir(root, Some(root.as_os_str()), cfg!(windows))
+        .unwrap();
+    fs::create_dir_all(&app).unwrap();
+    let file = app.join("app.json");
+    let original = br#"{"cacheDir":"working","unknown":true}"#;
+    fs::write(&file, original).unwrap();
+    fs::write(root.join("file"), b"blocked").unwrap();
+    for name in ["file/child", "D:bad"] {
+        let bad = cache_command(root, name).output().unwrap();
+        assert!(!bad.status.success());
+        assert_eq!(fs::read(&file).unwrap(), original);
+    }
+    let bad = cache_command(root, "inactive")
+        .args(["--user-dir", "absent"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(!root.join("inactive").exists());
+    assert_eq!(fs::read(&file).unwrap(), original);
+    #[cfg(unix)]
+    {
+        let other = app.join("other.json");
+        fs::rename(&file, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        assert!(!cache_command(root, "linked")
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(file.is_symlink());
+        assert_eq!(fs::read(&other).unwrap(), original);
+        fs::remove_file(&file).unwrap();
+    }
+    fs::write(&file, b"{").unwrap();
+    let bad = cache_command(root, "never").output().unwrap();
+    assert!(!bad.status.success());
+    assert_eq!(fs::read(&file).unwrap(), b"{");
+    assert!(!root.join("never").exists());
 }

@@ -230,6 +230,9 @@ fn command(root: &Path, host: &Host, more: &str) -> Command {
     cmd.env("BNE_TELEMETRY", "off")
         .env("BNGE_DEM_CDN", "0.0.13")
         .env("BNGE_CDN_BASE", &host.0)
+        // Without a release the server asks for the switch file. Nothing
+        // listens here: a test must not read the published one.
+        .env("BNGE_CDN_SWITCH", "http://127.0.0.1:1/cdn.json")
         .env("BNGEARTH_FETCH_ELEVATION", "1")
         .args(FLAGS.split_whitespace().chain(more.split_whitespace()))
         .stdin(Stdio::null())

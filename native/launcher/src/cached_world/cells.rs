@@ -341,7 +341,8 @@ mod tests {
 
     #[test]
     fn the_addresses_are_pythons() {
-        let pick = include_str!("../../../../server/overturepick.py");
+        // A Windows checkout ends its lines with \r\n.
+        let pick = include_str!("../../../../server/overturepick.py").replace("\r\n", "\n");
         assert!(pick.contains(&format!("\"{SWITCH}\")\n")));
         assert!(pick.contains(&format!("\nRELEASE = \"{OVERTURE}\"\n")));
         assert!(switch::overture_ok(OVERTURE));

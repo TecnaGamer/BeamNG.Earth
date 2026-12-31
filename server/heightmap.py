@@ -57,7 +57,8 @@ VALID = (SIZE - 1) * SQUARE         # 1023 m: collidable extent from the SW corn
 GRID_BY_M = {1024.0: 128.0, 2048.0: 256.0}  # the centre grid (m) by the block's width (m)
 GRID = GRID_BY_M[SIZE * SQUARE]     # block centres are multiples of this
 CHUNK = int(128 / SQUARE)           # samples: ChunkCache's chunk, 128 m (the block's follow grid)
-fast.require(737, "terrain chunk cache")
+fast.require(746, "terrain sample grids")
+fast.require_abi("TERRAIN_GRID_ABI", 1, "terrain sample grids")
 if getattr(fast._ef, "CHUNK_CACHE_ABI", None) != 2:
     raise fast.NativeMissing(f"terrain cache needs CHUNK_CACHE_ABI 2: {fast.REBUILD}")
 CHUNK_CACHE = fast._ef.CHUNK_CACHE
@@ -94,15 +95,15 @@ def valid(size=SIZE):
 
 def lattice_index(c, size=SIZE):
     """Lattice index of the first sample of a `size`² block centred at c (a multiple of SQUARE)."""
-    k = (c - half_extent(size)) / SQUARE
-    if k != math.floor(k):
+    k = fast._ef.terrain_first(c, size, SQUARE)
+    if k is None:
         raise ValueError(f"block centre {c} is not on the {SQUARE:g} m lattice")
-    return int(k)
+    return k
 
 
 def lattice_coords(k0, n):
     """World coordinates of n lattice samples starting at index k0 (exact: index x SQUARE)."""
-    return (k0 + np.arange(n, dtype=np.int64)).astype(np.float64) * SQUARE
+    return fast._ef.terrain_axis(k0, n, SQUARE)
 
 
 def sample_coords(cx, cy, size=SIZE):
@@ -188,11 +189,8 @@ class WetGrid:
 def block_chunks(cx, cy, size=SIZE):
     """[(ci, cj, (kx, ky))] of the CHUNK x CHUNK lattice chunks of the size² block centred at (cx, cy), row by row from
     the south-west, or None when the block is not on the chunk grid."""
-    kx0, ky0 = lattice_index(cx, size), lattice_index(cy, size)
-    if kx0 % CHUNK or ky0 % CHUNK or size % CHUNK:
-        return None
-    nc = size // CHUNK
-    return [(ci, cj, (kx0 // CHUNK + ci, ky0 // CHUNK + cj)) for cj in range(nc) for ci in range(nc)]
+    start = lattice_index(cx, size), lattice_index(cy, size)
+    return fast._ef.terrain_chunks(start, size, CHUNK)
 
 
 def chunk_grid(cx, cy, size, cache, disk):
@@ -223,29 +221,25 @@ def grid_u_chunked(frame, elev_fn, cx, cy, size, cache, keep=None, disk=None):
     return fast._ef.block_chunk_grid(None, None, *args, frame)
 
 
-def quantise(u, q):
-    """Global quantum index round(u / Q) (exact: Q is a power of two)."""
-    return np.rint(np.asarray(u, np.float64) / q)
+def quantise(u, q, *, metres=False):
+    """Global quantum indices, optionally rescaled to metres for the far tile."""
+    src = np.asarray(u, np.float64)
+    # Match ufunc allocation on broadcast views whose zero strides affect empty_like.
+    out = np.nditer([src, None], flags=["zerosize_ok"]).operands[1]
+    fast._ef.terrain_quantise(src if src.flags.aligned else src.copy(order="K"), out, q, metres)
+    return out[()] if not out.ndim else out
 
 
 def choose_q(relief, ladder=Q_LADDER):
     """Smallest quantum whose block range (65535 Q) covers the relief plus 10 % and the zBase
     rounding (ZBASE_STEP + ZBASE_MARGIN)."""
-    need = relief * 1.1 + ZBASE_STEP + ZBASE_MARGIN
-    for q in ladder:
-        if 65535 * q >= need:
-            return q
-    return ladder[-1]
+    return ladder[fast._ef.terrain_quantum(relief, ladder, ZBASE_STEP, ZBASE_MARGIN, True)]
 
 
 def block_q(relief, ladder=Q_LADDER):
     """Smallest quantum of the ladder a block with this relief fits (block_params' rule: its range above the rounded
     down zBase, ZBASE_STEP + ZBASE_MARGIN at most, within 65534 Q)."""
-    need = relief + ZBASE_STEP + ZBASE_MARGIN
-    for q in ladder:
-        if need <= 65534 * q:
-            return q
-    return ladder[-1]
+    return ladder[fast._ef.terrain_quantum(relief, ladder, ZBASE_STEP, ZBASE_MARGIN, False)]
 
 
 def block_params(u_min, u_max, q):
@@ -301,7 +295,10 @@ def write_ter(path, qgrid, idx, materials, source_ids=None):
 
 def heights(qgrid, z_base, max_height):
     """Stored heights of a quantised grid, as the engine computes them (float64 here)."""
-    return z_base + qgrid.astype(np.float64) * (max_height / 65536)
+    src = np.asarray(qgrid, np.uint16 if qgrid.dtype == np.uint16 else np.float64)
+    out = np.empty_like(src, dtype=np.float64)
+    fast._ef.terrain_heights(src if src.flags.aligned else src.copy(order="K"), out, z_base, max_height)
+    return out[()] if not out.ndim else out
 
 
 def height_at(qgrid, z_base, max_height, cx, cy, x, y, square=SQUARE):
