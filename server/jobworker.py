@@ -670,7 +670,8 @@ def _ask_for_cover():
 
 def _cells_under(lat, lon, cx, cy, half):
     """The map cells under a block, whole and here before it is begun. The ground's paint only takes the cells that are
-    there, and leaves a missing or damaged one to a later refresh that no block of this process gets."""
+    there, and leaves a missing or damaged one to a later refresh that no block of this process gets. Without the second
+    archives, what the build leaves out stays missing."""
     import logging
 
     import blockworker
@@ -715,6 +716,8 @@ def _cells_under(lat, lon, cx, cy, half):
             except pools.Abandoned:
                 raise
             except Exception as e:
+                if _no_memory(e) or _disk_full(e):
+                    raise
                 logging.getLogger("earthd.jobworker").debug("%s of %s: %s", layer, k, e)
 
 

@@ -159,6 +159,12 @@ fn a_square_over_the_edge_of_an_archive_is_what_lies_inside() {
         .filter(|f| f.ends_with(".bnwt"))
         .collect();
     assert_eq!(files.len(), 2, "{files:?}");
+    // And one that lies outside is nothing to wait for.
+    assert_eq!(ask(&supply, "base", &[(12, 5, 5)]), Reply::Ready);
+    assert_eq!(
+        temp.files().iter().filter(|f| f.ends_with(".bnwt")).count(),
+        2
+    );
 }
 
 fn supply(set: &Set) -> ForJobs {
