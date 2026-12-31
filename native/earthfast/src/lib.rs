@@ -115,6 +115,7 @@ mod cdaewrite;
 mod cdaeshape;
 mod cdaez;
 mod cdaereader;
+mod terraingrids;
 mod texdds;
 mod texdds_py;
 mod texture_output;
@@ -6829,6 +6830,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
     cdaereader::register(m)?;
+    terraingrids::register(m)?;
     m.add_function(wrap_pyfunction!(cdaez::cdae_pack, m)?)?;
     m.add_function(wrap_pyfunction!(cdaez::cdae_unpack, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::cdae_zstats, m)?)?;
