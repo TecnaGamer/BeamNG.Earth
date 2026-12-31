@@ -313,21 +313,23 @@ mod tests {
         let mut r = Random(3);
         let mut q = || r.next(1001) as f64 / 1000.0;
         for _ in 0..20000 {
-            let (share, near, body) = (q(), q(), q());
+            let (share, near, body, full) = (q(), q(), q(), if q() < 0.5 { 0.0 } else { q() });
             let mut photo = || WaterPhoto { dim: q(), hue: q(), gr: q() * 0.3 - 0.1, gb: q() * 0.3 - 0.1, cvar: q() * 0.3, rel: q() * 1.5 };
-            let (water, lake, still) = pack_water(share, near, body, &photo());
-            assert_eq!(still, pack_water(share, near, body, &photo()).2, "a lake by its body, whatever the photo shows");
+            let (water, lake, still) = pack_water(share, near, body, full, &photo());
+            assert_eq!(still, pack_water(share, near, body, full, &photo()).2, "a lake by its body, whatever the photo shows");
             assert!((0.0..=1.0).contains(&water) && (water..=1.0).contains(&lake) && (0.0..=1.0).contains(&still));
             let frozen = q();
             let (ice, open) = water_split(water, lake, still, frozen);
             assert!(ice >= 0.0 && open >= 0.0 && ice + open <= 1.0 + 1e-12);
             assert!(ice + open >= water - 1e-12, "water that is neither ice nor open");
-            assert!(open <= water && (still * frozen < 1.0 || open == 0.0));
+            assert!((ice + open - (water + (lake - water) * still)).abs() < 1e-12, "a lake is as far water open as frozen");
+            assert!(water >= full && open <= lake + 1e-12 && (still * frozen < 1.0 || open == 0.0));
+            assert_eq!(water_split(water, water, still, frozen).1, water * (1.0 - still * frozen), "the map's water, to the bit");
             assert_eq!(water_split(water, lake, 1.0, 1.0), (lake, 0.0), "a frozen lake has no open water");
             assert_eq!(water_split(water, lake, 0.0, 1.0), (0.0, water), "a river no ice");
-            // a wood in it (Ground::wood takes it off the lake): the less ice for it, the open water as it was
+            // a wood in it (Ground::wood takes it off the lake): the less ice and the less open water for it
             let (less, same) = water_split(water, lake * (1.0 - q()), still, frozen);
-            assert!(less <= ice && same == open);
+            assert!(less <= ice && (0.0..=open).contains(&same));
         }
     }
 
