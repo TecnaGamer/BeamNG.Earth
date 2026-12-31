@@ -26,14 +26,20 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import fast  # noqa: E402
+import blockworker  # noqa: E402
+import earthd  # noqa: E402
+import farfield  # noqa: E402
 import farowner  # noqa: E402
+import fast  # noqa: E402
+import genground  # noqa: E402
+import imagery  # noqa: E402
 import snow  # noqa: E402
 import snowcover  # noqa: E402
 import snowroad  # noqa: E402
 from test_snow import RESPONSES, last_hour  # noqa: E402
 from test_snow_place import ATLANTA, LONDON, MILD, VALDEZ, ByCell, Conn, Server, pose  # noqa: E402
 from test_snow import FakeCover  # noqa: E402
+from test_rule_k import LAT, LON, _ServerCase  # noqa: E402
 
 NATIVE = fast._ef is not None and getattr(fast._ef, "VERSION", 0) >= snowroad.NATIVE
 
@@ -545,17 +551,19 @@ class ReskinTest(unittest.TestCase):
 class DrawnFromTest(unittest.TestCase):
     """THE INVARIANT (snowcover.look_changes, Server.snow_short_probe): a shown texture is listed to be drawn again
     (stale; a block's photo in base_stale) whenever the spec made for it now differs from the one it was drawn from, and
-    one drawn from a short read of the winter packs stays marked (TileInfo.snow_short, Server.base_short) until the
-    look that finds its spec whole lists it. Nothing kept per map box decides it.
-    A model of the server: far tiles (two pieces of one node among them, a coarse one without a water mask) and block
+    one drawn from a short read of the winter packs stays marked (TileInfo.snow_drawn, Server.base_short) until the
+    look that finds its spec whole lists it. Nothing kept per map box decides it. A far texture is listed for no more: the
+    ice counts that its own record says it reads.
+    A model of the server: far tiles (two pieces of one node among them, three coarse ones without a water mask) and block
     photos over a made-up water pack whose halves east and west of Greenwich can fail, a snow field by cell; a render is
-    the spec the server makes (far_snow, base_snow) and the mark _make_tile and _retexture put on the record."""
+    the spec the server makes (far_snow, base_snow) and what _make_tile and _retexture put on the record
+    (DrawnRecordTest runs the real ones)."""
 
     FRAME = (59.0, -0.004)
-    # (ck, x0, y0, size, texels a side): a and b are the pieces of one node; d has no water mask
+    # (ck, x0, y0, size, texels a side): a and b are the pieces of one node; d, e and f have no water mask
     FAR = (("a", -512.0, -512.0, 1024.0, 1024), ("b", -512.0, -512.0, 1024.0, 1024),
            ("c", -128.0, -128.0, 256.0, 512), ("d", -8192.0, -8192.0, 16384.0, 256),
-           ("e", -6000.0, -1000.0, 2048.0, 512))
+           ("e", -6000.0, -1000.0, 2048.0, 512), ("f", -20480.0, -4096.0, 8192.0, 128))
     BLOCKS = ((1, 0.0, 0.0), (1, 1024.0, 0.0))
 
     def setUp(self):
@@ -621,6 +629,19 @@ class DrawnFromTest(unittest.TestCase):
                 out[(i, j)] = sc.lake_table(rows) if rnd.random() < 0.1 else sc.Table(rows, sc.NO_ROAD, wide and 1)
         return out
 
+    def ice(self, rnd, old):
+        """Old's cells with their lakes' ice alone made anew, as at the day's turn."""
+        out = {}
+        for c, t in old.items():
+            small, wide = rnd.choice((0, 8)), rnd.choice((0, 8))
+            snow = any(r[1] for r in t.rows)
+            out[c] = self.sc.Table(tuple(r[:6] + (small if snow else 0, wide) for r in t.rows), t.road, 1)
+        return out
+
+    def field_of(self, small, wide):
+        rows = tuple((h, 8, 3, 8, 3, 0, small, wide) for h in (0, 150, 300))
+        return {(i, j): self.sc.Table(rows, self.sc.NO_ROAD, 0) for i in range(714, 727) for j in range(118, 131)}
+
     def weather(self, cells):
         """The field is cells from now on, as snow.Service publishes a change: the provider first, then snow_changed."""
         old, self.field = self.field, self.sc.Field(0.25, cells=cells)
@@ -646,7 +667,7 @@ class DrawnFromTest(unittest.TestCase):
         else:
             tile, px = self.tile[key]
             srv.tiles[key] = SimpleNamespace(material="m", texture=f"t{self.n}.dds", stale=False, tile=tile, tex_px=px,
-                                             retex_repeat=0, snow_short=bool(snow.short))
+                                             retex_repeat=0, snow_drawn=self.sc.drawn(snow))
         self.drawn[key] = snow
 
     def listed(self, key):
@@ -657,7 +678,7 @@ class DrawnFromTest(unittest.TestCase):
     def marked(self, key):
         if len(key) == 3:
             return key in getattr(self.srv, "base_short", ())
-        return self.srv.tiles[key].snow_short
+        return self.srv.tiles[key].snow_drawn.short
 
     def look(self):
         """Server.snow_short_probe, its wait over; the keys it listed."""
@@ -665,6 +686,13 @@ class DrawnFromTest(unittest.TestCase):
         self.srv._snow_probe_at = 0.0
         self.S.snow_short_probe(self.srv)
         return {k for k in self.drawn if self.listed(k)} - before
+
+    def whole(self, key):
+        down, self.down = self.down, set()
+        try:
+            return self.spec(key)
+        finally:
+            self.down = down
 
     def check(self, why, looked=False):
         for key, drawn in self.drawn.items():
@@ -675,11 +703,7 @@ class DrawnFromTest(unittest.TestCase):
                     self.assertTrue(self.listed(key), (why, key, "its part is back and looked at: not listed"))
                 continue
             if now.short:       # (drawn whole: against the whole spec of now)
-                down, self.down = self.down, set()
-                try:
-                    now = self.spec(key)
-                finally:
-                    self.down = down
+                now = self.whole(key)
             if tuple(now.sig) != tuple(drawn.sig):
                 self.assertTrue(self.listed(key), (why, key, "would be drawn from another spec, not listed"))
 
@@ -731,6 +755,111 @@ class DrawnFromTest(unittest.TestCase):
             self.render(key)
         self.assertEqual((self.look(), [k for k in keys if self.listed(k) or self.marked(k)]), (set(), []))
 
+    # -- what is not drawn again
+    def test_an_ice_change_draws_only_what_reads_it(self):
+        """The ice alone changes (each day at midnight UTC): of the coarse textures without a water mask those with a lake are
+        listed, the dry ones are not; one with a mask but no wide lake not for the wide lakes' ice. A render under way is
+        judged the same when it is in (_snow_since)."""
+        far = [(1, k) for k, *_ in self.FAR]
+        for name, share, small, wide in (("dry", 40, "abc", ""), ("ponds", 180, "abcdef", ""),
+                                         ("a wide lake", 250, "abcdef", "abcdef")):
+            self.share = lambda la, lo, share=share: np.full(np.broadcast(la, lo).shape, share)
+            for ice, want in (((0, 0, 8, 0), small), ((8, 0, 8, 8), wide)):
+                with self.subTest(name, ice=ice):
+                    self.field = None
+                    self.weather(self.field_of(*ice[:2]))
+                    for key in far:
+                        self.render(key)
+                    gen0 = self.srv.snow_gen if hasattr(self.srv, "snow_gen") else 0
+                    self.weather(self.field_of(*ice[2:]))
+                    self.assertEqual("".join(k for a, k in far if self.listed((a, k))), want)
+                    self.assertEqual("".join(k for a, k in far if self.S._snow_since(
+                        self.srv, gen0, (a, k), self.srv.tiles[(a, k)])), want)
+                    self.check((name, ice))
+
+    def test_a_dry_texture_keeps_its_record_without_ice(self):
+        """Drawn on a day with no ice at all, a dry texture is still one that reads none: tomorrow's does not list it."""
+        self.share = lambda la, lo: np.full(np.broadcast(la, lo).shape, 40)
+        self.weather(self.field_of(0, 0))
+        self.render((1, "d"))
+        self.assertEqual(self.srv.tiles[(1, "d")].snow_drawn, (False, False, False))
+        self.weather(self.field_of(8, 8))
+        self.assertFalse(self.listed((1, "d")))
+        self.check("no ice, then ice")
+
+    def test_a_short_drawn_texture_counts_all_ice(self):
+        """Over dry ground, but drawn with a part of the pack missing: any lake can be in it, any ice draws it again."""
+        self.share = lambda la, lo: np.full(np.broadcast(la, lo).shape, 40)
+        for ice in ((8, 0), (0, 8)):
+            with self.subTest(ice=ice):
+                self.down, self.field = set(), None
+                self.weather(self.field_of(0, 0))
+                self.render((1, "f"))
+                self.down = {"east"}
+                self.render((1, "d"))
+                self.assertEqual(self.srv.tiles[(1, "d")].snow_drawn, (True, True, True))
+                self.weather(self.field_of(*ice))
+                self.assertTrue(self.listed((1, "d")))
+                self.check("short")
+
+    def test_one_table_everywhere(self):
+        """A field of one S1 table everywhere is judged per texture as well: some read its lakes' ice, some do not. The W2
+        tables' ice is in every texture's key, whatever its lakes (uniform_changes: one answer), and the presets are W2."""
+        sc = self.sc
+        one = lambda *ice: sc.Field(0.25, uniform=self.field_of(*ice)[(720, 124)])
+        self.assertIsNone(sc.uniform_changes(one(0, 0), one(8, 8)))
+        self.assertIsNone(sc.uniform_changes(None, one(8, 8)))
+        self.assertFalse([k for k, t in sc.PRESETS.items() if sc._is_s1(t)])
+        w2 = lambda ice: sc.Field(0.25, uniform=sc.Table(((0, 8, 3, 0), (300, 8, 3, 0)), sc.NO_ROAD, ice))
+        self.assertEqual(sc.uniform_changes(w2(0), w2(8)), (True, True))
+        self.assertEqual(sc.uniform_changes(w2(8), w2(8)), (False, False))
+        for old, new, want in ((one(0, 0), one(8, 8), ""), (w2(0), w2(8), "df")):
+            for share in (40, 250):
+                with self.subTest(want=want, share=share):
+                    self.share = lambda la, lo: np.full(np.broadcast(la, lo).shape, share)
+                    self.field = old
+                    sc.set_provider(lambda *_: self.field)
+                    for key in ((1, "d"), (1, "f")):
+                        self.render(key)
+                    self.field = new
+                    self.S.snow_changed(self.srv, fields=(old, new))
+                    self.assertEqual("".join(k for k in "df" if self.listed((1, k))), want if share == 40 else "df")
+                    self.check("one table")
+
+    # -- the look's own reads
+    def test_a_look_that_fails_again_spoils_no_build(self):
+        """The probe reads the packs in a worker thread: a part that still fails is a fault (winterpacks: revisit.fault),
+        and one said in a thread without a build scope is every running build's, whose texture would not be kept."""
+        import threading
+
+        import revisit
+        self.weather(self.field_of(8, 8))
+        self.down = {"east"}
+        self.render((1, "a"))
+        self.render(self.BLOCKS[0])
+        packs, asked = self.sc._packs, []
+        read = packs.water_grid
+
+        def grid(*box):
+            asked.append(threading.current_thread().name)
+            revisit.fault()
+            return read(*box)
+        packs.water_grid = grid
+
+        def run(_pool, fn, *a):
+            f = Future()
+            t = threading.Thread(target=lambda: f.set_result(fn(*a)), name="look")
+            t.start()
+            t.join()
+            return f
+        self.srv.loop.run_in_executor = run
+        with revisit.scope() as build:
+            self.assertEqual(self.look(), set())
+        self.assertEqual(set(asked), {"look"})
+        self.assertGreaterEqual(len(asked), 2)
+        self.assertTrue(revisit.saveable(build), build.why_not())
+        self.assertTrue(self.marked((1, "a")) and self.marked(self.BLOCKS[0]))
+
     # -- any order
     def test_any_order_of_failures_renders_and_changes(self):
         """Random sequences of pack parts failing and coming back, renders (of siblings, of what is listed, of anything),
@@ -743,7 +872,8 @@ class DrawnFromTest(unittest.TestCase):
                   "ponds": lambda la, lo: np.where((np.floor(la * 250 + 1e-6) % 8 < 2) & (np.floor(lo * 250 + 1e-6) % 8 < 2), 240, 0),
                   "dry": lambda la, lo: np.full(np.broadcast(la, lo).shape, 40)}
         keys = [(1, k) for k, *_ in self.FAR] + list(self.BLOCKS)
-        steps = {"short": 0, "looked": 0, "listed by a change": 0, "listed by a look": 0}
+        far = [k for k in keys if len(k) == 2]
+        steps = {"short": 0, "looked": 0, "listed by a change": 0, "listed by a look": 0, "dry left alone": 0}
         for seed in range(24):
             rnd = random.Random(7280 + seed)
             name = rnd.choice(sorted(shares))
@@ -758,7 +888,7 @@ class DrawnFromTest(unittest.TestCase):
                 self.render(key)
             self.down = set(rnd.sample(("east", "west"), rnd.randrange(3)))
             for n in range(36):
-                do, looked = rnd.choice(("fail", "back", "render", "serve", "weather", "weather", "look")), False
+                do, looked = rnd.choice(("fail", "back", "render", "serve", "weather", "weather", "ice", "look")), False
                 if do == "fail":
                     self.down = self.down | {rnd.choice(("east", "west", "raises"))}
                 elif do == "back":
@@ -768,10 +898,20 @@ class DrawnFromTest(unittest.TestCase):
                 elif do == "serve":         # (the repaint queue: what is listed, drawn again)
                     for key in [k for k in keys if self.listed(k)]:
                         self.render(key)
-                elif do == "weather":       # (one cell's ice, a few cells', or all of the field)
-                    before = {k for k in keys if self.listed(k)}
-                    self.weather(self.cells(rnd, self.field.cells, rnd.choice((0.01, 0.01, 0.1, 1.0))))
+                elif do in ("weather", "ice"):      # (one cell's snow and ice, a few cells', all of the field's; ice alone)
+                    before, old = {k for k in keys if self.listed(k)}, self.field
+                    self.weather(self.ice(rnd, old.cells) if do == "ice" else
+                                 self.cells(rnd, old.cells, rnd.choice((0.01, 0.01, 0.1, 1.0))))
                     steps["listed by a change"] += len({k for k in keys if self.listed(k)} - before)
+                    for key in far:
+                        if key in before or self.drawn[key].short:
+                            continue
+                        if self.listed(key):        # (and for no more: what is listed would be another picture)
+                            self.assertNotEqual(tuple(self.whole(key).sig), tuple(self.drawn[key].sig),
+                                                (seed, name, n, do, key, "listed, but its spec is the one it has"))
+                        elif self.drawn[key].lakes == (False, False):
+                            box = self.S._snow_tile_box(self.srv, key, self.tile[key][0])
+                            steps["dry left alone"] += self.sc.look_changes(old, self.field, box, False)
                 else:
                     new, looked = self.look(), True
                     for key in new:
@@ -781,6 +921,92 @@ class DrawnFromTest(unittest.TestCase):
                 steps["short"] += sum(s.short for s in self.drawn.values())
                 self.check((seed, name, n, do), looked)
         self.assertTrue(all(v > 20 for v in steps.values()), steps)
+
+
+class DrawnRecordTest(_ServerCase):
+    """What a far texture was drawn from is on its record wherever the real server draws one (TileInfo.snow_drawn)."""
+
+    def setUp(self):
+        super().setUp()
+        off = mock.patch.object(genground, "ON", False)
+        off.start()
+        self.addCleanup(off.stop)
+        self.s, self.a = self.server()
+        self.now = None
+        self.s.far_snow = lambda anchor, tile, px=None: self.now
+        finish = self.s.finish_tile_texture         # (the snow itself is not drawn: its record is asked for)
+        self.s.finish_tile_texture = lambda anchor, tile, px, rgb, grid, texture, snow, **k: \
+            finish(anchor, tile, px, rgb, grid, texture, None, **k)
+
+    def spec(self, small, wide, short):
+        self.now = snowcover.Spec(("snow", f"{small}{wide}{short}"), None, False, short=short, lakes=(small, wide))
+        return snowcover.Drawn(small, wide, short)
+
+    CASES = ((False, False, False), (True, False, False), (True, True, False), (True, True, True))
+
+    def test_make_tile(self):
+        for case in self.CASES:
+            want = self.spec(*case)
+            self.assertEqual(self.s._make_tile(self.a, farfield.tile_of("2_1_0")).snow_drawn, want)
+        self.now = None
+        self.assertIsNone(self.s._make_tile(self.a, farfield.tile_of("2_1_0")).snow_drawn)
+
+    def retexture(self, tile, prev):
+        for case in self.CASES + (None,):
+            want = self.spec(*case) if case else None
+            if case is None:
+                self.now = None
+            rev, got = prev.rev, self.s._retexture(self.a, tile, prev)
+            self.assertEqual((got.rev, got.snow_drawn), (rev + 1, want))
+            prev = got
+        return prev
+
+    def test_retexture_here(self):
+        tile = farfield.tile_of("2_1_0")
+        prev = self.retexture(tile, self.s._make_tile(self.a, tile))
+        # (no photo to be had: the texture it has stays, and what that was drawn from)
+        self.spec(True, True, True)
+        prev = self.s._retexture(self.a, tile, prev)
+        self.spec(False, False, False)
+        with mock.patch.object(self.s, "render_tile", side_effect=imagery.ImageryError("offline")):
+            got = self.s._retexture(self.a, tile, prev)
+        self.assertEqual((got.texture, got.snow_drawn), (prev.texture, (True, True, True)))
+
+    def test_retexture_in_a_far_tile_process(self):
+        """The 3D map's: a tile of the anchor's, and a global one."""
+        tile = farfield.tile_of("2_1_0")
+        prev = self.s._make_tile(self.a, tile)
+        x, y = int((LON + 180) / 360 * 2 ** 11), int((1 - np.arcsinh(np.tan(np.radians(LAT))) / np.pi) / 2 * 2 ** 11)
+        globe = farfield.GTile(11, x, y, 3, (0, 0, 1, 0, 1, 1, 0, 1), 15000.0)
+        self.s.worker_retex = lambda: True
+        self.s.far_pool = mock.Mock()
+        self.s.far_pool.submit = mock.Mock(side_effect=lambda *a: SimpleNamespace(result=lambda: (None, (77, {}))))
+        self.addCleanup(setattr, self.s, "far_pool", None)
+        for t, job in ((tile, blockworker.far_tile), (globe, blockworker.far_global_tile)):
+            with self.subTest(job.__name__):
+                self.s.far_pool.submit.reset_mock()
+                self.assertEqual(self.retexture(t, prev).tex_bytes, 77)
+                self.assertEqual({c.args[0] for c in self.s.far_pool.submit.call_args_list}, {job})
+
+
+class NetTickTest(unittest.TestCase):
+    def test_the_tick_looks_at_the_short_textures(self):
+        """The server's slow tick (earthd.net_log, main_async's) asks snow_short_probe, each time."""
+        async def run():
+            asked, twice = [], asyncio.Event()
+
+            def probe():
+                asked.append(1)
+                if len(asked) == 2:
+                    twice.set()
+            server = SimpleNamespace(host=None, connections=[], degraded=set(), snow_short_probe=probe)
+            task = asyncio.create_task(earthd.net_log(server, SimpleNamespace(tick=lambda: None)))
+            try:
+                await asyncio.wait_for(twice.wait(), 10.0)
+            finally:
+                task.cancel()
+        with mock.patch.object(earthd, "NET_TICK_S", 0.001):
+            asyncio.run(run())
 
 
 if __name__ == "__main__":
