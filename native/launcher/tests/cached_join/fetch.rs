@@ -3,6 +3,9 @@
 use super::*;
 use std::{collections::BTreeMap, net::TcpListener, sync::Arc, sync::Mutex};
 
+#[path = "fetch/cells.rs"]
+mod cells;
+
 /// A lossless WebP of 512 x 512 pixels with two heights in whole metres.
 fn tile(low: u8, high: u8, is_high: impl Fn(i32, i32) -> bool) -> Vec<u8> {
     let (mut data, mut held, mut count) = (vec![0x2f], 0u32, 0);

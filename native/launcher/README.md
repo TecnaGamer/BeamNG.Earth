@@ -351,14 +351,16 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
 - Each request names a pack, so the tile host learns the area of the player: about 80 km wide at the equator. Requests for lidar name single tiles, so the archive hosts learn the place to a few hundred metres, as with the Python server.
 - Do not run two servers on the same cache with this option.
 
-## Finding the published map cells
+## Downloading the published map cells
 
-`BNGEARTH_FETCH_CELLS=1` is the first step to a server that downloads its map data itself. It needs a build with the feature `elevation-http`, too. When the server starts, it finds the build of the map cells that fits it, reads the build's index (3 MB) and names both in the log. **Nothing uses the cells yet.**
+`BNGEARTH_FETCH_CELLS=1` is the first step to a server that downloads its map data itself. It needs a build with the feature `elevation-http`, too. When the server starts, it finds the build of the map cells that fits it, reads the build's index (3 MB) and names both in the log. For each new block it then downloads the cells that the block touches and one ring around them, in the background. **Nothing in this server uses the cells yet.** They lie in the cache where the Python server looks for them.
 
 - The Overture release is `BNGE_OVERTURE_RELEASE`, else the switch file's, else the one of this version of the app. Unlike the Python server, it does not ask Overture's catalogue whether the release exists. It only uses a release together with an index that names it.
 - `BNE_V2_CIP`, `BNE_V2_CIP_BUILD` and `BNE_V2_CIP_URL` work as in the Python server, but the address must be https or on this computer. Without a build by name, the server asks the tile host for the release's `latest.json`. It keeps its own copy as `cdn/cip_latest_<release>.json`, which the Python server does not read.
 - An index is only kept and used if it is whole, if its build is named after what it was made from, and if it was made for the session's Overture and elevation release. Otherwise the log says what does not fit, and the server goes on without the cells. It cannot check the versions of the other rules that a build was made with.
-- With `--offline` the option sends no request and reads what is in the cache.
+- Each answer must have the asked size, the file size from the index and the same ETag as the file's directories, and a cell must start like one. Otherwise nothing is kept. The bodies have no checksum of their own: the index has one for each file, but only parts of a file are read. That is so in the Python server, too.
+- 9 to 36 cells for a block, 100 at the most. In cities they have more than 25 MB. The cache grows without a limit, as this server never deletes anything from it.
+- With `--offline` the option sends no request.
 
 ## Optional prebuilt textures for offline previews
 

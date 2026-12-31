@@ -274,6 +274,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         let _ = writeln!(io::stderr(), "earthd: {note}");
     }
     let (root, download) = elevation::open(cache, fetch, start.pinned(|key| env::var_os(key)))?;
+    let ahead = start.fetch(cache);
     let roads = roads(cache, live, |k| env::var_os(k))?;
     let Some(Value::Path(profile)) = plan.get("--user-dir") else {
         return Err(invalid("--user-dir"));
@@ -477,7 +478,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     let (session, mirror) = (Arc::new(session), root.to_owned());
     let by_worker = program.is_some();
     let absolute = std::path::absolute(profile)?;
-    let pool = if let Some(program) = program {
+    let mut pool = if let Some(program) = program {
         per_job = Session::MAX_PATHS;
         let paths = [&absolute, cache, &dir].map(PathBuf::as_path);
         let settings = worker::settings(program, plan, performance, &budget, vars, paths)?;
@@ -492,6 +493,9 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     };
     if reuse {
         pool.enable_window();
+    }
+    if let Some(cells) = &ahead {
+        pool.watch(Box::new(cells::Ahead::new(cells.clone())));
     }
     let service = Cached {
         winter: preset,
@@ -628,6 +632,9 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     // First: no new download, and no worker that waits for one holds up the exit.
     if let Some((packs, _)) = &download {
         packs.stop();
+    }
+    if let Some(cells) = ahead {
+        cells.stop();
     }
     host.shutdown();
     host.service_mut().backend.pool.shutdown();

@@ -1,16 +1,27 @@
 //! The developer option BNGEARTH_FETCH_CELLS: this server looks for the map
-//! cells that the project publishes, as the Python server does. So far it finds
-//! their build and reads its index. Nothing uses the cells yet.
+//! cells that the project publishes, as the Python server does. It finds their
+//! build and fetches those around each new block into the cache. Nothing in this
+//! server uses them yet.
 use super::{elevation::Mode, invalid, layout};
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
     cells::{
+        fetch::{Cells, Ticket},
+        near,
         source::{Build, Source},
         switch::{self, Env},
     },
     elevation::fetch::Transport,
+    world::first_pool::Watch,
 };
-use std::{ffi::OsString, io, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ffi::OsString,
+    io,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 const OPTION: &str = "BNGEARTH_FETCH_CELLS";
 /// The Overture release of this version of the app (overturepick.RELEASE).
@@ -35,16 +46,59 @@ pub(super) fn mode(plan: &Plan, get: impl Fn(&str) -> Option<OsString>) -> io::R
     Ok(if offline { Mode::Disk } else { Mode::Download })
 }
 
+type Way = Option<(String, Arc<dyn Transport>)>;
+
+/// Blocks of one player whose cells are still wanted: as many as can be built.
+const BLOCKS: usize = 3;
+
+/// Fetches the cells around each new block. Nobody waits for them.
+pub(super) struct Ahead {
+    cells: Cells,
+    /// By connection, the newest last.
+    tickets: BTreeMap<u64, VecDeque<Ticket>>,
+}
+
+impl Ahead {
+    pub(super) fn new(cells: Cells) -> Self {
+        Self {
+            cells,
+            tickets: BTreeMap::new(),
+        }
+    }
+}
+
+impl Watch for Ahead {
+    fn begins(&mut self, connection: u64, outline: &[(f64, f64)]) {
+        let own = self.tickets.entry(connection).or_default();
+        own.push_back(self.cells.ahead(&near::around(outline)));
+        if own.len() > BLOCKS {
+            own.pop_front();
+        }
+    }
+
+    fn leaves(&mut self, connection: u64) {
+        self.tickets.remove(&connection);
+    }
+}
+
 /// What the session keeps from one reading of the switch file.
 pub(super) struct Start {
     /// The release of the elevation packs. None: not looked at here.
     elevation: Option<String>,
-    pub build: Option<Build>,
+    build: Option<Build>,
+    /// The tile host, if it may be asked.
+    tiles: Way,
     /// For the log.
     pub notes: Vec<String>,
 }
 
 impl Start {
+    /// The downloads. None: no cells, or no request.
+    pub(super) fn fetch(self, cache: &Path) -> Option<Cells> {
+        let (base, way) = self.tiles?;
+        Some(Cells::new(cache, self.build?, Some((&base, way))))
+    }
+
     /// The environment, with the release that was chosen here. A later answer
     /// may replace the switch file while the server starts.
     pub(super) fn pinned<'a>(
@@ -58,8 +112,6 @@ impl Start {
     }
 }
 
-type Way = Option<(String, Arc<dyn Transport>)>;
-
 /// `connect` makes the way to an address, or says what is wrong with it.
 pub(super) fn open(
     cache: &Path,
@@ -70,6 +122,7 @@ pub(super) fn open(
     let mut start = Start {
         elevation: None,
         build: None,
+        tiles: None,
         notes: Vec::new(),
     };
     let pinned = env("BNGE_DEM_CDN").is_some();
@@ -98,7 +151,8 @@ pub(super) fn open(
     )?;
     let host = text("BNGE_CDN_BASE")?;
     let host = if host.is_empty() { TILES } else { &host };
-    let mut source = Source::new(cache, switch, way(download, "BNE_V2_CIP_URL", host)?);
+    start.tiles = way(download, "BNE_V2_CIP_URL", host)?;
+    let mut source = Source::new(cache, switch, start.tiles.clone());
     let switch = source.switch();
     let release = match layout::release_of(|| Some(switch.clone()), &env) {
         Ok(release) => release,

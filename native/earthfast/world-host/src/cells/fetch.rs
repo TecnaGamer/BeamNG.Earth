@@ -43,6 +43,10 @@ pub enum State {
     },
 }
 
+/// The two kinds of tickets.
+const ASKED: usize = 0;
+const AHEAD: usize = 1;
+
 enum Flight {
     Queued,
     Running,
@@ -67,7 +71,7 @@ impl Board {
     /// What somebody waits for goes first, and without its neighbours.
     fn next(&mut self) -> Option<(Option<usize>, Vec<Cell>)> {
         let tickets = &self.tickets;
-        let asked = |cell: &Cell| tickets.get(cell).is_some_and(|t| t[0] > 0);
+        let asked = |cell: &Cell| tickets.get(cell).is_some_and(|t| t[ASKED] > 0);
         let first = self.queue.iter().position(|(_, all)| all.iter().any(asked));
         let (part, cells) = if let Some(i) = first {
             let (part, all) = &mut self.queue[i];
@@ -93,6 +97,7 @@ impl Board {
 }
 
 /// The cells of one build, for all sessions of the process.
+#[derive(Clone)]
 pub struct Cells(Arc<Inner>);
 
 struct Inner {
@@ -163,12 +168,12 @@ impl Cells {
 
     /// Cells that somebody waits for.
     pub fn ask(&self, cells: &[Cell]) -> Ticket {
-        Inner::order(&self.0, cells, 0)
+        Inner::order(&self.0, cells, ASKED)
     }
 
-    /// Cells that somebody will probably want.
+    /// Cells that somebody will probably want. Never waits for the disk.
     pub fn ahead(&self, cells: &[Cell]) -> Ticket {
-        Inner::order(&self.0, cells, 1)
+        Inner::order(&self.0, cells, AHEAD)
     }
 
     /// Ends all waits and starts no request any more. One on its way is not
@@ -270,7 +275,8 @@ impl Inner {
         let mut cells = cells.to_vec();
         cells.sort_unstable();
         cells.dedup();
-        let is_open = |cell: &Cell| !stored(&inner.file(*cell));
+        // The host's own thread orders ahead: no look at the disk there.
+        let is_open = |cell: &Cell| kind == AHEAD || !stored(&inner.file(*cell));
         let open: Vec<_> = cells.iter().copied().filter(is_open).collect();
         let now = inner.clock.now();
         let mut guard = inner.board();
@@ -288,19 +294,11 @@ impl Inner {
                 continue;
             }
             let part = inner.index.place(cell.0, cell.1);
-            let refused = if !inner.index.covers(cell.0, cell.1) {
-                Some("not in the build")
-            } else if part.is_some() && inner.way.is_none() {
-                Some("not in the cache")
+            let flight = if inner.index.covers(cell.0, cell.1) {
+                groups.entry(part).or_default().push(cell);
+                Flight::Queued
             } else {
-                None
-            };
-            let flight = match refused {
-                Some(cause) => Flight::Failed(Fault::Lasting(cause.into()), now),
-                None => {
-                    groups.entry(part).or_default().push(cell);
-                    Flight::Queued
-                }
+                Flight::Failed(Fault::Lasting("not in the build".into()), now)
             };
             board.flights.insert(cell, flight);
         }

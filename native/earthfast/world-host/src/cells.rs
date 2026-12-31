@@ -3,6 +3,7 @@
 //! changes, and its name is a digest of what it was made from.
 pub mod fetch;
 pub mod index;
+pub mod near;
 mod part;
 pub mod source;
 pub mod switch;

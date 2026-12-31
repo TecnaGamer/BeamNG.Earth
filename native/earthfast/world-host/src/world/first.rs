@@ -186,6 +186,23 @@ impl First {
     pub fn connection(&self) -> u64 {
         self.connection
     }
+    /// Latitude and longitude of the block's corners and of the middle of each
+    /// side: near a pole a side is no straight line on the map.
+    pub fn outline(&self) -> [(f64, f64); 8] {
+        let (x, y) = self.target.center();
+        let (half, frame) = (self.size as f64 * self.square / 2., self.anchor.frame());
+        let ring = [
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+        ];
+        ring.map(|(e, n)| frame.coordinates(x + half * f64::from(e), y + half * f64::from(n)))
+    }
     pub fn cancel(self) -> Completion {
         Completion {
             job: self,

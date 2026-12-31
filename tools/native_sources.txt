@@ -193,6 +193,7 @@ native/world-server/src/terrain/roads/decks.rs server/roads.py:_deck_neighbours 
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_deck_room_made 04415a0c1aac
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_level_prm d9884e717be5
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_level_rows_made 780e9f63fbc2
+native/world-server/src/terrain/roads/decks.rs server/roads.py:_level_steps 38840004e325
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_oneway_decks 107110b091b6
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_rule_many 985eef00a9ed
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_structure_pair 75fd1599cc5f
@@ -247,6 +248,9 @@ native/world-server/src/terrain/roads/layer.rs server/roads.py:_regional_rows d7
 native/world-server/src/terrain/roads/layer.rs server/roads.py:_tagged_rows 6cbcb4e935ba
 native/world-server/src/terrain/roads/levels.rs server/roads.py:MIN_PART 662c1b4f9559
 native/world-server/src/terrain/roads/levels.rs server/roads.py:PASSAGE_M a807f7ad6869
+native/world-server/src/terrain/roads/levels.rs server/roads.py:_part_keys_new 166df45a166e
+native/world-server/src/terrain/roads/levels.rs server/roads.py:_parts_by_level_new 0fb07027b2cf
+native/world-server/src/terrain/roads/levels.rs server/roads.py:ground_ranges 6bb721c7e83a
 native/world-server/src/terrain/roads/locations.rs server/roads.py:_marking_states 03be02982e16
 native/world-server/src/terrain/roads/measured.rs server/europewalks.py:finish_width 634d09c1a1e1
 native/world-server/src/terrain/roads/policy.rs server/grading.py:CLASS_SIGMA_M 2a090786d5bf
@@ -256,6 +260,7 @@ native/world-server/src/terrain/roads/policy.rs server/grading.py:DIRT_SIGMA_M 0
 native/world-server/src/terrain/roads/policy.rs server/grading.py:DIRT_SIGMA_MINOR_M 60ec5549e06e
 native/world-server/src/terrain/roads/policy.rs server/grading.py:DIRT_SOFT_CLASSES 7aa9d8d76a29
 native/world-server/src/terrain/roads/policy.rs server/grading.py:FOLLOW_CLASS_SIGMA_M 8739a28b67dc
+native/world-server/src/terrain/roads/policy.rs server/grading.py:FOLLOW_KMH a19e78128553
 native/world-server/src/terrain/roads/policy.rs server/grading.py:FOLLOW_LINK_SIGMA_M dda8e63c55e2
 native/world-server/src/terrain/roads/policy.rs server/grading.py:FOLLOW_MEDIAN_M 2677a3f5820c
 native/world-server/src/terrain/roads/policy.rs server/grading.py:JUNCTION_RANK 97157902f655
@@ -271,6 +276,7 @@ native/world-server/src/terrain/roads/policy.rs server/grading.py:SIGMA_MAJOR_M 
 native/world-server/src/terrain/roads/policy.rs server/grading.py:SLOPE_RUN 6beae670f41a
 native/world-server/src/terrain/roads/policy.rs server/grading.py:T_MAX ae3ffad0766e
 native/world-server/src/terrain/roads/policy.rs server/grading.py:T_MIN ae3ffad0766e
+native/world-server/src/terrain/roads/policy.rs server/grading.py:_follows cbee9ca44c0a
 native/world-server/src/terrain/roads/policy.rs server/grading.py:profile_median ee197ac248f6
 native/world-server/src/terrain/roads/policy.rs server/grading.py:profile_sigma 8176905bd1c5
 native/world-server/src/terrain/roads/policy.rs server/grading.py:shoulder 0e2502374c5e
