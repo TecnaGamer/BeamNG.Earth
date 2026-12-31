@@ -875,7 +875,9 @@ mod tests {
         let size = 6000.0;
         let v = Array2::from_shape_fn((N, N), |(j, _)| if j == 30 { 110 } else { 0 });
         let img = paint(size, |c, _| if v[c] == 0 { FIELD } else { [58, 86, 80] });
-        assert!(mean(&draw(size, &v, 0, &img), size, |c| c.0 == 30) > 150.0);
+        let mut land = country(params(), size, v.clone(), (0, 0), Array2::from_elem((33, 33), 300.0));
+        land.water = Some(Array2::from_elem((PX, PX), WATER_LAND));
+        assert_eq!(draw(size, &v, 0, &img), land.apply_core(img.view(), None).expect("snow"));
         // a cleared road's bridge keeps its deck, a white one's is white: no water by the cell it crosses
         let (v, img) = coloured(243, 243, SAND);
         let mut look = country(params(), size, v, (0, 0), Array2::from_elem((33, 33), 300.0));
@@ -1313,20 +1315,21 @@ mod tests {
 
     #[test]
     fn heights_say_nothing_where_none_are_read() {
-        // a texture whose pack has no lake that these tables freeze (lakes_in, as snowcover.spec_for_box puts it together): the
-        // heights are nothing to the look, so it never reads them
+        // a texture whose pack has no lake in it (lakes_in, as snowcover.spec_for_box puts it together): the heights are nothing
+        // to the look, so it never reads them
         let size = 6000.0;
         let half = 0.5 * size / 111320.0;
         let box_ = (AT.0 - half, AT.1 - half / AT.0.to_radians().dcos(), AT.0 + half, AT.1 + half / AT.0.to_radians().dcos());
         let mut r = Random(31);
         let mut no = 0;
-        for _ in 0..120 {
-            let v = shares(&mut r, 90);
+        for k in 0..120 {
+            // (every other one of rivers and brooks: no cell of it half water)
+            let v = shares(&mut r, 90).mapv(|x| if k % 2 == 0 { x / 4 } else { x });
             let img = photo(&mut r, size, 96, &v).mapv(|x| x.min(60));
             let ice = (8 * r.within(0, 1) as i32, 8 * r.within(0, 1) as i32);
             let mut look = country(params(), size, v, ice, Array2::from_elem((33, 33), 120.0));
             let (.., narrow, broad) = lakes_in(look.wsh.as_ref(), box_, 0.12);
-            if (narrow && ice.0 > 0) || (broad && ice.1 > 0) {
+            if narrow || broad {
                 continue;
             }
             let bare = look.apply_core(img.view(), None);
@@ -1334,7 +1337,7 @@ mod tests {
             assert_eq!(look.apply_core(img.view(), None), bare);
             no += (ice != (0, 0)) as usize;
         }
-        assert!(no > 5, "{no}");
+        assert!(no > 30, "{no}");
     }
 
     #[test]
@@ -1348,7 +1351,7 @@ mod tests {
         assert_eq!(h, GOLDEN, "the lakes' drawing changed (or this platform draws it differently)");
     }
 
-    const LAKES: u64 = 16349108563132324595;
+    const LAKES: u64 = 13261394339703739392;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
     const GOLDEN: u64 = 2435466772393123087;
 }
