@@ -334,7 +334,9 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
     # Preserve the array cast for invalid colour samples and NumPy's error policy.
     fast.require_abi("CLIFF_TONE_ABI", 1, "projected cliff colours")
     colors, fade = fast._ef.cliff_tone(np.require(photo, float, "CA"), np.require(target, float, "CA"),
-                                       weight, np.require(values, float, "CA"), ROCK_FACTOR if broad else None)
+                                       np.require(weight, float, "CA"), np.require(values, float, "CA"),
+                                       ROCK_FACTOR if broad else None, weight.dtype == np.float32,
+                                       values.dtype == np.float32)
     colors = colors.astype(np.uint8)
     ground, remap = sheerrock._compact(t[ground_mask].ravel())
     return dict(positions=np.vstack((p[ground], pos[vtx])),
