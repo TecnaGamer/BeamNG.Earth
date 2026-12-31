@@ -19,6 +19,7 @@ terminal when started from a file manager (else it logs to ~/.cache/beamng-earth
 
     launcher.py                  everything
     launcher.py --no-game        only the server (start the game yourself)
+    launcher.py --cache-areas    no game: downloads and builds the areas saved on the map, then ends
     launcher.py --no-gcpatch     the game without the engine patches (tools/gcpatch, enginepatch.py)
     launcher.py --launch direct  start the game without Steam (-nosteam; kept; --launch steam / auto go back)
     launcher.py --choose-game    pick the copy of the game (Steam, Epic Games, a folder) and how it starts
@@ -1193,6 +1194,29 @@ def signal_group(proc, sig):
         return False
     os.killpg(proc.pid, sig)
     return True
+
+
+def server_env(env, mode):
+    """The next server's --cache-areas (server/areasonly.py: mode), or none, in env."""
+    if mode:
+        import areasonly
+        areasonly.forget()          # (what an earlier run said last: "done")
+        env["BNGEARTH_CACHE_AREAS"] = mode
+    else:
+        env.pop("BNGEARTH_CACHE_AREAS", None)
+
+
+def follow_areas(server):
+    """The areas a server without a game makes (--cache-areas), said here until they are done or it has ended."""
+    import areasonly
+    say()
+    say(t("launcher.areas.running"))
+    say()
+    if areasonly.watch(server, say):
+        say(t("launcher.areas.done"))
+        return True
+    say(t("launcher.areas.notDone"))
+    return False
 
 
 def wait_server(server):
@@ -2870,6 +2894,10 @@ def main():
     prune_old_copies()
     ap = argparse.ArgumentParser(description="Start the BeamNG.Earth world server and BeamNG.drive.")
     ap.add_argument("--no-game", action="store_true", help="only the server (start the game yourself)")
+    ap.add_argument("--cache-areas", nargs="?", const="full", choices=["full", "half"], metavar="POWER",
+                    help="do not start the game: download and build the areas saved on the map (Pre-cache area) that "
+                         "are not done, with every CPU core, then end; half: with half the processes (cooler and "
+                         "quieter, about twice as long)")
     ap.add_argument("--no-gcpatch", action="store_true",
                     help="the game without the engine patches (Linux: the preload library; Windows: enginepatch.py)")
     ap.add_argument("--keep-mod", action="store_true", help="leave the game's copy of the mod as it is")
@@ -3326,6 +3354,10 @@ def run(args):
         else:
             say(f"  --game-dir: BeamNG.drive is not in {args.game_dir}")
     # the copy and the launch mode, before anything starts (gameinstall.py; asks when several copies are found)
+    making = getattr(args, "cache_areas", None)
+    if making:
+        args.no_game = True
+    server_env(os.environ, making)
     launch = resolve_launch(args, user_dir, build, can_ask=not (args.no_game or running or wine))
     if not running:
         install.clear_reload_files(user_dir)
@@ -3424,6 +3456,9 @@ def run(args):
             row(t("launcher.label.multiplayer"), f"BeamMP not started ({e}); if this repeats, delete the BeamMP-Launcher folder in "
                                "%LOCALAPPDATA% (BeamNG.Earth downloads it again)")
             beammp = None
+        if making:
+            follow_areas(server)
+            return
         if args.no_game:
             say()
             say(t("launcher.game.manualStart"))

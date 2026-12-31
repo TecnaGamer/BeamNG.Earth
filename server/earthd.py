@@ -100,6 +100,7 @@ import credits as creditsmod  # noqa: E402
 import secrossings  # noqa: E402
 import covermap as covermapmod  # noqa: E402
 import areas as areasmod  # noqa: E402
+import areasonly as areasonlymod  # noqa: E402
 import surface as surfacemod  # noqa: E402
 import navgraph as navgraphmod  # noqa: E402
 import distanttraffic          # noqa: E402
@@ -2035,6 +2036,7 @@ class Server:
         self.perf = perfstats.Collector()   # the anonymous performance data of the reports (telemetry.py, perfstats.py)
         self.areas = None               # saved areas downloaded ahead (areas.Areas; main_async, with a Cache)
         self.fast_pool = None           # the saved areas' fast mode: its own road processes (fast_precache)
+        self.areas_half = False         # ... half as many (--cache-areas half)
         self.make_fast_pool = None      # n -> such a pool (main_async: the road pool's initializer), or None
         self.models_ahead = None        # threedmr.Ahead (main: the 3dmr models' outlines asked for ahead of the tiles)
         self.models_looked = -math.inf  # time.monotonic() of models_look's last look
@@ -3874,6 +3876,8 @@ class Server:
             if on:
                 if self.fast_pool is None and self.make_fast_pool is not None:
                     n = fast_pool_size()
+                    if self.areas_half:         # (--cache-areas half)
+                        n = max(1, n // 2)
                     try:
                         self.fast_pool = self.make_fast_pool(n)
                         log.info("fast pre-cache: %d road processes of its own", n)
@@ -15473,7 +15477,11 @@ async def main_async(args, restart=None):
                     c.send(m)
         loop.call_soon_threadsafe(send)
     try:            # saved areas downloaded ahead (areas.py): the list, its pins, the download thread
-        server.areas = areasmod.Areas(args.cache_dir, server, notify=areas_changed).start()
+        server.areas = areasmod.Areas(args.cache_dir, server, notify=areas_changed)
+        if areasonlymod.mode():         # (no game: launcher.py --cache-areas)
+            server.areas_half = areasonlymod.mode() == "half"
+            server.areas.only = areasonlymod.Runner(server.areas, args.user_dir).start()
+        server.areas.start()
     except Exception as e:      # (no saved areas; never the server)
         log.warning("saved areas: %s", e)
     try:            # the map's cache view: its index built in the background from the cache's keys (covermap.py)

@@ -351,6 +351,7 @@ class Areas:
         self.areas = []                 # dicts (the store's fields + the runtime's)
         self.next_id = 1
         self.wake = threading.Event()
+        self.only = None                # areasonly.Runner: the areas made without a game (launcher.py --cache-areas)
         self.linz = threading.BoundedSemaphore(LINZ_RENDERS)
         self.closed = False
         self.current = None             # the area id the thread works on
@@ -1048,6 +1049,12 @@ class Areas:
         out["fast"] = self.fast_id or ""
         return out
 
+    def progress(self):
+        """[{name, state, msg, done, total, paused, complete, checked}] of the areas (areasonly.Runner)."""
+        with self.lock:
+            return [dict({k: a[k] for k in ("name", "state", "msg", "done", "total", "paused", "complete")},
+                         checked=bool(a.get("_checked"))) for a in self.areas]
+
     @staticmethod
     def _preview(a):
         """A route area's points for the map (computed once)."""
@@ -1142,7 +1149,9 @@ class Areas:
                     except Exception:
                         log.exception("areas: recheck")
                         rechecked = True
-                a = self._next()
+                a = self._next() if self.only is None or self.only.may_start() else None
+                if a is not None and self.only is not None:
+                    self.only.take(a)
                 if a is None:
                     self.wake.wait(30.0)
                     self.wake.clear()
