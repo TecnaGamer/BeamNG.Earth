@@ -18,13 +18,14 @@ pub struct Seg {
     pub half: f64,
 }
 
-/// The roofed tunnel at a point: its floor's height and the nearest point of its line (none near: floor -inf); top: the
-/// floor of the highest tunnel there.
+/// The roofed tunnel at a point: its floor's height and the nearest point of its line (none near: floor -inf); top, crest:
+/// the floor of the highest tunnel there and the nearest point of that one's line.
 #[derive(Clone, Copy)]
 pub struct Under {
     pub floor: f64,
     pub top: f64,
     pub foot: [f64; 2],
+    pub crest: [f64; 2],
 }
 
 /// One piece of a roofed tunnel's line: its start, its way to the next vertex and its length, the part of it that is
@@ -110,6 +111,10 @@ const LEVEL_M: f64 = 0.3;
 const LOWER_M: f64 = 1.0;
 /// ... but to here for the points nearer to the road's line than to the tunnel's.
 const LOWER_NEAR_M: f64 = 2.0;
+/// ... and to here for those of them past the roofed road. (Between a tunnel's two pieces, 14 m apart, its open lanes 2.5 m
+/// under the next tunnel's floor were cleared by the pieces' own ends, and in the middle a wall 8 m high and 2 m long
+/// stood half across them: the Battery underpass, New York.)
+const LOWER_OFF_M: f64 = 3.0;
 const WIDE_M: f64 = 1.0;
 const CORE_M: f64 = 3.0;
 const BESIDE_CORE_M: f64 = 2.0;
@@ -156,16 +161,24 @@ pub fn clear_lanes(keep: &mut [bool], pts: &[[f64; 2]], base: &[f64], roof: &[bo
                 continue;
             }
             let (z, tube) = (g.za + u * (g.zb - g.za), under_[i]);
-            let m = |q: [f64; 2]| ((q[0] - tube.foot[0]) * (q[0] - tube.foot[0]) + (q[1] - tube.foot[1]) * (q[1] - tube.foot[1])).sqrt();
-            let apart = m([p[0] - x, p[1] - y]);
+            let from = |t: [f64; 2], q: [f64; 2]| ((q[0] - t[0]) * (q[0] - t[0]) + (q[1] - t[1]) * (q[1] - t[1])).sqrt();
+            let apart = from(tube.foot, [p[0] - x, p[1] - y]);
             let beside = apart >= g.half - LINE_M;
-            let mapped_into = apart >= g.half + BESIDE_CORE_M && apart < 2.0 * g.half + clear;
-            let lower = if m(p) > off { LOWER_NEAR_M } else { LOWER_M };
+            // (at the level of the tunnel whose floor and nearest point these are)
+            let at_level = |floor: f64, t: [f64; 2]| {
+                let (apart, own) = (from(t, [p[0] - x, p[1] - y]), from(t, p));
+                let lower = if own <= off { LOWER_M } else if roof[i] { LOWER_NEAR_M } else { LOWER_OFF_M };
+                z <= floor + LEVEL_M && z >= floor - lower && own >= CORE_M
+                    && apart >= g.half + BESIDE_CORE_M && apart < 2.0 * g.half + clear
+            };
             if tube.top.is_finite() && z >= tube.top + DEEP_M && off <= narrow {
                 free[i] = true;
                 continue;
             }
-            if z <= tube.floor + LEVEL_M && z >= tube.floor - lower && z < base[i] && m(p) >= CORE_M && mapped_into {
+            // (of two tunnels there either one, both about the road's level: where a lane leaves its own tunnel beside
+            // another, its own portal's strip stood in it as a fin 5 m high and 1 m wide)
+            if z < base[i] && (at_level(tube.floor, tube.foot)
+                               || z <= tube.floor + BESIDE_M && at_level(tube.top, tube.crest)) {
                 level[i] = true;
                 continue;
             }
@@ -196,15 +209,15 @@ pub fn clear_lanes(keep: &mut [bool], pts: &[[f64; 2]], base: &[f64], roof: &[bo
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_clear_lanes(py: Python<'_>, mut keep: PyReadwriteArray1<'_, bool>, e: PyReadonlyArray1<'_, f64>, n: PyReadonlyArray1<'_, f64>,
                           base: PyReadonlyArray1<'_, f64>, roof: PyReadonlyArray1<'_, bool>, floor: PyReadonlyArray1<'_, f64>, top: PyReadonlyArray1<'_, f64>,
-                          foot: PyReadonlyArray2<'_, f64>, a: PyReadonlyArray2<'_, f64>,
+                          foot: PyReadonlyArray2<'_, f64>, crest: PyReadonlyArray2<'_, f64>, a: PyReadonlyArray2<'_, f64>,
                           b: PyReadonlyArray2<'_, f64>, za: PyReadonlyArray1<'_, f64>, zb: PyReadonlyArray1<'_, f64>,
                           half: PyReadonlyArray1<'_, f64>, lines: Vec<(PyReadonlyArray2<'_, f64>, f64)>, keep_in: f64,
                           clear: f64, drop: f64) {
     let pts: Vec<[f64; 2]> = e.as_array().iter().zip(n.as_array()).map(|(&x, &y)| [x, y]).collect();
     let base: Vec<f64> = base.as_array().to_vec();
     let roof: Vec<bool> = roof.as_array().to_vec();
-    let under: Vec<Under> = floor.as_array().iter().zip(top.as_array()).zip(foot.as_array().rows())
-        .map(|((&floor, &top), f)| Under { floor, top, foot: [f[0], f[1]] }).collect();
+    let under: Vec<Under> = floor.as_array().iter().zip(top.as_array()).zip(foot.as_array().rows()).zip(crest.as_array().rows())
+        .map(|(((&floor, &top), f), c)| Under { floor, top, foot: [f[0], f[1]], crest: [c[0], c[1]] }).collect();
     let (a, b) = (a.as_array(), b.as_array());
     let (za, zb, half) = (za.as_array(), zb.as_array(), half.as_array());
     let segs: Vec<Seg> = (0..za.len()).map(|k| Seg { a: [a[[k, 0]], a[[k, 1]]], b: [b[[k, 0]], b[[k, 1]]], za: za[k],
@@ -365,7 +378,7 @@ mod tests {
         let pts: Vec<[f64; 2]> = (-12..=12).map(|y| [50.0, y as f64]).collect();
         let mut keep = vec![true; pts.len()];
         let roof: Vec<bool> = pts.iter().map(|p| (p[1] - 8.0).abs() <= 4.5).collect();
-        let under: Vec<Under> = pts.iter().map(|p| Under { floor, top: floor, foot: [p[0], 8.0] }).collect();
+        let under: Vec<Under> = pts.iter().map(|p| Under { floor, top: floor, foot: [p[0], 8.0], crest: [p[0], 8.0] }).collect();
         let mut roofs = Vec::new();
         roofs_of(&mut roofs, &[[-20.0, 8.0, floor], [120.0, 8.0, floor]], 4.5, 3.0);
         clear_lanes(&mut keep, &pts, &vec![ground; pts.len()], &roof, &under, &roofs, segs, 0.5, 2.0);
@@ -374,6 +387,44 @@ mod tests {
 
     fn road(y: f64, z: f64) -> Seg {
         Seg { a: [0.0, y], b: [100.0, y], za: z, zb: z, half: 4.0 }
+    }
+
+    #[test]
+    fn a_lane_leaving_its_own_tunnel_beside_another_at_its_level_has_no_fin() {
+        // (the lane along y = 0, half 6, comes out of a tunnel that ends at x = 50 and a little lower; another roofed road
+        // along y = 9. The strip kept beside the lane's own tunnel is told by that one's line, below the other's)
+        let pts: Vec<[f64; 2]> = (1..=6).map(|y| [50.0, y as f64]).collect();
+        let kept = |other: f64, floor: f64| {
+            let under: Vec<Under> = pts.iter().map(|p| Under { floor, top: other, foot: [50.0, 0.0], crest: [p[0], 9.0] }).collect();
+            let mut roofs = Vec::new();
+            roofs_of(&mut roofs, &[[0.0, 0.0, floor], [52.0, 0.0, floor]], 6.5, 1.0);
+            roofs_of(&mut roofs, &[[0.0, 9.0, other], [100.0, 9.0, other]], 6.5, 1.0);
+            let mut keep = vec![true; pts.len()];
+            let lane = [Seg { a: [50.0, 0.0], b: [100.0, 0.0], za: 4.0, zb: 4.0, half: 6.0 }];
+            clear_lanes(&mut keep, &pts, &[10.0; 6], &[false; 6], &under, &roofs, &lane, 0.5, 2.0);
+            keep.iter().filter(|&&k| k).count()
+        };
+        assert_eq!(kept(4.1, 3.8), 0);
+        assert_eq!(kept(7.2, 3.8), 6);          // the other tunnel higher (over LOWER_OFF_M): its side is held
+        assert_eq!(kept(4.1, 1.0), 6);          // a tunnel far below the lane keeps the ground over it
+    }
+
+    #[test]
+    fn a_lane_some_way_under_the_tunnel_beside_it_is_clear_past_that_ones_road() {
+        // (the lane along y = 0, half 5.6; a roofed road along y = 10.5, half 4.65, `up` m over it)
+        let pts: Vec<[f64; 2]> = (0..=9).map(|y| [50.0, y as f64]).collect();
+        let kept = |up: f64| {
+            let roof: Vec<bool> = pts.iter().map(|p| 10.5 - p[1] <= 5.15).collect();
+            let under: Vec<Under> = pts.iter().map(|p| Under { floor: up, top: up, foot: [p[0], 10.5], crest: [p[0], 10.5] }).collect();
+            let mut roofs = Vec::new();
+            roofs_of(&mut roofs, &[[0.0, 10.5, up], [100.0, 10.5, up]], 5.15, 3.0);
+            let mut keep = vec![true; pts.len()];
+            clear_lanes(&mut keep, &pts, &[6.0; 10], &roof, &under, &roofs, &[Seg { a: [0.0, 0.0], b: [100.0, 0.0], za: 0.0, zb: 0.0, half: 5.6 }], 0.5, 2.0);
+            pts.iter().zip(&keep).filter(|(_, &k)| k).map(|(p, _)| p[1] as i64).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(2.4), [6, 7, 8, 9]);
+        assert_eq!(kept(0.5), [8, 9]);
+        assert_eq!(kept(3.4).len(), 10);        // (well below it: that tunnel's side is held)
     }
 
     #[test]
@@ -409,7 +460,7 @@ mod tests {
         roofs_of(&mut roofs, &[[40.0, 8.0, 4.0], [120.0, 8.0, 4.0]], 4.5, 3.0);
         let pts = [[39.0, 13.0], [43.5, 13.0], [43.5, 3.0]];
         let mut keep = [true; 3];
-        clear_lanes(&mut keep, &pts, &[30.0; 3], &[false; 3], &[Under { floor: 4.0, top: 4.0, foot: [43.5, 8.0] }; 3], &roofs,
+        clear_lanes(&mut keep, &pts, &[30.0; 3], &[false; 3], &[Under { floor: 4.0, top: 4.0, foot: [43.5, 8.0], crest: [43.5, 8.0] }; 3], &roofs,
                     &[g], 0.5, 2.0);
         assert_eq!(keep, [false, true, true]);
     }
@@ -423,7 +474,7 @@ mod tests {
         let kept = |floor: f64, segs: &[Seg]| {
             let under: Vec<Under> = pts.iter().map(|p| {
                 let z = if p[0] > 60.0 { floor } else { f64::NEG_INFINITY };
-                Under { floor: z, top: z, foot: [p[0], 0.0] }
+                Under { floor: z, top: z, foot: [p[0], 0.0], crest: [p[0], 0.0] }
             }).collect();
             let mut roofs = Vec::new();
             roofs_of(&mut roofs, &[[60.0, 0.0, floor], [160.0, 0.0, floor]], 4.5, 3.0);
@@ -489,8 +540,8 @@ mod tests {
                 let on = |p: &[f64; 2], hw: f64| p[0] > 43.0 && p[0] < 117.0 && (p[1] - 8.0).abs() <= hw;
                 let mut keep: Vec<bool> = q.iter().map(|p| on(p, 9.0)).collect();
                 let roof: Vec<bool> = q.iter().map(|p| on(p, 4.5)).collect();
-                let under: Vec<Under> = q.iter().map(|p| if p[0] >= 40.0 { Under { floor, top: floor, foot: [p[0], 8.0] } } else {
-                    Under { floor: f64::NEG_INFINITY, top: f64::NEG_INFINITY, foot: [0.0; 2] } }).collect();
+                let under: Vec<Under> = q.iter().map(|p| if p[0] >= 40.0 { Under { floor, top: floor, foot: [p[0], 8.0], crest: [p[0], 8.0] } } else {
+                    Under { floor: f64::NEG_INFINITY, top: f64::NEG_INFINITY, foot: [0.0; 2], crest: [0.0; 2] } }).collect();
                 clear_lanes(&mut keep, &q, &vec![10.0; q.len()], &roof, &under, &roofs, segs, 0.5, 2.0);
                 keep
             };

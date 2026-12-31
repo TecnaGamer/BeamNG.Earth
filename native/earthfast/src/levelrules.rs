@@ -107,7 +107,7 @@ impl LevelLayer {
     /// alone, in that order) from their ranges tin (tin_off (t + 1,), tin_rng, tin_kind). spec / spec_w: road_specs (1
     /// and its width where a feature has one); sk / sw: _structure_width (0 not made, 1 None, 2 sw); lid_off (t + 1,,
     /// or empty: none) / lid_pts (k, 4): each target's lidar stretches (lon, lat from, lon, lat to); prm: the rules'
-    /// constants (roads._level_prm). Returns (off (t + 1,), ranges (m, 2), kinds (m,)).
+    /// constants (roads._level_prm; with the four of Prm.ramps, spec holds each road's class, from 1 on). Returns (off (t + 1,), ranges (m, 2), kinds (m,)).
     #[allow(clippy::too_many_arguments)]
     fn rules<'py>(&self, py: Python<'py>, spec: PyReadonlyArray1<'py, u8>, spec_w: PyReadonlyArray1<'py, f64>,
                   sk: PyReadonlyArray1<'py, u8>, sw: PyReadonlyArray1<'py, f64>, tgt: PyReadonlyArray1<'py, i64>,

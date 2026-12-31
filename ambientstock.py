@@ -3,11 +3,11 @@
 Only the eight standard configurations listed below are read. The generated
 TSStatic shapes belong in the player's temporary VFS, never in the mod tree.
 """
+from functools import cache
 from pathlib import Path
 import hashlib
 import json
 import os
-import re
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -21,6 +21,14 @@ CACHE = 'temp/beamngEarth/shapes/ambient_stock'
 RECIPE = 2
 
 
+@cache
+def _traffic_fast():
+    # Standalone model readers may start outside the launcher's server path.
+    # Cache the module only. Each binding still checks its own ABI.
+    import apppaths
+    return apppaths._fast()
+
+
 def read(z, name, limit=4_000_000, prefix=PREFIX):
     item = z.getinfo(prefix + name)
     if item.file_size > limit:
@@ -28,36 +36,32 @@ def read(z, name, limit=4_000_000, prefix=PREFIX):
     return z.read(item).decode('utf-8-sig')
 
 
+def _jbeam():
+    fast = _traffic_fast()
+    fast.require_abi("TRAFFIC_JBEAM_ABI", 1, "traffic model definitions")
+    return fast._ef
+
+
 def parts(z):
     """Index top-level JBeam definitions. Never run JBeam expressions."""
     index = {}
+    native = _jbeam()
     for name in sorted(z.namelist()):
         if not name.startswith(PREFIX) or not name.endswith('.jbeam'):
             continue
         text = read(z, name[len(PREFIX):])
-        text = re.sub(r'//[^\n\r]*|/\*.*?\*/', '', text, flags=re.S)
-        heads = list(re.finditer(r'(?m)^[ \t]*"(simple_traffic[\w-]*)"\s*:\s*{', text))
-        for i, head in enumerate(heads):
-            end = heads[i+1].start() if i+1 < len(heads) else len(text)
-            index[head[1]] = text[head.end():end]
+        index.update(native.jbeam_sections(text, None))
     return index
 
 
+def _offsets():
+    fast = _traffic_fast()
+    fast.require_abi("TRAFFIC_OFFSETS_ABI", 1, "traffic model offsets")
+    return fast._ef
+
+
 def vector(row, key, default=0.0):
-    match = re.search(r'"'+key+r'"\s*:\s*\{([^{}]*)\}', row)
-    if not match:
-        return [default]*3
-    result = []
-    for axis in 'xyz':
-        value = re.search(r'"'+axis+r'"\s*:\s*"?([^",\s}]+)', match[1])
-        raw = value[1] if value else str(default)
-        # Stock van spells its rear offset as a literal with a zero adjustment.
-        if raw.startswith('$=') and raw.endswith('+0.0'):
-            raw = raw[2:-4]
-        if raw == '$roamerBumperOffset':
-            raw = '0'  # short wheelbase only
-        result.append(float(raw))
-    return result
+    return _offsets().traffic_vector(row, key, default)
 
 
 def selected(z, db, key):
@@ -65,38 +69,16 @@ def selected(z, db, key):
     parked = json.loads(read(z, key+'_parked.pc'))['parts']
     if body['simple_traffic_model'] != parked['simple_traffic_model']:
         raise ValueError('parked body differs')
-    hubs, rows = {}, []
-    for slot, part in body.items():
-        axle = slot[-1] if slot in ('simple_traffic_wheels_F', 'simple_traffic_wheels_R') else None
-        if axle:
-            # The static fitment has explicit mesh transforms instead of axle props.
-            part = parked[slot]
-        if 'passenger' in slot:
-            continue
+    native = _jbeam()
+    hubs, sections = {}, []
+    slots = list(body)
+    for i, axle in native.jbeam_slots(slots, None):
+        slot = slots[i]
+        part = parked[slot] if axle else body[slot]
         section = db.get(part, '')
-        for end in 'FR':
-            offset = section.find('"simple_traffic_suspension_'+end+'_')
-            if offset < 0:
-                continue
-            offsets = dict(re.findall(r'"\$susp'+end+r'HubOffset([XZ])"\s*:\s*([.\d-]+)', section))
-            if len(offsets) == 2:
-                x, y, z0 = vector(section[offset:], 'nodeMove')
-                hubs[end] = (x+float(offsets['X']), y, z0+float(offsets['Z']))
-        # Only rest-state flexbodies. Mesh names in props, beam groups, and
-        # deformMaterial entries are not independently visible pieces.
-        for block in re.finditer(r'"flexbodies"\s*:\s*\[', section):
-            fragment = section[block.end():]
-            depth = 1
-            for line in fragment.splitlines():
-                depth += line.count('[')-line.count(']')
-                if depth <= 0:
-                    break
-                item = re.match(r'\s*\[\s*"(traffic_[\w.-]+)"\s*,\s*\[', line)
-                if item and not item[1].endswith(('_dmg', '_damaged')):
-                    rows.append((item[1], axle, line))
-    if len(hubs) != 2 or not rows:
-        raise ValueError('missing chassis or suspension offsets')
-    return rows, hubs
+        sections.append((axle, section))
+        hubs.update(_offsets().traffic_stock_hubs(section))
+    return native.jbeam_meshes(sections, None, len(hubs) == 2), hubs
 
 
 class Library:
@@ -120,9 +102,12 @@ class Library:
         return self.saved[name]
 
     def _read(self, name):
-        import numpy as np
+        fast = _traffic_fast()
+        fast.require_abi("TRAFFIC_ARRAY_ABI", 1, "traffic model arrays")
+        fast.require_abi("TRAFFIC_DAE_ABI", 1, "traffic model faces")
+        native = fast._ef
         node = self.nodes[name]
-        matrix = np.fromstring(node.findtext('{*}matrix'), sep=' ').reshape(4, 4)
+        matrix = native.traffic_floats(node.findtext('{*}matrix')).reshape(4, 4)
         instance = node.find('{*}instance_geometry')
         bindings = {m.get('symbol'): self.materials[m.get('target')]
                     for m in instance.findall('.//{*}instance_material')}
@@ -130,7 +115,7 @@ class Library:
         arrays = {}
         for source in mesh.findall('{*}source'):
             stride = int(source.find('.//{*}accessor').get('stride'))
-            arrays['#'+source.get('id')] = np.fromstring(source.findtext('{*}float_array'), sep=' ').reshape(-1,stride)
+            arrays['#'+source.get('id')] = native.traffic_floats(source.findtext('{*}float_array')).reshape(-1,stride)
         for v in mesh.findall('{*}vertices'):
             arrays['#'+v.get('id')] = arrays[v.find('{*}input').get('source')]
         for triangles in mesh.findall('{*}triangles') + mesh.findall('{*}polylist'):
@@ -139,28 +124,23 @@ class Library:
                 continue
             fields = triangles.findall('{*}input')
             width = max(int(f.get('offset')) for f in fields)+1
-            idx = np.fromstring(triangles.findtext('{*}p'), dtype=np.int32, sep=' ').reshape(-1,width)
-            if triangles.tag.endswith('polylist'):
-                # COLLADA interleaves position, normal and UV indices. Fan each
-                # face as complete corners to preserve winding and UV seams.
-                sizes = np.fromstring(triangles.findtext('{*}vcount'), dtype=np.int64, sep=' ')
-                if (len(sizes)!=count or sizes.min()<3 or sizes.max()>64 or sizes.sum()!=len(idx)):
-                    raise ValueError('invalid polygon counts')
-                start = np.repeat(np.cumsum(sizes)-sizes, sizes-2)
-                edge = np.arange(len(start)) - np.repeat(np.cumsum(sizes-2)-(sizes-2), sizes-2)
-                idx = idx[np.column_stack((start, start+edge+1, start+edge+2)).ravel()]
-            elif len(idx)!=count*3:
-                raise ValueError('invalid triangle count')
-            def channel(key, size):
-                f = next((f for f in fields if f.get('semantic')==key and f.get('set','0')=='0'), None)
-                if f is None:
-                    return np.zeros((len(idx),size))
-                array = arrays[f.get('source')]
-                return array[idx[:,int(f.get('offset'))], :size]
-            position = channel('VERTEX',3) @ matrix[:3,:3].T + matrix[:3,3]
-            normal = channel('NORMAL',3) @ matrix[:3,:3].T
+            idx = native.traffic_indices(triangles.findtext('{*}p')).reshape(-1,width)
+            sizes = (native.traffic_sizes(triangles.findtext('{*}vcount'))
+                     if triangles.tag.endswith('polylist') else None)
+            fields_info = [(f.get('semantic'), f.get('set', '0') == '0') for f in fields]
+            faces, (vertex, normals, uv) = native.traffic_faces(count, len(idx), fields_info, sizes)
+
+            def channel(slot, size):
+                source = None
+                if slot is not None:
+                    field = fields[slot]
+                    source = (int(field.get('offset')), arrays[field.get('source')])
+                return faces.gather(idx, size, source)
+
+            position = channel(vertex, 3) @ matrix[:3,:3].T + matrix[:3,3]
+            normal = channel(normals, 3) @ matrix[:3,:3].T
             name = bindings[triangles.get('material')]
-            yield name, position, normal, channel('TEXCOORD',2)
+            yield name, position, normal, channel(uv, 2)
 
 
 def collect(z, db, key, libs):
@@ -173,129 +153,81 @@ def collect(z, db, key, libs):
     return assemble(rows, hubs, [libs[f] for f in sources])
 
 
+def _vehicle_kernel():
+    fast = _traffic_fast()
+    fast.require_abi("VEHICLE_PARTS_ABI", 1, "traffic vehicle parts")
+    return fast._ef
+
+
 def assemble(rows, hubs, sources):
+    """Read meshes in configuration order and attach their original material and UV data."""
     import numpy as np
-    body, wheel = [], {'F':[], 'R':[]}
+    native = _vehicle_kernel()
+    groups = {None: [], 'F': [], 'R': []}
+    channels = {key: [] for key in groups}
     for name, axle, line in rows:
         if name.startswith('traffic_common_'):
             continue
         model = next((lib for lib in sources if name in lib.nodes), None)
         if model is None:
             raise ValueError('missing mesh '+name)
-        offset = np.array(vector(line,'pos'))
-        scale = np.array(vector(line,'scale',1.0))
-        rx,ry,rz = vector(line,'rot')
-        if rx or ry or rz not in (0,180,-180):
+        pose = native.vehicle_pose(vector(line,'pos'), vector(line,'scale',1.0),
+                                   vector(line,'rot'), hubs.get(axle))
+        if pose is None:
             raise ValueError('unsupported stock rotation '+name)
-        if axle:
-            x, y, height = hubs[axle]
-            offset += [np.sign(offset[0])*x,y,height]
-        # BeamNG vehicles face -Y, the Earth renderer points local +Y forward.
-        rot = np.array([-1,-1,1] if not rz else [1,1,1])
-        bucket = wheel[axle] if axle else body
-        for material,p,n,uv in model.mesh(name):
-            bucket.append((material,p*scale*rot + offset*[-1,-1,1],n*rot,uv))
-    if not body or not all(wheel.values()):
-        raise ValueError('incomplete body')
-    bounds = np.concatenate([p for _,p,_,_ in body])
-    lo,hi = bounds.min(0),bounds.max(0)
-    length, width = hi[1]-lo[1], hi[0]-lo[0]
-    if not (3 < length < 7 and 1.3 < width < 3 and hi[2] < 4):
-        raise ValueError('implausible dimensions '+str(hi-lo))
-    centre = np.array([0,(hi[1]+lo[1])/2,0])
-    info = dict(length=round(float(length),3),width=round(float(width),3))
-    def shifted(pieces, shift):
-        return [(m,p-shift,n,t) for m,p,n,t in pieces]
-    body = shifted(body,centre)
-    complete = list(body)
-    axles = {}
-    for end,pieces in wheel.items():
-        vertices = np.concatenate([p for _,p,_,_ in pieces])
-        radius = float(np.ptp(vertices[:,2])/2)
-        if not (.2 < radius < .55 and 1.1 < np.ptp(vertices[:,0]) < 2.6):
-            raise ValueError('wheel geometry out of range')
-        hub = np.array([0,-hubs[end][1],hubs[end][2]])
-        axles[end] = shifted(pieces,hub)
-        info[end] = [round(float(hub[1]-centre[1]),4),round(radius,4)]
-        complete.extend(shifted(axles[end],[0,-info[end][0],-radius]))
-    return complete,body,axles,info
+        if axle and axle not in hubs:
+            raise KeyError(axle)
+        for label, p, n, uv in model.mesh(name):
+            groups[axle].append((pose, np.require(p, float, "CA"), np.require(n, float, "CA")))
+            channels[axle].append((label, uv))
+    try:
+        meshes, length, width, wheels = native.vehicle_assemble(
+            groups[None], groups['F'], groups['R'], (hubs.get('F'), hubs.get('R')))
+    except ValueError as exc:
+        if len(exc.args) == 2 and exc.args[0] == 'implausible dimensions':
+            raise ValueError('implausible dimensions '+str(np.asarray(exc.args[1]))) from None
+        raise
+    complete = []
+    pieces = {key: [] for key in groups}
+    for key, group in zip(groups, meshes):
+        for (label, uv), (p, n, mounted) in zip(channels[key], group):
+            part = (label, p, n, uv)
+            pieces[key].append(part)
+            complete.append(part if mounted is None else (label, mounted, n, uv))
+    body = pieces.pop(None)
+    return complete, body, pieces, dict(length=length, width=width, F=wheels[0], R=wheels[1])
 
 
 def material(name, known):
-    # TSStatic has no vehicle paint palettes or electrics glow-map bindings.
-    if name in ('traffic_paint','traffic_paint_trim','am5eu2','am5eunew1','am5jp2'):
-        return 'bne_auto_body'
-    if name in known:
-        return name
-    if any(w in name for w in ('tail', 'brake', 'chmsl', 'rearlights')):
-        return 'bne_auto_tail'
-    if any(w in name for w in ('beam', 'headlight', 'drl', 'frontlights')):
-        return 'bne_auto_white'
-    return 'bne_auto_trim'
+    return _vehicle_kernel().vehicle_material(name, name in known)
+
+
+def _mesh_kernel():
+    fast = _traffic_fast()
+    fast.require_abi("AMBIENT_MESH_ABI", 1, "ambient vehicle geometry")
+    return fast._ef
 
 
 def simplify(xyz, cell):
-    """Only reduce distant geometry. Keep a common position for panel seams.
-
-    A grid cell may straddle two surfaces, e.g. the hood and the inner
-    fender. Split cells that turn a surviving triangle inside out. A bounded
-    repair pass keeps the first build predictable on dense stock meshes.
-    """
+    """Group distant corners and repair cells that would reverse a face."""
     import numpy as np
-    if cell is None:
-        return xyz, np.ones(len(xyz)//3, dtype=bool)
-    grid = np.rint(xyz/cell).astype(np.int64)
-    keys = (grid[:,0]*4096+grid[:,1])*4096+grid[:,2]
-    inverse = np.unique(keys, return_inverse=True)[1].ravel()
-    count = np.bincount(inverse)
-    centres = np.column_stack([np.bincount(inverse, weights=a)/count for a in xyz.T])
-    points = centres[inverse]
-    def areas(vertices):
-        a,b,c = vertices.reshape(-1,3,3).transpose(1,0,2)
-        return np.cross(b-a, c-a)
-    source = areas(xyz)
-    for _ in range(1 if cell >= .2 else 2):
-        bad = np.einsum('ij,ij->i',source,areas(points)) < -1e-13
-        if not bad.any():
-            break
-        repair = np.zeros(len(count), dtype=bool)
-        repair[inverse.reshape(-1,3)[bad]] = True
-        restore = repair[inverse]
-        # Subdivide only affected cells. Reinstating every original vertex
-        # in a large far cell can make its detail heavier than the middle one.
-        delta = xyz[restore] - centres[inverse[restore]]
-        octant = (delta[:,0]>0)*4 + (delta[:,1]>0)*2 + (delta[:,2]>0)
-        bins = 8*inverse
-        bins[restore] += octant
-        inverse = np.unique(bins,return_inverse=True)[1].ravel()
-        count = np.bincount(inverse)
-        centres = np.column_stack([np.bincount(inverse, weights=a)/count for a in xyz.T])
-        points = centres[inverse]
-    return points, np.einsum('ij,ij->i', source, areas(points)) > 1e-14
+    points, keep = _mesh_kernel().ambient_simplify(np.require(xyz, float, "CA"), xyz.dtype == np.float32, cell)
+    return (xyz if cell is None else points), keep
 
 
 def detail(pieces, names, cell, known):
-    """Weld only identical position/UV/normal tuples at the nearest level."""
+    """Pack a detail level in CDAE corner order, preserving UV and normal seams."""
     import numpy as np
     xyz = np.concatenate([p for _,p,_,_ in pieces])
     normals = np.concatenate([n for _,_,n,_ in pieces])
     uv = np.concatenate([t for _,_,_,t in pieces])
     materials = np.concatenate([np.full(len(p)//3, names.index(material(m,known)), np.int32)
                                 for m,p,_,_ in pieces])
-    if not np.isfinite(xyz).all() or np.max(np.abs(xyz)) > 10:
-        raise ValueError('stock vertex outside vehicle bounds')
-    points,keep = simplify(xyz,cell)
-    if not keep.any():
-        raise ValueError('empty stock LOD')
-    selected = np.repeat(keep,3)
-    # Deduplicate identical corners without welding seams in the texture atlas.
-    corners = np.column_stack((points[selected], normals[selected], uv[selected])).astype('<f4')
-    if not np.isfinite(corners).all():
-        raise ValueError('invalid UV or normal')
-    _, first, reverse = np.unique(corners.view('V32').ravel(), return_index=True, return_inverse=True)
-    values = corners[first]
+    values, tris, kept = _mesh_kernel().ambient_detail(
+        np.require(xyz, float, "CA"), np.require(normals, float, "CA"), np.require(uv, float, "CA"),
+        materials, xyz.dtype == np.float32, cell)
     return dict(positions=values[:,:3], normals=values[:,3:6], uvs=values[:,6:],
-                tris=reverse.reshape(-1,3), tri_materials=materials[keep])
+                tris=tris, tri_materials=kept)
 
 
 def encode(pieces, known, shape, cells):

@@ -5,6 +5,7 @@ file, the archive's leaves, a damaged or changed archive, and MapData's use of i
 shards cannot answer; BNE_OSMTAGS_SHARDS=off).
 
 No network: a small Layercake-like parquet written here (DuckDB), built into an archive, served by a fake fetcher."""
+import gc
 import json
 import math
 import os
@@ -172,6 +173,9 @@ class ShardsMatchLayercakeTest(unittest.TestCase):
         cls.out = os.path.join(cls.tmp, "out")
         # (a small root: the archive needs leaf directories, as the planet's does)
         kw = dict(workers=1, tmp=os.path.join(cls.tmp, "work"), log=lambda s: None, root_max=40, z=13)
+        # (an earlier test's DuckDB connection waiting in a reference cycle: freed in the build's forked worker, without
+        # DuckDB's threads, it is a segfault there, BrokenProcessPool on GitHub 2026-12-31)
+        gc.collect()
         cls.man = bt.build(cls.parquet, cls.out, part_bytes=0, **kw)
         if cls.PARTS:
             whole = cls.man["bytes"]

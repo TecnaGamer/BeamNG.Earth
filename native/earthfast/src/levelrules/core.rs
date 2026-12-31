@@ -24,6 +24,22 @@ const END_EPS_M: f64 = 1e-6;
 /// m: points of two roads' lines this near are the same map point, where the roads are joined (Prm.end_node). The map
 /// writes a junction into both lines; read from two tiles its copies lay up to 0.13 mm apart (Vienna).
 const NODE_EPS_M: f64 = 0.01;
+/// m: two roads' points this near each other are one node of the map (Layer::tunnel_goes_on)
+const JOINT_M: f64 = 0.05;
+/// m: a tunnel this long, from a joint in the lanes of a road along it, with a ramp beside it (Layer::ramp_joint) ...
+const RAMP_PIECE_M: [f64; 2] = [40.0, 150.0];
+/// ... whose carriageway reaches this many m over its own ...
+const RAMP_OVER_M: f64 = 3.0;
+/// ... but is nowhere on top of it: its line this share of the tunnel's half width off, or more ...
+const RAMP_OFF: f64 = 0.5;
+/// ... in line with it (within 20 degrees) ...
+const RAMP_COS: f64 = 0.94;
+/// ... for this many metres ...
+const RAMP_MIN_M: f64 = 40.0;
+/// ... and this share of its length
+const RAMP_SHARE: f64 = 0.5;
+/// How many short tunnel pieces in a row tunnel_goes_on follows, to see whether one stays a tunnel
+const SHORT_DEEP: usize = 3;
 
 pub type P = [f64; 2];
 
@@ -165,6 +181,21 @@ fn seg_dist_min(p: &[P], g: &[P]) -> f64 {
     best
 }
 
+/// How far p is from line g, and the way g goes where it is nearest.
+fn nearest_way(p: P, g: &[P]) -> (f64, P) {
+    let (mut best, mut way) = (f64::INFINITY, [0.0, 0.0]);
+    for w in g.windows(2) {
+        let ab = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+        let l2 = pmax(ab[0] * ab[0] + ab[1] * ab[1], 1e-12);
+        let t = pmin(pmax(((p[0] - w[0][0]) * ab[0] + (p[1] - w[0][1]) * ab[1]) / l2, 0.0), 1.0);
+        let d = (p[0] - (w[0][0] + t * ab[0])).dhypot(p[1] - (w[0][1] + t * ab[1]));
+        if d < best {
+            (best, way) = (d, [ab[0] / l2.sqrt(), ab[1] / l2.sqrt()]);
+        }
+    }
+    (best, way)
+}
+
 /// roads._ring_fraction: the fraction of lon / lat polyline r's length (sub_polyline's metric) at its point nearest p.
 fn ring_fraction(r: &[P], p: P) -> f64 {
     let c = mean_lat(r).to_radians().dcos();
@@ -234,6 +265,9 @@ pub struct Prm {
     /// m from a bridge range's end within which a road crossing at a point of both lines (NODE_EPS_M) is joined there,
     /// not under the bridge; 0: only at the very end (END_EPS_M). roads._mapped_rows sets it.
     end_node: f64,
+    /// Joints beside a ramp stay portals (Layer::ramp_joint), in a cell of these bounds (lon0, lat0, lon1, lat1; NaN: not
+    /// known). None (fewer parameters): no such rule, and spec is a mask, not the roads' classes.
+    ramps: Option<[f64; 4]>,
 }
 
 impl Prm {
@@ -248,6 +282,7 @@ impl Prm {
             skew_join: p[5],
             gap_on: p[6] != 0.0, gap_deck: p[7], gap_junction: p[8], gap_join: p[9], portal_deck: p[10],
             min_part: p[11], tunnel, lidar_on: p[19] != 0.0, end_node: p.get(20).copied().unwrap_or(0.0),
+            ramps: p.get(21..25).map(|b| [b[0], b[1], b[2], b[3]]),
         })
     }
 }
@@ -586,8 +621,167 @@ impl<'a> Layer<'a> {
         out
     }
 
+    /// Whether the road of point p, feature i's end, goes on in a tunnel there and nowhere on the ground: another
+    /// feature's tunnel ends at p, and no drawn road is on the ground at it (one that ends or has a node there). Such an
+    /// end is no portal: the map only parts the tunnel there (a fork, a change of its tags). A tunnel that these same
+    /// rules drop (tunnel_reach) is ground there; deep: how many such short pieces in a row are looked at.
+    fn tunnel_goes_on(&self, i: usize, p: P, kx: f64, ky: f64, deep: usize) -> bool {
+        let mut any = false;
+        for (j, bx) in self.boxes.iter().enumerate() {
+            let hit = bx[0] <= p[0] + JOINT_M / kx && bx[2] >= p[0] - JOINT_M / kx && bx[1] <= p[1] + JOINT_M / ky
+                && bx[3] >= p[1] - JOINT_M / ky;
+            if !hit || j == i {
+                continue;
+            }
+            if self.tunnel_ends(j).iter().any(|e| ((e[0] - p[0]) * kx).dhypot((e[1] - p[1]) * ky) <= JOINT_M) {
+                if deep > 0 && !self.tunnel_stays(j, p, kx, ky, deep - 1) {
+                    if self.road.spec[j] > 0 {
+                        return false;
+                    }
+                    continue;
+                }
+                any = true;
+                continue;
+            }
+            if self.road.spec[j] > 0 && self.geo.rings(j).iter()
+                .any(|r| r.iter().any(|q| ((q[0] - p[0]) * kx).dhypot((q[1] - p[1]) * ky) <= JOINT_M)) {
+                return false;
+            }
+        }
+        any
+    }
+
+    /// Whether the joint of two tunnels at p (tunnel_goes_on) stays a portal, moved out of the lanes over it as any other
+    /// (Prm.ramps). In a dense city centre the map draws a tunnel's last piece and the ramp beside it into each other, and their
+    /// joint into the road that ramp leaves: held inside the hill there, the piece kept its roof to its end, and the ground
+    /// over that stood 4 m high across the ramp. So where the joint lies in the lanes of a road ALONG the tunnel and a ramp
+    /// of its class runs beside it: not under a street across it, nor by a road on top of it or of another class (a town's
+    /// street over its side). Nor where a tunnel ending there is one from end to end that goes on in the next at its other
+    /// end (joint_past): that joint, held inside the hill, left it between the two, and its ground in the road along it.
+    fn ramp_joint(&self, p: P, kx: f64, ky: f64) -> bool {
+        if self.prm.ramps.is_none() {
+            return false;
+        }
+        let here = self.ending_at(p, kx, ky);
+        here.iter().any(|&(i, last)| self.ramp_beside(i, last, kx, ky)) && !here.iter().any(|&(i, last)| self.joint_past(i, last, kx, ky))
+    }
+
+    /// (feature, whether by its last point) of the tunnels that the map ends at p.
+    fn ending_at(&self, p: P, kx: f64, ky: f64) -> Vec<(usize, bool)> {
+        let mut out = Vec::new();
+        for (j, bx) in self.boxes.iter().enumerate() {
+            if !(bx[0] <= p[0] + JOINT_M / kx && bx[2] >= p[0] - JOINT_M / kx && bx[1] <= p[1] + JOINT_M / ky
+                && bx[3] >= p[1] - JOINT_M / ky) {
+                continue;
+            }
+            let rings = self.geo.rings(j);
+            let at = |e: Option<&P>| e.is_some_and(|e| ((e[0] - p[0]) * kx).dhypot((e[1] - p[1]) * ky) <= JOINT_M);
+            let has = |end: fn(&R) -> bool| self.raw[j].iter().any(|r| r.2 == TUNNEL && end(r));
+            if has(|r| r.0 <= 1e-9) && at(rings.first().and_then(|r| r.first())) {
+                out.push((j, false));
+            }
+            if has(|r| r.1 >= 1.0 - 1e-9) && at(rings.last().and_then(|r| r.last())) {
+                out.push((j, true));
+            }
+        }
+        out
+    }
+
+    /// Whether road i, with a tunnel up to its last point (else its first), is in one from end to end and has a joint at its
+    /// other end too, or may have: that end out of this cell, whose neighbour alone knows the tunnel there (ramp_joint).
+    fn joint_past(&self, i: usize, last: bool, kx: f64, ky: f64) -> bool {
+        let has = |end: fn(&R) -> bool| self.raw[i].iter().any(|r| r.2 == TUNNEL && end(r));
+        let rings = self.geo.rings(i);
+        let end = if last { rings.first().and_then(|r| r.first()) } else { rings.last().and_then(|r| r.last()) };
+        let (Some(&e), true, true) = (end, has(|r| r.0 <= 1e-9), has(|r| r.1 >= 1.0 - 1e-9)) else {
+            return false;
+        };
+        let c = self.prm.ramps.unwrap_or([f64::NAN; 4]);
+        let out = c[0].is_finite() && !(c[0] < e[0] && e[0] < c[2] && c[1] < e[1] && e[1] < c[3]);
+        out || self.ending_at(e, kx, ky).iter().any(|&(j, _)| j != i)
+    }
+
+    /// Whether road i's tunnel up to its last point (else its first), a piece RAMP_PIECE_M long that ends before the road's
+    /// other end, has that end in the lanes of a road along it, and a ramp beside it (ramp_joint).
+    fn ramp_beside(&self, i: usize, last: bool, kx: f64, ky: f64) -> bool {
+        let rings = self.geo.rings(i);
+        let Some(&ring) = rings.first() else { return false };
+        if self.road.spec[i] == 0 {
+            return false;
+        }
+        let m = to_m(ring, ring[0], kx, ky);
+        let sm = arcs(&m);
+        let l = sm[sm.len() - 1];
+        let (mx, my) = cols(&m);
+        let half = self.road.spec_w[i] / 2.0;
+        self.raw[i].iter().filter(|r| r.2 == TUNNEL && (r.0 <= 1e-9) != last && (r.1 >= 1.0 - 1e-9) == last).any(|r| {
+            let long = (r.1 - r.0) * l;
+            if !(RAMP_PIECE_M[0] <= long && long <= RAMP_PIECE_M[1]) {
+                return false;
+            }
+            // (every metre of the piece from its end on, and the way it goes there)
+            let n = (long - 0.5).ceil() as usize;
+            let at = |k: f64| if last { r.1 * l - k } else { r.0 * l + k };
+            let pts: Vec<(P, P)> = (0..n).map(|k| {
+                let k = k as f64 + 0.5;
+                let (a, b) = (interp2(at(pmax(k - 1.0, 0.0)), &sm, &mx, &my), interp2(at(pmin(k + 1.0, long)), &sm, &mx, &my));
+                let d = pmax((b[0] - a[0]).dhypot(b[1] - a[1]), 1e-9);
+                (interp2(at(k), &sm, &mx, &my), [(b[0] - a[0]) / d, (b[1] - a[1]) / d])
+            }).collect();
+            let pad = half + 40.0;
+            let (mut lo, mut hi) = (pts[0].0, pts[0].0);
+            for (q, _) in &pts {
+                lo = [pmin(lo[0], q[0]), pmin(lo[1], q[1])];
+                hi = [pmax(hi[0], q[0]), pmax(hi[1], q[1])];
+            }
+            let lo = [(lo[0] - pad) / kx + ring[0][0], (lo[1] - pad) / ky + ring[0][1]];
+            let hi = [(hi[0] + pad) / kx + ring[0][0], (hi[1] + pad) / ky + ring[0][1]];
+            let (mut joint, mut ramp) = (false, false);
+            for (j, bx) in self.boxes.iter().enumerate() {
+                if j == i || self.road.spec[j] != self.road.spec[i]
+                    || !(bx[0] <= hi[0] && bx[2] >= lo[0] && bx[1] <= hi[1] && bx[3] >= lo[1]) {
+                    continue;
+                }
+                let hw = self.road.spec_w[j] / 2.0;
+                // (its stretches in a tunnel are no road beside this one, its bridges are)
+                let tubes: Vec<R> = self.raw[j].iter().filter(|r| r.2 == TUNNEL).copied().collect();
+                for g in cut_rings(&self.geo.rings(j), &ground_pieces(&tubes, 0.0), false) {
+                    let g = to_m(&g, ring[0], kx, ky);
+                    let (mut on, mut least) = (0usize, f64::INFINITY);
+                    for (k, (q, d)) in pts.iter().enumerate() {
+                        let (off, w) = nearest_way(*q, &g);
+                        if (w[0] * d[0] + w[1] * d[1]).abs() <= RAMP_COS {
+                            continue;
+                        }
+                        joint |= k == 0 && off < hw;
+                        if off < half + hw - RAMP_OVER_M {
+                            on += 1;
+                            least = pmin(least, off);
+                        }
+                    }
+                    ramp |= on as f64 >= pmax(RAMP_MIN_M, RAMP_SHARE * n as f64) && least >= RAMP_OFF * half;
+                }
+            }
+            joint && ramp
+        })
+    }
+
+    /// Does feature j's tunnel that the map ends at p still end there after tunnel_reach (tunnel_goes_on)?
+    fn tunnel_stays(&self, j: usize, p: P, kx: f64, ky: f64, deep: usize) -> bool {
+        let rings = self.geo.rings(j);
+        let at = |e: Option<&P>| e.is_some_and(|e| ((e[0] - p[0]) * kx).dhypot((e[1] - p[1]) * ky) <= JOINT_M);
+        let ends = (at(rings.first().and_then(|r| r.first())), at(rings.last().and_then(|r| r.last())));
+        self.tunnel_reach_at(j, self.raw[j].to_vec(), deep).iter()
+            .any(|&(a, b, k)| k == TUNNEL && (ends.0 && a <= 1e-9 || ends.1 && b >= 1.0 - 1e-9))
+    }
+
     /// roads._tunnel_reach(feats, i, rngs).
     fn tunnel_reach(&self, i: usize, rngs: Vec<R>) -> Vec<R> {
+        self.tunnel_reach_at(i, rngs, SHORT_DEEP)
+    }
+
+    /// tunnel_reach, with tunnel_goes_on looking `deep` pieces far.
+    fn tunnel_reach_at(&self, i: usize, rngs: Vec<R>, deep: usize) -> Vec<R> {
         let rings = self.geo.rings(i);
         if self.road.spec[i] == 0 || rings.is_empty() {
             return rngs;
@@ -661,7 +855,11 @@ impl<'a> Layer<'a> {
             return rngs;
         }
         let ranges: Vec<[f64; 2]> = tun.iter().map(|&n| [rngs[n].0 * l, rngs[n].1 * l]).collect();
-        let got = tunnel_reach_core(&m, &sm, &ranges, &gl, &gs, &hw, t, self.road.spec_w[i] / 2.0);
+        let on: Vec<[bool; 2]> = tun.iter().map(|&n| {
+            let on = |p: P| self.tunnel_goes_on(i, p, kx, ky, deep) && !self.ramp_joint(p, kx, ky);
+            [rngs[n].0 <= 1e-9 && on(ring[0]), rngs[n].1 >= 1.0 - 1e-9 && on(ring[ring.len() - 1])]
+        }).collect();
+        let got = tunnel_reach_core(&m, &sm, &ranges, &gl, &gs, &hw, t, self.road.spec_w[i] / 2.0, &on);
         let mut out = rngs;
         for (q, &n) in tun.iter().enumerate() {
             let prev = if n > 0 { out[n - 1].1 } else { 0.0 };

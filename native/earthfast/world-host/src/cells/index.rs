@@ -446,7 +446,9 @@ pub(super) mod tests {
     #[test]
     fn the_elevation_rules_have_pythons_number() {
         let dem = include_str!("../../../../../server/dem.py");
-        assert!(dem.contains(&format!("\nELEVATION_ID = {ELEVATION}\n")));
+        // By line: a Windows checkout ends its lines with \r\n.
+        let line = format!("ELEVATION_ID = {ELEVATION}");
+        assert!(dem.lines().any(|l| l == line));
     }
 
     #[test]

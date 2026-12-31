@@ -32,7 +32,7 @@ earth-launcher --launch direct --game-dir "/absolute/path/to/BeamNG.drive" \
 
 This experimental path uses the effective server profile and the selected game copy for this session only. Omit `--keep-mod` to prepare the adjacent mod bundle before starting the server. The launcher checks for a running game before installation and again after the server has bound its port. Only then does it start the game. Windows runs the Bin64 game with the selected renderer. Linux runs BinLinux in a new session, using the adjacent sniper runtime when installed under steamapps/common. The game must remain open for at least 20 seconds. A later exit allows time for process replacement. Closing the supervisor stops the server and leaves the game running.
 
-The default game port is 47613. A different nonzero `--port` after the separator is passed through the game's `-bngeport` argument. Keep this port stable across server restarts. This mode does not import Steam options, change saved preferences, check for updates, start BeamMP or load engine patches. Use the manual server for a separately started game. Direct startup from Proton, Gamescope, sandboxed Steam or custom wrappers is outside this mode.
+The default game port is 47613. A different nonzero `--port` after the separator is passed through the game's `-bngeport` argument. Keep this port stable across server restarts. This mode does not import Steam options, change saved game preferences, check for updates, start BeamMP or load engine patches. Use the manual server for a separately started game. Direct startup from Proton, Gamescope, sandboxed Steam or custom wrappers is outside this mode.
 
 ### Linux hybrid graphics
 
@@ -44,7 +44,7 @@ The offline launcher applies the choice to the directly launched game and every 
 
 The game reports its user folder on the first connection. When a visible local directory differs from the server profile the native launcher sends that client a `user_dir_mismatch` warning with `saved: false`. The Lua adapter displays it through the game's warning and restart interfaces. Pass the indicated folder as `--user-dir` when relaunching. An explicit `--user-dir` after the separator takes precedence.
 
-The offline host leaves app.json alone. It never selects a write destination from a socket message. A matching path needs no filesystem lookup. An alternative absolute path requires a directory identity check at hello. Inaccessible paths, non-directories and Windows UNC and mapped network drives do not trigger a warning. This does not cover sandboxed profile translation.
+The server leaves app.json alone. Only the supervisor can save an explicit launcher cache choice. It never selects a write destination from a socket message. A matching path needs no filesystem lookup. An alternative absolute path requires a directory identity check at hello. Inaccessible paths, non-directories and Windows UNC and mapped network drives do not trigger a warning. This does not cover sandboxed profile translation.
 
 ## Offline first terrain
 
@@ -100,7 +100,9 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
   --surface off --airports off --imagery off
 ```
 
-Use the same cache layout as the direct server. The launcher reads saved app.json paths when omitted. Give any per-session cache override after the separator. This mode leaves saved preferences and the installed mod untouched. It does not install assets, choose a game, clear caches, check for updates, launch BeamMP or start the game. Options for changing saved paths or clearing the cache are rejected.
+Use the same cache layout as the direct server. The launcher reads saved app.json paths when omitted. Give any per-session cache override after the separator. The server option takes precedence and suppresses any launcher cache change. This mode leaves the installed mod untouched. It does not install assets, choose a game, clear caches, check for updates, launch BeamMP or start the game. The supervisor rejects cache deletion and changes to saved game paths.
+
+To remember a folder, move `--cache-dir PATH` before the separator. Use `--cache-dir default` there to forget it. Both manual and direct offline sessions apply this choice once, after validating the first child command and acquiring the supervisor log lock. Restarts read the current preference. The launcher never moves or deletes existing downloads. Use a Unicode path, relative to the launch directory or absolute. A leading `~/` expands to your home directory. Use absolute paths for other accounts. A failed read of an existing app.json, invalid settings or a document larger than 1 MiB stops the change and preserves the old file.
 
 The parent starts its own executable with the server arguments and the selected profile's settings. It relays the validated loopback address from the log, including the assigned port if you passed `--port 0`. The app data directory holds `logs/cached-server.log` and its lock. Only one supervisor per app directory can use this log. The parent waits for the child on shutdown. Linux accepts SIGTERM or SIGINT and Windows uses the existing named stop event. The child also watches for parent loss. Normal game startup, online services and production release packaging still require work.
 

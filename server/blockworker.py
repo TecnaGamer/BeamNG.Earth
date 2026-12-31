@@ -2672,7 +2672,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                                              exclude_fids=bounds.wall_ids)
     except Exception as ex:
         log.warning("stone walls: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
-    P.tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls)
+    P.tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls, ctx)
     mark("tunnel_mesh")
     P.boundary_meshes = bounds.meshes
     P.hedge_props = bounds.hedges

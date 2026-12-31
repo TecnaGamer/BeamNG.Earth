@@ -295,9 +295,10 @@ native/world-server/src/terrain/roads/layer.rs server/roads.py:_regional_rows d7
 native/world-server/src/terrain/roads/layer.rs server/roads.py:_tagged_rows 6cbcb4e935ba
 native/world-server/src/terrain/roads/levels.rs server/roads.py:MIN_PART 662c1b4f9559
 native/world-server/src/terrain/roads/levels.rs server/roads.py:PASSAGE_M a807f7ad6869
-native/world-server/src/terrain/roads/levels.rs server/roads.py:_part_keys_new 166df45a166e
-native/world-server/src/terrain/roads/levels.rs server/roads.py:_parts_by_level_new 0fb07027b2cf
-native/world-server/src/terrain/roads/levels.rs server/roads.py:ground_ranges 6bb721c7e83a
+native/world-server/src/terrain/roads/levels.rs server/roads.py:_built_ranges ff743d720932
+native/world-server/src/terrain/roads/levels.rs server/roads.py:_part_keys_new 913b810819ea
+native/world-server/src/terrain/roads/levels.rs server/roads.py:_parts_by_level_new 617949ead7bd
+native/world-server/src/terrain/roads/levels.rs server/roads.py:ground_ranges 73889e5e3480
 native/world-server/src/terrain/roads/locations.rs server/roads.py:_marking_states 03be02982e16
 native/world-server/src/terrain/roads/measured.rs server/europewalks.py:finish_width 634d09c1a1e1
 native/world-server/src/terrain/roads/policy.rs server/grading.py:CLASS_SIGMA_M 2a090786d5bf

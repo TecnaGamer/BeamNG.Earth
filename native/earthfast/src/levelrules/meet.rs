@@ -278,10 +278,26 @@ pub fn deck_gaps_round(ring: &[[f64; 2]], ends: &[[f64; 4]], boxes: &[[f64; 4]],
     (hits, others)
 }
 
+/// Points of a line looked at together (hits), and m two boxes may lie apart and still be tested.
+const HITS_RUN: usize = 32;
+const HITS_PAD_M: f64 = 1.0;
+
+/// (least x, least y, greatest x, greatest y) of a line.
+pub fn bounds(l: &[[f64; 2]]) -> [f64; 4] {
+    l.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+                  |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
+}
+
 /// Arc positions along polyline a (with arc lengths sa) where it crosses polyline b, and the sine of the angle there.
 pub fn hits(a: &[[f64; 2]], sa: &[f64], b: &[[f64; 2]]) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
-    for i in 0..a.len().saturating_sub(1) {
+    // (the tunnel's line in runs: one whose box is clear of the road's has no crossing. A 24 km tunnel's 6,000 points
+    // against every road round it were half a second)
+    let bb = bounds(b);
+    for i in (0..a.len().saturating_sub(1)).step_by(HITS_RUN).filter(|&i| {
+        let ab = bounds(&a[i..=(i + HITS_RUN).min(a.len() - 1)]);
+        ab[0] <= bb[2] + HITS_PAD_M && ab[2] >= bb[0] - HITS_PAD_M && ab[1] <= bb[3] + HITS_PAD_M && ab[3] >= bb[1] - HITS_PAD_M
+    }).flat_map(|i| i..(i + HITS_RUN).min(a.len() - 1)) {
         let (p, r) = (a[i], [a[i + 1][0] - a[i][0], a[i + 1][1] - a[i][1]]);
         let rl = (r[0] * r[0] + r[1] * r[1]).sqrt().max(1e-12);
         for j in 0..b.len().saturating_sub(1) {
@@ -315,10 +331,11 @@ pub fn askew_reach(half: f64, tube: f64, sin: f64, min_sin: f64) -> f64 {
 /// road: / max(sin, prm[1])) reaches over a portal, within prm[2] m outside it, moves that portal past it, prm[3] m at
 /// most, never past the line's ends. OSM often ends an underpass's tunnel inside the carriageway over it: the
 /// portal's approach cut ran through the A-7's lanes near Malaga, a 2.7 m dip (GitHub #450). tube: the road's own half width
-/// (askew_reach). Pure (levelrules.rs).
+/// (askew_reach). on: each range's ends that are no portal, for the road goes on in another tunnel there: they stay,
+/// whatever runs over them. Pure (levelrules.rs).
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_reach_core(a: &[[f64; 2]], s: &[f64], ranges: &[[f64; 2]], p: &[[f64; 2]], st: &[usize],
-                                hw: &[f64], prm: &[f64], tube: f64) -> Vec<[f64; 2]> {
+                                hw: &[f64], prm: &[f64], tube: f64, on: &[[bool; 2]]) -> Vec<[f64; 2]> {
     let (clear, min_sin, reach, grow, end_m) = (prm[0], prm[1], prm[2], prm[3], prm[4]);
     let (shrink, min_len) = (prm[5], prm[6]);
     let total = s.last().copied().unwrap_or(0.0);
@@ -357,17 +374,29 @@ pub fn tunnel_reach_core(a: &[[f64; 2]], s: &[f64], ranges: &[[f64; 2]], p: &[[f
         // at Goeschenen stood as an arch and a mound in the A2's lanes): moved into the tunnel until clear, at most
         // shrink m; less than min_len of tunnel left: none (lo = hi)
         let (lo_start, hi_start) = (lo, hi);
-        while lo < hi - min_len && lo - lo_start < shrink && alongside(a, s, lo, p, st, hw, clear, min_sin) {
-            lo += 1.0;
-        }
-        while hi > lo + min_len && hi_start - hi < shrink && alongside(a, s, hi, p, st, hw, clear, min_sin) {
-            hi -= 1.0;
-        }
-        if hi - lo <= min_len
-            && (alongside(a, s, lo, p, st, hw, clear, min_sin)
-                || alongside(a, s, hi, p, st, hw, clear, min_sin))
-        {
-            hi = lo;
+        let on = on.get(r).copied().unwrap_or([false; 2]);
+        let trim = |on: [bool; 2]| -> [f64; 2] {
+            let (mut lo, mut hi) = (lo_start, hi_start);
+            while !on[0] && lo < hi - min_len && lo - lo_start < shrink && alongside(a, s, lo, p, st, hw, clear, min_sin) {
+                lo += 1.0;
+            }
+            while !on[1] && hi > lo + min_len && hi_start - hi < shrink && alongside(a, s, hi, p, st, hw, clear, min_sin) {
+                hi -= 1.0;
+            }
+            let none = hi - lo <= min_len
+                && !(on[0] && on[1])
+                && (!on[0] && alongside(a, s, lo, p, st, hw, clear, min_sin)
+                    || !on[1] && alongside(a, s, hi, p, st, hw, clear, min_sin));
+            [lo, if none { lo } else { hi }]
+        };
+        [lo, hi] = trim(on);
+        // (a short piece with one portal, none without the tunnel it joins: none as well. It climbs from that tunnel's floor
+        // to the ground in its few metres: with 41 m of one the whole network under a fjord had no solution)
+        if on[0] != on[1] {
+            let own = trim([false; 2]);
+            if own[1] <= own[0] {
+                hi = lo;
+            }
         }
         out[r] = [lo, hi];
     }
@@ -377,7 +406,7 @@ pub fn tunnel_reach_core(a: &[[f64; 2]], s: &[f64], ranges: &[[f64; 2]], p: &[[f
 /// Does the point at arc t of polyline a lie inside the carriageway (half width + clear) of one of the lines p (starts
 /// st, half widths hw) running along a there (the sine of the angle under min_sin)?
 #[allow(clippy::too_many_arguments)]
-fn alongside(a: &[[f64; 2]], s: &[f64], t: f64, p: &[[f64; 2]], st: &[usize], hw: &[f64], clear: f64, min_sin: f64) -> bool {
+pub fn alongside(a: &[[f64; 2]], s: &[f64], t: f64, p: &[[f64; 2]], st: &[usize], hw: &[f64], clear: f64, min_sin: f64) -> bool {
     let at = point_at(a, s, t);
     let (t0, t1) = (point_at(a, s, (t - 1.0).max(0.0)), point_at(a, s, t + 1.0));
     let (dx, dy) = (t1[0] - t0[0], t1[1] - t0[1]);
