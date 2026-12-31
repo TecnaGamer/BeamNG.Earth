@@ -20,14 +20,15 @@ As of 2026-12-31, 01:54 UTC. `dev` is at `1ac55d95` with native 742. No release 
 - **In `dev`:** #2120, #2224, #2227, #2379, #2396, #2397, #2423 and #2439. #2396 brought in #2229, #2231, #2234, #2237, #2253, #2267, #2270 and #2271, which are closed.
 - **Drafts:**
   - #2300, #2302 and #2315 build on each other: waiting blocks, messages about progress, quick ground. Still on native 738, where GitHub's checks were green. They follow after the tunnel work, one at a time.
-- **Draft #2453:** the first three of about ten pieces of the shared road rules: road widths, the US gravel rule, lane counts with ramp widths. Part of #2440 (native 743).
-- **Draft #2477,** on top of #2453: the fourth piece, whether a road is in town. Also part of #2440. GitHub's checks are green.
+- **Merged: #2453,** the first three of ten pieces of the shared road rules: road widths, the US gravel rule, lane counts with ramp widths. In dev since 2026-12-31 with #2440 (native 743).
+- **Merged: #2477,** the fourth piece, whether a road is in town. In dev with #2440, too.
 - **Draft #2483,** on top of #2440: the fifth piece (Sweden, roundabouts, short links, sidewalks, pass and winding roads, the specs of bridges and tunnels) and a test that compares the native width table with `roads.py`.
 - **Draft #2488,** on top of #2483: the sixth piece, which roads are the two sides of a divided road. Same results as before; the road rules of the slowest real cell measured (Manhattan) take 1.7 ms, before it was 9.0 ms.
 - **Draft #2484,** on top of #2440: a renewal of the elevation archives' list that could come 10 minutes late, and a test that could hang.
 - **Draft #2498,** on top of #2488, also contains #2484: the seventh piece, how the words of the map are read and where the rules for Sweden, Japan and European streets apply, same results as before; and a follow-up to #2484 for three rarer cases of the late renewal.
-- #2483, #2484 and #2488 have been reviewed and are planned for the wave after #2440. The three Windows tests that are red on #2483 and #2488 come from #2440 and are fixed there.
-- **In work, local only:** the eighth piece, bridge and tunnel stretches.
+- **Draft #2503,** on top of #2498: the eighth piece, bridges and tunnels, and the last switch of the ninth, how smoothly big roads follow the land. No difference from the Python server's rules in 71,884 real and 184,986 random roads. Native road strips still differ at some short tunnels, because two open pull requests (#2389, #2398) change that rule.
+- #2483, #2484, #2488 and #2498 have been reviewed and are planned for the next wave (native 744). The three Windows tests that are red on some of them come from #2440's branch and are fixed in dev.
+- **In work, local only:** the server finds the project's published map cells and downloads them into the cache (nothing uses them yet). Of the shared road rules, the tenth piece is left: walls.
 - **Local only:** a small repair of the rule for waiting blocks in #2300.
 - **Not tried by anyone:** a real game with the native server.
 
