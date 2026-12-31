@@ -42,7 +42,7 @@ TOUCH_DEG = 1e-4        # degrees (~10 m): changed boxes of two cells this close
 
 
 def _native():
-    fast.require(743, "late ground areas")
+    fast.require(746, "late ground areas")
     fast.require_abi("LATE_AREA_ABI", 1, "late ground areas")
     return fast._ef
 
@@ -125,7 +125,7 @@ def changed_boxes(old, new, frame, cell):
     """[(south, west, north, east) degrees] of the ground where two plans of map cell cell (plancache.read_file; frame:
     their planning frame) differ by more than SAME_M: a road's heights, cuttings or a corrected deck's rows, a road or
     deck only one of them has. []: the same."""
-    fast.require(743, "late ground changes")
+    fast.require(746, "late ground changes")
     fast.require_abi("LATE_CHANGE_ABI", 1, "late ground changes")
     roads, decks = _line_records(old, new)
     p = fast._ef.late_samples(roads, decks, SAME_M, STEP_M)

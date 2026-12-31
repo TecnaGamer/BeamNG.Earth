@@ -177,7 +177,7 @@ def _init_native():
     # Lazy until the channel descriptors have been moved. fast and earthfast
     # load without NumPy or any of the services configured by _early_environment.
     import fast
-    fast.require(743, "offline worker startup")
+    fast.require(746, "offline worker startup")
     fast.require_abi("WORKER_INIT_ABI", 1, "offline worker startup")
     return fast._ef
 
@@ -348,7 +348,7 @@ def _request(args, places=None):
     import earthd
     import fast
     import heightmap
-    fast.require(743, "offline jobs")
+    fast.require(746, "offline jobs")
     fast.require_abi("JOB_REQUEST_ABI", 1, "offline jobs")
     native = fast._ef
     _keys(args, native.JOB_SURVEY_KEYS if places is None else native.JOB_BUILD_KEYS)
