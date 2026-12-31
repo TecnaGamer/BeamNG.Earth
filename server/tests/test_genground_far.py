@@ -329,11 +329,14 @@ class CodexReviewTest(unittest.TestCase):
         md = types.SimpleNamespace(versions=lambda buildings=False: {"overture": "x"})
 
         def server(veg):
-            return types.SimpleNamespace(imagery=im, tone="auto", tex_modes=(), road_masks=False, mapdata=md,
-                                         road_widths=None, surface=None, layout=types.SimpleNamespace(cells=64),
-                                         veg=veg, road_mask_px=lambda lvl: 0)
+            s = types.SimpleNamespace(imagery=im, tone="auto", tex_modes=(), road_masks=False, mapdata=md,
+                                      road_widths=None, surface=None, layout=types.SimpleNamespace(cells=64),
+                                      veg=veg, road_mask_px=lambda lvl: 0, airports=None)
+            s._far_tex_tag = earthd.Server._far_tex_tag.__get__(s)     # (the real one: no airports, no key part)
+            return s
         anchor = types.SimpleNamespace(lat=40.877, lon=-77.566, zooms={k: 16 - k for k in range(9)})
         near = types.SimpleNamespace(key=(1, 0, 0), level=1, size=512.0, bbox=(0.0, 0.0, 512.0, 512.0))
+        self.assertEqual(earthd.Server._far_tex_tag(server(None), anchor, near), (), "airports off: dev's key")
         a = earthd.Server.tex_key(server(None), anchor, near, 256)
         b = earthd.Server.tex_key(server(object()), anchor, near, 256)
         self.assertNotEqual(a, b, "trees drawn or not: another texture")

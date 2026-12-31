@@ -23,8 +23,10 @@ local stopwatch = require('beamngEarth/stopwatch')
 local sea = require('beamngEarth/sea')
 local clifftalus = require('beamngEarth/clifftalus')
 local speedtraps = require('beamngEarth/speedtraps')
+local railparts = require('beamngEarth/railparts')      -- the railway pieces solid only some of the time
 
 local M = {}
+M.railplace = require('beamngEarth/railplace')          -- a train set on the rails (a key)
 
 -- Bounded streamed parts, matching server/cliffscene.py. Faces are content;
 -- contact strips follow the anchor's terrain skin through swaps and rebases.
@@ -38,7 +40,7 @@ function M.isCliff(what) return what == 'cliff' or (type(what) == 'string' and w
 function M.isCliffStrip(what) return type(what) == 'string' and what:match('^cliffStrip%d+$') ~= nil end
 -- PR #1412's cliffs (server BNE_CLIFFS): their parts join the tile loops only after hello says cliffs are on
 -- (M.configureCliffs); off, every list and loop is the one without them (no entries, no per-part matching).
-M._cliffsOn = false
+M._cliffsOn, M._projected = false, false
 M.DECK_PIECES, M.DECK_PIECE_SET = {}, {}
 for i = 1, 48 do
   local what = 'deckCol'..i
@@ -46,11 +48,19 @@ for i = 1, 48 do
 end
 local function withDeckPieces(list)
   for _, what in ipairs(M.DECK_PIECES) do list[#list+1] = what end
-  return list
+  return railparts.with(list)
 end
+-- PR #1129's mapped boundaries (server BNE_MAPPED_BOUNDARIES): the same, only after hello says they are on
+-- (M.configureBoundaries). Hedges are drawn only: nothing collides with them.
+M.BOUNDARY_WHATS = { 'boundary', 'boundary2', 'boundary3', 'boundary4', 'hedge', 'hedge2', 'hedge3', 'hedge4',
+  'hedgeStock', 'hedgeStock2', 'hedgeStock3', 'hedgeStock4' }
+M._boundariesOn = false
+function M.isHedge(what) return type(what) == 'string' and what:sub(1, 5) == 'hedge' end
 local function withStreamParts(list)
   withDeckPieces(list)
+  if M._boundariesOn then for _, what in ipairs(M.BOUNDARY_WHATS) do list[#list+1] = what end end
   if not M._cliffsOn then return list end
+  if M._projected then list[#list+1] = 'cliff'; return list end
   for _, what in ipairs(M.CLIFF_WHATS) do list[#list+1] = what end
   for _, what in ipairs(M.CLIFF_STRIPS) do list[#list+1] = what end
   for _, what in ipairs(M.CLIFF_COLLIDERS) do list[#list+1] = what end
@@ -72,13 +82,15 @@ M.MATERIAL_FILES = { '/levels/west_coast_usa/art/road/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/eu_surfaces/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/buildings.materials.json',  -- buildings (server/buildings.py)
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/main.materials.json',
+  '/levels/beamng_earth/art/shapes/beamngEarth/es_houses/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/dirtroad.materials.json',   -- dirt / gravel strips (roads.DIRT_LOOK)
   '/levels/beamng_earth/art/shapes/beamngEarth/roadwear.materials.json',   -- road wear and spots (server roadwear.py)
   '/levels/beamng_earth/art/shapes/beamngEarth/puddles.materials.json',    -- puddles (server roadwear.puddle_chunks, wetlook.lua)
   -- highway signs (server/signstream.py: exit and overhead panels, mile markers, merge warnings)
   '/levels/beamng_earth/art/shapes/beamngEarth/roadside/exit.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/roadside/merge.materials.json',
-  '/levels/beamng_earth/art/shapes/beamngEarth/roadside/median.materials.json' }
+  '/levels/beamng_earth/art/shapes/beamngEarth/roadside/median.materials.json',
+  '/levels/beamng_earth/art/shapes/beamngEarth/barriers.materials.json' }
 M.FADE = '450 150'          -- distanceFade: start, range (m)
 M.enabled = true
 -- the highway signs (server signstream.py, from cody196's PR #363) and the speed-limit signs (speedsigns.py): sign tiles
@@ -462,6 +474,7 @@ local function slotMade(id, path, water)
   slotLive[n] = (slotLive[n] or 0) + 1
 end
 local function slotObjGone(id)
+  if M._cliffEdge then M._cliffEdge.deleted(id) end
   local water = objectWater[id]
   if water then
     objectWater[id] = nil
@@ -621,6 +634,7 @@ local function dropTile(key)
   local t = tiles[key]
   if not t then return end
   retireNear(t)
+  if t.hedgeKey then require('beamngEarth/trees').dropKey(t.hedgeKey) end
   for _, sl in pairs(t.slots or {}) do slotDrop(sl) end
   for w, v in pairs(t.oldSkin or {}) do       -- (a geotile's previous skin and replaced parts: road geotiles below)
     if type(w) == 'string' and w:sub(1, 2) == 's:' then slotDrop(v) else deleteQ[#deleteQ + 1] = v end
@@ -637,6 +651,7 @@ local function dropTile(key)
   if t.walk then deleteQ[#deleteQ + 1] = t.walk end
   if t.road then deleteQ[#deleteQ + 1] = t.road end
   if t.puddle then deleteQ[#deleteQ + 1] = t.puddle end
+  if t.bank then deleteQ[#deleteQ + 1] = t.bank end      -- (the snowbanks: left behind, one a tile, on a drive in snow)
   if t.deck then deleteQ[#deleteQ + 1] = t.deck end
   for _, w in ipairs(withStreamParts({ 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'walkcol', 'tunnel', 'barrier', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3', 'buscol' })) do if t[w] then deleteQ[#deleteQ + 1] = t[w] end end
   if t.wire then deleteQ[#deleteQ + 1] = t.wire end
@@ -662,8 +677,11 @@ local function dropTile(key)
   if t.sound then require('beamngEarth/ambience').dropSpaces(key) end
   if t.wells then require('beamngEarth/pumpjacks').dropKey(key) end
   if t.turbines then require('beamngEarth/windturbines').dropKey(key) end
+  railparts.drop(key)
+  M.railplace.drop(key)
   sea.release(t.waterguard)
   tiles[key] = nil
+  if t.cliffEdge then M._cliffEdge.changed(t.cliffEdge.links, tiles, walkQ) end
 end
 
 -- A far tile's street lamps (server buildings.far_lamps: { {x, y, z}, ... }, the far and skyline tiles' streets past
@@ -908,6 +926,7 @@ end
 -- (into the Buildings group)
 local function registerWalk(o, walk, collide, bld, deckPiece)
   o:setField('shapeName', 0, walk.shape)
+  if walk.noShadow then o:setField('castShadows', 0, '0') end
   -- 'Visible Mesh Final' (the engine's own suggestion: 'Performance: Mesh is using visible collision ... switch the
   -- mesh to Visible Mesh Final'); the same collision (in-game rays, 2026-10-17)
   o:setField('collisionType', 0, type(collide) == 'string' and collide or (collide and 'Visible Mesh Final' or 'None'))
@@ -1117,6 +1136,47 @@ function M.mapTurbines(pl, recs)
   return out
 end
 
+local function hedgeRows(key, t, data, anchorId, tileKey)
+  if type(data.hedges) ~= 'table' or type(data.hedges.items) ~= 'table' then return end
+  local function visible(on)
+    if tiles[key] ~= t then return false end
+    if on then
+      local count = 0
+      for what in pairs(t.geo and t.parts or data) do
+        if what:match('^hedgeStock%d*$') then
+          count = count + 1
+          local id = t[what] or (t.oldPart and t.oldPart[what])
+          if not (id and scenetree.findObjectById(id)) then return false end
+        end
+      end
+      if count == 0 then return false end
+    end
+    t.stockVisible = on
+    for what, id in pairs(t) do
+      if type(what) == 'string' and what:match('^hedgeStock%d*$') and type(id) == 'number' then
+        local obj = scenetree.findObjectById(id)
+        if obj then obj:setHidden(on) end
+      end
+    end
+    for what, id in pairs(t.oldPart or {}) do
+      if what:match('^hedgeStock%d*$') then
+        local obj = scenetree.findObjectById(id)
+        if obj then obj:setHidden(on) end
+      end
+    end
+    return true
+  end
+  local trees = require('beamngEarth/trees')
+  if t.geo then
+    trees.onGeoHedges('h' .. t.gkey, t.gkey, data.hedges.items, data.hedges.groups,
+      t.frame, t.rowPivot or 0, t.anchorObj, visible)
+    t.hedgeKey = 'g:h' .. t.gkey
+  else
+    trees.onHedges(anchorId, 'h' .. tostring(tileKey), data.hedges.items, data.hedges.groups, visible)
+    t.hedgeKey = anchorId .. ':h' .. tostring(tileKey)
+  end
+end
+
 -- The rows of tile t (key) handed to their modules, mapped into its current placement (made: replaced in place).
 local function geoRows(key, t, data, replacing)
   local pl = t.rowPl.pl
@@ -1138,6 +1198,7 @@ local function geoRows(key, t, data, replacing)
     require('beamngEarth/nightlights').onRows(key, M.mapRows(pl, data.props.items, 2, 5), data.props.groups)
     t.props = true
   end
+  if not replacing then hedgeRows(key, t, data) end
   if type(data.guardrails) == 'table' and type(data.guardrails.items) == 'table' and #data.guardrails.items > 0 then
     if not replacing then
       require('beamngEarth/trees').onGeoRows('g' .. t.gkey, t.gkey, data.guardrails.items, data.guardrails.groups,
@@ -1190,7 +1251,7 @@ local function geoRenderOnly(what, t)
   local parts = t.parts
   return (what == 'deck' and parts.deckCol1 ~= nil and not t.deckFallback)
     or (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or what == 'wire' or what == 'signs'
-    or (parts.bldcol ~= nil and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
+    or (M._boundariesOn and M.isHedge(what)) or (parts.bldcol ~= nil and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
     or (hasRailCol(parts) and isRailDrawn(what))
 end
 
@@ -1219,6 +1280,171 @@ end
 -- The shape a geotile's part shows now: its exact variant for this anchor, else its base.
 local function partShape(t, what)
   return (t.exactShape and t.exactShape[what]) or (t.parts[what] and t.parts[what].shape)
+end
+
+-- Rail pieces solid only some of the time (railparts.lua): where a tile's routes are in the world, the vehicles that may
+-- run on them, and a made piece turned on or off (in effect with the next collision rebuild).
+local function railPlace(t)
+  local pos = t.railPos or { 0, 0 }
+  if not t.geo then
+    local moved = t.railMoved         -- (a ghost: the rebases since it was made, M.transform)
+    return function(x, y, z)
+      x, y = x + pos[1], y + pos[2]
+      for _, xf in ipairs(moved or {}) do x, y, z = xf:apply(x, y, z) end
+      return x, y, z
+    end, moved or t
+  end
+  if not t.rowPl then return nil end
+  local pl = t.rowPl.pl
+  return function(x, y, z) return geotile.apply(pl, x + pos[1], y + pos[2], z) end, t.rowPl
+end
+local function railVehicles()
+  local out = {}
+  for i = 0, be:getObjectCount() - 1 do
+    local o = be:getObject(i)
+    if o and o:getActive() then
+      local p, d = o:getPosition(), o:getDirectionVector()
+      local l = math.sqrt(d.x * d.x + d.y * d.y)
+      if l > 0.2 then
+        local v, box = o:getVelocity(), o:getSpawnWorldOOBB()
+        local h, c = box:getHalfExtents(), box:getCenter()
+        out[#out + 1] = { id = o:getID(), x = p.x, y = p.y, z = p.z, dx = d.x / l, dy = d.y / l, vx = v.x, vy = v.y,
+          -- (its position is a node of it, not always its middle)
+          half = math.max(h.x, h.y) + math.sqrt((c.x - p.x) ^ 2 + (c.y - p.y) ^ 2) }
+      end
+    end
+  end
+  return out
+end
+function M.stepRails(dt)
+  if M.railsHeld then return end        -- (core: the vehicles are not where the tracks are yet, or the 3D map is elsewhere)
+  if railparts.count() > 0 then railparts.update(dt, railVehicles, railPlace) end
+end
+-- The collision a piece is made with, as the routes are set; nil: what is no such piece.
+function M.railGate(key, what)
+  return railparts.SET[what] and (railparts.solid(key, what) and 'Collision Mesh' or 'None') or nil
+end
+railparts.onSet = function(t, what, solid)
+  local o = t[what] and scenetree.findObjectById(t[what])
+  if not o then return end
+  local want = solid and 'Collision Mesh' or 'None'
+  if o:getField('collisionType', 0) == want then return end
+  o:setField('collisionType', 0, want)
+  markDirty('rails')
+end
+-- (a key) The next railway switch ahead of the player's train set the other way.
+function M.throwRailSwitch()
+  if M.railsHeld then return end
+  local own = be:getPlayerVehicle(0)
+  local v
+  for _, c in ipairs(own and railparts.count() > 0 and railVehicles() or {}) do if c.id == own:getID() then v = c end end
+  local vel = v and own:getVelocity()
+  local way = v and railparts.throw(v, vel.x, vel.y)
+  local i18n = require('beamngEarth/i18n')
+  if way == 'left' then railparts.say(i18n.t('hud.railSwitchLeft', nil, 'Next railway switch: left'))
+  elseif way == 'right' then railparts.say(i18n.t('hud.railSwitchRight', nil, 'Next railway switch: right'))
+  else railparts.say(i18n.t('hud.railNoSwitch', nil, 'No railway switch ahead')) end
+  return way
+end
+
+-- (a key, the radial menu) The player's vehicle and what is coupled to it (couplings: rebase.couplings) set on the nearest
+-- free track, again: on the next one (railplace.lua). Returns 'placed', the gauge and the couplings to attach again; else
+-- 'walking' / 'none' / 'loading' (a nearer track is not solid yet).
+M.LOST_M = 30           -- m between the two halves of a coupling: a wagon lost on the way, not one that came off here
+function M.putOnRails(couplings, geodesy)
+  local lead = be:getPlayerVehicle(0)
+  if not lead or require('beamngEarth/collisionfoci').isWalker(lead) then return 'walking' end
+  local mp = rawget(_G, 'MPVehicleGE')
+  local function own(id)
+    if type(mp) ~= 'table' or type(mp.isOwn) ~= 'function' then return true end
+    local ok, v = pcall(mp.isOwn, id)
+    return ok and v == true
+  end
+  if not own(lead:getID()) then return 'walking' end
+  -- the train: what hangs on the player's vehicle, and on that
+  local cars, vehs, index, i = {}, {}, {}, 1
+  local function take(veh)
+    if index[veh:getID()] then return end
+    cars[#cars + 1], vehs[#vehs + 1] = M.railplace.describe(veh), veh
+    index[veh:getID()] = #cars
+  end
+  -- m between a coupling's two halves (the game keeps one that broke in its list)
+  local gaps = {}
+  local function gapOf(c)
+    if gaps[c] == nil then
+      local ok, d = pcall(function()
+        local a, b = scenetree.findObjectById(c.veh), scenetree.findObjectById(c.trailer)
+        return (a:getPosition() + a:getNodePosition(c.node) - b:getPosition() - b:getNodePosition(c.trailerNode)):length()
+      end)
+      gaps[c] = ok and d or false
+    end
+    return gaps[c]
+  end
+  take(lead)
+  while cars[i] do
+    for _, c in ipairs(couplings or {}) do
+      local other = c.veh == cars[i].id and c.trailer or c.trailer == cars[i].id and c.veh
+      local veh = other and not index[other] and own(other) and scenetree.findObjectById(other)
+      if veh and (gapOf(c) or math.huge) < M.LOST_M then take(veh) end
+    end
+    i = i + 1
+  end
+  -- the closest couplings first, one way from car to car: what is left over is one that broke before
+  local close, joints, kept, group = {}, {}, {}, {}
+  for k, c in ipairs(couplings or {}) do
+    if index[c.veh] and index[c.trailer] and (gapOf(c) or math.huge) < M.LOST_M then close[#close + 1] = { c = c, k = k } end
+  end
+  table.sort(close, function(p, q)
+    local d, e = math.floor(gapOf(p.c) * 20), math.floor(gapOf(q.c) * 20)
+    if d ~= e then return d < e end
+    return p.k < q.k
+  end)
+  for k = 1, #cars do group[k] = k end
+  for _, e in ipairs(close) do
+    local c = e.c
+    local a, b = index[c.veh], index[c.trailer]
+    local sa, sb = a and M.railplace.along(vehs[a], cars[a], c.node), b and M.railplace.along(vehs[b], cars[b], c.trailerNode)
+    if sa and sb and group[a] ~= group[b] then
+      joints[#joints + 1], kept[#kept + 1] = { a = a, b = b, sa = sa, sb = sb }, c
+      local from, to = group[b], group[a]
+      for k = 1, #cars do if group[k] == from then group[k] = to end end
+    end
+  end
+  require('beamngEarth/rebase').markCoupledEnds(kept)
+  local others = {}
+  for k = 0, be:getObjectCount() - 1 do
+    local o = be:getObject(k)
+    if o and o:getActive() and not index[o:getID()] and not require('beamngEarth/collisionfoci').isWalker(o) then
+      local d, box = o:getDirectionVector(), o:getSpawnWorldOOBB()
+      local h, c, l = box:getHalfExtents(), box:getCenter(), math.max(math.sqrt(d.x * d.x + d.y * d.y), 1e-3)
+      others[#others + 1] = { id = o:getID(), x = c.x, y = c.y, z = c.z, dx = d.x / l, dy = d.y / l, long = h.y, wide = h.x }
+    end
+  end
+  -- (a tile's rails carry nothing before a collision rebuild has seen them)
+  local got, waiting = M.railplace.press(cars, joints, cars[1].pos, cars[1].f, others, function(t)
+    local apply, tag = railPlace(t)
+    local ready = t.railcol ~= nil
+    for w in pairs(t.colWant or {}) do
+      if w:find('^railcol%d*$') and (not t[w] or ((t.colAt and t.colAt[w]) or math.huge) >= lastReloadAt) then ready = false end
+    end
+    return apply, tag, ready
+  end)
+  if not got then return waiting and 'loading' or 'none' end
+  for _, to in ipairs(got.cars) do
+    local veh = vehs[index[to.car.id]]
+    local xf = geodesy.transformOf(M.railplace.turn(to.car, to), { 0, 0, 0 })
+    local qx, qy, qz, qw = xf:beamngQuat()
+    local x, y, z = to.pos[1], to.pos[2], to.pos[3]
+    local ok, m = pcall(function() return quat(veh:getSpawnWorldOOBB():getMatrix():toQuatF()) end)
+    veh:setClusterPosRelRot(-1, x, y, z, qx, qy, qz, qw)          -- (rebase.lua: the turn is about its position)
+    veh:applyClusterVelocityScaleAdd(-1, 0, 0, 0, 0)
+    -- (a reset puts it back here, not where it was spawned: as rebase.updateResetState)
+    if ok and m then
+      local rx, ry, rz, rw = geodesy.quatMul(m.x, m.y, m.z, m.w, qx, qy, qz, qw)
+      pcall(veh.setOriginalTransform, veh, x, y, z, rx, ry, rz, rw)
+    end
+  end
+  return 'placed', got.gauge, kept
 end
 
 -- A geotile's part as createWalk takes it: its shape, placed (position and rotation).
@@ -1269,6 +1495,7 @@ function M.onGeoTile(msg, currentAnchor, a)
         old.frame, old.rowPivot or 0, old.anchorObj)
       old.talus = true
     end
+    if type(data.hedges) == 'table' and not T.hasGeo('h' .. old.gkey) then hedgeRows(key, old, data) end
     M.geoStats.kept = M.geoStats.kept + 1
     return true
   end
@@ -1299,7 +1526,7 @@ function M.onGeoTile(msg, currentAnchor, a)
         relief = tonumber(e.relief) or 0 }
       if sl then t.slots[what] = sl end
       if cols[what] then t.colliders[what] = cols[what] end
-      if not M.DECK_PIECE_SET[what] then   -- count the deck once in the furniture pivot
+      if not M.DECK_PIECE_SET[what] and not railparts.SET[what] then   -- count the deck once in the furniture pivot
         pivots, np = pivots + (tonumber(e.pivot) or 0), np + 1
       end
     else
@@ -1325,6 +1552,8 @@ function M.onGeoTile(msg, currentAnchor, a)
   protectWater(t, data, a)
   M.placeGeoTile(t, a)
   tiles[key] = t
+  railparts.add(key, t, data.railRoutes)
+  M.railplace.add(key, t, data.railRoutes)
   sinceChange = stopwatch.new()
   -- the tile's baked 3dmr.eu models: their pos is in the tile's own frame, transformed
   -- into the current anchor's world exactly like the content parts (M.geoWalk's xf)
@@ -1344,6 +1573,12 @@ function M.onGeoTile(msg, currentAnchor, a)
   end
   geoRows(key, t, data)
   queueGeoParts(key, t, data)
+  if M._projected and t.parts.cliff then
+    local links = M._cliffEdge.neighbours(t.gkey)
+    if links then
+      t.cliffEdge = { links = links, spec = data.cliff.edge }
+    end
+  end
   if M.onKeepupTile then M.onKeepupTile(t, false) end
   M.geoStats.tiles = M.geoStats.tiles + 1
   return true
@@ -1697,15 +1932,21 @@ function M.skinObjects(gkey, whats)
   return out
 end
 
+-- A tile's puddle objects that are drawn when the puddles are shown: over a generation swap the staged part is hidden
+-- until its commit (which takes the state then), the outgoing skin's from it on (swapUndo takes the state again).
+function M._puddlesOf(t)
+  local staged = swapState ~= nil and swapState.tiles[t] ~= nil
+  local committed = staged and swapState.committed
+  return { (not staged or committed) and t.puddle or false, not committed and t.oldSkin and t.oldSkin.puddle or false }
+end
+
 function M.setPuddles(on)
   on = on and true or false
   if on == M.puddlesShown then return 0 end
   M.puddlesShown = on
   local n = 0
   for _, t in pairs(tiles) do
-    -- (a generation swap's staged part stays hidden until its commit, which takes the state then)
-    local staged = swapState ~= nil and not swapState.committed and swapState.tiles[t] ~= nil
-    for _, id in ipairs({ not staged and t.puddle or false, t.oldSkin and t.oldSkin.puddle or false }) do
+    for _, id in ipairs(M._puddlesOf(t)) do
       local o = id and scenetree.findObjectById(id)
       if o then o:setHidden(not on); n = n + 1 end
     end
@@ -1725,6 +1966,58 @@ function M.puddleParts(out)
     if t.puddle and type(sp) == 'table' and #sp > 0 then out[#out + 1] = { id = t.puddle, spots = sp } end
   end
   return out
+end
+
+-- Pure: does the level line from (x, y) along (dx, dy) (unit) cross box b { x0, y0, _, x1, y1 } between 0 and r m? False,
+-- or where it goes in and out (m).
+function M.boxAhead(b, x, y, dx, dy, r)
+  local t0, t1 = 0, r
+  for _, a in ipairs({ { x, dx, b[1], b[4] }, { y, dy, b[2], b[5] } }) do
+    if math.abs(a[2]) < 1e-9 then
+      if a[1] < a[3] or a[1] > a[4] then return false end
+    else
+      local p, q = (a[3] - a[1]) / a[2], (a[4] - a[1]) / a[2]
+      t0, t1 = math.max(t0, math.min(p, q)), math.min(t1, math.max(p, q))
+    end
+  end
+  if t0 > t1 then return false end
+  return t0, t1
+end
+
+-- Pure: is the ground of box b, t0..t1 m ahead of a camera at height z, in a view pitched by pitch (radians, up is
+-- positive)? The ground: from the box's bottom up to the camera's height at most (what is higher may be sky); the view:
+-- PUDDLE_VIEW_DEG up and down, less than the usual cameras have.
+M.PUDDLE_VIEW_DEG = 20
+function M.groundInView(b, z, t0, t1, pitch)
+  local half = math.rad(M.PUDDLE_VIEW_DEG)
+  local low, top = b[3] - z, math.max(b[3], math.min(b[6], z)) - z
+  local lo = math.min(math.atan2(low, t0), math.atan2(low, t1))
+  local hi = math.max(math.atan2(top, t0), math.atan2(top, t1))
+  return pitch - half <= hi and pitch + half >= lo
+end
+
+-- (wetlook.lua, at its checks while it warms the puddles up) is a made puddle object where a camera at p looking along
+-- d draws it: its box within r m straight ahead and its ground in the view, no more than r above or below (behind: one
+-- behind it too, as a level mirror shows it)?
+function M.puddleAhead(p, d, r, behind)
+  local n = math.sqrt(d.x * d.x + d.y * d.y)
+  local pitch = math.atan2(d.z, n)
+  local dx, dy = 0, 0                     -- (looking straight down: what is under it)
+  if n > 0.05 then dx, dy = d.x / n, d.y / n end
+  local ahead, back = false, not behind
+  for _, t in pairs(tiles) do
+    for _, id in ipairs(M._puddlesOf(t)) do
+      local b = id and objectBox(id)
+      if b and p.z - b[6] < r and b[3] - p.z < r then
+        local t0, t1 = M.boxAhead(b, p.x, p.y, dx, dy, r)
+        ahead = ahead or t0 and M.groundInView(b, p.z, t0, t1, pitch)
+        t0, t1 = M.boxAhead(b, p.x, p.y, -dx, -dy, r)
+        back = back or t0 and M.groundInView(b, p.z, t0, t1, 0)
+        if ahead and back then return true end
+      end
+    end
+  end
+  return false
 end
 
 -- (probes) tiles whose skin has a puddle part, those made, and the made ones shown; one made object's id and shape
@@ -2001,6 +2294,7 @@ function M.onTile(msg, currentAnchor, a)
     require('beamngEarth/nightlights').onRows(key, data.props.items, data.props.groups)   -- (the lamps' light)
     tiles[key].props = true
   end
+  hedgeRows(key, tiles[key], data, msg.anchorId, msg.key)
   if type(data.guardrails) == 'table' and type(data.guardrails.items) == 'table' and #data.guardrails.items > 0 then
     require('beamngEarth/trees').onRows(msg.anchorId, 'g' .. tostring(msg.key),
       data.guardrails.items, data.guardrails.groups, 17)
@@ -2015,6 +2309,8 @@ function M.onTile(msg, currentAnchor, a)
     require('beamngEarth/gasstations').onRows(msg.anchorId, key, data.fuel)
     tiles[key].fuel = true
   end
+  railparts.add(key, tiles[key], data.railRoutes)
+  M.railplace.add(key, tiles[key], data.railRoutes)
   if type(data.wells) == 'table' and data.wells[1] then    -- oil wells' pump jacks (pumpjacks.lua)
     require('beamngEarth/pumpjacks').onRows(key, data.wells)
     tiles[key].wells = true
@@ -2069,7 +2365,7 @@ function M.onTile(msg, currentAnchor, a)
     if M._cliffsOn and M.isCliffStrip(what) and not require('beamngEarth/cliffcontact').ready then w = nil end
     if type(w) == 'table' and w.shape and type(w.pos) == 'table' then
       local q = { key = key, walk = w, what = what, tile = tiles[key],
-        renderOnly = (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or (lean and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
+        renderOnly = (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or (M._boundariesOn and M.isHedge(what)) or (lean and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
           or (leanDeck and what == 'deck') or (leanWalk and what == 'walk') or (leanRail and isRailDrawn(what)) }
       if leanDeck and what == 'deck' then tiles[key].deckWalk = w end
       if not q.renderOnly then tiles[key].colWant[what] = true end
@@ -2884,21 +3180,43 @@ for k, list in pairs({ whats = WHATS, content = M.CONTENT_WHATS, skin = M.SKIN_W
   for i, w in ipairs(list) do copy[i] = w end
   M._cliffBase[k] = copy
 end
-function M.configureCliffs(flags)
-  local on = type(flags) == 'table' and (flags.natural == true or flags.roadCuts == true) or false
-  if on == M._cliffsOn then return end
-  M._cliffsOn = on
+local function rebuildParts()
   local function rebuild(list, base, extra)
     for i = #list, 1, -1 do list[i] = nil end
     for _, w in ipairs(base) do list[#list + 1] = w end
-    if on then for _, e in ipairs(extra) do for _, w in ipairs(e) do list[#list + 1] = w end end end
+    for _, e in ipairs(extra) do for _, w in ipairs(e) do list[#list + 1] = w end end
   end
-  rebuild(WHATS, M._cliffBase.whats, { M.CLIFF_WHATS, M.CLIFF_STRIPS, M.CLIFF_COLLIDERS })
-  rebuild(M.CONTENT_WHATS, M._cliffBase.content, { M.CLIFF_WHATS, M.CLIFF_COLLIDERS })
-  rebuild(M.SKIN_WHATS, M._cliffBase.skin, { M.CLIFF_STRIPS })
+  local bounds = M._boundariesOn and M.BOUNDARY_WHATS or {}
+  local on = M._cliffsOn
+  if M._projected then      -- (the one rock face a tile: no strip, no collider)
+    rebuild(WHATS, M._cliffBase.whats, { bounds, { 'cliff' } })
+    rebuild(M.CONTENT_WHATS, M._cliffBase.content, { bounds, { 'cliff' } })
+    rebuild(M.SKIN_WHATS, M._cliffBase.skin, {})
+    return
+  end
+  rebuild(WHATS, M._cliffBase.whats, on and { bounds, M.CLIFF_WHATS, M.CLIFF_STRIPS, M.CLIFF_COLLIDERS } or { bounds })
+  rebuild(M.CONTENT_WHATS, M._cliffBase.content, on and { bounds, M.CLIFF_WHATS, M.CLIFF_COLLIDERS } or { bounds })
+  rebuild(M.SKIN_WHATS, M._cliffBase.skin, on and { M.CLIFF_STRIPS } or {})
+end
+function M.configureCliffs(flags, rockReady)
+  local projected = type(flags) == 'table' and flags.projected == true and rockReady == true
+  local on = projected or type(flags) == 'table' and (flags.natural == true or flags.roadCuts == true) or false
+  if on == M._cliffsOn and projected == M._projected then return end
+  M._cliffsOn, M._projected = on, projected
+  if projected then M._cliffEdge = require('beamngEarth/cliffedge') end
+  rebuildParts()
+end
+-- hello's boundaries (true: the server draws the mapped fences, walls and hedges, BNE_MAPPED_BOUNDARIES; core.lua)
+function M.configureBoundaries(on)
+  on = on == true
+  if on == M._boundariesOn then return end
+  M._boundariesOn = on
+  rebuildParts()
 end
 
 function M.transform(xf, geodesy)
+  railparts.transform(xf)
+  M.railplace.transform(xf)
   local bx, by, bz, bw = xf:beamngQuat()
   local function moveObj(id, q)
     local o = id and scenetree.findObjectById(id)
@@ -2919,6 +3237,9 @@ function M.transform(xf, geodesy)
     for _, id in ipairs(t.objs) do deleteQ[#deleteQ + 1] = id end
     t.objs, t.queued, t.cq = {}, 0, nil
     if t.cx then t.cx, t.cy = xf:apply(t.cx, t.cy, 0) end
+    local moved = { xf }                  -- (its rails' routes with them: railPlace; a new list, a new place)
+    for i, before in ipairs(t.railMoved or {}) do table.insert(moved, i, before) end
+    t.railMoved = moved
     t.ghost = true
     any = true
     ::continue::
@@ -3115,6 +3436,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     prewarmId, prewarmWant = nil, prewarmPath
   end
   if currentAnchor then switchAnchor(currentAnchor) end
+  if dtReal then M.stepRails(dtReal) end
   if dtReal then speedtraps.update(not holdActive and player or nil, dtSim, dtReal) end
   step('anchor')
   releaseGhosts(player)
@@ -3182,6 +3504,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   end
   sinceUrgent = sinceUrgent + 1
   local dueSaid = false
+  local joinedCliffs
   while #walkQ > 0 do
     -- (lanes, governor.lua: a mesh within NEAR_FIRST_M of the car, or a forced one, is 'near'; the rest 'mid', which
     -- shares with the far tiles while they wait)
@@ -3246,16 +3569,40 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       parked[#parked + 1] = q
       t = nil
     end
+    if t and q.edgeRefresh then
+      local e = t.cliffEdge
+      e.queued = nil
+      if not M._projected or not t.cliff or t.exactShape.cliff
+          or e.mask == M._cliffEdge.mask(e.links, e.spec, tiles) then t = nil end
+    end
     local walk = q.walk
     if t and q.geo then walk = M.geoWalk(t, q.what) end      -- (a geotile's part: placed as the tile is now)
     if t and walk then
       local t0 = now()
       loadMaterials()
+      -- The ground behind a projected wall already casts its shadow.
+      local edgeMask, edgeSlot
+      if M._projected and q.what == 'cliff' then
+        walk.noShadow = true
+        if t.cliffEdge and t.cliffEdge.spec then
+          t.cliffEdge.queued = nil
+          edgeMask, edgeSlot = M._cliffEdge.prepare(t, tiles, walk)
+        end
+      end
       local isRoad = q.what == 'road' or q.what == 'wire' or q.renderOnly   -- render-only meshes
       -- the buildings' and sidewalks' lean meshes are a collision detail (server cdae collision_only): never drawn
-      local collide = (M.DECK_PIECE_SET[q.what] or q.what == 'bldcol' or q.what == 'walkcol' or M.isRailCol(q.what) or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad
+      local collide = M.railGate(q.key, q.what)
+        or (M.DECK_PIECE_SET[q.what] or q.what == 'bldcol' or q.what == 'walkcol' or M.isRailCol(q.what) or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad
       local ok, id = pcall(createWalk, walk, staged and 'None' or collide, q.what:sub(1, 3) == 'bld',
         M.DECK_PIECE_SET[q.what])
+      if ok and q.what == 'cliff' and t.cliffEdge and not q.edgeRefresh and not q.swap then
+        joinedCliffs = joinedCliffs or {}
+        joinedCliffs[#joinedCliffs+1] = t.cliffEdge.links
+      end
+      if ok and edgeMask then
+        M._cliffEdge.installed(t, id, edgeMask, edgeSlot)
+        if q.edgeRefresh then M._retire(t.cliff) end
+      end
       if ok then slotMade(id, walk.shape, (q.what == 'deck' or q.what == 'tunnel' or M.DECK_PIECE_SET[q.what]) and t.waterguard or nil) end
       if ok and q.what == 'puddle' and not M.puddlesShown then          -- (dry: drawn not at all, M.setPuddles)
         local o = scenetree.findObjectById(id)
@@ -3315,6 +3662,11 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     end
   end
   if sortQ == true then M._selClear() end   -- (the frame's selection does not outlive the walk loop; no work without one)
+  -- Restore existing neighbours only once the new wall is registered.
+  -- Don't append to walkQ while this frame's heap is still in use.
+  if joinedCliffs then
+    for _, links in ipairs(joinedCliffs) do M._cliffEdge.changed(links, tiles, walkQ) end
+  end
   step('walks')
   M.stepRetiring()              -- dropped tiles' buildings whose far LOD is ready: handed over this frame (flushFar)
   updateFar(gov)                -- far buildings: only with the near meshes all made (they share the budget)
@@ -3323,8 +3675,10 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     swapQuiet.frames = swapQuiet.frames - 1
     if swapQuiet.frames <= 0 and swapQuiet.since() >= M.SWAP_QUIET_MS then swapQuiet = nil end
   end
-  local urgent = collisionDirty and (holdActive or M.extDue(extGap(), lastSpeed, sinceReload()) or M.urgentColliders()
-      or (#extBoxes > 0 and M.focusDue(extGap)) or M.lateUrgent()) and sinceReload() > M.URGENT_GAP_S * 1000
+  -- (the time first: the distances, in every frame while a rebuild waits, are not measured within URGENT_GAP_S)
+  local urgent = collisionDirty and sinceReload() > M.URGENT_GAP_S * 1000 and (holdActive or dirtySrc.rails
+      or M.extDue(extGap(), lastSpeed, sinceReload()) or M.urgentColliders()
+      or (#extBoxes > 0 and M.focusDue(extGap)) or M.lateUrgent())
   local due = not swapQuiet and ((collisionDirty and sinceReload() > M.RELOAD_EVERY_S * 1000) or urgent
       or (deletesDirty and sinceReload() > M.RELOAD_DELETES_S * 1000))
   if due and not urgent and M.deferWhileRolling(lastSpeed, sinceReload()) then due = false end
@@ -3928,7 +4282,9 @@ function M.colliderGap(c, p, cutoff)
   if not p or not t then return 0 end
   local boxes = t.colliders and t.colliders[q.what]
   if type(boxes) == 'table' and #boxes > 0 then
-    local at = colliderPosition(p, t, q.what)
+    local x, y = p.x, p.y                           -- (colliderPosition's, without its table: every frame, each focus)
+    local pp = t.geo and t.pls and t.pls[q.what]
+    if pp then x, y = pp.inv:apply(p.x, p.y, p.z) end
     local all = c[4]
     if not all or all.boxes ~= boxes then           -- (the pieces' bounding box, in their frame)
       all = { math.huge, math.huge, 0, -math.huge, -math.huge, 0, boxes = boxes }
@@ -3938,11 +4294,11 @@ function M.colliderGap(c, p, cutoff)
       end
       c[4] = all
     end
-    local lower = M.boxGap2(all, at.x, at.y)
+    local lower = M.boxGap2(all, x, y)
     if cutoff and lower > cutoff then return lower end
     local best = math.huge
     for _, b in ipairs(boxes) do
-      local d = M.boxGap2(b, at.x, at.y)
+      local d = M.boxGap2(b, x, y)
       if d < best then best = d end
     end
     return best
@@ -4005,11 +4361,14 @@ function M.focusDue(gap, traffic)
   if #foci == 0 then return false end
   local reach, hard = M.needReach(M.FOCUS_NEED_MS), M.hardReach(M.FOCUS_NEED_MS)
   local pz = nil
+  local at = nil            -- (one position for all the foci: gap only reads it)
   for _, f in ipairs(foci) do
     if f.x and (f.trees or traffic) then
       -- (a whole position: a geotile's pieces are placed by a 3D transform; far cars' foci (farcars.lua) carry no z)
       if not f.z and not pz then local p = playerNow(); pz = p and p.z or 0 end
-      local d = gap(f.trees and reach or hard, { x = f.x, y = f.y, z = f.z or pz })
+      at = at or {}
+      at.x, at.y, at.z = f.x, f.y, f.z or pz
+      local d = gap(f.trees and reach or hard, at)
       if d <= hard or (f.trees and d <= reach and sinceReload() >= M.NEED_GAP_S * 1000) then return true end
     end
   end
@@ -4238,6 +4597,8 @@ function M.clear()
   M.swapCancel()            -- (a generation swap's tiles and parts go with everything else)
   for key in pairs(tiles) do dropTile(key) end
   M._dropRetiring()         -- (everything goes now: no hand-over)
+  railparts.clear()
+  M.railplace.clear()
   speedtraps.clear()
   for key, f in pairs(far) do
     if f.geo then M.dropFarGeo(key) end
@@ -4279,9 +4640,12 @@ function M.reset()
   end
   for n, d in pairs(slotDropped) do slotsGone[#slotsGone + 1] = { n, d[1], d[2] } end
   objSlot, slotLive, slotDropped = {}, {}, {}
+  if M._cliffEdge then M._cliffEdge.reset() end
   M._dropRetiring()         -- (their objects went with the level: the delete queue is emptied below)
   tiles, createQ, deleteQ, walkQ, anchorId, loadedMaterials = {}, {}, {}, {}, nil, false
   M.townBrickLoaded = false
+  railparts.clear()
+  M.railplace.clear()
   far, farQ, farSeen = {}, {}, {}
   held, parked, newColliders, swapQuiet = {}, {}, {}, nil     -- (walkQ entries of objects gone with the level)
   collisionDirty, deletesDirty, dirtyAt, extBoxes, farDeletes = false, false, {}, {}, {}

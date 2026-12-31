@@ -33,8 +33,16 @@ from test_tq427_ttl_specs import mem_specs, spec_stores  # noqa: E402
 
 OSM = "osmB"
 # The clean decode's content digest (content_digest) and its stored road specs (facts.json, sha256) as df7950ce3
-# makes them: the fix changes no clean byte.
-GOLDEN_CD = "8b5ce3c43d5fb0f3cbfda47fe043c9c88d2a60194702dfb2b351e972563d27dd"
+# makes them: the fix changes no clean byte. (#1605 added the roads' joined attr.osm_bridge column, '' in this fixture;
+# every other array byte-identical: without it the digest is df7950ce3's 8b5ce3c4... gradesep.VERSION 4 is in the cell's versions: with 3 the digest is
+# 2f91c07d..., every array byte-identical)
+GOLDEN_CD = "9cc5f30b41133e230ac37081f3750b5b763c9af0cdb74d7eedabc14512df3d14"
+# (#1767: with a module that follows long roads past the read's cap (pmt_unplaced) the versions name it, "follow": 1;
+# every array is byte-identical, and without that entry the digest is GOLDEN_CD)
+# gradesep.VERSION 7 is in the versions too: with 4 the digest is 33f84dbe3eb0..., every array byte-identical (2026-12-28)
+# (PR #1595: the versions name the roads' sidewalk sides, "sidewalk_sides": 3; without that entry the digest is
+# 70d5088f6abe..., every array byte-identical, 2026-12-30)
+GOLDEN_CD_FOLLOW = "cfcd273b75ef421bce85964906e5efc266448de3c1239b19dd336a8ff9433db1"
 GOLDEN_SPECS = "dcf209a73411393e260e04f6839b14c7dcff6b5765fd82ad480abf73348de3e8"
 
 
@@ -88,7 +96,7 @@ class Base(_SeamBase):
         md._osm_read = osm_read
         md._dec_key = lambda key, layer, arrays: ("dec-key", {"osm_tags": OSM})
         md._dec_load = lambda key, layer, dec: None
-        md._dec_store = lambda key, layer, dec, f, ctx, vers: self.dec_stores.append((str(key), dec))
+        md._dec_store = lambda key, layer, dec, f, ctx, vers, read=None: self.dec_stores.append((str(key), dec))
         return md
 
     @staticmethod
@@ -199,7 +207,7 @@ class Clean(Base):
         got = content_digest(cd)
         print(f"\n[tq510 s5b] clean content digest {got} specs facts.json sha256 {h}")
         if GOLDEN_CD is not None:
-            self.assertEqual(got, GOLDEN_CD, "the clean decode changed")
+            self.assertEqual(got, GOLDEN_CD_FOLLOW if "follow" in cd.versions else GOLDEN_CD, "the clean decode changed")
         if GOLDEN_SPECS is not None:
             self.assertEqual(h, GOLDEN_SPECS, "the clean specs' stored bytes changed")
         cd2, b2 = self.read(md)

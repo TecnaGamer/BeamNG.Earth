@@ -91,14 +91,23 @@ COLUMNS = {
     "osm_surface": "surface",
     "osm_oneway": "oneway",
     "osm_layer": "TRY_CAST(layer AS INTEGER)",
+    # a bridge's kind (bridge=covered, movable, boardwalk...: footbridges.parts' light span only on a plain "yes")
+    "osm_bridge": "bridge",
     "name": "name",
     "osm_highway": "CASE WHEN highway IN ('construction', 'proposed') THEN highway END",
     "lane_hw": "CASE WHEN highway IN ('motorway', 'trunk', 'motorway_link', 'trunk_link') THEN highway END",
     "bx0": "bbox.xmin", "by0": "bbox.ymin", "bx1": "bbox.xmax", "by1": "bbox.ymax",
 }
-TEXT_COLUMNS = {"sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "name", "osm_highway", "lane_hw"}
+TEXT_COLUMNS = {"sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "name", "osm_highway", "lane_hw",
+                "osm_bridge"}
 EXACT32 = {"bx0", "by0", "bx1", "by1", "lanes", "osm_layer"}
-USED = {"id", "bbox", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway", "layer", "name"}
+USED = {"id", "bbox", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway", "layer", "name",
+        "bridge"}
+# the tags that make a way a row (the query's filter): USED but its box, id and bridge=*, read only on a way kept for another
+# tag. A bridge-only way kept as a row skipped the same-named way's tags in the join (osmjoin: its id found), changing
+# the roads' width and surface where facts and plans are kept by format (the Layercake path's constant "layercake";
+# Codex r2 on #1605): the rows are those from before the bridge column
+ROW_TAGS = tuple(sorted(USED - {"id", "bbox", "bridge"}))
 UNBUILT = ("construction", "proposed")
 RACEWAY_COLUMNS = ("id", "highway", "name", "surface", "width", "lanes", "layer", "bridge", "tunnel", "oneway")
 # ---------------------------------------------------------------------------------------------------------------------
@@ -496,7 +505,7 @@ def decode_group(args):
     if _CON is None:
         _CON = _connect()
     cols = ", ".join(f"{expr} AS \"{c}\"" for c, expr in COLUMNS.items())
-    some = " OR ".join([f"{c} IS NOT NULL" for c in sorted(USED - {"id", "bbox"})]
+    some = " OR ".join([f"{c} IS NOT NULL" for c in ROW_TAGS]
                        + [f"highway IN ({', '.join(repr(v) for v in UNBUILT)})"])
     lanes, hw = COLUMNS["lanes"], COLUMNS["lane_hw"]
     raw = ", ".join(f"CASE WHEN highway IN ('raceway', 'busway') THEN \"{c}\" END" for c in LINE_COLS)

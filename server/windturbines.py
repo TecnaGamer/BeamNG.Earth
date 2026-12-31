@@ -11,14 +11,13 @@ from functools import lru_cache
 import hashlib
 import json
 import logging
-import math
+import math  # noqa: F401  (used by turbine bindings)
 import os
-import re
+import sys
 import threading
 
 import numpy as np
-import dmath
-import dnp
+import dmath  # noqa: F401  (used by turbine bindings)
 
 import geotiles
 
@@ -37,7 +36,6 @@ MODEL_HUB_M = 101.410286
 MODEL_ROTOR_M = 69.158482
 MODEL_TIP_M = MODEL_HUB_M + MODEL_ROTOR_M / 2.0
 MIN_SCALE, MAX_SCALE = 0.005, 5.0     # include explicitly measured small domestic turbines
-_LENGTH = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(m|metres?|meters?|ft|feet|')?\s*$", re.I)
 
 
 @dataclass(frozen=True)
@@ -49,86 +47,32 @@ class Turbine:
     version: int
 
 
+_wt_api = None
+_wt_ctx = sys.modules[__name__]
+
+
+def _wt_native():
+    global _wt_api
+    import fast
+    fast.require(742, "wind turbine placement")
+    fast.require_abi("WIND_TURBINE_ABI", 3, "wind turbine placement")
+    _wt_api = fast._ef
+    return _wt_api
+
+
 def _active_tags(tags):
     """Individual operating generators only; a wind farm/plant is never a turbine."""
-    if not isinstance(tags, dict) or tags.get("power") != "generator":
-        return False
-    source, method = tags.get("generator:source", ""), tags.get("generator:method", "")
-    if not (source == "wind" or (not source and method == "wind_turbine")):
-        return False
-    inactive = ("disused", "abandoned", "demolished", "construction", "proposed", "removed", "razed")
-    if any(str(tags.get(k, "")).lower() in ("yes", "true", "1") for k in inactive):
-        return False
-    if any(k + ":power" in tags for k in inactive):
-        return False
-    if tags.get("end_date") or tags.get("generator:status") in inactive + ("decommissioned",):
-        return False
-    if tags.get("type") == "site" or tags.get("site") in ("wind_farm", "windfarm"):
-        return False
-    return tags.get("generator:type") not in ("wind_farm", "windfarm", "wind_park")
+    return (_wt_api or _wt_native()).wt_active_tags(_wt_ctx, tags)
 
 
 def _way_ring(element):
     """A small, closed individual-generator footprint, never a farm area or a line."""
-    try:
-        ring = np.array([(float(p["lon"]), float(p["lat"])) for p in element["geometry"]])
-        if len(ring) < 4 or len(ring) > 512 or not np.isfinite(ring).all():
-            return None
-        if not np.array_equal(ring[0], ring[-1]) or (np.abs(ring[:, 1]) > 85).any() or (np.abs(ring[:, 0]) > 180).any():
-            return None
-        ring[:, 0] = np.rad2deg(np.unwrap(np.deg2rad(ring[:, 0])))
-        metres = np.array([111320 * dmath.cos(math.radians(float(ring[:, 1].mean()))), 110540])
-        xy = (ring - ring[0]) * metres
-        # Large generator areas can describe a farm; only an individual tower footprint is suitable.
-        if np.ptp(xy, axis=0).max() > 100.0:
-            return None
-        # A self-crossing footprint has no unambiguous tower centre. Reject it
-        # rather than constructing a plausible-looking but unmapped position.
-        for i in range(len(xy) - 1):
-            a, b = xy[i], xy[i + 1]
-            if dnp.norm(b - a) < 1e-6:
-                return None
-            for j in range(i + 2, len(xy) - 1):
-                if i == 0 and j == len(xy) - 2:
-                    continue
-                c, d = xy[j], xy[j + 1]
-                if (np.maximum(np.minimum(a, b), np.minimum(c, d)) >
-                        np.minimum(np.maximum(a, b), np.maximum(c, d)) + 1e-9).any():
-                    continue
-                def cross(u, v):
-                    return u[0] * v[1] - u[1] * v[0]
-                if cross(b - a, c - a) * cross(b - a, d - a) <= 0 and cross(d - c, a - c) * cross(d - c, b - c) <= 0:
-                    return None
-        cross = xy[:-1, 0] * xy[1:, 1] - xy[1:, 0] * xy[:-1, 1]
-        area2 = float(cross.sum())
-        if abs(area2) < 0.01:
-            return None
-        centre = ((xy[:-1] + xy[1:]) * cross[:, None]).sum(axis=0) / (3 * area2)
-        from polygon import Path
-        if not Path(xy).contains_points(centre[None])[0]:
-            return None
-        ll = centre / metres + ring[0]
-        return ring, (float(ll[1]), float((ll[0] + 180) % 360 - 180))
-    except (KeyError, ValueError, TypeError, IndexError):
-        return None
+    return (_wt_api or _wt_native()).wt_way_ring(_wt_ctx, element)
 
 
 def is_wind_turbine(element):
     """An active wind-generator node or a small closed, explicitly tagged footprint."""
-    if not isinstance(element, dict) or not _active_tags(element.get("tags")):
-        return False
-    try:
-        if int(element["id"]) <= 0:
-            return False
-        if element.get("type") == "way":
-            return _way_ring(element) is not None
-        if element.get("type") != "node":
-            return False
-        lat, lon = float(element["lat"]), float(element["lon"])
-        return (math.isfinite(lat) and math.isfinite(lon)
-                and -85.0 <= lat <= 85.0 and -180.0 <= lon <= 180.0)
-    except (KeyError, ValueError, TypeError, OverflowError):
-        return False
+    return (_wt_api or _wt_native()).wt_is_wind_turbine(_wt_ctx, element)
 
 
 def features_from_document(document):
@@ -137,82 +81,25 @@ def features_from_document(document):
     Node positions remain exact. A way position is its mapped footprint's area
     centroid; only closed, small, nondegenerate footprints are accepted.
     """
-    latest = {}
-    for element in document.get("elements", ()) if isinstance(document, dict) else ():
-        if not isinstance(element, dict) or element.get("type") not in ("node", "way"):
-            continue
-        try:
-            key = (element["type"], int(element["id"]))
-            version = int(element.get("version", 0))
-            if key not in latest or version > int(latest[key].get("version", 0)):
-                latest[key] = element
-        except (KeyError, ValueError, TypeError, OverflowError):
-            continue
-    nodes, ways, bins = [], [], {}
-    for (kind, fid), element in latest.items():
-        if not is_wind_turbine(element):
-            continue
-        if kind == "node":
-            t = Turbine(f"osm:node:{fid}", float(element["lat"]), float(element["lon"]),
-                        dict(element["tags"]), int(element.get("version", 0)))
-            nodes.append(t)
-            bins.setdefault((math.floor(t.lat * 1000), math.floor((t.lon + 180) * 1000) % 360000), []).append(t)
-        else:
-            ways.append(element)
-    node_ids = {int(t.id.rsplit(":", 1)[1]) for t in nodes}
-    out = list(nodes)
-    for element in ways:
-        # Explicitly reusing a turbine node is an unambiguous duplicate mapping.
-        if any(n in node_ids for n in element.get("nodes", ())):
-            continue
-        ring, (lat, lon) = _way_ring(element)
-        candidates = []
-        for a in range(math.floor(float(ring[:, 1].min()) * 1000) - 1, math.floor(float(ring[:, 1].max()) * 1000) + 2):
-            for o in range(math.floor((float(ring[:, 0].min()) + 180) * 1000) - 1,
-                           math.floor((float(ring[:, 0].max()) + 180) * 1000) + 2):
-                candidates.extend(bins.get((a, o % 360000), ()))
-        from polygon import Path
-        duplicate = False
-        for node in candidates:
-            reference = float(ring[0, 0])
-            nl = reference + (node.lon - reference + 180) % 360 - 180
-            if Path(ring).contains_points(np.array([[nl, node.lat]]))[0] or math.hypot(
-                    ((node.lon - lon + 180) % 360 - 180) * 111320 * dmath.cos(math.radians(lat)),
-                    (node.lat - lat) * 110540) < 2:
-                duplicate = True
-                break
-        if not duplicate:
-            out.append(Turbine(f"osm:way:{int(element['id'])}", lat, lon, dict(element["tags"]),
-                               int(element.get("version", 0))))
-    # Distinct OSM IDs sometimes map the exact same physical point. Keep one
-    # deterministic identity, preferring a node and the newest mapped version;
-    # do not merge nearby, separately mapped turbines or round coordinates.
-    points = {}
-    for t in out:
-        position = (t.lat, -180.0 if t.lon == 180.0 else t.lon)
-        rank = (0 if t.id.startswith("osm:node:") else 1, -t.version, int(t.id.rsplit(":", 1)[1]))
-        if position not in points or rank < points[position][0]:
-            points[position] = (rank, t)
-    return tuple(sorted((t for _, t in points.values()), key=lambda t: t.id))
+    return (_wt_api or _wt_native()).wt_features_from_document(_wt_ctx, document)
 
 
 def selected_from_document(document):
     """Read/deduplicate only the allowlisted feature, retaining its exact coordinates and OSM ID."""
-    return tuple(t for t in features_from_document(document) if t.id == SELECTED_OSM_ID)
+    return (_wt_api or _wt_native()).wt_selected_from_document(_wt_ctx, document)
 
 
 @lru_cache(maxsize=1)
 def _load():
+    native = _wt_api or _wt_native()
     try:
         with open(DATA_PATH, "rb") as source:
             raw = source.read()
-        # Git/Windows may check out text as CRLF; the verified feature is the
-        # same snapshot. Pin its LF representation, not the checkout's endings.
-        if hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() != DATA_SHA256:
-            raise ValueError("Phase 1 OSM snapshot differs from its pinned fingerprint")
+        # Normalize line endings for the digest only.
+        digest = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+        native.wt_check_digest(digest, DATA_SHA256, False)
         features = selected_from_document(json.loads(raw))
-        if len(features) != 1:
-            raise ValueError("Phase 1 snapshot must contain the selected turbine")
+        native.wt_check_selection(len(features))
         return features
     except (OSError, ValueError, TypeError) as error:
         log.warning("wind turbine omitted: %s", error)
@@ -222,43 +109,59 @@ def _load():
 def _mirror_dir():
     """The uncompressed copy's folder in the server's cache (revisit.CACHE_DIR, set in every server process), keyed by
     the index's hash, or None outside a server run."""
+    native = _wt_api or _wt_native()
     import revisit
     base = getattr(revisit, "CACHE_DIR", None)
-    return os.path.join(base, "turbines", INDEX_SHA256[:16]) if base else None
+    if not base:
+        return None
+    return os.path.join(base, "turbines", native.wt_mirror_key(INDEX_SHA256))
 
 
 def _mapped():
     """The index's columns memory-mapped read-only from the cache's uncompressed copy (one copy in the page cache for
     all the server's processes: the bundled npz is deflated, 17.5 MB decompressed in each road process otherwise), or
     None (no cache folder, not written yet, damaged)."""
-    d = _mirror_dir()
-    if d is None:
+    folder = _mirror_dir()
+    if folder is None:
         return None
     try:
-        return {name: np.asarray(np.load(os.path.join(d, name + ".npy"), mmap_mode="r", allow_pickle=False))
-                for name in INDEX_COLUMNS}
+        return {name: np.asarray(np.load(os.path.join(folder, name + ".npy"),
+                                         allow_pickle=False, mmap_mode="r")) for name in INDEX_COLUMNS}
     except (OSError, ValueError, EOFError):
         return None
+
+
+def _publish(folder, arrays):
+    import staging
+    os.makedirs(folder, exist_ok=True)
+    for name, array in arrays.items():
+        dest = os.path.join(folder, name + ".npy")
+        if not os.path.exists(dest):
+            tmp = staging.tmp_for(dest)
+            with open(tmp, "wb") as file:
+                np.save(file, array, allow_pickle=False)
+            staging.replace(tmp, dest)
 
 
 def _decompressed():
     """The index's columns read from the bundled npz (its hash checked by the caller), written to the cache's copy
     for the next processes (atomically, each column)."""
-    with np.load(INDEX_PATH, allow_pickle=False) as data:
-        arrays = {name: np.array(data[name]) for name in INDEX_COLUMNS}
-    d = _mirror_dir()
-    if d is not None:
+    native = _wt_api or _wt_native()
+    arrays = {}
+    with np.load(INDEX_PATH, allow_pickle=False) as archive:
+        for name in INDEX_COLUMNS:
+            column = archive[name]
+            # NpzFile materializes each member separately. Don't copy an
+            # independent array again before freezing it.
+            reuse = isinstance(column, np.ndarray) and native.wt_reusable(
+                type(column) is np.ndarray, column.ndim, column.flags.c_contiguous,
+                column.flags.owndata, column.flags.writeable)
+            arrays[name] = column if reuse else np.array(column)
+    folder = _mirror_dir()
+    if folder is not None:
         try:
-            import staging
-            os.makedirs(d, exist_ok=True)
-            for name, a in arrays.items():
-                path = os.path.join(d, name + ".npy")
-                if not os.path.exists(path):
-                    tmp = staging.tmp_for(path)
-                    with open(tmp, "wb") as f:
-                        np.save(f, a, allow_pickle=False)
-                    staging.replace(tmp, path)
-        except OSError as error:        # (no room: each process keeps its own copy, as before)
+            _publish(folder, arrays)
+        except OSError as error:
             log.debug("wind turbine index copy not written: %s", error)
     return arrays
 
@@ -266,26 +169,15 @@ def _decompressed():
 @lru_cache(maxsize=1)
 def _index():
     """Read the global index once per worker, with no pickle or runtime network."""
+    native = _wt_api or _wt_native()
     try:
-        with open(INDEX_PATH, "rb") as source:
+        with open(INDEX_PATH, "rb") as file:
             digest = hashlib.sha256()
-            for block in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(block)
-            if digest.hexdigest() != INDEX_SHA256:
-                raise ValueError("global turbine index differs from its source fingerprint")
+            while chunk := file.read(1024 * 1024):
+                digest.update(chunk)
+            native.wt_check_digest(digest.hexdigest(), INDEX_SHA256, True)
         arrays = _mapped() or _decompressed()
-        n = len(arrays["lat"])
-        if not n or any(a.shape != (n,) for a in arrays.values()):
-            raise ValueError("invalid global turbine array lengths")
-        if arrays["osm_id"].dtype.kind not in "iu" or arrays["osm_type"].dtype.kind not in "iu":
-            raise ValueError("non-integer OSM identities")
-        lat, lon = arrays["lat"], arrays["lon"]
-        if (not np.isfinite(lat).all() or not np.isfinite(lon).all() or (np.abs(lat) > 85).any()
-                or (np.abs(lon) > 180).any() or (lat[1:] < lat[:-1]).any()
-                or (arrays["osm_id"] <= 0).any() or ((arrays["osm_type"] < 0) | (arrays["osm_type"] > 1)).any()):
-            raise ValueError("invalid coordinates, order or OSM identities")
-        for array in arrays.values():
-            array.flags.writeable = False
+        native.wt_validate(_wt_ctx, arrays)
         return arrays
     except (OSError, ValueError, TypeError, KeyError) as error:
         log.warning("global wind turbine index unavailable; retaining verified Happy Jack fallback: %s", error)
@@ -300,41 +192,17 @@ def near(la0, lo0, la1, lo1):
     thousands of turbines. Both endpoints are inclusive; tile ownership is
     subsequently resolved by the existing exact half-open geometry test.
     """
+    native = _wt_api or _wt_native()
     with _index_lock:
         data = _index()
     if data is None:
-        return tuple(t for t in _load() if la0 <= t.lat <= la1 and
-                     (lo0 <= t.lon <= lo1 if lo0 <= lo1 else t.lon >= lo0 or t.lon <= lo1))
-    i = int(np.searchsorted(data["lat"], la0, side="left"))
-    j = int(np.searchsorted(data["lat"], la1, side="right"))
-    lon = data["lon"][i:j]
-    sel = (lon >= lo0) & (lon <= lo1) if lo0 <= lo1 else (lon >= lo0) | (lon <= lo1)
-    if lo0 == -180:
-        sel |= lon == 180
-    if lo1 == 180:
-        sel |= lon == -180
-    out = []
-    for k in np.flatnonzero(sel) + i:
-        tags = {}
-        for column, tag in (("height", "height"), ("hub_height", "height:hub"), ("rotor_diameter", "rotor:diameter")):
-            length = float(data[column][k])
-            if math.isfinite(length) and length > 0:
-                tags[tag] = str(length)
-        kind = "node" if data["osm_type"][k] == 0 else "way"
-        out.append(Turbine(f"osm:{kind}:{int(data['osm_id'][k])}", float(data["lat"][k]),
-                           float(data["lon"][k]), tags, 0))
-    return tuple(out)
+        return native.wt_snapshot_near(_load(), la0, lo0, la1, lo1)
+    return native.wt_near(_wt_ctx, data, la0, lo0, la1, lo1)
 
 
 def length_m(value):
     """Positive OSM metres or explicit feet; malformed, unknown and non-finite values are absent."""
-    match = _LENGTH.fullmatch(str(value)) if value is not None else None
-    if not match:
-        return None
-    length = float(match[1])
-    if (match[2] or "").lower() in ("ft", "feet", "'"):
-        length *= 0.3048
-    return length if math.isfinite(length) and length > 0 else None
+    return (_wt_api or _wt_native()).wt_length_m(_wt_ctx, value)
 
 
 def dimensions(tags):
@@ -343,15 +211,7 @@ def dimensions(tags):
     Independent hub/rotor proportions are not fabricated. The chosen basis and
     resulting model dimensions are carried with the record for inspection.
     """
-    scale, basis = 1.0, "model_default"
-    for key, default in (("height:hub", MODEL_HUB_M), ("rotor:diameter", MODEL_ROTOR_M), ("height", MODEL_TIP_M)):
-        length = length_m(tags.get(key))
-        if length is not None and MIN_SCALE <= length / default <= MAX_SCALE:
-            scale, basis = length / default, "osm:" + key
-            break
-    return {"basis": basis, "hub_height_m": MODEL_HUB_M * scale,
-            "rotor_diameter_m": MODEL_ROTOR_M * scale, "tip_height_m": MODEL_TIP_M * scale,
-            "scale": scale}
+    return (_wt_api or _wt_native()).wt_dimensions(_wt_ctx, tags)
 
 
 # Small turbines are left out: a rotor under SMALL_ROTOR_M or a hub under SMALL_HUB_M is a rooftop, mast or tower-mounted
@@ -363,8 +223,7 @@ SMALL_HUB_M = 15.0
 
 def small(tags):
     """Is this a small (rooftop, mast, structure-mounted) turbine by its mapped rotor or hub (SMALL_*)?"""
-    rotor, hub = length_m(tags.get("rotor:diameter")), length_m(tags.get("height:hub"))
-    return (rotor is not None and rotor < SMALL_ROTOR_M) or (hub is not None and hub < SMALL_HUB_M)
+    return (_wt_api or _wt_native()).wt_small(_wt_ctx, tags)
 
 
 # An unsized turbine in a city is a small one: a power=generator node with no height, hub height or rotor diameter on
@@ -378,24 +237,23 @@ URBAN_BUILT = 50            # WorldCover's built-up class
 
 def sized(tags):
     """Does the turbine carry any mapped size (SIZE_KEYS)?"""
-    return any(length_m(tags.get(k)) is not None for k in SIZE_KEYS)
+    return (_wt_api or _wt_native()).wt_sized(_wt_ctx, tags)
 
 
 def worldcover_built_fn(md):
     """built_fn(lat, lon) -> bool for keep(): WorldCover built-up at most of the probes round the point, from md's
     landcover layer (None: unknown, kept)."""
     import mapcells
+    native = _wt_api or _wt_native()
 
     def built(lat, lon):
-        dlat = URBAN_PROBE_M / 111320.0
-        dlon = dlat / max(0.05, dmath.cos(math.radians(lat)))
-        pts = [(lat, lon), (lat + dlat, lon), (lat - dlat, lon), (lat, lon + dlon), (lat, lon - dlon)]
+        pts = native.wt_probes(_wt_ctx, lat, lon)
         hits = 0
-        for la, lo in pts:
+        for la, lo in pts:      # (a cell may wait for a download: not under a native call)
             lc = md.cell(mapcells.cell_of(la, lo), layers=("landcover",), kind="demand").layers.get("landcover")
             if lc is None:
                 return None
-            hits += int(np.asarray(lc.sample(np.array([lo]), np.array([la]))).ravel()[0] == URBAN_BUILT)
+            hits += native.wt_built_hit(_wt_ctx, lc, la, lo)
         return hits * 2 > len(pts)
     return built
 
@@ -403,14 +261,12 @@ def worldcover_built_fn(md):
 def keep(features, built_fn=None):
     """The features drawn: not small (by their mapped size), nor an unsized one on built-up land (built_fn)."""
     out = []
-    for t in features:
-        if small(t.tags):
-            continue
-        if built_fn is not None and not sized(t.tags):
+    for t, ask in (_wt_api or _wt_native()).wt_keep(_wt_ctx, features, built_fn is not None):
+        if ask:
             try:
                 if built_fn(t.lat, t.lon):
                     continue
-            except Exception as ex:     # (unknown land cover: kept, as before)
+            except Exception as ex:     # (unknown land cover: kept)
                 log.debug("wind turbine land cover: %s: %s", type(ex).__name__, ex)
         out.append(t)
     return out
@@ -418,32 +274,23 @@ def keep(features, built_fn=None):
 
 def rows_for_features(frame, features, elev, collide=True):
     """One batched terrain sample and coordinate conversion for a set of mapped turbines."""
-    if not features:
+    native = _wt_api or _wt_native()
+    points = native.wt_points(_wt_ctx, features)
+    if points is None:
         return []
-    lat = np.array([t.lat for t in features], np.float64)
-    lon = np.array([t.lon for t in features], np.float64)
+    lat, lon = points
     try:
-        height = np.broadcast_to(np.asarray(elev(lat, lon), np.float64), lat.shape)
-        valid = np.isfinite(height)
-        if not valid.all():
-            import revisit
-            revisit.fault()
-        x, y, z = geotiles.geodetic_to_world(frame, lat, lon, height)
+        height = elev(lat, lon)     # (may wait for elevation tiles: not under a native call)
     except Exception as error:
+        result = error
+    else:
+        result = native.wt_rows_for_features(_wt_ctx, frame, features, lat, lon, height, collide)
+    if isinstance(result, Exception):
         import revisit
         revisit.fault()
-        log.debug("wind turbine terrain unavailable: %s", error)
-        return []
-    out = []
-    for k, turbine in enumerate(features):
-        if not valid[k] or small(turbine.tags):
-            continue
-        size = dimensions(turbine.tags)
-        out.append({"id": turbine.id, "lat": turbine.lat, "lon": turbine.lon,
-                    "x": float(x[k]), "y": float(y[k]), "z": float(z[k]), "yaw": 0.0,
-                    "scale": size["scale"], "dimensions": size, "osm_version": turbine.version,
-                    "collide": bool(collide)})
-    return out
+        log.debug("wind turbine terrain unavailable: %s", result)
+        result = []         # (the error's traceback holds this frame)
+    return result
 
 
 def tile_turbines(frame, tx, ty, elev, built_fn=None):
@@ -453,24 +300,11 @@ def tile_turbines(frame, tx, ty, elev, built_fn=None):
     graded terrain elevation at the exact mapped point. No slope normal tilts
     the tower, and no elevation is requested for tiles that do not own it.
     """
+    native = _wt_api or _wt_native()
     import roads
-    box = roads.tile_bbox(tx, ty)
-    if hasattr(tx, "gx"):
-        s, w, n, e = geotiles.info(tx.gx, tx.gy, tx.z)[2:]
-        candidates = near(s, w, n, e)
-    else:
-        x0, y0, x1, y1 = box
-        corners = [[x0, y0, 0], [x1, y0, 0], [x0, y1, 0], [x1, y1, 0],
-                   [(x0 + x1) / 2, y0, 0], [(x0 + x1) / 2, y1, 0],
-                   [x0, (y0 + y1) / 2, 0], [x1, (y0 + y1) / 2, 0]]
-        la, lo, _ = geotiles.world_to_geodetic(frame, corners)
-        # Longitude unwrapped about the anchor keeps dateline-adjacent tiles local.
-        lo = frame.lon0 + (lo - frame.lon0 + 180) % 360 - 180
-        candidates = near(float(la.min()) - 1e-7, float((lo.min() + 180) % 360 - 180),
-                          float(la.max()) + 1e-7, float((lo.max() + 180) % 360 - 180))
-    if not candidates:
-        return []
-    lat, lon = np.array([t.lat for t in candidates]), np.array([t.lon for t in candidates])
-    x, y, _ = geotiles.geodetic_to_world(frame, lat, lon, 0.0)
-    owned = np.asarray(roads.box_owns(box, x, y))
-    return rows_for_features(frame, keep([t for t, own in zip(candidates, owned) if own], built_fn), elev)
+    bbox = roads.tile_bbox(tx, ty)
+    bounds = native.wt_tile_bounds(geotiles, frame, tx, bbox)
+    # The first lookup may wait for a worker and unpack the global index.
+    features = near(*bounds)
+    owned = native.wt_tile_owned(_wt_ctx, frame, roads, bbox, features)
+    return rows_for_features(frame, keep(owned, built_fn), elev)

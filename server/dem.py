@@ -52,6 +52,7 @@ import numpy as np
 from PIL import Image
 
 import cache as cachemod
+import demledger
 import dsmground
 import fast
 import dmath
@@ -65,6 +66,7 @@ from mtrelease import COVERAGE_URL, MT_RELEASE, mapterhorn_cache_prefix, pinned_
 import netfetch
 import polardem
 import revisit
+import sharedmem
 import staging
 import waits
 import xproc
@@ -107,6 +109,7 @@ PACKED_MEM_TILES = 256
 if MIRROR_ZSTD:
     fast.require(146, "the packed DEM mirror (f32_pack)")
 CLAIM_WAIT_S, CLAIM_POLL_S, CLAIM_STALE_S = 0.5, 0.01, 30.0     # (Dem._load_tile: another process making a tile)
+LEDGER_DECODED = 8             # Dem._bound's decoded unbound tiles waiting for _decode (~1 MB each)
 MIRROR_PRUNE_S = 120.0  # the mirror pruned at most this often per process (each prune walks it all)
 MIRROR_MAX_AGE_S = 30 * 86400
 SHORT_RETRY_S = 30.0        # s a stand-in tile (made while a download failed) is kept in memory before it is made again
@@ -558,7 +561,7 @@ DL_LIVE_S = 120.0
 DL_URGENT_WAIT_S = 10.0             # (the urgent lane's: no live wait)
 _MISS = ("no tile",)                # (_fetch_raw's ready(): a 404 another process remembered)
 # Callers of the raw reads (_note): the module that asked (frames of these skipped), for the telemetry's DEM detail.
-_SKIP_MODULES = frozenset(("dem", "runtimeprofiler", "contextlib", "functools", "threading",
+_SKIP_MODULES = frozenset(("dem", "fast", "runtimeprofiler", "contextlib", "functools", "threading",
                            "concurrent.futures.thread", "concurrent.futures._base", "pools"))
 
 
@@ -664,6 +667,20 @@ def decode_terrarium(data, size):
     return fast._ef.dem_decode(bytes(data), size, _read_image)
 
 
+class ProbeTiles(dict):
+    """One build's raw decodes (Dem.sample's decoded). raw: a cached-only read since it was last cleared took a tile as
+    the source sent it (Mapterhorn or AWS), without what the terrain's own copy gets (_make_tile: the Canadian and
+    Hong Kong lidar, filled holes)."""
+    raw = False
+
+
+def _probe_height(raw, size):
+    """Read-only elevation for cached probes. Only exact source bytes can hit."""
+    tile = decode_terrarium(raw, size)
+    tile.setflags(write=False)
+    return tile
+
+
 def _read_image(data, size):
     """Pillow codec for nonstandard image modes, malformed inputs and resampling."""
     im = Image.open(io.BytesIO(data))
@@ -702,6 +719,24 @@ def _tile_xy(lat, lon, z):
     return fast._ef.dem_xy(lat, lon, z, MAX_LAT)
 
 
+def _unpack_tile(path):
+    with open(path, "rb") as fh:
+        return fast._ef.f32_unpack(fh.read())
+
+
+def _shared_tile(path):
+    """The packed mirror's tile at path in memory the server's processes share (sharedmem.py), or None."""
+    if not sharedmem.blocks():
+        return None
+
+    with open(path, "rb") as fh:        # (its name and its bytes from one handle: sharedmem.file_name)
+        def make():
+            a = fast._ef.f32_unpack(fh.read())
+            return a if a.dtype == np.float32 and a.size == TILE * TILE else None   # (damaged: the caller's own read)
+        a = sharedmem.take("dem|" + sharedmem.file_name(path, fh), TILE * TILE * 4, make)
+    return None if a is None else a.view(np.float32).reshape(TILE, TILE)
+
+
 def _stale(marks):
     """A kept stand-in tile's time to be made again (Dem._lru_short's marks, SHORT_RETRY_S)."""
     return marks is not None and time.monotonic() - marks[2] > SHORT_RETRY_S
@@ -737,6 +772,10 @@ class Dem:
         self._local = threading.local()
         self.mem_tiles = MEM_TILES if mem_tiles is None else mem_tiles
         self._lru = OrderedDict()       # (z, x, y) -> float32 [TILE, TILE]
+        # Adjacent cliff probes often need the same four Mapterhorn
+        # images. Keep at most one footprint per store (4 MiB of floats).
+        # Do not put ungraded raw heights into the ordinary terrain LRU.
+        self._probe_height = lru_cache(maxsize=min(4, self.mem_tiles))(_probe_height)
         # (z, x, y) -> (faults, lidar rule faults, when made) of a tile in _lru made while something it read failed (a
         # stand-in for a download that failed): whoever reads the kept copy is short of it too (_replay; only its first
         # readers were told: a cell planned later from the kept stand-in counted as complete), and it is made again
@@ -744,6 +783,10 @@ class Dem:
         self._lru_short = {}
         self._inflight = {}             # (z, x, y) -> Future
         self._lock = threading.Lock()
+        # (z, x, y) -> (raw body, decoded tile) of an unbound Mapterhorn read that _bound decoded before binding it (a
+        # body that is no image binds nothing: its BadResponse's message instead); _decode takes it back for that same
+        # body. At most LEDGER_DECODED.
+        self._ledger_decoded = OrderedDict()
         self.stats = Counter()          # updated from fetch threads; read via stats_snapshot()
         # (z, x, y) -> the provider that served the tile ("mapterhorn" / "aws-terrarium"; None: no
         # data, zeros), for the data credits (credits.py). A few bytes per tile ever loaded.
@@ -805,6 +848,8 @@ class Dem:
         with self._lock:
             self._lru.clear()
             self._lru_short.clear()
+            self._probe_height.cache_clear()
+
     def _canada(self, key, a):
         """Tile key's heights a with Canada's lidar terrain (hrdem.py) put in where it has data (z13 and deeper)."""
         z, x, y = key
@@ -1076,6 +1121,62 @@ class Dem:
         return fast._ef.dem_listed(self._coverage(), z, x, y, COVERAGE_ZOOM, GLOBAL_ZOOM)
 
     def _download(self, src, z, x, y, kind="demand"):
+        """_download0, and in an endpoint session with a start's token a Mapterhorn answer checked against the
+        session's answer ledger (_bound, tq334)."""
+        data = self._download0(src, z, x, y, kind)
+        if src is not MAPTERHORN:
+            return data
+        tok = revisit.endpoint_token()
+        if tok is None:
+            return data
+        return self._bound(tok, (z, x, y), data)
+
+    def _bound(self, tok, key, data):
+        """data (a raw Mapterhorn body, None: no tile) as the session's answer for key: the first answer any of the
+        start's processes bound is the session's. A read that differs from it, or that the ledger could not check
+        (no answer in time, ledger full, ledger error), is faulted (_partial: nothing made from it is kept) and data is
+        returned as read. An unbound body is decoded before it is bound; the decoded tile waits for _decode. One that
+        is no image binds nothing and is faulted, and is returned as read: a probe that asks only whether the tile is
+        there (dem_lidar's cached child, dem_deepest) answers as without the ledger, and a reader that decodes it
+        meets its BadResponse in _decode, as without the ledger (Codex r1 P2-1)."""
+        dg = demledger.digest(data)
+        known = demledger.known(tok, key)
+        if known is not None:
+            if known != dg:
+                self._count("dem:ledger_changed")
+                self._partial()
+            return data
+        deadline = time.monotonic() + demledger.BIND_WAIT_S
+        st, got, _ = demledger.ask(tok, b"Q", key, demledger.ABSENT, demledger.BIND_WAIT_S)
+        if st == demledger.UNBOUND:
+            if data is not None:
+                try:
+                    arr = self._decode(MAPTERHORN, *key, data)
+                except netfetch.BadResponse as e:
+                    # (its message alone: _decode raises it again for this body, uncounted; the exception's traceback
+                    # would hold _decode's frame and the tile's previous entry, a chain of every earlier body: r2 P2-2)
+                    arr = str(e)
+                with self._lock:
+                    self._ledger_decoded[key] = (data, arr)
+                    self._ledger_decoded.move_to_end(key)
+                    while len(self._ledger_decoded) > LEDGER_DECODED:
+                        self._ledger_decoded.popitem(last=False)
+                if isinstance(arr, str):
+                    self._partial()
+                    return data
+            st, got, _ = demledger.ask(tok, b"B", key, dg, max(0.0, deadline - time.monotonic()))
+        if st == demledger.BOUND:
+            demledger.remember(tok, key, got)
+            if got != dg:
+                self._count("dem:ledger_changed")
+                self._partial()
+            return data
+        self._count({demledger.FULL: "dem:ledger_full", demledger.TIMEOUT: "dem:bind_timeout"}.get(
+            st, "dem:ledger_error"))
+        self._partial()
+        return data
+
+    def _download0(self, src, z, x, y, kind="demand"):
         """Raw tile bytes from disk cache or network; None for a (cached) 404. Raises
         netfetch.FetchError when the host cannot deliver (netfetch.Deferred for a refused prefetch)."""
         if src is MAPTERHORN and z > GLOBAL_ZOOM and not self._listed(z, x, y):
@@ -1548,8 +1649,11 @@ class Dem:
         return futs
 
     def _probe(self, k):
+        # (raw cache warming: _download0, no ledger check; the read that uses the tile, the selection loop's or a
+        # decode's, goes through _download and is checked then. An ancestor the walk never reads faults nothing:
+        # Codex r1 P2-2)
         try:
-            return self._download(MAPTERHORN, *k)
+            return self._download0(MAPTERHORN, *k)
         except netfetch.FetchError:
             return None
         finally:
@@ -1598,8 +1702,8 @@ class Dem:
 
     def has(self, z, x, y):
         """True when Mapterhorn tile (z, x, y) needs no download: on disk, a 404 remembered, or not in Mapterhorn's
-        file list (_listed; those never land on disk, and routeahead.py's bar stopped short of its total). For
-        routeahead.py's progress count: no tile fetch (the file list is read once per session)."""
+        file list (_listed; those never land on disk, and routeahead's bar stopped short of its total). For
+        routeahead's progress count: no tile fetch (the file list is read once per session)."""
         if os.path.exists(self._path(MAPTERHORN, z, x, y)):
             return True
         if missindex.known(self._miss(MAPTERHORN, z, x, y)):
@@ -1609,26 +1713,24 @@ class Dem:
     def keys_around(self, lat, lon, radius_m, zoom):
         """The tile keys (z, x, y) of zoom covering radius_m around lat/lon, nearest first; with the ground
         filter also their z12 parents (a z15 tile without lidar is made from z12 ground)."""
-        import mapcells
-        dlat = radius_m / 111320.0
-        dlon = radius_m / (111320.0 * max(0.05, dmath.cos(math.radians(lat))))
-        x0, y0 = mapcells.tile_xy(lat + dlat, lon - dlon, zoom)
-        x1, y1 = mapcells.tile_xy(lat - dlat, lon + dlon, zoom)
-        cx, cy = mapcells.tile_xy(lat, lon, zoom)
-        n = 2 ** zoom
-        keys = [(zoom, x % n, y) for y in range(max(0, int(y0)), min(n - 1, int(y1)) + 1)
-                for x in range(int(math.floor(x0)), int(math.floor(x1)) + 1)]
-        keys.sort(key=lambda k: dnp.sq(k[1] + 0.5 - cx) + dnp.sq(k[2] + 0.5 - cy))
-        if self.ground_filter and zoom > GLOBAL_ZOOM:
-            sh = zoom - GLOBAL_ZOOM
-            parents = list(dict.fromkeys((GLOBAL_ZOOM, x >> sh, y >> sh) for _, x, y in keys))
-            keys = parents + keys
-        return keys
+        import routeahead
+        return routeahead.keys_around(lat, lon, radius_m, zoom, GLOBAL_ZOOM if self.ground_filter else None)
 
     def _decode(self, src, z, x, y, data):
         """decode_terrarium of a source tile; a body that is no image (empty, or cut short where the
         server sent no length) leaves the disk cache and raises netfetch.BadResponse, so the chain
         fails over now and the tile is asked again later instead of failing every session."""
+        entry = None
+        if src is MAPTERHORN and self._ledger_decoded:
+            with self._lock:
+                entry = self._ledger_decoded.get((z, x, y))
+                if entry is not None and entry[0] is data:
+                    del self._ledger_decoded[(z, x, y)]
+                    if not isinstance(entry[1], str):
+                        return entry[1]
+            if entry is not None and entry[0] is data:      # (_bound's decode of this body failed: counted, cleaned)
+                msg, entry = entry[1], None
+                raise netfetch.BadResponse(msg) from None
         try:
             return decode_terrarium(data, src["size"])
         except (OSError, ValueError) as e:
@@ -1676,9 +1778,10 @@ class Dem:
         try:
             if time.time() - os.path.getmtime(path) > MIRROR_MAX_AGE_S:
                 return None
-            if MIRROR_ZSTD:             # (packed: this process's own array, not a shared mapping)
-                with open(path, "rb") as fh:
-                    a = fast._ef.f32_unpack(fh.read()).reshape(TILE, TILE)
+            if MIRROR_ZSTD:             # (packed: unpacked by the first process that asks, one copy for them all)
+                a = _shared_tile(path)
+                if a is None:           # (nothing shared here: this process's own array)
+                    a = _unpack_tile(path).reshape(TILE, TILE)
             else:
                 a = np.asarray(np.load(path, mmap_mode="r", allow_pickle=False))
         except (OSError, ValueError, EOFError):
@@ -1723,9 +1826,10 @@ class Dem:
         import multiprocessing
         if prune and multiprocessing.current_process().name == "MainProcess":
             threading.Thread(target=self._mirror_prune, daemon=True, name="dem-mirror-prune").start()
-        if MIRROR_ZSTD:                 # (its own array either way: not read back)
+        if MIRROR_ZSTD and not sharedmem.blocks():      # (its own array either way: not read back)
             return np.ascontiguousarray(a, np.float32)
-        return self._mirror_get(key, readback=True)
+        got = self._mirror_get(key, readback=True)      # (shared: what the file holds now, another process's or this)
+        return np.ascontiguousarray(a, np.float32) if got is None and MIRROR_ZSTD else got
 
     # (a process's first write prunes: the count of a session's own writes alone never reached the threshold when
     # each run wrote less, and the mirror grew past MIRROR_MB across sessions: 6.3 GB on a Steam Deck, 2026-10-23)
@@ -1735,27 +1839,9 @@ class Dem:
 
     def _mirror_prune(self):
         """The mirror cut back to 80 % of MIRROR_MB, the least recently written first."""
-        files = []
-        for dirpath, _, names in os.walk(os.path.join(self.cache_dir, "decoded")):
-            for n in names:
-                if n.endswith((".npy", ".f32z")):
-                    p = os.path.join(dirpath, n)
-                    try:
-                        st = os.stat(p)
-                    except OSError:
-                        continue
-                    files.append((st.st_mtime, st.st_size, p))
-        total = sum(f[1] for f in files)
-        if total <= MIRROR_MB * 1e6:
-            return
-        for _, size, p in sorted(files):
-            try:
-                os.remove(p)
-            except OSError:
-                continue
-            total -= size
-            if total <= 0.8 * MIRROR_MB * 1e6:
-                break
+        fast.require(739, "DEM mirror prune")
+        fast.require_abi("DEM_MIRROR_ABI", 1, "DEM mirror prune")
+        fast._ef.dem_mirror_prune(self.cache_dir, MIRROR_MB)
 
     def _partial(self):
         """This load used a stand-in (a failed fetch): its tile is not mirrored, and the builds reading it are short
@@ -1770,7 +1856,8 @@ class Dem:
         (its claim, _mirror_claim); another one asking meanwhile waits for it at most CLAIM_WAIT_S, then makes it
         without writing: the server's processes decoded and wrote the same tiles side by side, 3083 writes of 1 MB
         for ~1144 tiles in a warm 8 min drive (2026-11-04: the mirror's SSD writes)."""
-        got = self._mirror_get(key)
+        # (a tokened endpoint session reads no mirror: a mirrored tile was made from answers the ledger never saw, tq334)
+        got = None if revisit.endpoint_token() else self._mirror_get(key)
         if got is not None:
             self.served.setdefault(key, MAPTERHORN["name"])
             return got
@@ -1802,14 +1889,14 @@ class Dem:
             self._local.partial = prev or partial
             if claim:
                 try:
-                    os.remove(self._mirror_path(key) + ".claim")
+                    os.remove(xproc.where(self._mirror_path(key) + ".claim"))
                 except OSError:
                     pass
 
     def _mirror_claim(self, key):
         """True: this process makes key's tile (its claim file made); None: another one is (a claim younger than
         CLAIM_STALE_S); False: no claims here (the folder cannot be written: made and not written, as before)."""
-        path = self._mirror_path(key) + ".claim"
+        path = xproc.where(self._mirror_path(key) + ".claim")     # (off a hard disk's cache with the locks)
         for _ in range(2):
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1819,7 +1906,11 @@ class Dem:
                 try:
                     if time.time() - os.path.getmtime(path) < CLAIM_STALE_S:
                         return None
-                    os.remove(path)         # (a process that ended mid-tile)
+                    # (a process that ended mid-tile: its age looked at again and the claim removed under its guard,
+                    # as xproc.prune_local removes one, so neither removes a claim the other just made)
+                    with xproc._guard(path, 0.0) as g:
+                        if (g.ok or g.missing) and time.time() - os.path.getmtime(path) >= CLAIM_STALE_S:
+                            os.remove(path)
                 except OSError:
                     pass
             except OSError:
@@ -2058,12 +2149,14 @@ class Dem:
 
     # --- sampling --------------------------------------------------------
     @profile_step('Elevation sampling')
-    def sample(self, lat, lon, zoom, progress=None, *, cached_only=False):
+    def sample(self, lat, lon, zoom, progress=None, *, cached_only=False, decoded=None):
         """Bilinear elevation (m) at arbitrary lat/lon arrays from zoom-level tiles. Points from polardem.FROM_LAT
         (84.9 deg) on (Mapterhorn's heights stop short of 85, Web Mercator at 85.05) come from the Copernicus DEM
-        (polardem.py; 0 m on the Arctic Ocean). earthfast.dem_sample does the work (pixel coordinates, the box of
+        (polardem.py; 0 m on the Arctic Ocean). Rust does the work (pixel coordinates, the box of
         tiles or its groups, the tiles the bilinear reads: only those are asked, the bilinear on them in place); this
-        keeps the tile store and the polar DEM."""
+        keeps the tile store and the polar DEM. For consecutive cached-only probes in one build, pass the same
+        empty dict as decoded to reuse up to four raw decodes (a ProbeTiles also says when raw heights were read).
+        Never share it between builds."""
         if zoom > max(MAX_ZOOM, FINE_ZOOM):
             raise ValueError(f"zoom {zoom} > {max(MAX_ZOOM, FINE_ZOOM)}")
         lat = np.asarray(lat, dtype=np.float64)
@@ -2074,35 +2167,52 @@ class Dem:
         else:
             shape = np.broadcast(lat, lon).shape
             lat, lon = np.broadcast_to(lat, shape).ravel(), np.broadcast_to(lon, shape).ravel()
-        fast.require(484, "dem_sample")
-        tiles = self._cached_sample_tiles if cached_only else lambda keys: self._sample_tiles(keys, progress)
+        if cached_only:
+            tiles = lambda keys: self._cached_sample_tiles(keys, decoded)
+        else:
+            tiles = lambda keys: self._sample_tiles(keys, progress)
         polar = lambda la, lo: self._polar_heights(la, lo, zoom, cached_only=cached_only)
         max_tiles = 9 if cached_only else MAX_TILES_PER_SAMPLE
-        return fast._ef.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, max_tiles, SPARSE_MIN_TILES,
-                                   SPARSE_RATIO, SPARSE_GROUP, tiles, polar).reshape(shape)
+        return fast.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, max_tiles, SPARSE_MIN_TILES,
+                               SPARSE_RATIO, SPARSE_GROUP, tiles, polar).reshape(shape)
 
     def _cached_raw(self, source, z, x, y):
         return self.disk.read(self._path(source, z, x, y))
 
-    def _cached_sample_tiles(self, keys):
+    def _cached_sample_tiles(self, keys, decoded=None):
         """Read only resident, mirrored or raw local tiles. A miss never enters the terrain fetch pool."""
         with self._lock:
             resident = [(self._lru.get(k), self._lru_short.get(k)) for k in keys]
-        missing = np.full((TILE, TILE), np.nan, np.float32)
+        missing = None
         out = []
         for k, (tile, marks) in zip(keys, resident):
             _replay(marks)
-            if tile is None:
+            if tile is None and not revisit.endpoint_token():
                 tile = self._mirror_get(k)
             if tile is None:
                 try:
                     raw = self._cached_raw(MAPTERHORN, *k)
                     if raw:
-                        tile = decode_terrarium(raw, MAPTERHORN["size"])
+                        # Reuse only a successful decode of these exact bytes.
+                        # Resident tiles, changes on disk, misses and short
+                        # reads still follow the usual lookup on every probe.
+                        if decoded is not None:
+                            raw = bytes(raw)
+                            tile = decoded.get(raw)
+                            if tile is None:
+                                tile = self._probe_height(raw, MAPTERHORN["size"])
+                                if len(decoded) < 4:
+                                    decoded[raw] = tile
+                        else:
+                            tile = decode_terrarium(raw, MAPTERHORN["size"])
                     elif k[0] <= MAX_ZOOM:
                         tile = fast._ef.dem_aws(self, AWS, k, MAX_ZOOM, TILE, True)
                 except (OSError, ValueError):
                     pass
+                if tile is not None and isinstance(decoded, ProbeTiles):
+                    decoded.raw = True
+            if tile is None and missing is None:
+                missing = np.full((TILE, TILE), np.nan, np.float32)
             out.append(missing if tile is None else np.asarray(tile, np.float32))
         return out
 
@@ -2163,7 +2273,6 @@ class Dem:
         lat = np.asarray(lat, dtype=np.float64)
         lon = np.asarray(lon, dtype=np.float64)
         shape = lat.shape
-        fast.require(484, "dem_sample")
 
         def fetch(keys):
             out = []
@@ -2190,8 +2299,8 @@ class Dem:
                                 memo.popitem(last=False)
                 out.append(a)
             return out
-        return fast._ef.dem_sample(lat.ravel(), lon.ravel(), GLOBAL_ZOOM, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE,
-                                   SPARSE_MIN_TILES, SPARSE_RATIO, SPARSE_GROUP, fetch, lambda la, lo: None).reshape(shape)
+        return fast.dem_sample(lat.ravel(), lon.ravel(), GLOBAL_ZOOM, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE,
+                               SPARSE_MIN_TILES, SPARSE_RATIO, SPARSE_GROUP, fetch, lambda la, lo: None).reshape(shape)
 
     def _polar_heights(self, lat, lon, zoom, *, cached_only=False):
         """(dem_sample's polar) heights at points past polardem.FROM_LAT, None when the polar DEM can't be had."""

@@ -160,9 +160,14 @@ impl<'py> Sources<'py> {
                 ("threedbag", "credited_near", "roof:3dbag"),
                 ("nycmassing", "credited_near", "bld:nyc-3d"),
                 ("bdtopo", "credited_near", "bld:bdtopo-fr"),
+                ("spainhouses", "credited_near", "bld:spain-es"),
+                ("hedgerows", "credited_near", "veg:haie-fr"),
+                ("cropland", "credited_near", "veg:rpg-fr"),
+                ("hkbuildings", "credited_near", "bld:landsd-hk"),
                 ("roadz", "hk_credited_near", "roadz:hk"),
+                ("hklamps", "credited_near", "lamps:hk"),
             ] {
-                if module == "bdtopo" && attr(&md, "bdtopo").is_none() {
+                if matches!(module, "bdtopo" | "hkbuildings" | "hklamps") && attr(&md, module).is_none() {
                     continue;
                 }
                 if py

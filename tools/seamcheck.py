@@ -31,7 +31,8 @@ import grading as gradingmod            # noqa: E402
 import roads                            # noqa: E402
 
 lat, lon, R = args.lat, args.lon, args.r
-blockworker.init(args.cache, False, True, True, True, False, multiprocessing.Queue(1), logging.ERROR, True, True)
+blockworker.init(args.cache, False, True, True, True, False, multiprocessing.Queue(1), logging.ERROR,
+                 blockworker.AIRPORTS_POINTER, True)
 s = blockworker._s
 g, _ = s.anchor(1, lat, lon)
 frame = geodesy.EnuFrame(lat, lon)

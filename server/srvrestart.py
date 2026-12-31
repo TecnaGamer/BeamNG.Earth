@@ -22,8 +22,12 @@ terrain block's square, heightmap.SQUARE), the ground's source (generated or the
 
 Glue only: no world-building logic here (the rules for the values are the settings' own: cpupin, experimental).
 """
+import datetime
 import json
 import os
+from functools import cache
+
+import roadappearance
 
 EXIT_CODE = 85                          # (not a Python, signal or Windows crash code: a crash is never a restart)
 ENV = "BNGEARTH_RESTARTABLE"            # "1": a supervisor starts the server again on EXIT_CODE (not BNE_*: no key)
@@ -37,8 +41,8 @@ CHILD_JOIN_S = 5.0                      # s each worker process gets to end afte
 
 # The settings whose start-time values the server reports: those a supervisor applies (put in the environment before
 # the server starts) and those the server applies itself at its start (cpupin.apply_player_settings)
-SUPERVISOR_KEYS = ("groundGrid", "groundSource")     # (+ every experimental.IDS)
-SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr", "serverBorrowCores")
+SUPERVISOR_KEYS = ("groundGrid", "groundSource", *roadappearance.KEYS)     # (+ every experimental.IDS)
+SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr", "serverBorrowCores", "seasonDate")
 GROUND_ENV = "BNGE_GROUND_SQUARE"       # (heightmap.ground_square)
 # The Graphics page's Ground (the user, 2026-11-27: "Also I want to make generated ground default"): "generated" (the
 # default: nothing in the environment, genground.ON) or "photos" (GEN_GROUND_ENV=off: the 1 m aerial photos as before).
@@ -50,6 +54,22 @@ GROUND_SOURCES = ("generated", "photos")
 GROUND_SOURCE_SINCE = 4
 
 
+@cache
+def _native():
+    import fast
+    fast.require(726, "server restart policy")
+    if getattr(fast._ef, "RESTART_POLICY_ABI", None) != 1:
+        raise fast.NativeMissing(f"server restart policy needs RESTART_POLICY_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _ground(settings, env=None, grid_key=None, source_key=None):
+    import cpupin
+    import experimental
+    return _native().restart_ground(settings, experimental, cpupin.LIGHT_GROUND_PRESETS, GROUND_SOURCE_SINCE,
+                                    env, grid_key, source_key)
+
+
 def view(settings, environ=None):
     """{setting id: value} of the restart-needing settings in a settings file's dict, as the server takes them (the
     same rules as cpupin.player_settings and experimental.chosen; values as the mod's settings.lua holds them)."""
@@ -59,34 +79,43 @@ def view(settings, environ=None):
     out = {}
     # (every value read by the one grammar of saved values, experimental.saved_bool / saved_enum / file_version, as the
     # mod's settings.lua M.validate reads it: the number 2 is not the choice "2", "false" is a false; Codex r279-flip3 #1)
-    grid = d.get("groundGrid")
-    if grid is None and experimental.saved_enum(d.get("quality"), cpupin.LIGHT_GROUND_PRESETS):
-        grid = "2"
-    out["groundGrid"] = "2" if experimental.saved_enum(grid, ("2",)) else "1"
-    out["groundSource"] = ground_source(d)
+    out["groundGrid"], out["groundSource"] = _ground(d)
+    date = d.get("seasonDate")
+    out["seasonDate"] = date if season_date(date) else "real"
     out["serverCores"] = experimental.saved_enum(d.get("serverCores"), cpupin.CORE_CHOICES) or "auto"
     out["serverCoreClass"] = experimental.saved_enum(d.get("serverCoreClass"), cpupin.CORE_CLASSES) or "auto"
     out["serverPriority"] = experimental.saved_enum(d.get("serverPriority"), ("normal",)) or "low"
     out["models3dmr"] = experimental.saved_bool(d.get("models3dmr")) is not False
     out[cpupin.LEND_KEY] = cpupin.lends(d)      # ("Borrow game cores when behind": cpupin.apply_player_settings)
-    for sid in experimental.IDS:
-        # (the one rule: the default-on switches and the v5 migration too; the value in effect, a dependent switch off
-        # with Winter off whatever its own choice, as the mod compares it: Codex r279-weather P2)
-        out[sid] = experimental.effective(d, sid)
+    out.update(experimental.settings_view(d))
     import cliffsettings
     if cliffsettings.available(environ):
         out.update(cliffsettings.choices(d))
+    out.update(roadappearance.settings(d))
     return out
+
+
+def season_date(value):
+    """World's fixed MM-DD on the leaf cycle's 365-day calendar. Feb 29 shares day 60 with March 1."""
+    if not isinstance(value, str) or len(value) != 5 or value[2] != "-":
+        return None
+    try:
+        return datetime.date.fromisoformat(("2000-" if value == "02-29" else "2001-") + value)
+    except ValueError:
+        return None
+
+
+def season_mode(option, start):
+    """Only --season auto follows the World page. A fixed date travels with every imagery job."""
+    date = (start or {}).get("seasonDate")
+    return date if option == "auto" and season_date(date) else option
 
 
 def ground_source(settings):
     """The Ground setting of a settings file's dict: "photos" only when a file of GROUND_SOURCE_SINCE or newer says so,
     else "generated". The version by the one reader, experimental.file_version (Codex r279-flip3 #1: int("5.0") failed
     here while the mod read 5)."""
-    import experimental
-    d = settings if isinstance(settings, dict) else {}
-    photos = experimental.saved_enum(d.get("groundSource"), ("photos",))
-    return "photos" if photos and experimental.file_version(d) >= GROUND_SOURCE_SINCE else "generated"
+    return _ground(settings)[1]
 
 
 def _source_of(value):
@@ -99,16 +128,14 @@ def apply_ground_source(env, settings):
     """The settings page's Ground into a server environment env (BNE_GEN_GROUND=off for the photos; nothing for the
     generated ground, the default: its keys are the defaults'), unless the variable is set there already (by hand: it
     wins). The launcher's and start.py's rule."""
-    if not env.get(GEN_GROUND_ENV) and ground_source(settings) == "photos":
-        env[GEN_GROUND_ENV] = "off"
+    _ground(settings, env, source_key=GEN_GROUND_ENV)
     return env
 
 
 def apply_ground(env, settings):
     """The settings page's Ground grid into a server environment env (BNGE_GROUND_SQUARE "2" for 2 m), unless one is
     set there already (by hand: it wins). The launcher's and start.py's rule (heightmap.ground_square reads it)."""
-    if not env.get(GROUND_ENV) and view(settings)["groundGrid"] == "2":
-        env[GROUND_ENV] = "2"
+    _ground(settings, env, grid_key=GROUND_ENV)
     return env
 
 
@@ -128,19 +155,7 @@ def supervisor_part(settings, env, base_env):
     import experimental
     d = settings if isinstance(settings, dict) else {}
     v = view(d, env)
-    fixed = []
-    for sid, feature_env, needs in experimental.FEATURES:
-        # (what experimental.apply sets for the file: its own value, its needed switch as in effect in env, a fixed
-        # parent's too: BNE_WINTER=on by hand keeps the children the page chose, Codex r279-round2 P2)
-        want = feature_env if experimental.value(d, sid) and (
-            needs is None or experimental.env_value(env, needs)) else {}
-        gate = experimental.GATES.get(sid)
-        if any(base_env.get(k) or env.get(k) != want.get(k) for k in feature_env):
-            fixed.append(sid)
-        elif needs in fixed and not experimental.env_value(env, needs):
-            fixed.append(sid)   # (its needed switch off by hand: the page cannot turn it on either)
-        elif gate is not None and not gate(env):
-            fixed.append(sid)   # (its runtime gate shut by hand, BNE_WINTER=heavy / BNE_WINTER_ROADS=off: off, fixed)
+    fixed = experimental.fixed(d, env, base_env)
     if base_env.get(GROUND_ENV) or _grid_of(env.get(GROUND_ENV)) != v["groundGrid"]:
         fixed.append("groundGrid")      # (by hand, or a dev's BNGE_SERVER_ENV square other than the page's)
     if base_env.get(GEN_GROUND_ENV) or _source_of(env.get(GEN_GROUND_ENV)) != v["groundSource"]:
@@ -149,9 +164,12 @@ def supervisor_part(settings, env, base_env):
     # (every switch as in effect in the environment the server starts with: a fixed one as it runs, Codex r277 #5; a
     # dependent one under its parent as in effect, fixed or not, r279-weather / r279-round2: the client compares the
     # page's choices to these, a child of a fixed-on Winter by its own choice)
-    values = {sid: experimental.env_effective(env, sid) for sid in experimental.IDS}
+    values = experimental.env_view(env)
     if cliffsettings.available(env):
         values.update(cliffsettings.choices(d))
+    values.update(roadappearance.settings(d))
+    if base_env.get(roadappearance.ENV) or env.get(roadappearance.ENV) != roadappearance.cache_value(d):
+        fixed.extend(roadappearance.KEYS)
     return {"values": values, "fixed": fixed}
 
 
@@ -194,16 +212,10 @@ def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
     if not isinstance(given, dict) or not isinstance(given.get("values"), dict):
         # (no supervisor's view, earthd run by hand: the switches as this process's environment has them, not the
         # file's wish, which nothing applied; Codex r277 #5: a default-on switch would show on while it runs off)
-        for sid in experimental.IDS:
-            out[sid] = experimental.env_effective(environ, sid)
+        out.update(experimental.env_view(environ))
     if isinstance(given, dict):
-        values = given.get("values")
-        if isinstance(values, dict):
-            for k, v in values.items():
-                if k in out and (k in experimental.IDS or k in cliffsettings.KEYS) and type(v) is type(out[k]):
-                    out[k] = v
-        if isinstance(given.get("fixed"), list):
-            fixed |= {k for k in given["fixed"] if isinstance(k, str) and (k in experimental.IDS or k in SUPERVISOR_KEYS)}
+        return out, _native().restart_merge(out, given, fixed, experimental.IDS,
+                                            (*cliffsettings.KEYS, *roadappearance.KEYS), SUPERVISOR_KEYS)
     return out, sorted(fixed)
 
 
@@ -225,46 +237,37 @@ class Limiter:
     @classmethod
     def from_env(cls, environ=None):
         environ = os.environ if environ is None else environ
-        times = []
-        for part in (environ.get(TIMES_ENV) or "").split(","):
-            try:
-                t = float(part)
-            except ValueError:
-                continue
-            if t == t:
-                times.append(t)
-        return cls(times=times)
+        serialized = environ.get(TIMES_ENV)
+        return cls(times=_native().restart_history(serialized) if serialized else ())
 
     def _recent(self, now):
-        return [t for t in self.times if now - t < self.window_s]
+        return _native().restart_recent(self.times, now, self.window_s, self.most, False)[0]
 
     def would_allow(self, now):
-        return len(self._recent(now)) < self.most
+        return _native().restart_recent(self.times, now, self.window_s, self.most, False)[1]
 
     def allow(self, now):
-        self.times = self._recent(now)
-        if len(self.times) >= self.most:
-            return False
-        self.times.append(now)
-        return True
+        self.times, allowed = _native().restart_recent(self.times, now, self.window_s, self.most, True)
+        return allowed
+
+    def _delay(self, now):
+        # None when allowed. An exhausted budget must refuse even if the wait rounds to zero.
+        return _native().restart_wait(self.times, now, self.window_s, self.most)
 
     def wait_s(self, now):
         """s until one more is allowed (0: now)."""
-        recent = sorted(self._recent(now))
-        if len(recent) < self.most:
-            return 0.0
-        return max(0.0, recent[len(recent) - self.most] + self.window_s - now)
+        return self._delay(now) or 0.0
 
 
 def budget_refusal(environ=None, now=None):
     """Why this server must not restart now (its supervisor's limit reached: it would stay stopped), or None."""
     import time
     now = time.time() if now is None else now
-    lim = Limiter.from_env(environ)
-    if lim.would_allow(now):
+    delay = Limiter.from_env(environ)._delay(now)
+    if delay is None:
         return None
     return (f"the world server was restarted {MAX_RESTARTS} times in the last {WINDOW_S / 60:g} minutes: try again in "
-            f"{max(1, round(lim.wait_s(now) / 60))} min, or start BeamNG.Earth again")
+            f"{max(1, round(delay / 60))} min, or start BeamNG.Earth again")
 
 
 def write_key(root):

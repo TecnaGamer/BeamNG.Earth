@@ -28,6 +28,19 @@ Spec = namedtuple("Spec", "width kind oneway dir lanes cls")
 
 
 class DefaultsTest(unittest.TestCase):
+    def test_sidewalk_rule_is_keyed_even_when_drive_features_are_off(self):
+        import mapdata
+        import roads
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(drivefeat, "identity", return_value=None):
+            md = mapdata.MapData(tmp)
+            self.addCleanup(md.close)
+            before = md.versions()
+            self.assertNotIn("drive", before)
+            self.assertEqual(before["sidewalk_sides"], roads.SIDEWALK_SIDES_VERSION)
+            with mock.patch.object(roads, "SIDEWALK_SIDES_VERSION", roads.SIDEWALK_SIDES_VERSION + 1):
+                after = md.versions()
+            self.assertNotEqual(before, after)
+
     def test_every_switch_off_by_default(self):
         env = {k: v for k, v in os.environ.items() if k not in drivefeat.SWITCHES}
         with mock.patch.dict(os.environ, env, clear=True):
@@ -226,6 +239,61 @@ class MappedMarksTest(unittest.TestCase):
         self.assertEqual(sum(1 for c in cw if c.get("stop")), 1)
 
 
+class RestyleTest(unittest.TestCase):
+    """BNE_NODE_MARKINGS: the junctions' guessed crosswalks as the map's crossings say they are painted."""
+
+    @staticmethod
+    def cw(x, half=4.0, **kw):
+        """A 3 m crosswalk across a road along x, at x, kerb to kerb (y -half .. half)."""
+        return {"a": np.array([x, -half, 0.0]), "b": np.array([x, half, 0.0]), "w": 3.0, **kw}
+
+    def test_unmarked_drops_and_styles_stick(self):
+        cws = [self.cw(-12.0), self.cw(12.0), self.cw(40.0)]
+        got = drivefeat.restyle(cws, [(-11.0, 0.5, "none"), (13.0, -1.0, "lines")])
+        self.assertEqual([float(c["a"][0]) for c in got], [12.0, 40.0], "the unmarked one dropped")
+        self.assertEqual(got[0]["style"], "lines")
+        self.assertNotIn("style", got[1], "no node near: as guessed")
+        self.assertNotIn("style", cws[1], "(the input dicts not changed)")
+
+    def test_too_far_or_not_mutual_is_left_alone(self):
+        cws = [self.cw(0.0)]
+        far = 0.0 + drivefeat.STYLE_NEAR_M + 0.5
+        self.assertNotIn("style", drivefeat.restyle(cws, [(far, 0.0, "zebra")])[0])
+        within = drivefeat.STYLE_NEAR_M - 0.5
+        self.assertEqual(drivefeat.restyle(cws, [(within, 0.0, "zebra")])[0]["style"], "zebra")
+        # beyond the kerb: the distance to the segment, not to its middle line
+        self.assertNotIn("style", drivefeat.restyle(cws, [(0.0, 4.0 + drivefeat.STYLE_NEAR_M + 0.5, "zebra")])[0])
+        # one node between two crosswalks: only its nearest takes it (an unmarked node does not empty a junction)
+        two = drivefeat.restyle([self.cw(-3.0), self.cw(4.0)], [(0.0, 0.0, "none")])
+        self.assertEqual([float(c["a"][0]) for c in two], [4.0])
+        # two nodes for one crosswalk: the nearer decides, the other is nobody's
+        one = drivefeat.restyle([self.cw(0.0)], [(3.0, 0.0, "none"), (1.0, 0.0, "ladder")])
+        self.assertEqual(one[0]["style"], "ladder")
+
+    def test_stop_lines_and_nothing_mapped(self):
+        stop = self.cw(1.0, stop=True)
+        self.assertEqual(drivefeat.restyle([stop], [(1.0, 0.0, "none")]), [stop], "a stop line is no crossing")
+        cws = [self.cw(0.0)]
+        self.assertEqual(drivefeat.restyle(cws, []), cws)
+        self.assertEqual(drivefeat.restyle([], [(0.0, 0.0, "none")]), [])
+
+    def test_ties_go_to_the_first(self):
+        got = drivefeat.restyle([self.cw(0.0)], [(1.0, 0.0, "zebra"), (-1.0, 0.0, "ladder")])
+        self.assertEqual(got[0]["style"], "zebra")
+
+    def test_mapped_marks_restyles(self):
+        rows = MappedMarksTest()._t()
+        guessed = [self.cw(-10.0), self.cw(10.0)]
+        found = {"striped": [], "priority": np.zeros((0, 3)), "stop_lines": np.zeros((0, 2)),
+                 "styles": [(-10.5, 0.0, "none"), (10.5, 0.0, "ladder")]}
+        cw, _t, _jl, added = drivefeat.mapped_marks(rows, found, guessed, {}, None, "US", False)
+        self.assertEqual([c.get("style") for c in cw], ["ladder"])
+        self.assertEqual(added, [])
+        old = {k: v for k, v in found.items() if k != "styles"}       # (a node read without styles: as before)
+        cw, _t, _jl, _a = drivefeat.mapped_marks(rows, old, guessed, {}, None, "US", False)
+        self.assertEqual(len(cw), 2)
+
+
 class LampTagsTest(unittest.TestCase):
     def test_lamp_tags(self):
         self.assertIsNone(drivefeat.lamp_tags({"lamp_mount": "wall"}))
@@ -294,13 +362,13 @@ class TileShapesTest(unittest.TestCase):
         private = drivefeat.barrier_rows(frame, (-100, -100, 100, 100), pts, roads, ground, {"r1": False})
         self.assertIn("dp_liftgate", [r[0] for r in private])
 
-    def test_turning_circle_only_at_a_dead_end(self):
+    def test_unmeasured_turning_circle_and_through_road_turning_loop(self):
         import geodesy
         frame = geodesy.EnuFrame(33.3, -111.86)
         roads = self._roads(7.0)
         la, lo, _ = frame.enu_to_geodetic(np.array([80.5, 40.0]), np.array([0.0, 0.0]), np.zeros(2))
         nodes = [(1, float(lo[0]), float(la[0]), {"highway": "turning_circle"}),
-                 (2, float(lo[1]), float(la[1]), {"highway": "turning_circle"})]
+                 (2, float(lo[1]), float(la[1]), {"highway": "turning_loop"})]
         class US:
             @staticmethod
             def at(*_a):
@@ -309,14 +377,16 @@ class TileShapesTest(unittest.TestCase):
                 mock.patch("roadends._nodes_ll", lambda *a: nodes), mock.patch("countrybounds.bundled", lambda: US):
             import roadends
             pads = roadends.corner_pads(roads, frame)
+            with mock.patch.object(US, "at", return_value="NL"):
+                dutch = roadends.corner_pads(roads, frame)
         self.assertEqual(len(pads), 1)
-        r = float(np.max(np.hypot(*(pads[0]["fills"][0][:, :2] - pads[0]["centre"]).T)))
-        self.assertAlmostEqual(r, roadends.R_BIG, places=3)
+        self.assertAlmostEqual(pads[0]["radius"], roadends.R_BIG, places=3)
+        self.assertAlmostEqual(dutch[0]["radius"], roadends.R_SMALL, places=3)
         import grading
         p = grading.Plan(np.asarray(roads[0][2])[:, :2], np.full(9, 5.0), 3.5)
         got = roadends.grade(pads, [("r1", p)])
-        self.assertEqual(len(got), 1)
-        self.assertTrue(np.allclose(got[0][1].z, 5.0))
+        self.assertEqual(len([fid for fid, _ in got if ":flare:" not in fid]), 1)
+        self.assertTrue(all(np.allclose(plan.z, 5.0) for _, plan in got))
 
 
 if __name__ == "__main__":

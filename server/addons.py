@@ -42,7 +42,13 @@ before its author releases it). Only this computer's own file says so: nothing f
 Add from GitHub (the user, 2026-11-07: "add an option where people can paste github repos to install any addon"): the
 player pastes owner/name or a github.com link; its latest release decides what it is (a .zip: a game mod, checked as
 any; a .py: a program beside the game; else downloads only) and the entry goes into the local list with added: true
-(a badge, the notice says nobody has looked at it, "Remove from my list"). Only the player's own paste adds one.
+(a badge, the notice says nobody has looked at it, "Remove from my list").
+
+Permission to run (docs/ADDONS.md, "Permission to run a program"): a companion with added: true needs one Yes per
+repository in a window outside the game (apppaths.Approvals; _ask, before its download, at Start and at autostart).
+Each install records the file's source (installed.json "source": repository, SHA-256, added), and every start checks
+the file on disk against it and against the entry (_blocked, the runner's allow check). The game's own messages
+(consent, added) are not taken as that Yes: it comes from the window's answer or the app's --allow-addon option.
 
 Options (the user, 2026-11-07: "add an options tab that addons can make use of, for example ... the port"): an
 add-on declares them (its entry's options, a game mod's beamngEarth_addon.json in its zip, a pasted repository's at
@@ -55,11 +61,14 @@ A game mod's code (addonrun.mod_code: its own GE extensions and modules, whether
 hand-over to the mod, which unloads it before an update / turning off / removing and reloads the UI after, so a change
 applies without restarting the game (the game's own files a mod replaces still need a restart: said on the page).
 """
+import contextlib
+import functools
 import hashlib
 import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 import urllib.request
@@ -91,213 +100,83 @@ STALE_S = 24 * 3600.0       # leftovers of an interrupted install older than thi
 CHUNK = 1 << 16
 DL_MAX = 512 << 20          # an asset this large is refused
 
-_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,40}")
-_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
-_ZIP = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.zip")
-_SHA = re.compile(r"[0-9a-f]{64}")
-_APP = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost):[0-9]{2,5}")
-_PAGE = re.compile(r"http://(?:127\.0\.0\.1|localhost):(?:[0-9]{2,5}|\{[a-z][A-Za-z0-9_]{0,30}\})(?:/[A-Za-z0-9._~/-]{0,100})?")
-_ARG = re.compile(r"--?[A-Za-z0-9][A-Za-z0-9-]{0,40}")
-_OPT_KEY = re.compile(r"[a-z][A-Za-z0-9_]{0,30}")
-_OPT_ENV = re.compile(r"BNE_[A-Z0-9_]{1,40}")
 OPT_TYPES = ("int", "bool", "text", "choice")
 OPTIONS_MAX = 16
 OPTIONS_FILE = "options.json"
 MANIFEST = "beamngEarth_addon.json"     # an add-on's own declaration (a mod zip's top, a repository's root)
 LOCAL_NAME = "local.json"
-_TEXT_MAX = {"name": 80, "author": 40, "summary": 400, "licence": 300, "note": 600}
 
 
 class AddonError(RuntimeError):
     """An add-on action could not be done (the message says why, for the player)."""
 
 
+# (the page shows its own translation of exactly this text: earthAddonsStore.js)
+OFFER_CHANGED = "The add-on offer changed or expired. Review the current offer and try again."
+
+
+class OfferError(AddonError):
+    """The file offered now is not the one the player approved."""
+
+    def __init__(self):
+        super().__init__(OFFER_CHANGED)
+
+
+class NotAllowed(AddonError):
+    """The player did not give the permission to run a program; answer: Approvals.ask's."""
+
+    def __init__(self, text, answer):
+        super().__init__(text)
+        self.answer = answer
+
+
+ASK_RUN = ("A mod or the Add-ons page in the game wants to run a program on this computer.\n\n"
+           "From: github.com/{repo}\nFile: \"{file}\"\n\n"
+           "It is not on BeamNG.Earth's own list and nobody here has checked it. It can do anything you can do on this "
+           "computer. If you allow it, it can also start and update itself later without asking.\n\n"
+           "Only allow it if you asked for it and trust its author.")
+NO_SOURCE = ("BeamNG.Earth cannot tell where the installed copy came from: press Update to install its latest release "
+             "(its own data stays)")
+NOT_CHECKED = ("BeamNG.Earth has not been able to check the installed copy yet: {why}. Press Start again once GitHub "
+               "can be reached")
+NOT_THERE = ("BeamNG.Earth cannot check the installed copy, so it does not start: GitHub has no public repository "
+             "{repo} now (it was deleted or made private)")
+REMOVED = "Remove was pressed in the meantime: nothing was installed."
+NO_PERMISSION = "it needs your permission first: press Start"
+
+
+def _apppaths():
+    """apppaths.py: beside launcher.py, one folder up (as earthd._app_modules)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.append(root)
+    import apppaths
+    return apppaths
+
+
 # --- the registry -----------------------------------------------------------------------------------------------
 
+@functools.cache
+def _registry():
+    import fast
+    fast.require(726, "add-on registry")
+    if getattr(fast._ef, "ADDON_REGISTRY_ABI", None) != 1:
+        raise fast.NativeMissing("add-on registry needs ADDON_REGISTRY_ABI 1: " + fast.REBUILD)
+    return fast._ef.AddonRegistry
+
+
 def parse_registry(data, local=False):
-    """The valid entries of a registry document (a dict), in order; an invalid entry is left out (logged). local: the
-    local list (entries may name a file on this computer)."""
-    if not isinstance(data, dict) or data.get("format") != REGISTRY_FORMAT or not isinstance(data.get("addons"), list):
-        raise ValueError("not an add-on registry of format %d" % REGISTRY_FORMAT)
-    out, seen = [], set()
-    for raw in data["addons"]:
-        try:
-            e = _entry(raw, local)
-        except (ValueError, TypeError, re.error) as err:
-            log.warning("add-ons: registry entry %r left out: %s", raw.get("id") if isinstance(raw, dict) else raw, err)
-            continue
-        if e["id"] in seen:
-            log.warning("add-ons: registry entry %r twice: the second left out", e["id"])
-            continue
-        seen.add(e["id"])
-        out.append(e)
-    return out
-
-
-def _text(raw, key, need=True):
-    v = raw.get(key, "")
-    if not isinstance(v, str) or (need and not v.strip()) or len(v) > _TEXT_MAX.get(key, 200):
-        raise ValueError(f"bad {key}")
-    return v.strip()
+    """Valid registry entries in order. Only the local list may name a file on this computer."""
+    return _registry().parse(data, bool(local), re, os.path.isabs, log.warning)
 
 
 def _entry(raw, local=False):
-    if not isinstance(raw, dict):
-        raise ValueError("not an object")
-    e = {"id": raw.get("id"), "repo": raw.get("repo"), "kind": raw.get("kind")}
-    if not isinstance(e["id"], str) or not _ID.fullmatch(e["id"]):
-        raise ValueError("bad id")
-    if not isinstance(e["repo"], str) or not _REPO.fullmatch(e["repo"]) or ".." in e["repo"]:
-        raise ValueError("bad repo")
-    if e["kind"] not in KINDS:
-        raise ValueError("bad kind")
-    for k in ("name", "author", "summary", "licence"):
-        e[k] = _text(raw, k)
-    e["note"] = _text(raw, "note", need=False)
-    pat = raw.get("asset", "")
-    if not isinstance(pat, str) or len(pat) > 200 or (e["kind"] != "link" and not pat):
-        raise ValueError("bad asset pattern")
-    e["asset"] = re.compile(pat) if pat else None
-    e["links"] = []
-    for ln in raw.get("links") or ():
-        if not (isinstance(ln, dict) and isinstance(ln.get("label"), str) and 0 < len(ln["label"]) <= 60
-                and isinstance(ln.get("asset"), str) and len(ln["asset"]) <= 200):
-            raise ValueError("bad link")
-        e["links"].append({"label": ln["label"], "asset": re.compile(ln["asset"])})
-    e["modFile"], e["oldFiles"], e["uiApps"] = None, [], []
-    if e["kind"] == "beamng-mod":
-        mf = raw.get("modFile")
-        if not isinstance(mf, str) or not _ZIP.fullmatch(mf):
-            raise ValueError("bad modFile")
-        e["modFile"] = mf
-        for of in raw.get("oldFiles") or ():
-            if not isinstance(of, str) or not _ZIP.fullmatch(of) or of.lower() == mf.lower():
-                raise ValueError("bad oldFiles")
-            e["oldFiles"].append(of)
-        for app in raw.get("uiApps") or ():
-            if not isinstance(app, str) or not _APP.fullmatch(app):
-                raise ValueError("bad uiApps")
-            e["uiApps"].append(app)
-    e["trust"] = raw.get("trust", "latest")
-    if e["trust"] not in ("latest", "reviewed"):
-        raise ValueError("bad trust")
-    e["reviewed"] = {}
-    for r in raw.get("reviewed") or ():
-        if not (isinstance(r, dict) and isinstance(r.get("tag"), str) and isinstance(r.get("sha256"), str)
-                and _SHA.fullmatch(r["sha256"])):
-            raise ValueError("bad reviewed")
-        e["reviewed"][r["sha256"]] = r["tag"][:60]
-    e["feedOrigins"] = []           # its own local web page reads the companion feed (companionfeed.py CORS)
-    for o in raw.get("feedOrigins") or ():
-        if not isinstance(o, str) or not _ORIGIN.fullmatch(o):
-            raise ValueError("bad feedOrigins")
-        e["feedOrigins"].append(o)
-    e["options"] = parse_options(raw.get("options"))
-    e["minEarth"] = raw.get("minEarth") or ""
-    if not isinstance(e["minEarth"], str):
-        raise ValueError("bad minEarth")
-    e["run"] = None
-    if e["kind"] == "companion" and raw.get("run") is not None:     # (none: downloads only, as a link)
-        run = raw["run"]
-        if not isinstance(run, dict):
-            raise ValueError("bad run")
-        args = run.get("args") or []
-        if not isinstance(args, list) or len(args) > 8 or not all(isinstance(a, str) and _ARG.fullmatch(a) for a in args):
-            raise ValueError("bad run args")
-        page = run.get("page") or ""
-        if page and not (isinstance(page, str) and _PAGE.fullmatch(page)):
-            raise ValueError("bad run page")
-        port = run.get("port")
-        if port is not None and not (isinstance(port, int) and 1024 <= port <= 65535):
-            raise ValueError("bad run port")
-        e["run"] = {"args": list(args), "page": page, "port": port, "lan": run.get("lan") is True}
-    e["added"] = raw.get("added") is True
-    if e["added"] and not local:
-        raise ValueError("added entries only in the local list")
-    e["local"] = None
-    if raw.get("local") is not None:
-        lo = raw["local"]
-        if not local:
-            raise ValueError("local entries only in the local list")
-        if not (isinstance(lo, dict) and isinstance(lo.get("file"), str) and os.path.isabs(lo["file"])):
-            raise ValueError("bad local file")
-        tag = lo.get("tag") or "local"
-        if not isinstance(tag, str) or len(tag) > 60:
-            raise ValueError("bad local tag")
-        e["local"] = {"file": lo["file"], "tag": tag}
-    return e
+    return _registry().entry(raw, bool(local), re.compile, os.path.isabs)
 
 
 def parse_options(raw):
-    """An add-on's declared options, checked (ValueError): [{key, label, type, default, min, max, choices, help, arg,
-    env}]; none -> []."""
-    if raw is None:
-        return []
-    if not isinstance(raw, list) or len(raw) > OPTIONS_MAX:
-        raise ValueError("bad options")
-    out, keys = [], set()
-    for o in raw:
-        if not isinstance(o, dict) or not isinstance(o.get("key"), str) or not _OPT_KEY.fullmatch(o["key"]):
-            raise ValueError("bad option key")
-        if o["key"] in keys:
-            raise ValueError("option key twice")
-        keys.add(o["key"])
-        t = o.get("type")
-        if t not in OPT_TYPES:
-            raise ValueError("bad option type")
-        label = o.get("label") or o["key"]
-        help_ = o.get("help") or ""
-        if not isinstance(label, str) or len(label) > 60 or not isinstance(help_, str) or len(help_) > 300:
-            raise ValueError("bad option label / help")
-        opt = {"key": o["key"], "label": label, "type": t, "help": help_, "arg": None, "env": None}
-        if o.get("arg") is not None:
-            if not isinstance(o["arg"], str) or not _ARG.fullmatch(o["arg"]):
-                raise ValueError("bad option arg")
-            opt["arg"] = o["arg"]
-        if o.get("env") is not None:
-            if not isinstance(o["env"], str) or not _OPT_ENV.fullmatch(o["env"]):
-                raise ValueError("bad option env (BNE_ names only)")
-            opt["env"] = o["env"]
-        if t == "int":
-            lo, hi = o.get("min", -(1 << 31)), o.get("max", 1 << 31)
-            if not all(isinstance(v, int) and not isinstance(v, bool) for v in (lo, hi)) or lo > hi:
-                raise ValueError("bad option range")
-            opt.update(min=lo, max=hi)
-        elif t == "choice":
-            ch = o.get("choices")
-            if not (isinstance(ch, list) and 0 < len(ch) <= 20 and all(isinstance(c, str) and 0 < len(c) <= 60 for c in ch)):
-                raise ValueError("bad option choices")
-            opt["choices"] = list(ch)
-        elif t == "text":
-            opt["maxLength"] = 200
-        ok, default = _opt_value(opt, o.get("default", {"int": opt.get("min", 0) if t == "int" else 0, "bool": False,
-                                                       "text": "", "choice": (o.get("choices") or [""])[0]}[t]))
-        if not ok:
-            raise ValueError("bad option default")
-        opt["default"] = default
-        out.append(opt)
-    return out
-
-
-def _opt_value(opt, v):
-    """(ok, the value as its type) of a value for an option."""
-    t = opt["type"]
-    if t == "int":
-        if isinstance(v, bool):
-            return False, None
-        try:
-            iv = int(v)
-        except (TypeError, ValueError):
-            return False, None
-        if isinstance(v, float) and v != iv:
-            return False, None
-        return (opt["min"] <= iv <= opt["max"]), iv
-    if t == "bool":
-        return isinstance(v, bool), v
-    if t == "text":
-        return (isinstance(v, str) and len(v) <= 200 and not any(c in v for c in "\0\n\r")), v
-    return (isinstance(v, str) and v in opt["choices"]), v
+    """An add-on's checked options, or ValueError for an invalid declaration."""
+    return _registry().options(raw)
 
 
 def load_registry(path=REGISTRY_PATH):
@@ -323,6 +202,7 @@ class GitHubCache:
     def __init__(self, folder, net, clock=time.time):
         self.folder, self.net, self.clock = folder, net, clock
         self.lock = threading.Lock()
+        self.gone = set()           # the URLs GitHub's last answer to was "not there" (404 / 410)
 
     def _path(self, url):
         return os.path.join(self.folder, hashlib.sha1(url.encode()).hexdigest()[:20] + ".json")
@@ -374,10 +254,13 @@ class GitHubCache:
                         raise
                     time.sleep(RETRY_S * (attempt + 1))
         except (netfetch.FetchError, OSError) as e:
+            if isinstance(e, netfetch.NotFound):
+                self.gone.add(url)
             if have:
                 log.info("add-ons: %s: %s; the copy on disk (%.0f h old)", url, e, (now - have.get("at", 0)) / 3600)
                 return have["body"], now - have.get("at", 0), True
             raise AddonError(f"GitHub did not answer ({e})") from e
+        self.gone.discard(url)
         if r.status == 304 and have:
             have["at"] = now
         else:
@@ -393,60 +276,18 @@ class GitHubCache:
 
 # --- releases ---------------------------------------------------------------------------------------------------
 
-def _asset(release, pattern, repo):
-    """{name, url, size, sha256} of the release's first asset matching pattern from repo's own downloads with a
-    SHA-256 digest, or None."""
-    prefix = f"https://github.com/{repo}/releases/download/"
-    for a in release.get("assets") or ():
-        if not isinstance(a, dict):
-            continue
-        name, url, digest = str(a.get("name") or ""), str(a.get("browser_download_url") or ""), str(a.get("digest") or "")
-        if "/" in name or "\\" in name or not pattern.search(name) or not url.startswith(prefix):
-            continue
-        if not digest.startswith("sha256:") or not _SHA.fullmatch(digest[7:].lower()):
-            continue
-        size = a.get("size")
-        return {"name": name, "url": url, "size": int(size) if isinstance(size, int) and size > 0 else 0,
-                "sha256": digest[7:].lower()}
-    return None
-
-
 def releases(entry, body_text):
-    """The add-on's releases (newest first, drafts left out): [{tag, name, date, prerelease, body, asset, links}],
-    asset: the file to install (see _asset) or None; links: [{label, url, size}] of the entry's extra downloads."""
+    """Non-draft releases in source order. Only same-repository downloads with a digest can be installed."""
     try:
         got = json.loads(body_text)
     except ValueError:
         return []
-    out = []
-    for r in got if isinstance(got, list) else ():
-        if not isinstance(r, dict) or r.get("draft"):
-            continue
-        tag = str(r.get("tag_name") or "")[:60]
-        if not tag:
-            continue
-        a = _asset(r, entry["asset"], entry["repo"]) if entry["asset"] is not None else None
-        links = []
-        for ln in entry["links"]:
-            la = _asset(r, ln["asset"], entry["repo"])
-            if la:
-                links.append({"label": ln["label"], "url": la["url"], "size": la["size"], "name": la["name"]})
-        out.append({"tag": tag, "name": str(r.get("name") or tag)[:120], "date": str(r.get("published_at") or "")[:20],
-                    "prerelease": bool(r.get("prerelease")), "body": str(r.get("body") or "")[:README_MAX],
-                    "asset": a, "links": links})
-    return out
+    return _registry().releases(entry, got, README_MAX)
 
 
 def offered(entry, rels):
-    """The release the Install / Update button takes: the newest that is not a pre-release and has the file (with
-    trust "reviewed": a reviewed file only), or None."""
-    for r in rels:
-        if r["prerelease"] or not r["asset"]:
-            continue
-        if entry["trust"] == "reviewed" and r["asset"]["sha256"] not in entry["reviewed"]:
-            continue
-        return r
-    return None
+    """First stable release with an installable asset allowed by the add-on's trust policy."""
+    return _registry().offered(entry, rels)
 
 
 # --- the game's mods folder -------------------------------------------------------------------------------------
@@ -479,18 +320,20 @@ class Addons:
     """The registry, GitHub's pages for it and the add-ons installed in the game's user folder (user_dir)."""
 
     def __init__(self, user_dir, cache_dir, net, version="", registry=None, md=None, clock=time.time, data_dir=None,
-                 feed_url="", game_dir=None):
+                 feed_url="", game_dir=None, approvals=None):
         self.user_dir = user_dir
         self.mods = os.path.join(user_dir, "mods")
         self.net = net
         self.version = version or ""
         self.data = os.path.join(data_dir or cache_dir, "addons")     # companions' files, the local list
         self.game_dir = game_dir if game_dir and os.path.isdir(game_dir) else None
-        self.runner = addonrun.Runner(self.data, feed_url, clock=clock)
+        self.approvals = approvals      # apppaths.Approvals (None: no added companion runs)
+        self.runner = addonrun.Runner(self.data, feed_url, clock=clock, allow=self._blocked)
         self._code = {}                 # sha256 -> mod_code of an installed mod zip
         self.bundled = registry if registry is not None else load_registry()
         self.entries = self._merge(self.bundled)
-        self.github = GitHubCache(os.path.join(cache_dir, "addons"), net, clock=clock)
+        # (in the app's own folder, beside the companions' files, wherever the download cache is)
+        self.github = GitHubCache(self.data, net, clock=clock)
         self.md = md                    # (text, base, fold) -> (html, links); fast.md_html by default
         self._links = set()             # every URL an add-on's text showed (openable)
         self._hashes = {}               # path -> ((size, mtime_ns), sha256)
@@ -544,6 +387,9 @@ class Addons:
         with self.lock:
             return url in self._links
 
+    def _releases_url(self, e):
+        return f"{API}{e['repo']}/releases?per_page={RELEASES_N}"
+
     def _releases(self, e, fresh=False):
         """(releases, age, stale): a local entry's file first (the one Install takes), then GitHub's (the changelog;
         none when GitHub does not answer)."""
@@ -558,7 +404,7 @@ class Addons:
                       "asset": {"name": os.path.basename(p), "url": "", "size": st.st_size, "sha256": self._hash(p),
                                 "path": p}}
         try:
-            body, age, stale = self.github.get(f"{API}{e['repo']}/releases?per_page={RELEASES_N}", fresh=fresh)
+            body, age, stale = self.github.get(self._releases_url(e), fresh=fresh)
             rels = releases(e, body)
         except AddonError:
             if lo is None:
@@ -604,7 +450,7 @@ class Addons:
              "reviewed": False, "installedReviewed": False, "canInstall": False, "busy": e["id"] in self._busy,
              "error": "", "age": None, "stale": False, "tooNew": False, "local": bool(e["local"]),
              "running": False, "autostart": False, "page": "", "lanPage": "", "code": None, "added": e["added"],
-             "options": []}
+             "options": [], "offer": "", "assetName": ""}
         try:
             rels, c["age"], c["stale"] = self._releases(e, fresh)
         except AddonError as err:
@@ -613,20 +459,19 @@ class Addons:
         best = offered(e, rels)
         if best:
             c.update(latest=best["tag"], latestDate=best["date"], size=best["asset"]["size"],
-                     reviewed=best["asset"]["sha256"] in e["reviewed"])
+                     reviewed=best["asset"]["sha256"] in e["reviewed"],
+                     # (what an Install press approves: the page sends it back, _approved)
+                     offer=best["asset"]["sha256"], assetName=best["asset"]["name"])
         if e["kind"] == "companion":
             inst = self.runner.info(e["id"])
             c.update(installed=inst["installed"], running=inst["running"], autostart=inst["autostart"],
                      version=inst.get("version", ""), canInstall=bool(best) and e["run"] is not None)
             if inst["installed"]:
-                c["update"] = bool(best) and best["asset"]["sha256"] != inst.get("sha256")
+                # (the file itself too: one changed since its install is put right by Update, its own data kept)
+                c["update"] = bool(best) and not (best["asset"]["sha256"] == inst.get("sha256") == self._file_sha(e["id"]))
                 if inst.get("exit") not in (None, 0) and not inst["running"]:
                     c["exitCode"] = inst["exit"]
                     c["logTail"] = self.runner.log_tail(e["id"], 6)
-            run = e["run"] or {}
-            c["page"] = self.page(e)
-            if run.get("lan") and c["page"]:
-                c["lanPage"] = c["page"].replace("127.0.0.1", _lan_ip()).replace("localhost", _lan_ip())
         if e["kind"] == "beamng-mod":
             inst = self.installed(e, rels)
             c.update(installed=inst["installed"], oldFiles=inst.get("oldFiles", []))
@@ -639,8 +484,15 @@ class Addons:
                 import updates
                 c["tooNew"] = updates.newer(e["minEarth"], self.version)
             c["canInstall"] = bool(best) and not c["tooNew"]
-        vals = self.values(e)
-        c["options"] = [dict(o, value=vals[o["key"]]) for o in self.options_of(e)]
+        # The page URL and option controls must show the same saved values.
+        opts, vals = self._option_snapshot(e)
+        c["options"] = [dict(o, value=vals[o["key"]]) for o in opts]
+        if e["kind"] == "companion":
+            run = e["run"] or {}
+            c["page"] = _registry().page(run.get("page", ""), vals)
+            if run.get("lan") and c["page"]:
+                ip = _lan_ip()
+                c["lanPage"] = c["page"].replace("127.0.0.1", ip).replace("localhost", ip)
         return c
 
     def refresh_registry(self, fresh=False):
@@ -718,12 +570,22 @@ class Addons:
                 except OSError:
                     pass
 
-    def stage(self, aid, consent=False, mp=False, progress=None):
-        """Download the release the page offers for add-on aid into the mods folder and check it. Returns the
-        addon_apply message for the mod ({id, op, file, tmp, old, tag, active, uiApps}). Raises AddonError."""
+    @staticmethod
+    def _approved(best, offer):
+        """The file about to be downloaded is the one the page showed when the player pressed Install: its card's
+        "offer", the file's SHA-256 (the download is checked against it too, _fetch). A release published since then,
+        or a file replaced under the same version, is not installed: the page shows the new one first (PR #1484).
+        None: a caller that names no offer (add-ons made before the offer was part of the call), the release found now."""
+        if offer is not None and offer != best["asset"]["sha256"]:
+            raise OfferError()
+
+    def stage(self, aid, consent=False, mp=False, progress=None, offer=None):
+        """Download the release the page offers for add-on aid (offer: the card's, as the player approved it) into the
+        mods folder and check it. Returns the addon_apply message for the mod ({id, op, file, tmp, old, tag, active,
+        uiApps}). Raises AddonError."""
         e = self.entry(aid)
         if e["kind"] == "companion":
-            return self.install_companion(aid, consent, progress)
+            return self.install_companion(aid, consent, progress, offer)
         if e["kind"] != "beamng-mod":
             raise AddonError("this add-on is not installed from here: see its page")
         if mp:
@@ -735,10 +597,13 @@ class Addons:
                 raise AddonError("already downloading")
             self._busy.add(aid)
         try:
+            with self.runner.starting:          # (taken off the list before this, or after it: forget)
+                e, removes = self.entry(aid), self.runner.removes(aid)
             rels, _, _ = self._releases(e, fresh=True)
             best = offered(e, rels)
             if best is None:
                 raise AddonError("no release with the add-on's file was found")
+            self._approved(best, offer)
             if e["minEarth"] and self.version:
                 import updates
                 if updates.newer(e["minEarth"], self.version):
@@ -761,7 +626,11 @@ class Addons:
             if why:
                 _remove(part)
                 raise AddonError(why)
-            os.replace(part, tmp)
+            with self.runner.starting:
+                if self.runner.removes(aid) != removes:
+                    _remove(part)
+                    raise AddonError(REMOVED)
+                os.replace(part, tmp)
             op = "update" if inst["installed"] else "install"
             log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) staged as %s", op, aid, best["tag"], a["name"],
                      a["size"], a["sha256"][:12], os.path.basename(tmp))
@@ -793,9 +662,130 @@ class Addons:
             raise AddonError("the file did not match its checksum (deleted)")
 
     # --- companions (a program beside the game: addonrun.Runner) ---
-    def install_companion(self, aid, consent=False, progress=None):
+    def _file_sha(self, aid):
+        """The SHA-256 of a companion's installed file as it is now, for the page ("" when it cannot be read)."""
+        st = self.runner.installed(aid)
+        try:
+            return self._hash(os.path.join(self.runner.dir(aid), st["file"])) if st else ""
+        except OSError:
+            return ""
+
+    def _source(self, aid, st):
+        """The recorded source {repo, sha256, added} of the installed file (st: its state), or None: none recorded (an
+        install by an older version), or the file on disk is not the recorded one."""
+        src = st.get("source")
+        try:
+            if isinstance(src, dict) and src.get("sha256") == sha256_file(os.path.join(self.runner.dir(aid), st["file"])):
+                return src
+        except OSError:
+            pass
+        return None
+
+    def _own_source(self, e, st):
+        """_source when it is entry e's repository, else None (the entry was replaced under the same id)."""
+        src = self._source(e["id"], st)
+        return src if src and src.get("repo") == e["repo"].lower() else None
+
+    def _record(self, e, sha):
+        return {"repo": e["repo"].lower(), "sha256": sha, "added": e["added"]}
+
+    def _allowed(self, repo):
+        return self.approvals is not None and self.approvals.allowed(_apppaths().addon_key(repo))
+
+    def _blocked(self, aid):
+        """Why add-on aid's installed file may not start now, "" when it may (the runner's allow check: every start
+        passes it; it opens no window and asks no network)."""
+        e, st = self.entry(aid), self.runner.installed(aid)
+        if e["kind"] != "companion" or st is None:
+            return "not installed"
+        src = self._own_source(e, st)
+        if src is None:
+            return NO_SOURCE
+        # (added then or now: a file from a repository the player's list had, under an entry that is official today)
+        if (e["added"] or src.get("added") is not False) and not self._allowed(e["repo"]):
+            return NO_PERMISSION
+        return ""
+
+    def _game_folder_file(self, a):
+        """Is the release file a local one in the game's user folder (not installed from there)?"""
+        return bool(a.get("path")) and _apppaths().in_user_folder(a["path"], self.user_dir)
+
+    def _find_source(self, e):
+        """The installed file's source recorded when it has none (see _source) or another repository's, but its SHA-256
+        is that of entry e's local file or of one of its repository's releases: then that is what it is. Else it stays
+        as it is and does not start (NO_SOURCE). Returns "", or NOT_CHECKED's text when GitHub's present releases could
+        not be read to tell, NOT_THERE's when it has no such repository (a local file has its Update without them)."""
+        st = self.runner.installed(e["id"])
+        if st is None or self._own_source(e, st):
+            return ""
+        try:
+            sha = sha256_file(os.path.join(self.runner.dir(e["id"]), st["file"]))
+            rels, _, stale = self._releases(e)
+        except (AddonError, OSError) as err:
+            log.info("add-ons: %s: its installed copy's source not found: %s", e["id"], err)
+            return self._not_checked(e, err) if isinstance(err, AddonError) else ""
+        for r in rels:
+            if r["asset"] and r["asset"]["sha256"] == sha and not self._game_folder_file(r["asset"]):
+                self.runner.save_state(e["id"], source=self._record(e, sha))
+                return ""
+        if stale and not any(r.get("local") for r in rels):
+            return self._not_checked(e, "GitHub did not answer")
+        return ""
+
+    def _not_checked(self, e, why):
+        if self._releases_url(e) in self.github.gone:
+            return NOT_THERE.format(repo=e["repo"])
+        return NOT_CHECKED.format(why=why)
+
+    def _ask(self, e, file, progress=None, since=None):
+        """The player's Yes to running programs of entry e's repository: kept from before, or asked now in a window
+        outside the game. Raises NotAllowed. progress(0, 0, text): told while the window waits. since:
+        Approvals.ask's."""
+        ap = _apppaths()
+        shown = file if len(file) <= 60 else f"{file[:28]}...{file[-29:]}"
+        got = "none" if self.approvals is None else self.approvals.ask(
+            ap.addon_key(e["repo"]), ASK_RUN.format(repo=e["repo"], file=shown),
+            opening=(lambda: progress(0, 0, ap.WAITING)) if progress else None, since=since)
+        if got != "yes":
+            log.info("add-ons: %s (github.com/%s) not allowed to run: %s", e["id"], e["repo"], got)
+            raise NotAllowed(ap.answer_text(got, f"--allow-addon {e['repo']}"), got)
+        log.info("add-ons: %s (github.com/%s) allowed to run", e["id"], e["repo"])
+
+    def _forgets(self, e):
+        """_ask's since, taken as an action begins: a Remove from then on ends its question."""
+        with self.runner.starting:              # (a Remove comes before this, or after it)
+            return self.approvals.forgets(_apppaths().addon_key(e["repo"])) if self.approvals is not None else None
+
+    def _take_back(self, e):
+        """Entry e's permission to run forgotten (its installed file's repository's too), and a question open for it
+        ended. OSError when that could not be saved."""
+        if self.approvals is None:
+            return
+        src = (self.runner.state(e["id"]) or {}).get("source")
+        key, failed = _apppaths().addon_key, None           # (key: None for a damaged record's repository)
+        for k in {key(e["repo"]), key(src.get("repo") if isinstance(src, dict) else None)} - {None}:
+            try:
+                self.approvals.forget(k)
+            except OSError as err:
+                failed = err                                # (the other one all the same)
+        if failed is not None:
+            raise failed
+
+    def _start(self, e, progress=None):
+        """Start entry e's installed file, the player asked first when it needs that. Raises AddonError / RuntimeError."""
+        since = self._forgets(e)            # (before the look at its files)
+        why = self._find_source(e)
+        if why:
+            raise AddonError(why)
+        st = self.runner.installed(e["id"])
+        if st and self._blocked(e["id"]) == NO_PERMISSION:
+            self._ask(e, st["file"], progress, since)
+        self.runner.start(e["id"], *self.run_args(e))
+
+    def install_companion(self, aid, consent=False, progress=None, offer=None):
         """Install / update a companion: its release's Python file into <data>/addons/<id>/ (a running copy is
-        stopped first and started again after). Returns None (no hand-over to the mod). Raises AddonError."""
+        stopped first and started again after). A Remove pressed meanwhile ends it, with nothing put in place.
+        Returns None (no hand-over to the mod). Raises AddonError."""
         e = self.entry(aid)
         if e["run"] is None:
             raise AddonError("this program is not installed from here yet: see its page")
@@ -806,50 +796,86 @@ class Addons:
                 raise AddonError("already downloading")
             self._busy.add(aid)
         try:
+            with self.runner.starting:          # (before GitHub is read; a Remove comes before all of this, or after)
+                e = self.entry(aid)             # (still on the list: forget)
+                since, removes = self._forgets(e), self.runner.removes(aid)
             rels, _, _ = self._releases(e, fresh=True)
             best = offered(e, rels)
             if best is None:
                 raise AddonError("no release with the add-on's file was found")
+            self._approved(best, offer)
             a = best["asset"]
-            if not addonrun._SAFE.fullmatch(a["name"]):
+            if not addonrun.safe_file(a["name"]):
                 raise AddonError(f"not a Python file: {a['name']}")
             if a["size"] > DL_MAX:
                 raise AddonError("the file is too large")
+            if self._game_folder_file(a):
+                raise AddonError("its file is in the game's user folder: move it elsewhere")
             inst = self.runner.installed(aid)
-            if inst and inst.get("sha256") == a["sha256"]:
+            if inst and inst.get("sha256") == a["sha256"] and self._own_source(e, inst):
                 raise AddonError("already up to date")
+            if e["added"]:
+                self._ask(e, a["name"], progress, since)
             d = self.runner.dir(aid)
-            os.makedirs(d, exist_ok=True)
             part = os.path.join(d, a["name"] + PART)
-            self._fetch(a, part, progress)
-            was = self.runner.running(aid)
-            self.runner.stop(aid)
-            if inst and inst["file"] != a["name"]:
-                _remove(os.path.join(d, inst["file"]))
-            os.replace(part, os.path.join(d, a["name"]))
-            self.runner.save_state(aid, file=a["name"], tag=best["tag"], sha256=a["sha256"],
-                                   local=bool(best.get("local")))
+            try:
+                if self.runner.removes(aid) != removes:
+                    raise AddonError(REMOVED)
+                os.makedirs(d, exist_ok=True)
+                self._fetch(a, part, progress)
+                with self.runner.starting:          # (a Remove comes before all of this, or after it)
+                    if self.runner.removes(aid) != removes:
+                        raise AddonError(REMOVED)
+                    was = self.runner.running(aid)
+                    self.runner.stop(aid)
+                    if inst and inst["file"] != a["name"]:
+                        _remove(os.path.join(d, inst["file"]))
+                    os.replace(part, os.path.join(d, a["name"]))
+                    self.runner.save_state(aid, file=a["name"], tag=best["tag"], sha256=a["sha256"],
+                                           local=bool(best.get("local")), source=self._record(e, a["sha256"]))
+            except (AddonError, OSError) as err:
+                if self.runner.removes(aid) == removes:
+                    raise
+                _remove(part)                       # (what was made since the Remove goes too; a folder with data stays)
+                with contextlib.suppress(OSError):
+                    os.rmdir(d)
+                raise AddonError(REMOVED) from err
             log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) in %s", "update" if inst else "install", aid,
                      best["tag"], a["name"], a["size"], a["sha256"][:12], d)
             if was:
-                self.runner.start(aid, *self.run_args(e))
+                args = self.run_args(e)
+                with self.runner.starting:
+                    if self.runner.removes(aid) != removes:
+                        raise AddonError(REMOVED)
+                    try:
+                        self.runner.start(aid, *args)
+                    except RuntimeError as err:
+                        raise AddonError(f"installed, but it did not start: {err}") from err
             return None
         finally:
             with self.lock:
                 self._busy.discard(aid)
 
-    def run_op(self, aid, op):
-        """A companion's Start / Stop / Remove / autostart on / off. Raises AddonError."""
+    def run_op(self, aid, op, progress=None):
+        """A companion's Start / Stop / Remove / autostart on / off. Raises AddonError. progress: _ask's."""
         e = self.entry(aid)
         if e["kind"] != "companion":
             raise AddonError("not a program beside the game")
         try:
             if op == "start":
-                self.runner.start(aid, *self.run_args(e))
+                self._start(e, progress)
             elif op == "stop":
                 self.runner.stop(aid)
             elif op == "uninstall":
-                self.runner.remove(aid)
+                with self.runner.starting:
+                    self.runner.end_installs(aid)   # (whatever comes next: an update under way is over)
+                    self.runner.stop(aid)
+                    try:                            # (its permission goes with it: installed again, it is asked again)
+                        self._take_back(e)          # (first: when that cannot be saved, the files stay for a new try)
+                    except OSError as err:
+                        raise AddonError(f"stopped, but not removed: its permission to run could not be taken back "
+                                         f"({err}). Press Remove again when the disk has space and can be written") from err
+                    self.runner.remove(aid)
                 log.info("add-ons: %s removed", aid)
             elif op in ("autostart_on", "autostart_off"):
                 if not self.runner.installed(aid):
@@ -857,17 +883,32 @@ class Addons:
                 self.runner.save_state(aid, autostart=op == "autostart_on")
             else:
                 raise AddonError("unknown action")
+        except AddonError:
+            raise
         except RuntimeError as err:
             raise AddonError(str(err)) from err
 
     def autostart(self):
-        """The companions set to start with BeamNG.Earth, started (the server's start)."""
-        for e in self.entries:
-            if e["kind"] == "companion" and (self.runner.state(e["id"]) or {}).get("autostart") is True:
-                try:
-                    self.runner.start(e["id"], *self.run_args(e))
-                except RuntimeError as err:
-                    log.warning("add-ons: %s did not start: %s", e["id"], err)
+        """The companions set to start with BeamNG.Earth, started (the server's start, in a thread of its own: the
+        online list is read first, and a program without the player's permission is asked about). Those that need no
+        question first; a No turns that one's autostart off. With none set to, nothing is read from the network."""
+        try:
+            ids = os.listdir(self.data)
+        except OSError:
+            ids = []
+        if not any((self.runner.state(i) or {}).get("autostart") is True for i in ids):
+            return
+        self.refresh_registry()
+        self.entries = self._merge(self.bundled)
+        due = [e for e in self.entries
+               if e["kind"] == "companion" and (self.runner.state(e["id"]) or {}).get("autostart") is True]
+        for e in sorted(due, key=lambda e: e["added"] and not self._allowed(e["repo"])):
+            try:
+                self._start(e)
+            except RuntimeError as err:
+                if getattr(err, "answer", None) == "no":
+                    self.runner.save_state(e["id"], autostart=False)
+                log.warning("add-ons: %s did not start: %s", e["id"], err)
 
     # --- options ---
     def options_of(self, e):
@@ -884,20 +925,21 @@ class Addons:
                     log.info("add-ons: %s's own options left out: %s", e["id"], err)
         return []
 
-    def values(self, e):
-        """{key: value} of the add-on's options: the saved ones that are still valid, else the defaults."""
-        saved = {}
+    def _saved_options(self, e):
         try:
             with open(os.path.join(self.runner.dir(e["id"]), OPTIONS_FILE), encoding="utf-8") as f:
                 got = json.load(f)
-            saved = got if isinstance(got, dict) else {}
+            return got if isinstance(got, dict) else {}
         except (OSError, ValueError):
-            pass
-        out = {}
-        for o in self.options_of(e):
-            ok, v = _opt_value(o, saved.get(o["key"], o["default"])) if o["key"] in saved else (True, o["default"])
-            out[o["key"]] = v if ok else o["default"]
-        return out
+            return {}
+
+    def _option_snapshot(self, e):
+        opts = self.options_of(e)
+        return opts, _registry().values(opts, self._saved_options(e), None) if opts else {}
+
+    def values(self, e):
+        """Saved values that are still valid, otherwise each option's default."""
+        return self._option_snapshot(e)[1]
 
     def set_options(self, aid, values):
         """Save the player's values (each checked against its option). True when a running program was restarted
@@ -908,13 +950,10 @@ class Addons:
             raise AddonError("this add-on has no options")
         if not isinstance(values, dict):
             raise AddonError("no values")
-        cur = self.values(e)
-        for o in opts:
-            if o["key"] in values:
-                ok, v = _opt_value(o, values[o["key"]])
-                if not ok:
-                    raise AddonError(f"{o['label']}: not a valid value")
-                cur[o["key"]] = v
+        try:
+            cur = _registry().values(opts, self._saved_options(e), values)
+        except ValueError as err:
+            raise AddonError(str(err)) from err
         d = self.runner.dir(aid)
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, OPTIONS_FILE + ".tmp"), "w", encoding="utf-8") as f:
@@ -923,34 +962,22 @@ class Addons:
         log.info("add-ons: %s options saved: %s", aid, cur)
         if e["kind"] == "companion" and self.runner.running(aid):
             self.runner.stop(aid)
-            self.runner.start(aid, *self.run_args(e))
+            try:
+                self.runner.start(aid, *self.run_args(e))
+            except RuntimeError as err:
+                raise AddonError(f"saved, but it did not start again: {err}") from err
             return True
         return False
 
     def run_args(self, e):
         """(args, env) a program beside the game starts with: its run args, then its options' (arg value / env)."""
-        args, env = list((e["run"] or {}).get("args", ())), {}
-        vals = self.values(e)
-        for o in self.options_of(e):
-            v = vals[o["key"]]
-            if o["arg"]:
-                if o["type"] == "bool":
-                    if v:
-                        args.append(o["arg"])
-                elif v != "":
-                    args += [o["arg"], str(v)]
-            if o["env"]:
-                env[o["env"]] = ("1" if v else "0") if o["type"] == "bool" else str(v)
-        return args, env
+        opts, vals = self._option_snapshot(e)
+        return _registry().run_args(e["run"] or {}, opts, vals)
 
     def page(self, e):
-        """The program's own page with its options' values in it ({port}), or "" (none, or not a local page then)."""
+        """The program's own local page with its option values substituted, or an empty string."""
         page = (e["run"] or {}).get("page", "")
-        if not page:
-            return ""
-        vals = self.values(e)
-        out = re.sub(r"\{([a-z][A-Za-z0-9_]{0,30})\}", lambda m: str(vals.get(m.group(1), m.group(0))), page)
-        return out if _PAGE.fullmatch(out) and "{" not in out else ""
+        return _registry().page(page, self.values(e)) if page else ""
 
     # --- Add from GitHub ---
     def add_repo(self, text):
@@ -964,7 +991,7 @@ class Addons:
         if not isinstance(info, dict) or not isinstance(info.get("full_name"), str):
             raise AddonError(f"no repository {repo} on GitHub")
         repo = info["full_name"]
-        if not _REPO.fullmatch(repo):
+        if not _registry().valid_repo(repo):
             raise AddonError("an unusual repository name")
         for e in self.entries:          # (already on the list: that one)
             if e["repo"].lower() == repo.lower():
@@ -990,7 +1017,7 @@ class Addons:
                "trust": "latest"}
         if any(n.lower().endswith(".zip") for n in names):
             raw.update(kind="beamng-mod", asset=r"\.zip$", modFile=f"{aid}.zip")
-        elif any(addonrun._SAFE.fullmatch(n) for n in names):
+        elif any(addonrun.safe_file(n) for n in names):
             raw.update(kind="companion", asset=r"\.py$", run={"args": []})
         else:
             raw.update(kind="link", asset="")
@@ -1025,17 +1052,30 @@ class Addons:
         return aid
 
     def forget(self, aid):
-        """An entry the player added taken off the local list (not while installed). Raises AddonError."""
-        e = self.entry(aid)
-        if not e["added"]:
-            raise AddonError("only add-ons you added can be removed from the list")
-        if (e["kind"] == "beamng-mod" and self.installed(e)["installed"]) or \
-                (e["kind"] == "companion" and self.runner.installed(aid)):
-            raise AddonError("remove it first")
-        doc = self._read_local()
-        doc["addons"] = [a for a in doc["addons"] if a.get("id") != aid]
-        self._write_local(doc)
-        self.entries = self._merge(self.bundled)
+        """An entry the player added taken off the local list (not while installed). An install under way ends with
+        nothing put in place, a question open for it with no Yes kept. A program's folder can still hold the player's
+        own data (its file missing, its record damaged): only the record goes. Raises AddonError."""
+        with self.runner.starting:              # (an install begins before all of this, or finds no entry)
+            e = self.entry(aid)
+            if not e["added"]:
+                raise AddonError("only add-ons you added can be removed from the list")
+            if (e["kind"] == "beamng-mod" and self.installed(e)["installed"]) or \
+                    (e["kind"] == "companion" and self.runner.installed(aid)):
+                raise AddonError("remove it first")
+            self.runner.end_installs(aid)
+            try:
+                if e["kind"] == "companion":
+                    self._take_back(e)          # (first: when that cannot be saved, it stays on the list for a new try)
+                    self.runner.drop_record(aid)
+                elif e["kind"] == "beamng-mod":
+                    _remove(os.path.join(self.mods, e["modFile"] + TMP))    # (one the game has not taken yet)
+                doc = self._read_local()
+                doc["addons"] = [a for a in doc["addons"] if a.get("id") != aid]
+                self._write_local(doc)
+            except OSError as err:
+                raise AddonError(f"not taken off the list: that could not be saved ({err}). Try again when the disk has "
+                                 "space and can be written") from err
+            self.entries = self._merge(self.bundled)
         log.info("add-ons: %s taken off the list", aid)
 
     def _read_local(self):
@@ -1110,13 +1150,10 @@ def _urlopen(req):
     return ioprofiler.urlopen(req, timeout=60, context=netfetch.windows_ssl_context())
 
 
-MOD_TOP = ("lua/", "ui/", "scripts/", "vehicles/", "levels/", "art/", "gameplay/", "settings/", "mods_data/",
-           "campaigns/", "core/", "flowEditor/", "locales/")
-
-
 def check_mod_zip(path):
     """Why the file is not a BeamNG mod zip ("" when it is one): a readable zip (CRCs checked), no absolute or ..
     names, and the game's folders at its top (a zip of a folder of the mod would not load)."""
+    kernel = addonrun.archive_kernel()
     try:
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
@@ -1127,41 +1164,19 @@ def check_mod_zip(path):
                 return "the downloaded file is a damaged zip (deleted)"
     except addonrun.ZIP_ERRORS:
         return "the downloaded file is not a zip (deleted)"
-    if not names:
-        return "the downloaded zip is empty (deleted)"
-    for n in names:
-        if n.startswith(("/", "\\")) or ".." in n.replace("\\", "/").split("/") or ":" in n:
-            return "the downloaded zip has unsafe file names (deleted)"
-    if not any(n.replace("\\", "/").startswith(MOD_TOP) for n in names):
-        return "the downloaded zip is not laid out as a BeamNG mod (deleted)"
-    return ""
-
-
-_URL = re.compile(r"(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})(?:[/?#].*)?")
+    return kernel.addon_check_names(names)
 
 
 def parse_repo(text):
-    """owner/name of a pasted repository (owner/name, or a github.com link to it or to a page in it). AddonError."""
-    t = (text or "").strip() if isinstance(text, str) else ""
-    m = _URL.fullmatch(t)
-    repo = f"{m.group(1)}/{m.group(2)}" if m else t
-    if repo.endswith(".git"):
-        repo = repo[:-4]
-    if not _REPO.fullmatch(repo) or ".." in repo:
+    """Return owner/name from a pasted repository name or GitHub link."""
+    repo = _registry().repo(text)
+    if repo is None:
         raise AddonError("paste a GitHub repository: owner/name or its github.com link")
     return repo
 
 
 def _repo_id(repo, taken):
-    """A list id for a pasted repository: its name in lower case ([a-z0-9-]), made unique."""
-    base = re.sub(r"[^a-z0-9]+", "-", repo.split("/", 1)[1].lower()).strip("-")[:30] or "addon"
-    if not base[0].isalnum():
-        base = "a" + base
-    base = base if len(base) >= 2 else base + "-x"
-    aid, n = base, 2
-    while aid in taken:
-        aid, n = f"{base}-{n}", n + 1
-    return aid
+    return _registry().repo_id(repo, taken)
 
 
 def _lan_ip():

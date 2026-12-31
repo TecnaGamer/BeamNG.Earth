@@ -1,0 +1,340 @@
+"""A single draw-only rock face per geotile for nearly vertical DEM walls.
+
+The ordinary top-down photo has little information here (a single pixel can
+span most of a wall). Give only sustained steep faces a sideways UV chart,
+shared across terrain swaps. No road grading or collision. Built in the road
+geotile's worker: it asks for no photo, and for elevation only where a wall
+stands and the cache holds just the source's own tile.
+"""
+import logging
+import time
+
+import numpy as np
+
+import dnp
+
+MATERIAL = 'bne_sheer_rock'
+# One grid covers the wall and its foot. Keep an integral number of
+# cells per colour sample. The wider apron still fits in 1,152 triangles.
+CELLS = 24
+PROBE = CELLS + 2
+PROBE_INSET = .008
+PROBE_GRADE = 1.7
+RAW_PROBE_GRADE = 1.2   # the probe on heights as the source sent them: from here the terrain's own decide
+MAX_CELLS = CELLS * CELLS
+MAX_OFFSET = 6.0
+SHOULDER = 1
+APRON = 6
+FEATHER = 4
+GAP = 1
+BORDER = 2 + SHOULDER + APRON + 2 * GAP + FEATHER
+GROUNDED = .28             # metres over the terrain up to which the skin may be see-through
+SHELF = .014               # the up over which the skin fades towards a level shelf: _offset reaches GROUNDED there
+SOLID = .97                # the up from which on it is opaque
+RIDGE = .3, .3             # fall to both sides, as rise over run: from the first on a ridge, the second more: wholly
+DIVE = .3                  # metres below the terrain of the skin's border vertices, and
+DIVE_SAG = 2.              # the most more where the ground bends between them
+FOOT = .05, .30            # rise over run (_foot): up to the first the skin's border is a crest or a side and dives,
+                           # from the second on it is a foot and fades
+NEAR = 1., .5, .12         # weight of a border vertex 0 to 2 cells away along each axis, for the kind of border
+FOOT_LIFT = .7             # share of the clearance one cell in from a foot
+REPEAT = 168.0
+NO_PHOTO_KEEP_S = 86400.0   # a wall where the sources hold no photo is kept this long at most
+log = logging.getLogger('earthd.sheerrock')
+
+
+def _rock_native():
+    import fast
+    fast.require(744, "wall detection")
+    fast.require_abi("ROCK_MASK_ABI", 1, "wall detection")
+    return fast._ef
+
+
+def _rise_squared(h):
+    """Steepest corner of each grid cell, in squared metres per cell."""
+    return _rock_native().rock_rise_squared(np.require(h, requirements="CA"))
+
+
+def _apron(keep, grade):
+    """Extend an established wall over connected slopes, before exclusions."""
+    return _rock_native().rock_footprint(np.require(grade, requirements="CA"), 1.,
+                                         (0, APRON, GAP), np.require(keep, bool, "CA"))
+
+
+def _photo_wait(missing, waiting, until):
+    """A wall coloured before its photo was on disk is not kept, else it stays grey beside coloured neighbours (its
+    fault also goes on the list waiting: the wall alone is short). Where there is no photo the grey is the answer
+    for NO_PHOTO_KEEP_S: that time goes on the list until, not to the open builds (revisit.expires), whose road skin
+    does not read the rock. missing: cliffcolors.rock_field's."""
+    import revisit
+    if missing == 2:
+        revisit.fault(here=True)
+        if waiting is not None:
+            waiting.append(1)
+    elif missing and until is not None:
+        until.append(time.time() + NO_PHOTO_KEEP_S)
+
+
+def _tint(cache_dir, lat, lon):
+    """(RGB tint as floats, what is missing of its photo: cliffcolors.rock_field) of the vertices: a coarse,
+    geographically continuous colour field, never the high-frequency tree/road detail that would streak down the
+    wall. The same on steep and gentle faces."""
+    import cliffcolors
+    rgb, missing = cliffcolors.rock_field(cache_dir, lat, lon)
+    return cliffcolors.rock_tint(rgb), missing
+
+
+def _edge_field(mask):
+    """Vertex distance to uncovered ground, including holes and across tile
+    borders. The extra cells are discarded only after measuring the fade."""
+    return _wall_native().wall_edge(np.require(mask, bool, "CA"), FEATHER)
+
+
+def _coverage(steps, up):
+    """Skin opacity for a scalar or vector of slopes, before the border rule."""
+    values = _wall_native().wall_coverage(np.ascontiguousarray(up, np.float64), SHELF)
+    return values[0] if np.ndim(up) == 0 else values
+
+
+def _skin(steps, up, slope, full, sag, foot):
+    """Return opacity and metres along the normal for the skin's vertices."""
+    return _wall_native().wall_skin(
+        np.require(steps, np.uint8, "CA"),
+        *(np.require(a, np.float64, "CA") for a in (up, slope, full, sag, foot)),
+        (SHELF, GROUNDED, DIVE, DIVE_SAG, FOOT_LIFT), np.asarray(sag).dtype == np.float32)
+
+
+def _foot(mask, h, step):
+    """Lower border strength on the shared height halo of neighbouring tiles."""
+    return _wall_native().wall_foot(np.require(mask, bool, "CA"), np.require(h, np.float64, "CA"),
+                                    np.require(step, np.float64, "CA"), NEAR, FOOT)
+
+
+def _offset(up, step):
+    """Bound the visual skin's clearance in metres. Only steep
+    terrain needs the extra half-cell to clear coarser terrain triangles."""
+    values = _wall_native().wall_offset(np.ascontiguousarray(up, np.float64),
+                                        np.ascontiguousarray(step, np.float64), MAX_OFFSET)
+    return values[0] if np.ndim(up) == 0 else values
+
+
+def _wall_native():
+    import fast
+    fast.require(744, "wall fields")
+    fast.require_abi("WALL_FIELD_ABI", 2, "wall fields")
+    return fast._ef
+
+
+def _compact(indices):
+    """Return ascending vertex IDs and the inverse map in corner order."""
+    return _chart_native().rock_compact(np.require(indices, np.int64, "CA"))
+
+
+def chart(pos, tris, normals, lat, lon, z, offset):
+    """Map both the near rock skin and existing terrain to the same bedding."""
+    import farcliffs
+    native = _chart_native()
+    tris = np.require(tris, np.int64, "CA")
+    axes = farcliffs.projection_axes(pos, tris, np.zeros(len(tris), np.int8))
+    return native.rock_chart(tris, axes, np.require(normals, requirements="CA"),
+                             np.require(lat, np.float64, "CA"), np.require(lon, np.float64, "CA"),
+                             np.require(z, np.float64, "CA"), np.require(offset, np.float64, "CA"),
+                             REPEAT, np.asarray(z).dtype == np.float32)
+
+
+def _chart_native():
+    import fast
+    fast.require(744, "rock texture coordinates")
+    fast.require_abi("ROCK_UV_ABI", 2, "rock texture coordinates")
+    return fast._ef
+
+
+def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=None, until=None):
+    import cliffcolors
+    native = _grid_native()
+    grid = native.rock_grid(np.require(h, requirements="CA"), np.require(keep, bool, "CA"))
+    if grid is None:
+        return None
+    used, tris = grid
+    width = h.shape[1]
+    grid_lat, grid_lon = lat, lon
+    lat, lon, z = lat.ravel()[used], lon.ravel()[used], h.ravel()[used]
+    pos = np.column_stack(tile.frame.geodetic_to_enu(lat, lon, z))
+    import fast
+    fast.require(744, "wall normals")
+    fast.require_abi("ROCK_RIDGE_ABI", 1, "wall normals")
+    halo = np.require(halo, requirements="CA")
+    step, normals = fast._ef.rock_normals(used, lat, halo, width, tile.z)
+    tint, missing = _tint(cache_dir, grid_lat.ravel()[used], grid_lon.ravel()[used])
+    clearance, sag = fast._ef.rock_clearance(used, halo, z, np.require(rise, np.float64, "CA"),
+                                             step, normals, (SOLID, *RIDGE))
+    up = normals[:, 2]
+    weight, lift = _skin(steps.ravel()[used], up, clearance, _offset(clearance, step),
+                         sag, foot.ravel()[used])
+    # Invisible primitives can still write depth on the translucent path,
+    # and a triangle between border vertices alone lies under the ground.
+    tris = native.rock_visible(tris, weight, lift)
+    if not len(tris):
+        return None
+    _photo_wait(missing, waiting, until)
+    # Bake the same geographic bands before splitting vertices across UV charts.
+    colors, weight = _bands_native().rock_paint(lat, lon, z, np.require(tint, float, "CA"),
+                                               np.require(weight, float, "CA"))
+    offset = normals * lift[:, None]
+    pos += offset
+    pos -= [*tile.box[:2], 0]
+    vtx, out, uv = chart(pos, tris, normals, lat, lon, z, offset)
+    # The shared road fade map's U goes from clear (0) to solid (.5).
+    # Vertex alpha alone tints BeamNG's base colour.
+    # The centre rows of the ramp are identical. Store the unshifted grid address in
+    # its low bits, within .001 of the centre row. Float32 stores this
+    # exactly even after the CDAE V flip. UV chart splits share an address.
+    fade = native.rock_fade(used, weight)
+    return dict(positions=pos[vtx], tris=out, normals=normals[vtx],
+                uvs=uv, uvs2=fade[vtx], colors=colors[vtx], material=MATERIAL, close=False)
+
+
+def stream_shape(mesh):
+    """Expose just the opacity vector of a projected wall to the client.
+
+    One small plain shape allows a local fade at the stream frontier without
+    prebuilding edge combinations. Interior-only faces keep normal compression.
+    """
+    import cdae
+    # Use the writer's exact offsets. Re-decoding every finished wall
+    # and searching its bytes can also pick UV0 if both vectors match.
+    spans = []
+    raw = cdae.encode(**mesh, packed=False, uv2_spans=spans)
+    if len(spans) != 1:
+        return cdae.pack(raw), None
+    at, count = spans[0]
+    if not 0 < count <= 4 * (CELLS + 1) * (CELLS + 1):
+        return cdae.pack(raw), None
+    uv = np.frombuffer(raw, "<f4", count=2 * count, offset=at).reshape(count, 2)
+    band = 6
+    mask = _grid_native().rock_edge_mask(np.require(uv, requirements="CA"), CELLS, band)
+    if not mask:
+        return cdae.pack(raw), None
+    return raw, [at, count, CELLS, band, mask]
+
+
+def _grid_native():
+    import fast
+    fast.require(744, "detailed rock grid")
+    fast.require_abi("ROCK_GRID_ABI", 1, "detailed rock grid")
+    return fast._ef
+
+
+def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None, until=None):
+    """waiting, until: lists that take what the wall's photo holds back (_photo_wait)."""
+    import dem as demmod
+    import geotiles
+    if surface is None or tile.z != geotiles.Z or abs(tile.frame.lat0) >= 75:
+        return None
+    south, west, north, east = geotiles.info(tile.gx, tile.gy, tile.z)[2:]
+    x0, y0, x1, y1 = tile.box
+
+    # The detailed grid usually reads the same elevation tiles as the
+    # probe. Keep their raw decodes only through this pair of samples.
+    decoded = demmod.ProbeTiles()
+
+    def sample(n, border=0, inset=0., rise=0.):
+        steps = np.arange(-border, n + 1 + border) / n
+        if inset:
+            steps = inset + (1. - 2. * inset) * steps
+        # Dense row-major arrays pass directly to the DEM sampler.
+        lat = np.empty((len(steps), len(steps)))
+        lon = np.empty_like(lat)
+        lat[:] = (south + (north - south) * steps)[:, None]
+        lon[:] = west + (east - west) * steps
+        decoded.raw = False
+        h = dem.sample(lat, lon, zoom, cached_only=True, decoded=decoded)
+        if decoded.raw and np.isfinite(h).all() and (not rise or (_rise_squared(h) > rise * rise).any()):
+            # A tile as its source sent it: the terrain's own copy can differ
+            # (Canadian and Hong Kong lidar). Stand on the terrain's heights.
+            # They can be a download: not for ground rising less than rise.
+            h = dem.sample(lat, lon, zoom)
+        if not np.isfinite(h).all():
+            import revisit
+            revisit.fault(here=True)
+        return lat, lon, h
+
+    # Use slightly finer spacing than the mesh to catch ledges
+    # straddling a cell. The inset keeps probe taps inside this tile.
+    width = .5 * ((x1 - x0) + (y1 - y0))
+    span = width * (1. - 2. * PROBE_INSET) / PROBE
+    probe = _rise_squared(sample(PROBE, inset=PROBE_INSET, rise=RAW_PROBE_GRADE * span)[2])
+    if not (probe > dnp.sq(PROBE_GRADE * span)).any():
+        return None
+    # Include the entire stencil on both sides of a geotile edge. A wall
+    # just outside this tile can still seed the shoulder inside it.
+    la, lo, heights = sample(CELLS, border=BORDER)
+    decoded.clear()
+    lat, lon, h = (a[BORDER:-BORDER, BORDER:-BORDER] for a in (la, lo, heights))
+    halo = heights[BORDER-2:2-BORDER, BORDER-2:2-BORDER]
+    rise = _rise_squared(heights)
+    keep = _rock_native().rock_footprint(rise, width / CELLS, (SHOULDER, APRON, GAP), None)
+    j, i = np.nonzero(keep)
+    if len(i) < 24:
+        return None
+    south_north = la[:, 0]
+    row, col = j + BORDER - FEATHER, i + BORDER - FEATHER
+    la = (la[row, col] + la[row + 1, col]) * .5
+    lo = (lo[row, col] + lo[row, col + 1]) * .5
+    classes, complete = surface.classes(la, lo, fetch=False)
+    if not complete:
+        import revisit
+        revisit.fault(here=True)
+    # Forest-labelled pixels include tree crowns above a vertical face.
+    # Reject water, urban, crops, permanent ice and unclassified land.
+    allowed = (classes == 10) | (classes == 20) | (classes == 30) | (classes == 60)
+    if not allowed.any():
+        return None
+    import roads
+    import surface as surfacemod
+    lines = surfacemod._roads_list_enu(tile.frame, cells, surface.urban, widths, bounds=tile.box)
+    if lines:
+        xy = np.column_stack(tile.frame.geodetic_to_enu(la, lo, np.zeros_like(la))[:2])
+        segs = roads._Segs({k: (pts[:, :2], spec.width / 2) for k, (_, spec, pts, _) in enumerate(lines)})
+        # Reserve the old road clearance even for a shifted corner of
+        # a larger cell. The road check measures from cell centres.
+        radius = .5 * dnp.hypot(x1 - x0, y1 - y0) / CELLS
+        allowed &= ~segs.near(xy, 10. + radius + MAX_OFFSET)
+    keep[j, i] = allowed
+    steps = _edge_field(keep)
+    ring = BORDER - 4       # three more cells than the tile's, and one more
+    metres = 2 * np.pi * 6378137. / (1 << tile.z) * dnp.cos(np.radians(south_north[ring+2:-ring-2])) / CELLS
+    foot = _foot(keep[FEATHER-3:3-FEATHER, FEATHER-3:3-FEATHER], heights[ring:-ring, ring:-ring], metres)
+    keep = keep[FEATHER:-FEATHER, FEATHER:-FEATHER]
+    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise[BORDER-1:1-BORDER, BORDER-1:1-BORDER],
+                 foot, waiting, until)
+
+
+def tile_mesh(*args):
+    try:
+        return build(*args)
+    except Exception:
+        import revisit
+        revisit.fault(here=True)
+        log.exception('Skipping optional projected rock')
+        return None
+
+
+def _bands_native():
+    import fast
+    fast.require(744, "rock mineral bands")
+    fast.require_abi("ROCK_BANDS_ABI", 1, "rock mineral bands")
+    return fast._ef
+
+
+def mineral(lat, lon, z):
+    """The same mineral bands across near and distant projections."""
+    if all(type(a) is np.ndarray and a.ndim == 1 and a.dtype == np.float64 and a.flags.carray
+           for a in (lat, lon, z)) and len(lat) == len(lon) == len(z):
+        return _bands_native().rock_mineral(lat, lon, z)
+    coords = np.broadcast_arrays(lat, lon, z)
+    shape = coords[0].shape
+    arrays = [np.require(a, np.float32 if a.dtype == np.float32 else np.float64, "CA").ravel()
+              for a in coords]
+    result = _bands_native().rock_mineral(*arrays)
+    return tuple(a.reshape(shape) if shape else a[0] for a in result)

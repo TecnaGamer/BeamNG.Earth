@@ -5,6 +5,7 @@ file, the archive's leaves, a damaged or changed archive, and MapData's use of i
 shards cannot answer; BNE_OSMTAGS_SHARDS=off).
 
 No network: a small Layercake-like parquet written here (DuckDB), built into an archive, served by a fake fetcher."""
+import gc
 import json
 import math
 import os
@@ -172,6 +173,9 @@ class ShardsMatchLayercakeTest(unittest.TestCase):
         cls.out = os.path.join(cls.tmp, "out")
         # (a small root: the archive needs leaf directories, as the planet's does)
         kw = dict(workers=1, tmp=os.path.join(cls.tmp, "work"), log=lambda s: None, root_max=40, z=13)
+        # (an earlier test's DuckDB connection waiting in a reference cycle: freed in the build's forked worker, without
+        # DuckDB's threads, it is a segfault there, BrokenProcessPool on GitHub 2026-12-31)
+        gc.collect()
         cls.man = bt.build(cls.parquet, cls.out, part_bytes=0, **kw)
         if cls.PARTS:
             whole = cls.man["bytes"]
@@ -407,6 +411,43 @@ class LegacyArchiveTest(ShardsMatchLayercakeTest):
     PARTS = False
 
 
+@unittest.skipIf(duckdb is None, "DuckDB not installed")
+class BridgeOnlyWayTest(unittest.TestCase):
+    def test_a_bridge_only_way_is_not_a_row_and_the_join_is_as_before(self):
+        """Codex r2 on #1605 P2: "bridge" in USED made a way with only highway and bridge=* a row of the Layercake read
+        (and of the shards' builder), so the join found its way id and skipped the same-named way's tags: the Overture
+        primary "Main" on w5@1 lost w9's width 12 and gravel (10 m, unspecified). Those facts and plans are kept by
+        FACTS_FORMAT / PLANS_FORMAT under the constant "layercake", so a warm cache kept the old roads beside new ones.
+        The bridge tag is read only on a way kept for another tag (here w11's layer)."""
+        import roads
+        from test_roads import LAT, LON, M_LAT, M_LON, features
+
+        def ll(pts):
+            return np.array([(LON + e / M_LON, LAT + n / M_LAT) for e, n in pts], np.float64)
+        tmp = tempfile.mkdtemp(prefix="otg-bridge-")
+        try:
+            path = os.path.join(tmp, "highways.parquet")
+            write_parquet(path, [(5, dict(highway="primary", bridge="yes"), ll([(40, 0), (60, 0)])),
+                                 (9, dict(highway="primary", name="Main", width="12", surface="gravel"),
+                                  ll([(0, 0), (100, 0)])),
+                                 (11, dict(highway="footway", bridge="covered", layer="1"), ll([(0, 50), (25, 50)]))])
+            store, _ = layercake_store(os.path.join(tmp, "lc"), path)
+            bounds = (LON - 0.01, LAT - 0.01, LON + 0.01, LAT + 0.01)
+            tags, _ways = store._cell(SimpleNamespace(cache_dir=os.path.join(tmp, "lc", "rg")), bounds, "demand")
+            self.assertNotIn(5, tags, "a way with only highway and bridge=* is not a row (as before #1605)")
+            self.assertEqual(tags[11].get("osm_bridge"), "covered", "a kept way has its bridge tag")
+            f = features([[(0, 0), (100, 0)]], ["primary"])
+            f.attrs["src_record"] = np.array(["w5@1"])
+            f.attrs["name"] = np.array(["Main"])
+            osmtags.join(f, tags)
+            self.assertEqual(float(f.attrs["osm_width"][0]), 12.0, "the same-named way's width, as before")
+            self.assertEqual(str(f.attrs["osm_surface"][0]), "gravel")
+            self.assertEqual(roads.road_specs(f)[0].width, 12.0)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class BuilderTest(unittest.TestCase):
     def test_split_parts(self):
         ents = [(t, t * 100, 100, 1) for t in range(10)]
@@ -422,6 +463,7 @@ class BuilderTest(unittest.TestCase):
         self.assertEqual(bt.TEXT_COLUMNS, osmtags.TEXT_COLUMNS)
         self.assertEqual(bt.EXACT32, osmtags.EXACT32)
         self.assertEqual(bt.USED, osmtags.USED)
+        self.assertEqual(bt.ROW_TAGS, osmtags.ROW_TAGS)
         self.assertEqual(bt.UNBUILT, osmtags.UNBUILT)
         self.assertEqual(bt.RACEWAY_COLUMNS, osmtags.RACEWAY_COLUMNS)
         self.assertEqual(bt.linestring(_wkb([[1.5, 2.5], [3.0, 4.0]])).tolist(), [[1.5, 2.5], [3.0, 4.0]])
@@ -467,8 +509,8 @@ class MapDataUseTest(unittest.TestCase):
     def test_off(self):
         md = self.md()
         with mock.patch.object(osmtagshards, "ON", False), \
-                mock.patch.object(osmtags.OsmTags, "cell", return_value=({1: {}}, [])) as lc:
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({1: {}}, []))
+                mock.patch.object(osmtags.OsmTags, "versioned_cell", return_value=(({1: {}}, []), "etag", None)) as lc:
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({1: {}}, []))
         lc.assert_called_once()
 
     def test_layercake_when_the_shards_fail(self):
@@ -476,8 +518,8 @@ class MapDataUseTest(unittest.TestCase):
         sh = mock.Mock()
         sh.tile.side_effect = osmtagshards.ShardError("boom")
         md.osm_shards = sh
-        with mock.patch.object(osmtags.OsmTags, "cell", return_value=({2: {}}, [])) as lc:
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({2: {}}, []))
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", return_value=(({2: {}}, []), "etag", None)) as lc:
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({2: {}}, []))
         lc.assert_called_once()
         sh.down.assert_called_once()
 
@@ -487,9 +529,9 @@ class MapDataUseTest(unittest.TestCase):
         sh.tile.side_effect = netfetch.Deferred("busy")
         md.osm_shards = sh
         with self.assertRaises(netfetch.Deferred):
-            md._osm_cell(mapcells.cell_of(LAT0, LON0), "prefetch")
-        with mock.patch.object(osmtags.OsmTags, "cell", return_value=({3: {}}, [])):
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({3: {}}, []))
+            md._osm_read(mapcells.cell_of(LAT0, LON0), "prefetch")
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", return_value=(({3: {}}, []), "etag", None)):
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({3: {}}, []))
 
     def test_a_closed_pool_is_raised_not_taken_for_no_tags(self):
         # A process exiting with a roads build on a pool thread (gate 293): the shards' and the Layercake file's reads
@@ -504,22 +546,22 @@ class MapDataUseTest(unittest.TestCase):
         sh = mock.Mock()
         sh.tile.side_effect = read
         md.osm_shards = sh
-        with mock.patch.object(osmtags.OsmTags, "cell", side_effect=read):
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", side_effect=read):
             with self.assertRaisesRegex(RuntimeError, "cannot schedule new futures"):
-                md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand")
+                md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2]
         sh.down.assert_not_called()
         sh.tile.side_effect = osmtagshards.ShardError("boom")      # (a source's own failure: still optional)
-        with mock.patch.object(osmtags.OsmTags, "cell", side_effect=OSError("down")):
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({}, []))
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", side_effect=OSError("down")):
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({}, []))
 
     def test_the_shards_answer(self):
         md = self.md()
         sh = mock.Mock()
         sh.tile.return_value = None            # (a tile without rows)
         md.osm_shards = sh
-        with mock.patch.object(osmtags.OsmTags, "cell") as lc:
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({}, []))
-            self.assertEqual(md._osm_geometry(mapcells.cell_of(LAT0, LON0), "demand", None), {})
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell") as lc:
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({}, []))
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[2](None), {})
         lc.assert_not_called()
 
 

@@ -126,7 +126,7 @@ def replay(root, scenario):
         server.vfs_dir = "/temp/beamngEarth/replay"
         viewer.far.set_desired({t.key: t for t in tiles})
 
-        worker = blockworker._State(str(root / "worker"), True, False, False, False, False)
+        worker = blockworker._State(str(root / "worker"), True, False, False, False, False, airports=False)
         worker.dem = server.dem
         cleanup.enter_context(patch.object(blockworker, "_s", worker))
         cleanup.enter_context(patch.object(blockworker, "_imagery", return_value=im))

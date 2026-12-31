@@ -150,6 +150,21 @@ class ReportSendTest(unittest.TestCase):
         self.assertEqual(env["BNE_ROADS"], "on")
         self.assertNotIn("OTHER", env)
 
+    def test_ledger_secret_not_in_report_env(self):
+        """tq334's ledger variable (demledger.ENV, "port:secret") reaches a report's server.json only as "<set>": its name
+        is one SECRET_RE masks (design check P2-1/P2-2)."""
+        import types
+        import demledger
+        secret = "ab" * 32
+        self.assertRegex(demledger.ENV, reportsend.SECRET_RE)
+        with mock.patch.dict(os.environ, {demledger.ENV: "40000:" + secret}):
+            env = reportsend.env_overrides()
+            state = reportsend.server_state(types.SimpleNamespace(connections=[]), types.SimpleNamespace(), {},
+                                            "test", "test")
+        self.assertEqual(env[demledger.ENV], "<set>")
+        self.assertEqual(state["env"][demledger.ENV], "<set>")
+        self.assertNotIn(secret, json.dumps(state, default=str))
+
     def test_old_queued_reports_are_not_resumed(self):
         self.choose()
         with open(os.path.join(self.dir, "sent.json"), "w", encoding="utf-8") as fh:

@@ -13,10 +13,12 @@ import json
 import logging
 import math
 import os
+import re
 
 import numpy as np
 import dmath
 import dnp
+import fast
 
 import mapcells
 import mapgeom
@@ -44,6 +46,9 @@ WALL_LEVEL_M = 3.0          # m: a carriageway this far above or below the wall 
 WALL_DECK_REACH_M = 4.0     # m past a deck's edge a bridge wall (its own layer/bridge tags) still stands on it
                             # (a road passing under a rail viaduct)
 CHAIN_TYPES = {"chain_link", "chainlink", "chain-link", "chain"}
+MAPPED_CHAIN_TYPES = CHAIN_TYPES | {"wire_mesh", "welded_mesh"}
+MAPPED_BOUNDARIES_ON = os.environ.get("BNE_MAPPED_BOUNDARIES", "off") == "on"
+PANEL_SCALE_MIN, PANEL_SCALE_MAX = 0.5, 2.0
 NOISE_TYPES = {"noise_barrier", "noisebarrier", "sound_barrier"}
 BBOX_PAD_M = 8.0
 ALONG_EDGE_M = 4.0      # m past a deck's edge an untagged barrier running along it is its parapet (ALONG_*)
@@ -82,6 +87,20 @@ FR_WALLS = {"north": "brick", "toulouse": "brick", "central": "dark_stone", "alp
 
 
 
+def metres(value, default, low=0.1, high=10.0):
+    """Physical dimensions only (not legal maxwidth); OSM metres and common explicit feet/inches."""
+    s = str(value).strip().lower()
+    feet = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:'|ft|feet)(?:\s*(\d+(?:\.\d+)?)\s*(?:\"|in))?", s)
+    number = re.fullmatch(r"(\d+(?:\.\d+)?|\.\d+)\s*(m|cm)?", s)
+    if feet:
+        n = float(feet[1]) * 0.3048 + float(feet[2] or 0) * 0.0254
+    elif number:
+        n = float(number[1]) * (0.01 if number[2] == "cm" else 1.0)
+    else:
+        return default
+    return n if np.isfinite(n) and low <= n <= high else default
+
+
 def _tags(feats, i):
     """source_tags of feature i as a lower-case dict, or {}."""
     tags = feats.attrs.get("tags")
@@ -96,7 +115,7 @@ def _tags(feats, i):
     return {str(k).strip().lower(): str(v).strip().lower() for k, v in values.items()}
 
 
-def kind_of(feats, i, tags=None):
+def kind_of(feats, i, tags=None, *, mapped=None):
     """'chainlink' or 'noisewall' when the mapped line is one, else None."""
     classes = feats.attrs.get("class")
     cls = str(classes[i]).strip().lower() if classes is not None else ""
@@ -104,10 +123,13 @@ def kind_of(feats, i, tags=None):
     barrier = tags.get("barrier", "")
     fence_type = tags.get("fence_type") or tags.get("fence:type") or ""
     wall = tags.get("wall") or ""
-    if cls in CHAIN_TYPES or barrier in CHAIN_TYPES or fence_type in CHAIN_TYPES:
+    if mapped is None:
+        mapped = MAPPED_BOUNDARIES_ON
+    chain_types = MAPPED_CHAIN_TYPES if mapped else CHAIN_TYPES
+    if cls in chain_types or barrier in chain_types or fence_type in chain_types:
         return G_CHAIN
     if cls in ("fence",) or barrier == "fence":
-        return G_CHAIN if fence_type in CHAIN_TYPES else None
+        return None
     if cls in NOISE_TYPES or barrier in NOISE_TYPES or wall in NOISE_TYPES:
         return G_WALL
     return None
@@ -139,14 +161,15 @@ def _centres(line, length):
         s += length
 
 
-def _place(group, centre, tangent):
+def _place(group, centre, tangent, scale=1.0):
     """(x, y, yaw) of one panel whose centre sits on the mapped line."""
     tx, ty = float(tangent[0]), float(tangent[1])
     cx, cy = float(centre[0]), float(centre[1])
     if group == G_CHAIN:
-        return cx + CHAIN_OX * tx, cy + CHAIN_OX * ty, _yaw(tx, ty)
+        return cx + CHAIN_OX * scale * tx, cy + CHAIN_OX * scale * ty, _yaw(tx, ty)
     # the noise wall's long axis is local +y, so local +x points to the right of the line
-    return (cx - WALL_ACROSS * ty - WALL_ALONG * tx, cy + WALL_ACROSS * tx - WALL_ALONG * ty,
+    return (cx - (WALL_ACROSS * scale) * ty - (WALL_ALONG * scale) * tx,
+            cy + (WALL_ACROSS * scale) * tx - (WALL_ALONG * scale) * ty,
             _yaw(ty, -tx))
 
 
@@ -166,6 +189,13 @@ def _in_outlines(rings, pts):
     return m
 
 
+def _project(points, line):
+    """Per point, the nearest segment, distance, XY foot and fraction for height interpolation."""
+    fast.require(739, "fence projection")
+    fast.require_abi("FENCE_PROJECTION_ABI", 1, "fence projection")
+    return fast._ef.fence_projection(np.asarray(points, np.float64), line)
+
+
 def _on_road(points, z, roads):
     """Which XY points (at heights z) stand on a carriageway of roads (build_tile's (fid, spec, centreline (k, 3), _))
     at their own level (WALL_LEVEL_M): within its half width + WALL_ON_ROAD_M. Pure."""
@@ -178,17 +208,9 @@ def _on_road(points, z, roads):
             continue
         if pts.ndim != 2 or pts.shape[1] < 3 or len(pts) < 2 or wide <= 0:
             continue
-        a, b = pts[:-1, :2], pts[1:, :2]
-        d = b - a
-        l2 = np.maximum((d * d).sum(1), 1e-12)
-        v = points[:, None, :] - a[None, :, :]
-        t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-        q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-        dm = dnp.hypot(q[:, :, 0] - points[:, None, 0], q[:, :, 1] - points[:, None, 1])
-        k = np.argmin(dm, axis=1)
-        rr = np.arange(len(points))
-        zq = pts[k, 2] + t[rr, k] * (pts[k + 1, 2] - pts[k, 2])
-        hit |= (dm[rr, k] < wide / 2.0 + WALL_ON_ROAD_M) & (np.abs(zq - z) <= WALL_LEVEL_M)
+        k, dm, _, t = _project(points, pts)
+        zq = pts[k, 2] + t * (pts[k + 1, 2] - pts[k, 2])
+        hit |= (dm < wide / 2.0 + WALL_ON_ROAD_M) & (np.abs(zq - z) <= WALL_LEVEL_M)
     return hit
 
 
@@ -201,20 +223,12 @@ def _along_deck(points, tangents, decks):
         line = np.asarray(deck.get("n", ()), np.float64)
         if line.ndim != 2 or len(line) < 2:
             continue
-        a, b = line[:-1, :2], line[1:, :2]
-        d = b - a
-        l2 = np.maximum((d * d).sum(1), 1e-12)
-        v = points[:, None, :] - a[None, :, :]
-        t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-        q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-        dm = dnp.hypot(q[:, :, 0] - points[:, None, 0], q[:, :, 1] - points[:, None, 1])
-        k = np.argmin(dm, axis=1)
-        rr = np.arange(n)
-        dk = dm[rr, k]
+        k, dk, _, _ = _project(points, line)
         h = float(deck.get("w", 0.0) or 0.0) / 2.0
         take = (dk < dist) & (dk <= h + DECK_WIDE_REACH_M)
         if take.any():
-            seg = d[k] / np.sqrt(l2[k])[:, None]
+            d = line[k + 1, :2] - line[k, :2]
+            seg = d / np.sqrt(np.maximum((d * d).sum(1), 1e-12))[:, None]
             c = np.abs((seg * tangents).sum(1))
             dist[take], half[take], cosa[take] = dk[take], h, c[take]
     return dist, half, cosa
@@ -629,7 +643,8 @@ def french_rows(frame, infra_fn, box, elev, carriageways=()):
     return _forest_rows(pending, z), taken
 
 
-def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriageways=None):
+def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriageways=None,
+         gate_clearance=None, french_data=None):
     """Forest rows [group, x, y, z, yaw, scale, height, rank] of the chain-link fences and noise walls whose
     centre is inside box (x0, y0, x1, y1). decks ([{"n": (k, 3) XYZ, "w": road width}], as guardrails.forest_rows
     takes them): a wall or fence on a bridge stands on its deck, not on the ground under it (GitHub #775: a noise
@@ -650,7 +665,8 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
         return []
     if carriageways is not None and not roads:      # (PR #505's name for the same roads_out rows)
         roads = carriageways
-    fr_rows, fr_taken = french_rows(frame, infra_fn, box, elev, roads) if french else ([], set())
+    fr_rows, fr_taken = (french_data if french_data is not None else
+                        french_rows(frame, infra_fn, box, elev, roads) if french else ([], set()))
     x0, y0, x1, y1 = map(float, box)
     la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1]), np.zeros(4))
     try:
@@ -668,7 +684,9 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
         if feats is None or not len(feats) or feats.attrs.get("class") is None and feats.attrs.get("tags") is None:
             continue
         boxes = feats.boxes(frame)
-        for i in range(len(feats)):
+        # (a mapped bridge's outline with decks: wherever it is in the cell, as before the box test)
+        also = np.asarray(feats.kind) == mapgeom.POLYGON if decks else False
+        for i in mapgeom.rows_near(boxes, (x0, y0, x1, y1), BBOX_PAD_M, also):
             fid = str(feats.ids[i])
             if fid in seen or int(feats.kind[i]) not in (mapgeom.LINE, mapgeom.POLYGON):
                 continue
@@ -698,7 +716,15 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                     lv = float("nan")
                 if lv == lv:
                     hint = True if lv > 0 else (False if lv < 0 else None)
-            length = CHAIN_LEN if group == G_CHAIN else WALL_LEN
+            base_height = CHAIN_H if group == G_CHAIN else WALL_H
+            scale = 1.0
+            if MAPPED_BOUNDARIES_ON:
+                tags = _tags(feats, i)
+                heights = feats.attrs.get("height")
+                height = metres(tags.get("height"), metres(heights[i] if heights is not None else None, base_height))
+                scale = min(PANEL_SCALE_MAX, max(PANEL_SCALE_MIN, height / base_height))
+            height = base_height * scale
+            length = (CHAIN_LEN if group == G_CHAIN else WALL_LEN) * scale
             for pi, part in enumerate(feats.parts(i)):
                 if not part or len(part[0]) < 2:
                     continue
@@ -707,12 +733,14 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 if getattr(elev, "content_bands", None) and elev.content_bands.intersects(line, WALL_FIT_REACH_M + length):
                     continue
                 for centre, tangent in _centres(line, length):
-                    px, py, yaw = _place(group, centre, tangent)
+                    px, py, yaw = _place(group, centre, tangent, scale)
                     # (a panel is kept when its centre is in the tile; the part's panels outside it are still
                     # made, for the bridge-continuity test below, and only not drawn)
                     keep = x0 <= centre[0] < x1 and y0 <= centre[1] < y1
+                    gate_ok = gate_clearance is None or gate_clearance(fid, centre, length, hint)
+                    keep = keep and gate_ok
                     pending.append((group, px, py, yaw, float(centre[0]), float(centre[1]), hint, fid, pi,
-                                    keep, float(tangent[0]), float(tangent[1])))
+                                    keep, float(tangent[0]), float(tangent[1]), height, scale, gate_ok))
     if not pending:
         return fr_rows
     near = np.zeros(len(pending), bool)     # (set below: walls laid along a carriageway)
@@ -753,7 +781,6 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
             # toward it. The mapped line follows the real deck's outer edge (a shoulder beyond the carriageway
             # drawn here), and a way drawn at an angle put panels across the road.
             mid = np.array([[p[4], p[5]] for p in pending], np.float64)
-            row = np.arange(len(pending))
             ang = np.radians([p[3] for p in pending])
             wt = np.stack([-dnp.sin(ang), dnp.cos(ang)], axis=1)      # (wall tangent, local +y)
             par_min = dmath.cos(math.radians(WALL_FIT_MAX_DEG))
@@ -766,18 +793,9 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 dd = np.full(len(pending), np.inf)
                 dz = np.zeros(len(pending))
                 for line, _half in deck_fits:
-                    xy = line[:, :2]
-                    a, b = xy[:-1], xy[1:]
-                    d = b - a
-                    l2 = np.maximum((d * d).sum(1), 1e-12)
-                    v = mid[:, None, :] - a[None, :, :]
-                    t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-                    q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-                    dm = dnp.hypot(q[:, :, 0] - mid[:, None, 0], q[:, :, 1] - mid[:, None, 1])
-                    k = np.argmin(dm, axis=1)
-                    dm = dm[row, k]
+                    k, dm, _, t = _project(mid, line)
                     if line.shape[1] >= 3:
-                        zq = line[k, 2] + t[row, k] * (line[k + 1, 2] - line[k, 2])
+                        zq = line[k, 2] + t * (line[k + 1, 2] - line[k, 2])
                     else:
                         zq = ref
                     take = dm < dd
@@ -794,20 +812,11 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 for line, _half, is_deck in fits:
                     if is_deck:
                         continue
-                    xy = line[:, :2]
-                    a, b = xy[:-1], xy[1:]
-                    d = b - a
-                    l2 = np.maximum((d * d).sum(1), 1e-12)
-                    v = mid[:, None, :] - a[None, :, :]
-                    t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-                    q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-                    dm = dnp.hypot(q[:, :, 0] - mid[:, None, 0], q[:, :, 1] - mid[:, None, 1])
-                    k = np.argmin(dm, axis=1)
-                    dm = dm[row, k]
-                    seg = d[k]
+                    k, dm, _, t = _project(mid, line)
+                    seg = line[k + 1, :2] - line[k, :2]
                     seg = seg / np.maximum(dnp.hypot(seg[:, 0], seg[:, 1]), 1e-12)[:, None]
                     if line.shape[1] >= 3:
-                        zq = line[k, 2] + t[row, k] * (line[k + 1, 2] - line[k, 2])
+                        zq = line[k, 2] + t * (line[k + 1, 2] - line[k, 2])
                     else:
                         zq = ref
                     along = np.abs((wt * seg).sum(1))
@@ -824,20 +833,11 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
             pt = np.zeros((len(pending), 2))
             ph = np.zeros(len(pending))
             for line, half, is_deck in fits:
-                xy = line[:, :2]
-                a, b = xy[:-1], xy[1:]
-                d = b - a
-                l2 = np.maximum((d * d).sum(1), 1e-12)
-                v = mid[:, None, :] - a[None, :, :]
-                t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-                q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-                dm = dnp.hypot(q[:, :, 0] - mid[:, None, 0], q[:, :, 1] - mid[:, None, 1])
-                k = np.argmin(dm, axis=1)
-                dm = dm[row, k]
-                seg = d[k]
+                k, dm, q, t = _project(mid, line)
+                seg = line[k + 1, :2] - line[k, :2]
                 seg = seg / np.maximum(dnp.hypot(seg[:, 0], seg[:, 1]), 1e-12)[:, None]
                 if line.shape[1] >= 3:
-                    zq = line[k, 2] + t[row, k] * (line[k + 1, 2] - line[k, 2])
+                    zq = line[k, 2] + t * (line[k + 1, 2] - line[k, 2])
                 else:
                     zq = ref
                 lev = np.abs(zq - ref) <= WALL_LEVEL_M      # (not a road under a viaduct)
@@ -850,14 +850,14 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 take = (dm < fd) & lev & plan
                 if take.any():
                     fd[take] = dm[take]
-                    fv[take] = q[take, k[take]] - mid[take]
+                    fv[take] = q[take] - mid[take]
                     ft[take] = seg[take]
                     fh[take] = half
                 along = np.abs((wt * seg).sum(1))
                 take = (dm < pd) & (along >= par_min) & lev & plan   # (a crossing way must not steal the fit)
                 if take.any():
                     pd[take] = dm[take]
-                    pv[take] = q[take, k[take]] - mid[take]
+                    pv[take] = q[take] - mid[take]
                     pt[take] = seg[take]
                     ph[take] = half
                     pz[take] = zq[take]
@@ -869,13 +869,14 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 T = pt[i]
                 left = np.array([-T[1], T[0]])
                 side = 1.0 if float((pv[i] * left).sum()) < 0.0 else -1.0
-                here = mid[i] + pv[i] + side * left * (ph[i] + WALL_EDGE_M + WALL_ACROSS)
+                scale = p[13]
+                here = mid[i] + pv[i] + side * left * (ph[i] + WALL_EDGE_M + WALL_ACROSS * scale)
                 t_new = side * T
                 px, py, yaw = _place(p[0], (float(here[0]), float(here[1])),
-                                     (float(t_new[0]), float(t_new[1])))
-                keep = x0 <= here[0] < x1 and y0 <= here[1] < y1
+                                     (float(t_new[0]), float(t_new[1])), scale)
+                keep = x0 <= here[0] < x1 and y0 <= here[1] < y1 and p[14]
                 pending[i] = ((p[0], px, py, yaw, float(here[0]), float(here[1])) + p[6:9]
-                              + (keep, float(t_new[0]), float(t_new[1])))
+                              + (keep, float(t_new[0]), float(t_new[1])) + p[12:])
             for i in np.flatnonzero(across).tolist():
                 p = pending[i]
                 pending[i] = p[:9] + (False,) + p[10:]      # (never a panel across the road)
@@ -886,28 +887,20 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
             if keep_ix:
                 kp = np.array([[pending[i][4], pending[i][5]] for i in keep_ix], np.float64)
                 kt = np.array([[pending[i][10], pending[i][11]] for i in keep_ix], np.float64)
-                probes = (kp, kp + kt * (WALL_LEN / 2.0), kp - kt * (WALL_LEN / 2.0))
+                halves = np.array([pending[i][13] * WALL_LEN / 2.0 for i in keep_ix])[:, None]
+                probes = (kp, kp + kt * halves, kp - kt * halves)
                 kref = ref[keep_ix]
                 on = np.zeros(len(keep_ix), bool)
                 for line, half, is_deck in fits:
                     if is_deck:
                         continue
-                    xy_l = line[:, :2]
-                    a, b = xy_l[:-1], xy_l[1:]
-                    d = b - a
-                    l2 = np.maximum((d * d).sum(1), 1e-12)
                     for pt in probes:
-                        v = pt[:, None, :] - a[None, :, :]
-                        t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-                        q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-                        dm = dnp.hypot(q[:, :, 0] - pt[:, None, 0], q[:, :, 1] - pt[:, None, 1])
-                        k = np.argmin(dm, axis=1)
-                        r = np.arange(len(pt))
+                        k, dm, _, t = _project(pt, line)
                         lev = np.ones(len(pt), bool)
                         if line.shape[1] >= 3:
-                            zq = line[k, 2] + t[r, k] * (line[k + 1, 2] - line[k, 2])
+                            zq = line[k, 2] + t * (line[k + 1, 2] - line[k, 2])
                             lev = np.abs(zq - kref) <= WALL_LEVEL_M
-                        on |= (dm[r, k] < half + WALL_ON_ROAD_M) & lev
+                        on |= (dm < half + WALL_ON_ROAD_M) & lev
                 for j in np.flatnonzero(on).tolist():
                     p = pending[keep_ix[j]]
                     pending[keep_ix[j]] = p[:9] + (False,) + p[10:]
@@ -991,10 +984,10 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
         if not p[9]:
             continue
         group, px, py, yaw = p[0], p[1], p[2], p[3]
-        lift = CHAIN_LIFT if group == G_CHAIN else 0.0
-        height = CHAIN_H if group == G_CHAIN else WALL_H
+        height, scale = p[12:14]
+        lift = CHAIN_LIFT * scale if group == G_CHAIN else 0.0
         out.append([group, round(px, 2), round(py, 2), round(float(zz) + lift, 2), round(yaw, 1) % 360.0,
-                    1.0, height, 0.0])
+                    scale, height, 0.0])
     return out
 
 
@@ -1017,11 +1010,11 @@ STONE_STEP_M = 1.0
 STONE_ROAD_GAP_M = 0.6
 
 
-def stone_height(feats, i):
+def stone_height(feats, i, tags=None):
     """The height (m) of mapped stone wall i, or None when it is not one (STONE_TYPES / STONE_MATERIALS)."""
     classes = feats.attrs.get("class")
     cls = str(classes[i]).strip().lower() if classes is not None else ""
-    tags = _tags(feats, i)
+    tags = _tags(feats, i) if tags is None else tags
     if tags.get("barrier", cls) != "wall" and cls != "wall":
         return None
     wall = tags.get("wall", "")
@@ -1061,20 +1054,16 @@ def _near_road(xy, roads):
         reach = float(getattr(spec, "width", 0.0) or 0.0) / 2 + STONE_ROAD_GAP_M
         if (line.min(0) > hi + reach).any() or (line.max(0) < lo - reach).any():
             continue
-        a, d = line[:-1], np.diff(line, axis=0)
-        dd = np.maximum((d * d).sum(1), 1e-12)
-        t = np.clip(((xy[:, None, :] - a[None]) * d[None]).sum(2) / dd[None], 0.0, 1.0)
-        foot = a[None] + t[..., None] * d[None]
-        dist = dnp.hypot(foot[..., 0] - xy[:, None, 0], foot[..., 1] - xy[:, None, 1]).min(1)
+        _, dist, _, _ = _project(xy, line)
         hit |= dist < reach
     return hit
 
 
-def stone_walls(frame, infra_fn, box, elev, roads=()):
+def stone_walls(frame, infra_fn, box, elev, roads=(), *, exclude_fids=()):
     """The mapped stone walls in box (x0, y0, x1, y1) as roads.retaining_walls' wall dicts (base, top, foot, toward,
     thick, back_top, parapet), for roadmesh.tunnel's stone: each mapped line's pieces whose segments' middles are in
     the box (a wall split across tiles meets at the edge, not drawn twice), cut where a ground road (roads: build_tile's
-    roads_out, (fid, spec, pts, ...)) runs. elev(lat, lon) -> the ground's height."""
+    roads_out, (fid, spec, pts, ...)) runs. Skip sources owned by the optional boundary mesh. elev(lat, lon) -> the ground's height."""
     if infra_fn is None or not STONE_ON:
         return []
     x0, y0, x1, y1 = map(float, box)
@@ -1092,13 +1081,9 @@ def stone_walls(frame, infra_fn, box, elev, roads=()):
             continue
         if feats is None or not len(feats) or feats.attrs.get("class") is None and feats.attrs.get("tags") is None:
             continue
-        boxes = feats.boxes(frame)
-        for i in range(len(feats)):
+        for i in mapgeom.rows_near(feats.boxes(frame), (x0, y0, x1, y1), BBOX_PAD_M):
             fid = str(feats.ids[i])
-            if fid in seen or int(feats.kind[i]) not in (mapgeom.LINE, mapgeom.POLYGON):
-                continue
-            b = boxes[i]
-            if b[2] < x0 - BBOX_PAD_M or b[0] > x1 + BBOX_PAD_M or b[3] < y0 - BBOX_PAD_M or b[1] > y1 + BBOX_PAD_M:
+            if fid in seen or fid in exclude_fids or int(feats.kind[i]) not in (mapgeom.LINE, mapgeom.POLYGON):
                 continue
             h = stone_height(feats, i)
             if h is None:

@@ -91,15 +91,37 @@
     },
     "BG": {
       "verified": false,
-      "source": "Наредба № 18 (2001, as amended to ДВ бр. 13/2020; sars.gov.bg): чл. 165 (3) 1 the board green on a motorway, blue outside towns, white in towns, (4) white text on green or blue, black on white; чл. 159 (9) only motorways, expressways and I and II class roads have their numbers on the board; чл. 160 the national number (Ж20.1 motorway, green; Ж20.2 road, blue) before the European (Ж21, blue off motorways: чл. 165 (3) 8). The law names the colours, not their values: the green and blue are the other countries' here, so verified stays false. Networks as Overture has them round Sofia and Plovdiv (2026-11-17): a national road of one or two digits is I or II class.",
+      "source": "Наредба № РД-02-21-1 от 2023 (ДВ 101/2023, replaced Наредба № 18 от 2001 where чл. 165, 159, 160 were read): the board green on a motorway, blue outside towns, white in towns, white text on green or blue, black on white; only motorways, expressways and I and II class roads have their numbers on the board; the national number (Ж20.1 motorway, green; Ж20.2 road, blue) before the European (Ж21, green on motorways, blue off motorways). The law names the colours, not their values: the green and blue are the other countries' here, so verified stays false. Networks as Overture has them round Sofia and Plovdiv (2026-11-17): a national road of one or two digits is I or II class.",
       "board": {"freeway": {"bg": [0, 110, 60], "ink": [255, 255, 255], "trim": [255, 255, 255]},
                 "road": {"bg": [0, 85, 165], "ink": [255, 255, 255], "trim": [255, 255, 255]},
                 "urban": {"bg": [255, 255, 255], "ink": [0, 0, 0], "trim": [0, 0, 0]}},
       "plates": {"a": [0, [0, 110, 60], [255, 255, 255], [255, 255, 255]],
                  "n": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]],
                  "e": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]]},
+      "plates_by_kind": {"freeway": {"e": [0, [0, 110, 60], [255, 255, 255], [255, 255, 255]]}},
       "networks": [{"network": "bg:motorway", "plate": "a"}, {"network": "bg:national", "ref": "^\\d{1,2}$", "plate": "n"},
                    {"network": "e-road", "plate": "e"}]
+    },
+    "SK": {
+      "verified": false,
+      "source": "Vyhláška MV SR č. 30/2020 Z. z.: green motorway boards (#007A3D) with white text/border for D routes (D1-D4); blue boards with white text/border for expressways/1st-class/2nd-class roads (R1-R8, 18, 61) and urban approaches. Route shields: red rectangle with white border/text for D and R routes; blue rectangle with white border/text for 1st/2nd-class numbered routes; green rectangle for E-roads. Live direction boards in SK also require rebuilding places_*.json.gz with SK included (tools/build_places.py).",
+      "board": {"freeway": {"bg": [0, 122, 61], "ink": [255, 255, 255], "trim": [255, 255, 255]},
+                "road":    {"bg": [0, 85, 165], "ink": [255, 255, 255], "trim": [255, 255, 255]},
+                "urban":   {"bg": [0, 85, 165], "ink": [255, 255, 255], "trim": [255, 255, 255]}},
+      "plates": {"d": [0, [196, 30, 36], [255, 255, 255], [255, 255, 255]],
+                 "r": [0, [196, 30, 36], [255, 255, 255], [255, 255, 255]],
+                 "i": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]],
+                 "ii": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]],
+                 "e": [0, [0, 128, 64], [255, 255, 255], [255, 255, 255]]},
+      "networks": [
+        {"network": "sk:motorway", "plate": "d"},
+        {"network": "sk:expressway", "plate": "r"},
+        {"network": "sk:national", "ref": "^D\\d", "plate": "d"},
+        {"network": "sk:national", "ref": "^R\\d", "plate": "r"},
+        {"network": "sk:national", "ref": "^\\d{1,2}$", "plate": "i"},
+        {"network": "sk:national", "plate": "ii"},
+        {"network": "sk:regional", "plate": "ii"},
+        {"network": "e-road", "plate": "e"}]
     }
   }
 }

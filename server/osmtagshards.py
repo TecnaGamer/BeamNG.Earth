@@ -76,7 +76,7 @@ def schema_ok(s):
         return False
     want = {c: 4 if c in osmtags.EXACT32 else 8 for c in osmtags.COLUMNS
             if c not in osmtags.TEXT_COLUMNS and c not in ("bx0", "by0", "bx1", "by1")}
-    return (all(num.get(c) == w for c, w in want.items()) and set(osmtags.TEXT_COLUMNS) <= set(text)
+    return (all(num.get(c) == w for c, w in want.items()) and set(osmtags.TEXT_COLUMNS) - set(osmtags.OPTIONAL_TEXT) <= set(text)
             and lines == list(osmtags.RACEWAY_COLUMNS[1:]))
 
 

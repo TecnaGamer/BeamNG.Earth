@@ -93,6 +93,7 @@ class PickTest(unittest.TestCase):
             "404": stac_get(extra={f"{op.STAC_ROOT}/{NEW}/catalog.json": netfetch.NotFound("gone")}, switch=sw),
             "another release": stac_get(cat=dict(NEW_CAT, **{"release:version": OLD}), switch=sw),
             "schema": stac_get(cat=dict(NEW_CAT, **{"schema:version": "9.0.0"}), switch=sw),
+            "schema 9.9.9": stac_get(cat=dict(NEW_CAT, **{"schema:version": "9.9.9"}), switch=sw),
             "malformed": stac_get(switch={"overture": {"release": "../x"}}),
         }
         for why, get in cases.items():
@@ -102,6 +103,20 @@ class PickTest(unittest.TestCase):
             except OSError:
                 pass
             self.assertEqual(pick(self.cache, get).release(), op.RELEASE, why)
+
+    def test_schema_2_1_0_taken(self):
+        """tq555: a release stating schema 2.1.0 is taken (2.0.0 still is); the build's own release keeps the first
+        entry, 2.0.0, as its schema."""
+        self.assertEqual(op.SUPPORTED_SCHEMAS, ("2.0.0", "2.1.0"))
+        for schema in ("2.0.0", "2.1.0"):
+            get = stac_get(cat=dict(NEW_CAT, **{"schema:version": schema}), switch={"overture": {"release": NEW}})
+            self.assertEqual(pick(self.cache, get).release(), NEW, schema)
+        self.assertEqual(op.SUPPORTED_SCHEMAS[0], "2.0.0")
+        import re
+        line = [x for x in open(op.__file__, encoding="utf-8").read().splitlines()
+                if x.startswith("SUPPORTED_SCHEMAS = ")]
+        self.assertEqual(len(line), 1)          # (the data repo reads this one line as text)
+        self.assertEqual(re.findall(r'"(\d+\.\d+\.\d+)"', line[0]), ["2.0.0", "2.1.0"])
 
     def test_unreadable_is_no_answer(self):
         """A page that is no catalogue (a captive portal): no answer, not a no (the fallback; nothing forgotten)."""
@@ -422,6 +437,32 @@ class LocalBundleTest(unittest.TestCase):
             got = overture.StacIndex(NEW, raw, stac).files("buildings", "building", (1, 1, 2, 2))
             self.assertEqual(got, want, "the same files from the kept index, no request")
             self.assertEqual(got, [("a.parquet", ["s3://o/a.parquet", "https://az/a.parquet"], 11)])
+
+    def test_a_shipped_index_is_kept_without_a_walk(self):
+        """A release this build ships the index of: kept from there, one request (its catalogue); a shipped file that
+        lacks a collection is not taken."""
+        import overture
+        rows = {"buildings/building": {"license": "ODbL-1.0", "files": [["s.parquet", [0.0, 0.0, 3.0, 3.0],
+                                                                         ["s3://o/s.parquet"], 7]]}}
+        for whole in (True, False):
+            stac, asked = FakeStac(), []
+            get = stac.get
+            stac.get = lambda url, **kw: (asked.append(url), get(url, **kw))[1]
+            with self.subTest(whole=whole), tempfile.TemporaryDirectory() as cache, \
+                    tempfile.TemporaryDirectory() as app, \
+                    mock.patch.object(overture, "BUNDLED", os.path.join(app, "overture_stac_{release}.json.gz")), \
+                    mock.patch.object(overture, "_stac_pairs", return_value=[("buildings", "building")]), \
+                    mock.patch.object(overture, "effective", return_value=NEW):
+                overture.write_bundle(overture.BUNDLED.format(release=NEW), NEW, rows if whole else {"places/place": {}})
+                self.assertEqual(overture.note_session(cache, stac), op.SUPPORTED_SCHEMAS[0])
+                kept = op.read_bundle(op.local_bundle_path(cache, NEW), NEW)
+                self.assertEqual(op.fallback(cache)[0], NEW)
+                if whole:
+                    self.assertEqual(asked, [f"{op.STAC_ROOT}/{NEW}/catalog.json"])
+                    self.assertEqual(kept, rows)
+                else:
+                    self.assertGreater(len(asked), 1)
+                    self.assertEqual(kept["buildings/building"]["files"][0][0], "a.parquet")
 
     def test_note_session_refuses_another_schema(self):
         import overture

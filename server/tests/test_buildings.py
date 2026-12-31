@@ -1,5 +1,7 @@
 """buildings: footprints become closed walls and a roof, heights predicted where the data has none,
 deterministic, every triangle facing out."""
+import copy
+import collections
 import http.client
 import json
 import math
@@ -7,6 +9,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -199,6 +202,894 @@ class RegionStyleTest(unittest.TestCase):
             self.assertIsNone(h.pitch)
 
 
+def wall_kerb_gaps(walls, a, d, half, spacing):
+    """shopwalls.rs' wall_kerb_gaps in Python, for a native module older than it and to compare it with."""
+    gaps, faces = [], []
+    for x0, y0, x1, y1 in walls:
+        length = math.hypot(x1 - x0, y1 - y0)
+        u = np.array([x1 - x0, y1 - y0]) / length
+        at = np.linspace(0.3, length - 0.3, max(2, int(length / spacing) + 1)) if spacing else [length / 2]
+        gap, front = math.inf, True
+        for p in (np.array([x0, y0]) + u * t for t in at):
+            k = np.clip(((p - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+            q = a + d * k[:, None] - p
+            dist = np.hypot(q[:, 0], q[:, 1])
+            j = int(np.argmin(dist))
+            gap = min(gap, float(dist[j] - half[j]))
+            front = front and bool(q[j, 0] * u[1] - q[j, 1] * u[0] > 0.0)
+        gaps.append(gap)
+        faces.append(front)
+    return np.array(gaps), np.array(faces)
+
+
+NATIVE_SHOP_WALLS = getattr(bld.fast._ef, "SHOP_WALLS_ABI", None) == bld.SHOP_WALLS_ABI
+
+
+class VerandahTest(unittest.TestCase):
+    """New Zealand's shops on a town street have a verandah over the footpath."""
+
+    def setUp(self):
+        if not NATIVE_SHOP_WALLS:           # (a module built before shopwalls.rs)
+            for name, value in (("SHOP_WALLS_ABI", bld.SHOP_WALLS_ABI), ("wall_kerb_gaps", wall_kerb_gaps)):
+                patcher = mock.patch.object(bld.fast._ef, name, value, create=True)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+
+    @unittest.skipUnless(NATIVE_SHOP_WALLS, "native module without wall_kerb_gaps")
+    def test_the_native_wall_gaps_are_the_python_ones(self):
+        rng = np.random.default_rng(1883)
+        walls, a, d = rng.uniform(-40, 40, (60, 4)), rng.uniform(-60, 60, (25, 2)), rng.uniform(-30, 30, (25, 2))
+        half = rng.uniform(2, 8, 25)
+        for spacing in (0.0, 3.0):
+            got, want = bld.fast._ef.wall_kerb_gaps(walls, a, d, half, spacing), wall_kerb_gaps(walls, a, d, half, spacing)
+            np.testing.assert_allclose(got[0], want[0], atol=1e-9)
+            np.testing.assert_array_equal(got[1], want[1])
+
+    def test_an_older_native_module_is_refused_by_name(self):
+        with mock.patch.object(bld.fast._ef, "SHOP_WALLS_ABI", 0, create=True):
+            with self.assertRaises(bld.fast.NativeMissing):
+                self.shop()
+
+    WELLINGTON, SYDNEY = (-41.29, 174.78), (-33.87, 151.21)
+    KERB = 5.0          # the street's half width: a road along y = 0
+
+    def shop(self, gap=3.0, cls="primary", urban=True, where=WELLINGTON, kind=None, at=None):
+        """(spec, its mesh's ring) of a 12 m shop gap m back from the kerb, through doors()."""
+        ring = rect(0.0, self.KERB + gap, 12.0, 10.0)
+        for k in range(200):
+            spec = bld.plan(ring, dict({"class": "retail", "seed_id": f"v{k}"}, **(at or {})), 1, *where)
+            if spec.verandah or where != self.WELLINGTON:
+                break
+        if kind:
+            spec.verandah = kind
+        line = np.array([(-30.0, 0.0), (40.0, 0.0)])
+        items = [(spec, 0.0, 0.0)]
+        bld.doors(items, [(line, self.KERB, cls, urban)], 0.0, 0.0)
+        return spec, items
+
+    def test_which_shops(self):
+        for gap, depth in ((3.0, 2.25), (5.0, 2.5), (2.0, 1.25)):
+            spec, _ = self.shop(gap)
+            self.assertEqual([d for _, d in spec.verandah_walls], [depth], gap)
+        for kw in ({"gap": 10.0}, {"gap": 1.5}, {"cls": "service"}, {"cls": "motorway"}, {"urban": False},
+                   {"where": self.SYDNEY}):
+            self.assertFalse(self.shop(**kw)[0].verandah_walls, kw)
+
+    def test_an_untyped_building_by_a_main_street_becomes_a_shop(self):
+        """The map calls few of New Zealand's main-street shops anything: one by the footpath is drawn as one."""
+        def drawn(gap=3.0, **kw):
+            at = dict({"class": ""}, **kw.pop("at", {}))
+            return self.shop(gap, at=at, **kw)[0]
+        for gap in (1.0, 4.0):
+            spec = drawn(gap)
+            self.assertTrue(spec.shop and spec.roof == "flat" and spec.wall is None and not spec.eave, gap)
+            self.assertGreaterEqual(spec.height, bld.SHOPFRONT_HEIGHT_M)
+            self.assertIsNotNone(spec.sign, gap)
+        self.assertTrue(drawn(3.0).verandah_walls or not drawn(3.0).verandah)
+        ring = rect(0.0, 8.0, 12.0, 10.0)      # (elsewhere the map's word and the region's own rules as before)
+        self.assertIsNone(bld.plan(ring, {"class": "", "seed_id": "a"}, 1, *self.SYDNEY).shopfront)
+        for kw in ({"gap": 4.5}, {"cls": "residential"}, {"urban": False}, {"at": {"class": "house"}}, {"at": {"subtype": "residential"}}, {"at": {"roof_shape": "gabled"}},
+                   {"at": {"facade_color": "red"}}):
+            self.assertFalse(drawn(**kw).shop, kw)
+
+    def test_kinds_by_era(self):
+        share = lambda ep: collections.Counter(bld.verandah_kind(ep, f"s{k}") for k in range(4000))
+        self.assertAlmostEqual(share("old")["posts"] / 4000, 0.80, delta=0.03)
+        self.assertAlmostEqual(share("new")["cantilever"] / 4000, 0.75, delta=0.03)
+        self.assertAlmostEqual(share(None)["posts"] / 4000, 0.45, delta=0.03)
+
+    def mesh(self, spec, walls=True):
+        if not walls:
+            spec = copy.copy(spec)
+            spec.verandah_walls = None
+        P, _uv, T, M = (np.asarray(v) for v in bld.build([(spec, 0.0, 0.0)])[:4])
+        return P.reshape(-1, 3), T.reshape(-1, 3), M
+
+    def test_canopy_posts_and_signs(self):
+        spec, _ = self.shop(3.0, kind="posts")
+        P, T, M = self.mesh(spec)
+        P0, _T0, _M0 = self.mesh(spec, walls=False)
+        self.assertGreater(len(P), len(P0))
+        front = self.KERB + 3.0 - 2.25          # the verandah's front edge (the wall at y = 8)
+        self.assertGreater(float(P[:, 1].min()), front - 0.1, "no board stands out past the front edge")
+        self.assertGreater(float(P0[:, 1].min()), self.KERB + 2.0, "without it: nothing over the footpath")
+        a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+        n = np.cross(b - a, c - a)
+        mid = (a + b + c) / 3
+        under = (np.abs(mid[:, 2] - bld.VERANDAH_CLEAR_M) < 0.01) & (mid[:, 1] < 7.9) & (n[:, 2] < -1e-6)
+        self.assertTrue(under.any(), "an underside facing down")
+        posts = (np.abs(mid[:, 1] - (front + bld.VERANDAH_POST_IN_M)) < 0.06) & (mid[:, 2] < 3.0) & (mid[:, 2] > 0.0)
+        self.assertGreaterEqual(int(posts.sum()), 8 * 2 * 3, "eight-sided posts, at least three along 12 m")
+        # a sign a shop hangs under the canopy, across the footpath: faces looking along the street, over 2.6 m
+        low, high = bld.VERANDAH_CLEAR_M - bld.UNDER_SIGN_DROP_M - bld.UNDER_SIGN_H, bld.VERANDAH_CLEAR_M
+        along = (np.abs(n[:, 0]) > 0.99 * np.linalg.norm(n, axis=1)) & (mid[:, 1] < 7.6) & (mid[:, 1] > front + 0.2) \
+            & (mid[:, 2] > low - 0.01) & (mid[:, 2] < high) & (np.linalg.norm(n, axis=1) > 0.2)
+        self.assertGreater(low, 2.6, "walked under")
+        for sign in (-1.0, 1.0):                # (read from both ways along the footpath)
+            faces = along & (n[:, 0] * sign > 0)
+            self.assertEqual(len(np.unique(np.round(mid[faces, 0], 0))), 2, "one a shop along 12 m")
+        hung, _ = self.shop(3.0, kind="cantilever")
+        self.assertLess(len(self.mesh(hung)[0]), len(P))
+
+    def test_each_shops_signwriting_is_on_its_front_board_and_hanging_sign(self):
+        spec, _ = self.shop(3.0, kind="cantilever")
+        P, _uv, T, _M, _mats, C = (np.asarray(v) if i != 4 else v for i, v in enumerate(bld.build([(spec, 0.0, 0.0)])))
+        P, T, C = P.reshape(-1, 3), T.reshape(-1, 3), C.reshape(-1, 4)[:, :3].astype(float)
+        a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+        n = np.cross(b - a, c - a)
+        size = np.maximum(np.linalg.norm(n, axis=1), 1e-12)
+        mid, col = (a + b + c) / 3, C[T[:, 0]]
+        front = self.KERB + 3.0 - 2.25
+        jitter = bld._Looks(spec.seed).f
+        self.assertEqual(bld.shopfronts_along(12.0), 2)
+        (edge, _depth), = spec.verandah_walls
+        for k, x in enumerate(sorted((3.0, 9.0), reverse=bool(self.wall_runs_back(spec, edge)))):
+            board, ink, _logo, _name = bld.shop_sign(spec, edge, k)
+            painted = lambda faces, rgb: bool((faces & (np.abs(col - np.clip(np.array(rgb) * 255 * jitter, 0, 255))
+                                                        .max(1)[:, None] <= 1.5)[:, 0]).any())
+            fascia = (n[:, 1] / size < -0.99) & (mid[:, 1] < front) & (np.abs(mid[:, 0] - x) < 3.0)
+            hanging = (np.abs(n[:, 0]) / size > 0.99) & (np.abs(mid[:, 0] - x) < 0.5) & (mid[:, 2] < 3.1) \
+                & (mid[:, 2] > 2.6)
+            for faces, where in ((fascia, "front board"), (hanging, "hanging sign")):
+                self.assertTrue(painted(faces, board) and painted(faces, ink), (where, k))
+
+    def test_a_shop_without_a_verandah_has_its_wall_board_signwritten(self):
+        spec, _ = self.shop(3.0)
+        spec.verandah_walls, spec.verandah = None, None
+        self.assertTrue(spec.signwritten and spec.sign is not None)
+        C = np.asarray(bld.build([(spec, 0.0, 0.0)])[5]).reshape(-1, 4)[:, :3].astype(float)
+        jitter = bld._Looks(spec.seed).f
+        for k in range(bld.shopfronts_along(12.0)):
+            board, ink, _logo, _name = bld.shop_sign(spec, spec.sign, k)
+            for rgb in (board, ink):
+                want = np.clip(np.array(rgb) * 255 * jitter, 0, 255)
+                self.assertTrue((np.abs(C - want).max(1) <= 1.5).any(), (k, rgb))
+        self.assertFalse(bld.plan(rect(0, 8, 12, 10), {"class": "retail", "seed_id": "a"}, 1, *self.SYDNEY).signwritten)
+
+    def test_signs_carry_made_up_names_never_the_mapped_one(self):
+        import storeidentity
+        labels = {" ".join(bld.sign_lines(i.label)) for i in storeidentity.SOURCES.values()}
+        real = {storeidentity.normalized_name(n) for n in storeidentity.SOURCES}
+        seen = set()
+        for name in ("Example Bank", "Example Books Ltd"):
+            spec, items = self.shop(3.0, at={"class": "retail", "name": name})
+            for edge in range(4):
+                row = [" ".join(bld.shop_sign(spec, edge, k)[3]) for k in range(6)]
+                self.assertEqual(len(set(row)), 6, "two shops of a wall with one name")
+                seen.update(row)
+            self.assertIn(bld.MATERIALS.index(bld.LETTERS), np.asarray(bld.build(items)[3]))
+        self.assertLessEqual(seen, labels)
+        self.assertFalse({storeidentity.normalized_name(n) for n in seen} & real)
+
+    def test_a_long_name_takes_two_lines(self):
+        self.assertEqual(bld.sign_lines("Astroast"), ("Astroast",))
+        self.assertEqual(bld.sign_lines("The Shortcake Foundry"), ("The Shortcake", "Foundry"))
+
+    def test_a_building_of_one_business_has_one_brand(self):
+        """A 60 m supermarket had ten brands along its front."""
+        ring = rect(0.0, 8.0, 60.0, 15.0)
+        for cls, brands in (("supermarket", 1), ("retail", 10)):
+            spec = bld.plan(ring, {"class": cls, "seed_id": "a"}, 1, *self.WELLINGTON)
+            self.assertEqual(bld.shopfronts_along(60.0, spec.one_business), brands, cls)
+            names = {bld.shop_sign(spec, edge, k)[3] for edge in (0, 2) for k in range(brands)}
+            self.assertEqual(len(names) == 1, brands == 1, cls)
+        big = bld.plan(rect(0.0, 8.0, 60.0, 40.0), {"class": "retail", "seed_id": "a"}, 1, *self.WELLINGTON)
+        self.assertTrue(big.windows is False and big.one_business, "a big box is one business")
+
+    def test_a_storefront_models_building_has_no_painted_signs_too(self):
+        """(the Experimental storefronts: their model on the wall is the sign)"""
+        def planned(x):
+            return bld.plan(rect(x, 8.0, 12.0, 10.0), {"class": "retail", "seed_id": "a"}, 1, *self.WELLINGTON)
+        for at, worn in (((106.0, 57.6), True), ((106.0, 63.0), True), ((106.0, 53.0), False)):
+            mine, other = planned(0.0), planned(40.0)
+            mine.verandah = other.verandah = "posts"
+            bld.yield_to_storefronts([(mine, 0.0, 0.0), (other, 0.0, 0.0)], [{"xy": at}], 100.0, 50.0)
+            self.assertEqual((mine.signwritten, mine.verandah), (False, None) if worn else (True, "posts"), at)
+            self.assertEqual((other.signwritten, other.verandah), (True, "posts"))
+
+    def signs(self, cls, size, where=WELLINGTON, seeds=60, worn=False):
+        """For each seed: (spec, its stock wall sign rows, its mesh wears lettering)."""
+        ring = rect(0.0, self.KERB + 3.0, *size)
+        line = np.array([(-30.0, 0.0), (70.0, 0.0)])
+        for k in range(seeds):
+            spec = bld.plan(ring, {"class": cls, "seed_id": f"w{k}"}, 1, *where)
+            items = [(spec, 0.0, 0.0)]
+            if worn:
+                bld.yield_to_storefronts(items, [{"xy": (size[0] / 2, self.KERB + 3.0)}], 0.0, 0.0)
+            rows = [r for r in bld.doors(items, [(line, self.KERB, "primary", True)], 0.0, 0.0)
+                    if str(r[0]).startswith("wallsign_")]
+            yield spec, rows, bld.MATERIALS.index(bld.LETTERS) in np.asarray(bld.build(items)[3])
+
+    def test_a_painted_shop_takes_no_stock_wall_sign(self):
+        for cls, size in (("retail", (40.0, 40.0)), ("supermarket", (40.0, 40.0)), ("restaurant", (12.0, 10.0))):
+            got = list(self.signs(cls, size))
+            self.assertTrue(any(lettered for _, _, lettered in got), cls)
+            self.assertEqual([r for spec, rows, lettered in got if lettered for r in rows], [], cls)
+
+    def test_a_storefront_models_shop_takes_no_stock_wall_sign(self):
+        for cls, size in (("retail", (40.0, 40.0)), ("restaurant", (12.0, 10.0))):
+            self.assertEqual([r for _, rows, _ in self.signs(cls, size, worn=True) for r in rows], [], cls)
+
+    def test_warehouses_and_works_keep_the_stock_sign_and_plain_bands(self):
+        for cls in ("warehouse", "industrial"):
+            got = list(self.signs(cls, (40.0, 40.0)))
+            self.assertFalse(any(lettered for _, _, lettered in got), cls)
+            self.assertTrue(any(rows for _, rows, _ in got), cls)
+
+    def test_a_hotel_has_no_painted_shop_names(self):
+        for size in ((36.0, 15.0), (40.0, 40.0)):
+            got = list(self.signs("hotel", size))
+            self.assertTrue(any(spec.verandah_walls for spec, _, _ in got), size)
+            self.assertFalse(any(lettered for _, _, lettered in got), size)
+
+    def test_sydneys_big_boxes_keep_the_stock_sign(self):
+        for worn in (False, True):
+            got = list(self.signs("retail", (40.0, 40.0), self.SYDNEY, worn=worn))
+            self.assertTrue(any(rows for _, rows, _ in got))
+            self.assertFalse(any(lettered for _, _, lettered in got))
+
+    def test_the_catalogue_is_in_the_road_tiles_key(self):
+        """The names are painted with the storefronts off too, and no code key covers their data file."""
+        import blockworker
+        import storeidentity
+        before = blockworker._shops_key(True)
+        with mock.patch.object(storeidentity, "CATALOG_DIGEST", "another"):
+            self.assertNotEqual(blockworker._shops_key(True), before)
+        self.assertEqual(blockworker._shops_key(False), ())
+
+    def test_a_wall_board_stands_under_the_cornice_and_clear_of_a_verandah(self):
+        spec, _ = self.shop(3.0, at={"class": "retail", "height": 4.6})
+        ring = bld.drawn_ring(spec)
+
+        def board(eave):
+            m = bld.Mesh()
+            bld._painted_boards(m, spec, ring, 0.0, eave, eave, bld._Looks(spec.seed))
+            return m.arrays()[0][:, 2] if m.n else None
+
+        self.assertIsNone(board(spec.height))           # low: the verandah's front board carries the sign
+        self.assertGreaterEqual(board(7.0).min(), bld.VERANDAH_CLEAR_M + bld.VERANDAH_FASCIA_M)
+        spec.verandah_walls = None
+        self.assertLessEqual(board(spec.height).max(), spec.height - bld.CORNICE_DOWN_M)
+
+    @staticmethod
+    def wall_runs_back(spec, edge):
+        ring = bld.drawn_ring(spec)
+        return ring[(edge + 1) % len(ring)][0] < ring[edge][0]
+
+    def test_a_round_rods_faces_look_out(self):
+        for p1 in ((0.0, 0.0, 3.0), (2.0, 1.0, 1.5)):
+            m = bld.Mesh()
+            bld._rod(m, (0.0, 0.0, 0.0), p1, 0.04, 8, bld._Looks(0)["bne_bld_fac_white"])
+            P, _uv, T, _M, _c = m.arrays()
+            P, T = np.asarray(P, float).reshape(-1, 3), np.asarray(T).reshape(-1, 3)
+            self.assertEqual(len(T), 16)
+            axis = np.asarray(p1) / np.linalg.norm(p1)
+            for t in T:
+                a, b, c = P[t]
+                mid = (a + b + c) / 3
+                radial = mid - axis * np.dot(mid, axis)
+                self.assertGreater(np.dot(np.cross(b - a, c - a), radial), 0.0)
+
+    def test_no_street_tree_under_a_verandah(self):
+        import furniture
+        _spec, items = self.shop(3.0)
+        rows = [[furniture.G_STREET_TREE, 6.0, 5.9, 0, 0, 1, 8, 0.1], [furniture.G_STREET_TREE, 30.0, 5.9, 0, 0, 1, 8, 0.1],
+                ["bench", 6.0, 6.5, 0, 0, 1, 1, 0.1]]
+        got = furniture.off_buildings(rows, bld.verandah_rings(items, 0.0, 0.0), (furniture.G_STREET_TREE,), 0.5)
+        self.assertEqual([(r[0], r[1]) for r in got], [(furniture.G_STREET_TREE, 30.0), ("bench", 6.0)])
+
+
+class NewZealandStyleTest(unittest.TestCase):
+    """New Zealand (2026-11-27: two storeys where there is one, colours not its own)."""
+    WELLINGTON = (-41.31, 174.78)
+
+    def plans(self, w=10, d=15, neighbours=0, n=400, at=None, where=WELLINGTON, **kw):
+        return [bld.plan(rect(0, 0, w, d), dict({"class": "", "seed_id": f"b{i}"}, **(at or {})), neighbours, *where,
+                         **kw) for i in range(n)]
+
+    def single(self, specs):
+        return sum(s.floors == 1 for s in specs) / len(specs)
+
+    def test_region(self):
+        for lat, lon in ((-36.85, 174.76), (-41.29, 174.78), (-43.53, 172.62), (-46.41, 168.35), (-35.1, 173.3)):
+            self.assertEqual(bld.region_style(lat, lon).name, "new_zealand", (lat, lon))
+        for lat, lon in ((-33.87, 151.21), (-42.88, 147.33), (-37.81, 144.96)):
+            self.assertEqual(bld.region_style(lat, lon).name, "oceania", (lat, lon))
+
+    def test_homes_mostly_one_storey(self):
+        # free-standing, joined to neighbours, with a joined garage (over 260 m2), narrow, in a fuller suburb
+        for kw in ({}, {"neighbours": 2}, {"w": 16, "d": 20}, {"w": 6, "d": 16, "neighbours": 1},
+                   {"town": True}, {"dense": True, "cover": 0.40}):
+            specs = self.plans(**kw)
+            self.assertEqual({s.floors for s in specs}, {1, 2}, kw)
+            self.assertAlmostEqual(self.single(specs), bld.NZ_ONE_STOREY, delta=0.07, msg=kw)
+
+    def test_map_data_wins(self):
+        self.assertEqual({s.floors for s in self.plans(at={"num_floors": 3}, n=20)}, {3})
+        # a mapped height is the top of the roof: a pitched roof's rise comes off it, so 2 or 3 storeys of walls
+        self.assertLessEqual({s.floors for s in self.plans(at={"height": 9.0}, n=40)}, {2, 3})
+        self.assertEqual({s.floors for s in self.plans(at={"height": 3.5}, n=40)}, {1})
+
+    def test_town_centre(self):
+        centre = {"dense": True, "cover": 0.60, "neighbours": 2}
+        self.assertTrue(all(s.floors >= 2 for s in self.plans(w=8, d=15, **centre)), "a centre's blocks: as before")
+        houses = self.plans(at={"class": "house"}, **centre)
+        self.assertAlmostEqual(self.single(houses), bld.NZ_ONE_STOREY, delta=0.07, msg="a mapped house is a home")
+
+    def test_not_homes(self):
+        for kw in ({"at": {"class": "apartments"}}, {"at": {"class": "office"}}, {"at": {"subtype": "residential"},
+                   "w": 25, "d": 30}):
+            specs = self.plans(**kw)
+            self.assertLess(self.single(specs), 0.4, kw)
+
+    def test_roofs(self):
+        specs = self.plans(neighbours=1, n=1000)
+        flat = sum(s.roof == "flat" for s in specs) / len(specs)
+        self.assertLess(flat, 0.09, "a house with a joined garage keeps a pitched roof")
+        pitched = [bld.LOOKS[s.roof_mat] for s in specs if s.roof != "flat"]
+        tiles = sum(m == bld.ROOF_TILES for m, _ in pitched) / len(pitched)
+        self.assertEqual({m for m, _ in pitched}, {bld.ROOF_CORRUGATED, bld.ROOF_TILES}, "no metallic zinc: glare")
+        self.assertLess(tiles, 0.06)
+        steel = bld.plan(rect(0, 0, 10, 15), {"class": "house", "roof_material": "metal"}, 0, *self.WELLINGTON)
+        self.assertEqual(bld.LOOKS[steel.roof_mat][0], bld.ROOF_CORRUGATED)
+        mapped = bld.plan(rect(0, 0, 10, 15), {"class": "house", "roof_color": "#2040c0"}, 0, *self.WELLINGTON)
+        self.assertGreater(bld.LOOKS[mapped.roof_mat][1][2], 0.7, "a mapped colour wins")
+
+    def test_roof_colour_mix(self):
+        # the measured mix: mostly white, grey and charcoal; little red, green or terracotta
+        pitched = [bld.LOOKS[s.roof_mat] for s in self.plans(n=3000) if s.roof != "flat"]
+
+        def share(want):
+            return sum(want(m, c) for m, c in pitched) / len(pitched)
+        steel = bld.ROOF_CORRUGATED
+        self.assertAlmostEqual(share(lambda m, c: m == steel and max(c) - min(c) <= 0.05), 0.85, delta=0.03)
+        self.assertAlmostEqual(share(lambda m, c: m == steel and c[2] - c[0] > 0.1), 0.052, delta=0.02, msg="blue")
+        self.assertAlmostEqual(share(lambda m, c: m == steel and c[0] - c[2] > 0.1), 0.059, delta=0.02,
+                               msg="red, terracotta and brown steel")
+        self.assertAlmostEqual(sum(w for w, _m, _c in bld.NZ_ROOF_PAINTS), 1.0, places=3)
+
+    def test_low_buildings(self):
+        for at, w, d, one in (({}, 25, 30, 0.75), ({}, 40, 40, 0.75), ({"class": "retail"}, 10, 15, 0.75),
+                              ({"class": "school"}, 20, 40, 0.9)):
+            specs = self.plans(w=w, d=d, at=at, neighbours=1, cover=0.3)
+            self.assertEqual({s.floors for s in specs}, {1, 2}, at)
+            self.assertAlmostEqual(self.single(specs), one, delta=0.07, msg=(at, w, d))
+        works = self.plans(w=60, d=120, at={"class": "warehouse"}, n=20, cover=0.3)
+        self.assertEqual({s.floors for s in works}, {1})
+        self.assertTrue(all(5.0 < s.height < 7.0 for s in works), "a tall single storey")
+        school = self.plans(w=30, d=50, at={"class": "school"}, n=20, cover=0.3)
+        self.assertTrue(all(s.windows is not False for s in school), "no blank big-box walls")
+
+    def test_low_rule_limits(self):
+        big = {"w": 25, "d": 30}
+        for at in ({"num_floors": 4}, {"height": 14.0}):
+            self.assertTrue(all(s.floors >= 3 for s in self.plans(at=at, n=20, cover=0.3, **big)), "map data wins")
+        for kw in ({"at": {"class": "apartments"}}, {"at": {"subtype": "residential"}}, {"cover": 0.6, "dense": True},
+                   {"where": (-33.87, 151.21)}):
+            specs = self.plans(**dict({"cover": 0.3}, **big, **kw))
+            self.assertLess(self.single(specs), 0.4, kw)
+
+    def test_walls(self):
+        self.assertAlmostEqual(sum(w for w, _c in bld.NZ_WALL_PAINTS), 1.0, places=3)
+        paints = {c for _w, c in bld.NZ_WALL_PAINTS}
+        specs = self.plans(neighbours=1, n=1000)
+        walls = [bld.LOOKS[s.wall] for s in specs if s.wall]
+        self.assertGreater(len(walls) / len(specs), 0.75)
+        self.assertEqual({m for m, _ in walls}, {bld.SIDING, bld.STUCCO})
+        self.assertTrue({c for _, c in walls} <= paints)
+        # as seen: weatherboard 66 %, plaster 18 %, brick 16 %
+        shares = [sum(m == kind for m, _ in walls) / len(specs) for kind in (bld.SIDING, bld.STUCCO)]
+        shares.append(sum(s.band == bld.BAND_BRICK for s in specs) / len(specs))
+        for share, seen in zip(shares, (0.66, 0.18, 0.16)):
+            self.assertAlmostEqual(share, seen, delta=0.05)
+        sheds = self.plans(w=4, d=6, n=100)
+        self.assertTrue({bld.LOOKS[s.facade][1] for s in sheds} <= paints)
+
+    def test_eaves(self):
+        """Most pitched-roof houses have eaves of about 0.75-1 m."""
+        specs = self.plans(at={"class": "house"}, n=1000)
+        pitched = [s for s in specs if s.roof != "flat"]
+        wide = [s for s in pitched if s.eave]
+        self.assertAlmostEqual(len(wide) / len(pitched), 0.9, delta=0.04)
+        self.assertTrue(all(0.75 <= s.eave <= 1.0 for s in wide))
+        self.assertGreater(max(s.eave for s in wide) - min(s.eave for s in wide), 0.2)
+        self.assertFalse([s for s in specs if s.roof == "flat" and s.eave])
+        for kw in ({"w": 4, "d": 6}, {"w": 25, "d": 30}, {"at": {"class": "retail"}},
+                   {"where": (-33.87, 151.21), "at": {"class": "house"}}):
+            self.assertFalse([s for s in self.plans(n=60, **kw) if s.eave], kw)
+
+    def eaved(self, ring, roof, eave=0.9, lite=False, **want):
+        """The roof's vertices of a house on ring, drawn with and without wide eaves."""
+        for k in range(400):
+            s = bld.plan(ring, {"class": "house", "seed_id": f"e{k}", "roof_shape": roof}, 0, *self.WELLINGTON)
+            if s.eave and all(getattr(s, n) == v for n, v in want.items()):
+                break
+        else:
+            self.fail(f"no such house: {roof} {want}")
+        s.eave = eave
+        mesh = bld.Mesh()
+        bld._roof(mesh, s, s.ring, 3.0, bld._Looks(s.seed), lite)
+        P, _uv, tris, mat, _c = mesh.arrays()
+        return s, np.asarray(P), np.asarray(tris), np.asarray(mat)
+
+    def check_eaves(self, ring, roof, **want):
+        s, P, T, M = self.eaved(ring, roof, **want)
+        walls = bld.drawn_ring(s)
+        lo, hi = walls.min(0), walls.max(0)
+        self.assertTrue(np.all(P[:, :2].min(0) < lo - 0.85) and np.all(P[:, :2].max(0) > hi + 0.85), "0.9 m out")
+        self.assertTrue(np.all(P[:, :2].min(0) > lo - 0.9 * bld.EAVE_MITRE) and np.all(P[:, :2].max(0) < hi + 2.3))
+        self.assertLess(P[:, 2].min(), 3.0 - 0.15, "the eave drops with the slope (a lean-to: 12 degrees)")
+        self.assertGreater(P[:, 2].min(), 3.0 - 0.9 * 1.2)
+        self.check_faces(P, T, M)
+
+    def check_faces(self, P, T, M):
+        """A soffit facing down, the roof facing up (steep faces, the walls, left out)."""
+        soffit = bld._Looks(0)[bld.SOFFIT_MAT][0]       # (its white look's material; walls are left out as steep)
+        a, b, c = (P[T[:, i]] for i in range(3))
+        nz = np.cross(b - a, c - a)[:, 2]
+        area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+        under = (M == soffit) & (area > 1e-6) & (np.abs(nz) > 0.3 * area)
+        self.assertTrue(under.any(), "a soffit")
+        self.assertTrue(np.all(nz[under] < 0), "facing down")
+        roofm = (M != soffit) & (area > 1e-6) & (np.abs(nz) > 0.3 * area)
+        self.assertTrue(np.all(nz[roofm] > 0), "the roof facing up")
+
+    def test_eaves_on_box_roofs(self):
+        for roof in ("gabled", "hipped", "half-hipped", "pyramidal", "skillion"):
+            with self.subTest(roof=roof):
+                self.check_eaves(rect(0, 0, 8, 12), roof, hf=False)
+        _s, _P, _T, M = self.eaved(rect(0, 0, 8, 12), "hipped", lite=True)
+        self.assertNotIn(bld._Looks(0)[bld.SOFFIT_MAT][0], M.tolist(), "far meshes: no soffit")
+
+    def test_eaves_on_outline_roofs(self):
+        ell = np.array([(0, 0), (14, 0), (14, 7), (7, 7), (7, 13), (0, 13)], np.float64)
+        for roof in ("hipped", "gabled"):
+            for skel in (True, False):
+                with self.subTest(roof=roof, skel=skel):
+                    for k in range(400):
+                        s = bld.plan(ell, {"class": "house", "seed_id": f"e{k}", "roof_shape": roof}, 0,
+                                     *self.WELLINGTON)
+                        if s.eave:
+                            break
+                    self.assertTrue(s.hf, "an L-shaped house's roof is on its outline")
+                    s.eave, s.skel = 0.9, skel
+                    mesh, looks = bld.Mesh(), bld._Looks(s.seed)
+                    if skel:
+                        self.assertTrue(bld._skel_roof(mesh, s, ell, 3.0, looks[s.roof_mat], looks[s.facade],
+                                                       looks[bld.SOFFIT_MAT]))
+                    else:
+                        bld._hf_roof(mesh, s, ell, 3.0, looks[s.roof_mat], looks[s.facade], looks[bld.SOFFIT_MAT])
+                    P, _uv, T, M, _c = (np.asarray(a) if i != 4 else a for i, a in enumerate(mesh.arrays()))
+                    np.testing.assert_allclose(P[:, :2].min(0), (-0.9, -0.9), atol=0.05)
+                    np.testing.assert_allclose(P[:, :2].max(0), (14.9, 13.9), atol=0.05)
+                    self.check_faces(P, T, M)
+
+    @staticmethod
+    def u_house(recess):
+        """An 8 x 10 m footprint with an 8 m deep recess, recess m wide: a U (too far from its box to be drawn as one)."""
+        a, b = 4 - recess / 2, 4 + recess / 2
+        return np.array([(0, 0), (8, 0), (8, 10), (b, 10), (b, 2), (a, 2), (a, 10), (0, 10)], np.float64)
+
+    @staticmethod
+    def court_house(mouth):
+        """A court 8 x 5 m inside a footprint, open through a mouth mouth m wide: no edge as short as it is narrow."""
+        a, b = 7 - mouth / 2, 7 + mouth / 2
+        return np.array([(0, 0), (14, 0), (14, 10), (b, 10), (b, 8), (11, 8), (11, 3), (3, 3), (3, 8), (a, 8), (a, 10),
+                         (0, 10)], np.float64)
+
+    def test_more_houses_keep_their_own_shape(self):
+        """A house with a small wing missing from its box's corner is drawn on its outline in New Zealand."""
+        notched = np.array([(0, 0), (12, 0), (12, 6), (9, 6), (9, 9), (0, 9)], np.float64)       # 92 % of its box
+        for where, outline in ((self.WELLINGTON, True), ((-33.87, 151.21), False)):
+            specs = [bld.plan(notched, {"class": "house", "seed_id": f"n{k}", "roof_shape": "gabled"}, 0, *where)
+                     for k in range(20)]
+            self.assertEqual({bool(s.hf) for s in specs}, {outline}, where)
+
+    def test_eave_clear(self):
+        ell = np.array([(0, 0), (14, 0), (14, 7), (7, 7), (7, 13), (0, 13)], np.float64)
+        for ring in (rect(0, 0, 8, 12), ell, self.u_house(3.0), self.u_house(1.9), self.court_house(3.0)):
+            self.assertTrue(bld.eave_clear(ring, 0.9), ring.tolist())
+            self.assertTrue(bld.eave_clear(np.vstack([ring, ring[:1]])[::-1], 0.9), "closed and clockwise")
+        for ring in (self.u_house(1.7), self.u_house(0.5), self.court_house(1.7), self.court_house(1.2),
+                     self.court_house(1.8)):        # (1.8: the two sides' eaves just touch)
+            self.assertFalse(bld.eave_clear(ring, 0.9), ring.tolist())
+        self.assertIsNotNone(bld.eave_ring(self.court_house(1.2), 0.9), "eave_ring alone takes the narrow mouth")
+        self.assertTrue(bld.eave_clear(self.court_house(1.2), bld.EAVE_M))
+
+    def drawn_roof(self, ring, roof, skel, eave):
+        for k in range(400):
+            s = bld.plan(ring, {"class": "house", "seed_id": f"u{k}", "roof_shape": roof}, 0, *self.WELLINGTON)
+            if s.eave:
+                break
+        self.assertTrue(s.hf, "its roof is on its outline")
+        s.eave, s.skel = eave, skel
+        m = bld.Mesh()
+        bld._roof(m, s, ring, 3.0, bld._Looks(s.seed))
+        self.assertEqual(s.eave, eave, "the Spec as it was")
+        return [np.asarray(v) for v in m.arrays()[:4]]
+
+    def test_no_wide_eaves_where_they_would_overlap(self):
+        """A recess or a court's mouth narrower than two eaves: the roof as without wide eaves."""
+        for ring in (self.u_house(1.2), self.court_house(1.2)):
+            for roof in ("hipped", "gabled"):
+                for skel in (True, False):
+                    with self.subTest(corners=len(ring), roof=roof, skel=skel):
+                        wide, plain = self.drawn_roof(ring, roof, skel, 0.9), self.drawn_roof(ring, roof, skel, None)
+                        for got, want in zip(wide, plain):
+                            np.testing.assert_array_equal(got, want)
+        P = self.drawn_roof(self.u_house(3.0), "gabled", False, 0.9)[0]
+        np.testing.assert_allclose(P[:, :2].min(0), (-0.9, -0.9), atol=0.05)        # (a wide recess keeps them)
+
+    def test_elsewhere_unchanged(self):
+        self.assertEqual([k for k, s in bld.STYLES.items()
+                          if s.one_storey or s.wall_paints or s.roof_paints or s.eaves],
+                         ["new_zealand"])
+        sydney = self.plans(where=(-33.87, 151.21))
+        self.assertLess(self.single(sydney), 0.4)
+
+    def test_attached_school_elsewhere_keeps_its_big_box(self):
+        """Codex r1 P2-1 on S1 of #1574: the attached-roof branch's own `low` overwrote the one-storey flag, so a
+        Sydney school with one mapped storey and a shared wall got windows (the NZ schools' exemption). Since schools
+        are institutions (INSTITUTION_CLASSES: never a big box, windows everywhere) the check is that it takes the
+        institutions' rules, not New Zealand's: their storey height, no NZ low-building floor."""
+        s = bld.plan(rect(0, 0, 30, 50), {"class": "school", "num_floors": 1, "seed_id": "s1"}, 1, -33.87, 151.21)
+        self.assertEqual(s.roof, "flat")
+        self.assertIsNot(s.windows, False, "an institution's windows")
+        self.assertIsNone(s.wall, "no big box's panel walls")
+        self.assertAlmostEqual(s.floor_h, bld.INSTITUTION_FLOOR_M + 0.6, delta=0.01)      # (and a flat roof's parapet)
+        self.assertNotIn(round(s.floor_h, 2), {round(m, 2) for _, m in bld.NZ_LOW_FLOOR_M} | {bld.NZ_LOW_UPPER_FLOOR_M})
+
+    def test_a_long_building_is_one_height_across_a_tile_seam(self):
+        """Codex r1 P2-3: a level 440 x 20 m Wellington warehouse, no mapped height, across two 256 m tiles, one of
+        them over the town-centre coverage and the other under it: its pieces were classed by their own tile's
+        coverage (5.1 m on one side, 4.2 m on the other). One height, dev's, on both sides."""
+        import geodesy
+        f = geodesy.EnuFrame(-41.29, 174.78)
+
+        def ll(x, y, w, d):
+            e = np.array([x, x + w, x + w, x, x]); n = np.array([y, y, y + d, y + d, y])
+            la, lo, _ = f.enu_to_geodetic(e, n, 0.0)
+            return np.stack([lo, la], 1)
+        # (the first tile covered 0.90, the second 0.28: both over TOWN_COVERAGE, where dev draws the pieces alike)
+        b = Feats(["W", "A", "B", "C"], [ll(36, 100, 440, 20), ll(0, 0, 250, 95), ll(0, 125, 250, 125),
+                                         ll(300, 140, 200, 70)], **{"class": ["", "", "", ""]})
+        flat = lambda la, lo: np.zeros(np.shape(la))    # noqa: E731
+        got = {}
+        for x0 in (0, 256):
+            items = bld.tile_buildings(f, x0, 0, x0 + 256, 256, [b], flat)
+            pieces = [s for s, _, _ in items if abs(float(np.ptp(s.ring[:, 1])) - 20.0) < 0.5]
+            self.assertGreater(len(pieces), 4, x0)
+            got[x0] = {(round(s.height, 3), s.floors, s.roof) for s in pieces}
+        self.assertEqual(len(got[0] | got[256]), 1, got)
+
+
+    def ell_house(self, roof, **at):
+        ell = np.array([(0, 0), (14, 0), (14, 7), (7, 7), (7, 13), (0, 13)], np.float64)
+        for k in range(400):
+            s = bld.plan(ell, dict({"class": "house", "seed_id": f"e{k}", "roof_shape": roof}, **at), 0,
+                         *self.WELLINGTON)
+            if s.eave:
+                break
+        self.assertTrue(s.hf, "an L-shaped house's roof is on its outline")
+        s.eave = 0.9
+        return s, ell
+
+    def test_far_outline_roofs_keep_their_eaves(self):
+        """Codex r1 P2-5: the far mesh dropped the whole outer roof strip with the soffit (the roof 0.9 m smaller each
+        side when the LOD swapped). Only the soffit goes."""
+        for roof in ("hipped", "gabled"):
+            for skel in (True, False):
+                with self.subTest(roof=roof, skel=skel):
+                    s, ell = self.ell_house(roof)
+                    s.skel = skel
+                    looks = bld._Looks(s.seed)
+                    m = bld.Mesh()
+                    bld._roof(m, s, ell, 3.0, looks, lite=True)
+                    P, _uv, T, _m, _c = m.arrays()
+                    P, T = np.asarray(P), np.asarray(T)
+                    np.testing.assert_allclose(P[:, :2].min(0), (-0.9, -0.9), atol=0.05)
+                    np.testing.assert_allclose(P[:, :2].max(0), (14.9, 13.9), atol=0.05)
+                    a, b, c = (P[T[:, i]] for i in range(3))      # (the soffit's white is the gables' material too)
+                    n = np.cross(b - a, c - a)
+                    self.assertFalse((n[:, 2] < -0.3 * np.linalg.norm(n, axis=1)).any(), "no soffit: none faces down")
+
+    def test_outline_skillion_eaves_follow_its_plane(self):
+        """Codex r1 P2-6: a mapped skillion (direction 0, rise 2.6 m over the L's 13 m) on the outline: its high edge's
+        eave took the wall's 5.60 m, a flat lip. The eave carries the plane on, to 5.78 m 0.9 m out."""
+        s, ell = self.ell_house("skillion", roof_direction=0, roof_height=2.6)
+        for lite in (False, True):
+            looks = bld._Looks(s.seed)
+            m = bld.Mesh()
+            bld._roof(m, s, ell, 3.0, looks, lite=lite)
+            P, _uv, T, M, _c = m.arrays()
+            P, T, M = np.asarray(P), np.asarray(T), np.asarray(M)
+            self.assertAlmostEqual(P[:, 2].max(), 5.78, places=6, msg=lite)
+            roof = np.unique(T[M == looks[s.roof_mat][0]].ravel())
+            np.testing.assert_allclose(P[roof, 2], 5.6 - 0.2 * P[roof, 1], atol=1e-6, err_msg=str(lite))
+
+    def test_photo_roof_bytes_do_not_depend_on_planning_order(self):
+        """Codex r2 P3: a corrugated roof in the photo's (39/255,)*3 drew 48 or 49 by whether a mapped #2e2e2e steel
+        roof had registered the rounded key it shares first."""
+        snap = dict(bld.LOOKS)
+        photo = {"class": "house", "_roof_photo": (39 / 255,) * 3, "seed_id": "roofp8"}
+        got = []
+        try:
+            for first in (False, True):
+                bld.LOOKS.clear()
+                bld.LOOKS.update(snap)
+                if first:
+                    bld.plan(rect(0, 0, 10, 15), {"class": "house", "roof_color": "#2e2e2e", "roof_material": "metal",
+                                                  "seed_id": "m1"}, 0, *self.WELLINGTON)
+                s = bld.plan(rect(0, 0, 10, 15), dict(photo), 0, *self.WELLINGTON)
+                self.assertEqual(bld.LOOKS[s.roof_mat][0], bld.ROOF_CORRUGATED)
+                got.append(bld._Looks(s.seed)[s.roof_mat])
+        finally:
+            bld.LOOKS.clear()
+            bld.LOOKS.update(snap)
+        self.assertEqual(got[0], got[1])
+
+    def test_a_wide_eaved_house_has_no_porch(self):
+        """Codex r4 on #1574 S1: dev's porch roof (3.05-3.23 m) under S1's wide eave crossed the house's roof (8 x 12 m
+        gabled, seed porch-2, mapped height 5.181 m: the roof 3.177 m 0.5 m out). A house with wide eaves has no
+        porch, whichever wall its door is on (doors() places it on a porch's wall only)."""
+        porches = eaved = 0
+        for k in range(300):
+            for h in (4.6, 5.181, 5.6, 6.0, None):
+                for roof in ("gabled", "hipped", "skillion"):
+                    at = {"class": "house", "roof_shape": roof, "seed_id": f"porch-{k}"}
+                    if h is not None:
+                        at["height"] = h
+                    s = bld.plan(rect(0, 0, 8, 12), at, 0, *self.WELLINGTON)
+                    porches += bld.has_porch(s)
+                    if bld.drawn_eave_spec(s, bld.drawn_ring(s)).eave:     # (the eave its roof draws)
+                        eaved += 1
+                        self.assertFalse(bld.has_porch(s), (k, h, roof))
+        self.assertGreater(eaved, 1000)
+        self.assertGreater(porches, 20, "houses without wide eaves keep theirs")
+
+def _dev_buildings():
+    """origin/dev's buildings.py (BNGE_PARITY_REF: another ref) as a module of its own, or None (no git, no ref): the
+    region rules of S1 of #1574 must leave every place outside New Zealand byte-identical to it."""
+    import subprocess
+    import types
+    explicit = os.environ.get("BNGE_PARITY_REF")
+    ref = explicit or "origin/dev"
+    try:
+        src = subprocess.run(["git", "show", f"{ref}:server/buildings.py"], cwd=Path(bld.__file__).parent,
+                             capture_output=True, text=True, check=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        if explicit:            # (a ref asked for by name: its absence is a failure, not a skip)
+            raise
+        return None
+    mod = types.ModuleType("buildings_parity_ref")
+    mod.__file__ = bld.__file__
+    sys.modules[mod.__name__] = mod
+    try:
+        exec(compile(src, f"{ref}:server/buildings.py", "exec"), mod.__dict__)
+    except Exception:           # (a ref whose buildings.py no longer loads with today's modules)
+        sys.modules.pop(mod.__name__, None)
+        if explicit:
+            raise
+        return None
+    return mod
+
+
+class ElsewhereParityTest(unittest.TestCase):
+    """Outside New Zealand, plan() and the meshes are what origin/dev makes (S1 of #1574, Codex r1)."""
+    PLACES = ((-33.87, 151.21), (-37.81, 144.96), (-27.47, 153.03), (-33.9, 172.7), (-40.0, 179.5), (-43.95, -176.56),
+              (-18.14, 178.44), (40.71, -74.0), (51.5, -0.12), (35.68, 139.69), (52.52, 13.4))
+    ELL = np.array([(0, 0), (14, 0), (14, 7), (7, 7), (7, 13), (0, 13)], np.float64)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dev = _dev_buildings()
+        if cls.dev is None:
+            raise unittest.SkipTest("no origin/dev buildings.py to compare with")
+        cls.looks = dict(bld.LOOKS)     # (the looks registered here leave with the class: the others' order as before)
+
+    @classmethod
+    def tearDownClass(cls):
+        bld.LOOKS.clear()
+        bld.LOOKS.update(cls.looks)
+
+    def cases(self):
+        rings = (rect(0, 0, 10, 15), rect(0, 0, 30, 50), rect(0, 0, 6, 16), rect(0, 0, 4, 6), self.ELL)
+        attrs = ({"class": ""}, {"class": "house"}, {"class": "school", "num_floors": 1}, {"class": "retail"},
+                 {"class": "warehouse"}, {"class": "house", "facade_material": "wood", "facade_color": "#d1d1cc"},
+                 {"class": "house", "roof_material": "metal"}, {"class": "house", "roof_shape": "skillion",
+                                                               "roof_direction": 0, "roof_height": 2.6},
+                 {"class": "", "roof_shape": "gabled", "height": 4.6}, {"class": "apartments"})
+        k = 0
+        for where in self.PLACES:
+            for ring in rings:
+                for at in attrs:
+                    for neighbours in (0, 1):
+                        k += 1
+                        yield ring, dict(at, seed_id=f"p{k}"), neighbours, where, dict(town=k % 5 == 0,
+                                                                                       dense=k % 3 == 0)
+
+    def assert_same_spec(self, got, want, msg):
+        for name in self.dev.Spec.__slots__:
+            g, w = getattr(got, name, None), getattr(want, name, None)
+            if isinstance(w, np.ndarray) or isinstance(g, np.ndarray):
+                np.testing.assert_array_equal(np.asarray(g), np.asarray(w), err_msg=f"{name} {msg}")
+            elif isinstance(w, float) and isinstance(g, float) and math.isnan(w):
+                self.assertTrue(math.isnan(g), f"{name} {msg}")
+            else:
+                self.assertEqual(g, w, f"{name} {msg}")
+            if name in ("roof_mat", "facade", "wall") and isinstance(w, str):
+                self.assertEqual(bld._Looks(got.seed)[g], self.dev._Looks(want.seed)[w], f"{name}'s bytes {msg}")
+        self.assertIsNone(got.eave, msg)
+
+    def assert_same_mesh(self, got, want, msg):
+        for lite in (False, True):
+            a, b = bld.build([(got, 0.0, 0.0)], lite), self.dev.build([(want, 0.0, 0.0)], lite)
+            self.assertEqual(a is None, b is None, msg)
+            if a is None:
+                continue
+            for x, y in zip(a[:4] + a[5:], b[:4] + b[5:]):         # (and the vertex colours' bytes)
+                np.testing.assert_array_equal(np.asarray(x), np.asarray(y), err_msg=f"lite={lite} {msg}")
+            self.assertEqual(len(a), len(b), msg)
+            used = np.unique(np.asarray(a[3])).tolist()
+            self.assertEqual([a[4][i] for i in used], [b[4][i] for i in used], msg)
+
+    def run_cases(self):
+        n = 0
+        # (a base from before the institutions' own rules, INSTITUTION_CLASSES: its schools were houses or big boxes by
+        # size, changed on purpose everywhere; compared again once the base has them)
+        skip = set() if hasattr(self.dev, "INSTITUTION_CLASSES") else set(bld.INSTITUTION_CLASSES)
+        for ring, at, neighbours, where, kw in self.cases():
+            if at.get("class") in skip:
+                continue
+            msg = (at, neighbours, where, kw, ring.tolist())
+            got = bld.plan(ring, dict(at), neighbours, *where, cover=0.6 if kw["dense"] else 0.3, **kw)
+            want = self.dev.plan(ring, dict(at), neighbours, *where, **kw)
+            self.assert_same_spec(got, want, msg)
+            if n % 4 == 0:      # (a quarter of them drawn: the meshes cost the time)
+                self.assert_same_mesh(got, want, msg)
+            n += 1
+        self.assertGreater(n, 900 if skip else 1000)
+
+    def test_plans_and_meshes_match_dev(self):
+        self.run_cases()
+
+    def test_after_new_zealand_too(self):
+        """Codex r1 P2-2: the NZ paints in the process-wide look registry under a mapped colour's rounded key (light
+        grey 0.82, 0.82, 0.80 and #d1d1cc) made a Sydney house's bytes depend on which was planned first."""
+        for i in range(400):
+            bld.plan(rect(0, 0, 10, 15), {"class": "", "seed_id": f"b{i}"}, i % 2, -41.31, 174.78)
+            bld.plan(rect(0, 0, 4, 6), {"class": "", "seed_id": f"b{i}"}, 0, -41.31, 174.78)
+        self.run_cases()
+
+    def test_planning_order(self):
+        sydney = {"class": "house", "facade_material": "wood", "facade_color": "#d1d1cc", "seed_id": "b3"}
+        got = []
+        for first in (False, True):
+            bld.LOOKS.clear()
+            bld.LOOKS.update(self.looks)
+            if first:
+                bld.plan(rect(0, 0, 10, 15), {"class": "", "seed_id": "b12"}, 0, -41.31, 174.78)
+            s = bld.plan(rect(0, 0, 10, 15), dict(sydney), 0, -33.87, 151.21)
+            got.append(bld._Looks(s.seed)[s.wall])
+        self.assertEqual(got[0], got[1])
+        self.assertEqual(got[0][1][:3], (217, 217, 212), "dev's bytes")
+
+
+    def test_new_zealand_pieces_plan_as_dev(self):
+        """Codex r3 on #1574 S1: a long footprint's piece (tile_buildings' _piece) is planned on dev's code path, byte
+        for byte, inside New Zealand too: its tile's coverage, shared walls and town flags read as dev reads them, none
+        of the region's rules (they read the tile, which differs either side of a seam)."""
+        rings = (rect(0, 0, 24, 15), rect(0, 0, 24, 8), rect(0, 0, 25, 30), rect(0, 0, 24, 15)[::-1].copy(),
+                 rect(3, 1, 22, 12))
+        k = 0
+        for where in ((-41.29, 174.78), (-36.85, 174.76), (-43.53, 172.62)):
+            for ring in rings:
+                for at in ({"class": ""}, {"class": "house"}, {"class": "retail"}, {"class": "", "height": 4.0}):
+                    for neighbours in (0, 1, 2):
+                        for town, dense, cover in ((False, False, 0.25), (True, False, 0.05), (False, True, 0.6)):
+                            k += 1
+                            a = dict(at, seed_id=f"q{k}", _piece=True)
+                            got = bld.plan(ring, dict(a), neighbours, *where, town=town, dense=dense, cover=cover)
+                            want = self.dev.plan(ring, dict(a), neighbours, *where, town=town, dense=dense)
+                            msg = (a, neighbours, where, town, dense, ring.tolist())
+                            self.assert_same_spec(got, want, msg)
+                            if k % 6 == 0:
+                                self.assert_same_mesh(got, want, msg)
+        self.assertGreater(k, 500)
+
+    def tile_pieces(self, mod, feats, frame):
+        flat = lambda la, lo: np.zeros(np.shape(la))    # noqa: E731
+        out = {}
+        for x0 in (0, 256):
+            items = mod.tile_buildings(frame, x0, 0, x0 + 256, 256, [feats], flat)
+            out[x0] = sorted((round(s.height, 3), s.floors, s.roof, s.roof_mat, s.facade, s.wall) for s, _, _ in items
+                             if abs(float(np.ptp(s.ring[:, 1])) - 8.0) < 0.5)
+        return out
+
+    def test_new_zealand_seam_pieces_are_devs(self):
+        """Codex r3: a flat 264 x 8 m footprint across x = 256 between two 240 x 100 m neighbours: dev's row-house
+        rule reads the pieces' shared walls (12.6 m both sides); S1 cleared `dense` for pieces (12.6 m and 6.6 m)."""
+        import geodesy
+        f = geodesy.EnuFrame(-41.29, 174.78)
+
+        def ll(x, y, w, d, rev=False):
+            e = np.array([x, x + w, x + w, x, x]); n = np.array([y, y, y + d, y + d, y])
+            la, lo, _ = f.enu_to_geodetic(e, n, 0.0)
+            r = np.stack([lo, la], 1)
+            return r[::-1] if rev else r
+        for rev in (False, True):
+            b = Feats(["W", "A", "B"], [ll(8, 120, 264, 8, rev), ll(0, 0, 240, 100), ll(270, 0, 240, 100)],
+                      **{"class": ["", "", ""]})
+            got, want = self.tile_pieces(bld, b, f), self.tile_pieces(self.dev, b, f)
+            self.assertTrue(got[0] and got[256], got)
+            self.assertEqual(got, want, rev)
+
+    def test_new_zealand_porch_is_devs(self):
+        """Codex r1-r4 on #1574 S1: a porch under a wide eave crossed the door or the house's roof; New Zealand's houses
+        without wide eaves have dev's porch, byte for byte (its shape)."""
+        n = 0
+        for k in range(800):
+            s = bld.plan(rect(0, 0, 8, 12), {"class": "house", "roof_shape": ("gabled", "hipped", "half-hipped",
+                                                                               "skillion")[k % 4],
+                                             "height": (4.6, 5.0, 5.3, 5.6, 6.0)[k % 5], "seed_id": f"porch-{k}"},
+                         0, -41.31, 174.78)
+            if not bld.has_porch(s):      # (wide-eaved houses have none: test_a_wide_eaved_house_has_no_porch)
+                continue
+            ring = bld.drawn_ring(s)
+            edges = [float(np.hypot(*(ring[(i + 1) % len(ring)] - ring[i]))) for i in range(len(ring))]
+            for edge in range(len(ring)):
+                s.door = (edge, edges[edge] / 2)
+                got, want = bld.Mesh(), self.dev.Mesh()
+                bld._porch(got, s, 0.0, bld._Looks(s.seed))
+                self.dev._porch(want, s, 0.0, self.dev._Looks(s.seed))
+                # (its shape: positions and triangles; its corrugated roof's look and UV scale are S1's, unknown to dev)
+                for x, y in zip(got.arrays()[0:3:2], want.arrays()[0:3:2]):
+                    np.testing.assert_array_equal(np.asarray(x), np.asarray(y), err_msg=str((k, edge)))
+                n += 1
+        self.assertGreater(n, 20)
+
+    def test_a_porch_stays_where_the_roof_rejects_the_wide_eave(self):
+        """Codex r5 on #1574 S1: a 16 x 3.8 m Wellington house with a 1.2 x 2 m rear notch, a mapped skillion, height
+        5.181 m: its roof cannot take the 0.94 m overhang (the eaves meet across the notch) and draws none, yet plan()
+        had taken its porch away, the door at grade. Without a drawn wide eave: dev's porch and door (0.35 m up)."""
+        notched = np.array([(0, 0), (16, 0), (16, 3.8), (8.6, 3.8), (8.6, 1.8), (7.4, 1.8), (7.4, 3.8), (0, 3.8)],
+                           np.float64)
+        road = (np.array([(-20.0, -8.0), (40.0, -8.0)]), 3.0)
+        for ring in (notched, bld.clean_ring(np.vstack([notched, notched[:1]])[::-1])):     # (as tile_buildings has it)
+            at = {"class": "house", "roof_shape": "skillion", "height": 5.181, "seed_id": "porch-2"}
+            got = bld.plan(ring, dict(at), 0, -41.31, 174.78)
+            want = self.dev.plan(ring, dict(at), 0, -41.31, 174.78)
+            self.assertTrue(got.eave and want.porch, "a wide eave planned, dev's porch")
+            self.assertIsNone(bld.drawn_eave_spec(got, bld.drawn_ring(got)).eave, "the roof rejects it")
+            rows, dev_rows = bld.doors([(got, 0.0, 0.0)], [road], 0.0, 0.0), self.dev.doors([(want, 0.0, 0.0)], [road],
+                                                                                            0.0, 0.0)
+            self.assertEqual(rows, dev_rows)
+            self.assertAlmostEqual(rows[0][3], bld.PORCH_DECK_M, msg="the door on the porch's deck")
+            got_m, want_m = bld.build([(got, 0.0, 0.0)]), self.dev.build([(want, 0.0, 0.0)])
+            porch_top = bld.PORCH_DECK_M + bld.PORCH_H_M
+            self.assertTrue(np.isclose(np.asarray(got_m[0])[:, 2], porch_top).any(), "its porch roof drawn")
+            self.assertTrue(np.isclose(np.asarray(want_m[0])[:, 2], porch_top).any())
+
 class PlanTest(unittest.TestCase):
     def test_hut_above_the_tree_line_is_stone(self):
         # the user, 2026-10-14: Mount Whitney's stone summit shelter was a plain grey box
@@ -267,6 +1158,95 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(s.front, 0, "the south wall faces the road")
         P, UV, T, M, mats, C = bld.build([(s, 0.0, 0.0)])
         self.assertIn(bld.MATERIALS.index(bld.SHOP), set(M.tolist()))
+
+    def test_big_school_or_hospital_has_windows_not_a_big_box(self):
+        # (a 1,500 m2 school or a 3,200 m2 hospital of one or two storeys came out a blank precast box with a store's
+        # sign, the same as a retail big box)
+        road = [(np.array([(-50.0, -10.0), (9000.0, -10.0)]), 6.0, "primary", True)]
+        for cls, w, d in (("school", 60, 25), ("hospital", 80, 40), ("university", 70, 30), ("government", 50, 30)):
+            for town in (False, True):
+                for k in range(20):
+                    s = bld.plan(rect(k * 200, 0, w, d), {"class": cls, "seed_id": f"{cls}{k}"}, 0, 39.3, -76.6,
+                                 town=town)
+                    self.assertIsNot(s.windows, False, (cls, town, k))
+                    self.assertFalse(str(s.wall or "").startswith(bld.PANEL), (cls, town, k))
+                    rows = bld.doors([(s, 0.0, 0.0)], road, 0.0, 0.0)
+                    self.assertFalse([r for r in rows if str(r[0]).startswith("wallsign")], (cls, town, k))
+                    self.assertIsNone(s.sign, (cls, town, k))
+        # (a plain building of that size keeps the big box)
+        blank = [bld.plan(rect(k * 200, 0, 60, 25), {"class": "", "seed_id": f"b{k}"}, 0, 39.3, -76.6, town=True)
+                 for k in range(10)]
+        self.assertTrue(all(s.windows is False for s in blank))
+
+    def test_small_institution_not_a_house(self):
+        # (a kindergarten, a small school, a mosque or a fire station under 260 m2 got siding, a porch and a driveway)
+        road = (np.array([(-50.0, -10.0), (9000.0, -10.0)]), 6.0, "residential", True)
+        for cls in ("kindergarten", "school", "mosque", "fire_station", "civic"):
+            for k in range(30):
+                s = bld.plan(rect(k * 200, 0, 16, 14), {"class": cls, "seed_id": f"{cls}{k}"}, 0, 39.3, -76.6)
+                self.assertFalse(s.porch, (cls, k))
+                self.assertFalse(str(s.facade or "").startswith(bld.SIDING), (cls, k))
+                self.assertIsNone(s.wall, (cls, k))
+                drives = []
+                bld.doors([(s, 0.0, 0.0)], [road], 0.0, 0.0, drives=drives)
+                self.assertEqual(drives, [], (cls, k))
+        # (a house of that size still is one)
+        houses = [bld.plan(rect(k * 200, 0, 16, 14), {"class": "house", "seed_id": f"h{k}"}, 0, 39.3, -76.6)
+                  for k in range(30)]
+        self.assertTrue(any(s.porch for s in houses))
+        self.assertTrue(any(str(s.facade or "").startswith(bld.SIDING) for s in houses))
+
+    def test_civic_building_no_shopfront(self):
+        # (a town hall, OSM building=civic, had shop windows and sign bands as a store's; nor a hospital in a dense
+        # core, nor an institution on a main street)
+        main = [(np.array([(-50.0, -6.0), (9000.0, -6.0)]), 6.0, "primary", True)]
+        for k in range(30):
+            c = bld.plan(rect(k * 200, 0, 30, 20), {"class": "civic", "seed_id": f"c{k}"}, 0, 39.3, -76.6)
+            self.assertFalse(c.shop, k)
+            h = bld.plan(rect(k * 200, 0, 40, 30), {"class": "hospital", "num_floors": 8, "seed_id": f"h{k}"}, 0,
+                         40.75, -73.99, dense=True)
+            self.assertFalse(h.shop, k)
+            for s in (c, h):
+                bld.doors([(s, 0.0, 0.0)], main, 0.0, 0.0)
+                self.assertFalse(s.shop, k)
+                self.assertIsNone(s.sign, k)
+        # (a retail building there still has its shopfront)
+        self.assertTrue(bld.plan(rect(0, 0, 30, 20), {"class": "retail"}, 0, 39.3, -76.6).shop)
+
+    def test_institution_storeys_by_class(self):
+        # (a 3,200 m2 hospital with no height mapped came out two storeys in a city, one in a small town)
+        def floors(cls, w, d, town=False, n=40):
+            return [bld.plan(rect(k * 300, 0, w, d), {"class": cls, "seed_id": f"{cls}{k}"}, 0, 39.3, -76.6,
+                             town=town).floors for k in range(n)]
+        city, small = floors("hospital", 80, 40), floors("hospital", 80, 40, town=True)
+        self.assertTrue(all(3 <= f <= 6 for f in city), city)
+        self.assertGreater(len(set(city)), 2, "hashed per building")
+        self.assertTrue(all(2 <= f <= 3 for f in small), small)
+        self.assertTrue(all(2 <= f <= 3 for f in floors("school", 60, 25)))
+        self.assertTrue(all(1 <= f <= 2 for f in floors("school", 60, 25, town=True)))
+        self.assertTrue(all(f == 1 for f in floors("kindergarten", 30, 20, town=True)))
+        # (a small footprint: at most two, a huge campus building with no height: the class's range)
+        self.assertTrue(all(f <= bld.INSTITUTION_SMALL_FLOORS for f in floors("hospital", 18, 15)))
+        self.assertTrue(all(3 <= f <= 6 for f in floors("hospital", 300, 120, n=10)))
+        # (a mapped height: storeys of the class's height; mapped floors win)
+        s = bld.plan(rect(0, 0, 60, 25), {"class": "school", "height": 12.0}, 0, 39.3, -76.6)
+        self.assertEqual(s.floors, 3)
+        h = bld.plan(rect(0, 0, 80, 40), {"class": "hospital", "num_floors": 5}, 0, 39.3, -76.6)
+        self.assertEqual(h.floors, 5)
+        self.assertAlmostEqual(h.floor_h * 5, 5 * bld.HOSPITAL_FLOOR_M + 0.6, places=6)
+        self.assertEqual(bld.plan(rect(0, 0, 60, 25), {"class": "school", "height": 12.0, "num_floors": 4}, 0, 39.3,
+                                  -76.6).floors, 4)
+        # (in a dense core a small one is no row house of up to four storeys; a plain building there is)
+        self.assertTrue(all(1 <= bld.plan(rect(k * 300, 0, 15, 15), {"class": "kindergarten", "seed_id": f"d{k}"}, 0,
+                                          39.3, -76.6, dense=True).floors <= 2 for k in range(40)))
+        self.assertTrue(any(bld.plan(rect(k * 300, 0, 15, 15), {"class": "", "seed_id": f"d{k}"}, 0, 39.3, -76.6,
+                                     dense=True).floors > 2 for k in range(40)))
+        # (New Zealand's low schools keep their own storeys, a mapped height's too)
+        nz = bld.plan(rect(0, 0, 40, 20), {"class": "school", "height": 9.0}, 0, -36.85, 174.76)
+        self.assertEqual(nz.floors, 3)
+        # (homes, offices and places of worship keep theirs)
+        self.assertEqual(bld.plan(rect(0, 0, 60, 25), {"class": "office", "height": 12.0}, 0, 39.3, -76.6).floors, 4)
+        self.assertEqual(bld.plan(rect(0, 0, 20, 20), {"class": "mosque", "height": 12.0}, 0, 39.3, -76.6).floors, 4)
 
     def test_named_kinds(self):
         big = rect(0, 0, 200, 60)
@@ -695,7 +1675,7 @@ class PackStyleTest(unittest.TestCase):
         seen = []
         with mock.patch.object(revisit, "load", side_effect=lambda _c, kind, k: seen.append((kind, k)) or None), \
                 mock.patch.object(blockworker, "_far_geo_build", return_value=None), \
-                mock.patch.object(blockworker, "_s", mock.Mock(cache_dir="/nonexistent", md=None)), \
+                mock.patch.object(blockworker, "_s", mock.Mock(cache_dir="/nonexistent", md=None, airports=None)), \
                 mock.patch.object(blockworker, "_md_versions", return_value="v"), \
                 mock.patch.object(blockworker, "_nyc_key", return_value=None):
             gx, gy = geotiles.tile_of(40.758, -73.985, geotiles.SKY_Z)
@@ -1035,7 +2015,7 @@ class DoorTest(unittest.TestCase):
         with_porch = 0
         for k in range(40):
             spec = bld.plan(rect(k * 40, 0, 10, 8), {"class": "house"}, 0, 39.4, -77.4)
-            bld.doors([(spec, 0.0, 0.0)], [(np.array([(-50.0, -6.0), (2000.0, -6.0)]), 4.0, "residential", True)], 0.0, 0.0)
+            bld.doors([(spec, 0.0, 0.0)], [(np.array([(-50.0, -8.0), (2000.0, -8.0)]), 4.0, "residential", True)], 0.0, 0.0)
             if not spec.porch or not spec.door:
                 continue
             with_porch += 1
@@ -1129,7 +2109,8 @@ class PartsTest(unittest.TestCase):
         P = bld.build(items)[0]
         self.assertAlmostEqual(P[:, 2][P[:, 2] < 90.5].max(), 90.0, delta=0.01)
 
-    def _items(self, part_rect, part_bottom=np.nan, height=10.0):
+    def _items(self, part_rect, part_bottom=np.nan, height=10.0, part_top=5.0,
+               floors=np.nan, part_floors=np.nan, part_min_floor=np.nan, height_src=""):
         import geodesy
         f = geodesy.EnuFrame(59.42, 24.79)
 
@@ -1138,9 +2119,10 @@ class PartsTest(unittest.TestCase):
             la, lo, _ = f.enu_to_geodetic(e, n, 0.0)
             return np.stack([lo, la], 1)
         b = Feats(["B"], [ll(-100, -125, 200, 250)], **{"class": ["retail"], "height": [height], "has_parts": [1.0],
-                                                         "min_height": [np.nan]})
-        parts = Feats(["p1"], [ll(*part_rect)], building_id=["B"], height=[5.0], min_height=[part_bottom],
-                      num_floors=[np.nan], min_floor=[np.nan])
+                                                         "min_height": [np.nan], "num_floors": [floors],
+                                                         "height_src": [height_src]})
+        parts = Feats(["p1"], [ll(*part_rect)], building_id=["B"], height=[part_top], min_height=[part_bottom],
+                      num_floors=[part_floors], min_floor=[part_min_floor])
         return bld.tile_buildings(f, -256, -256, 256, 256, [b], lambda la, lo: np.zeros(np.shape(la)),
                                   part_layers=[parts])
 
@@ -1166,6 +2148,113 @@ class PartsTest(unittest.TestCase):
         items = self._items((60, 60, 21, 22), part_bottom=3.0)
         self.assertEqual(len(items), 1, "the part alone")
         self.assertEqual(len(self._items((60, 60, 21, 22), height=1.0)), 1, "(an outline mapped as a base: its part)")
+
+    def test_rooftop_part_keeps_the_building_below_it(self):
+        """Overture's Belgorod apartments have a 51 m outline and a 51–57 m rooftop part."""
+        items = self._items((-30, -20, 60, 40), part_bottom=51.0, height=51.0, part_top=57.0)
+        spans = sorted((round(s.min_h), round(s.height + s.min_h)) for s, _, _ in items)
+        self.assertEqual(spans, [(0, 51), (51, 57)])
+
+    def test_rooftop_part_and_body_mapped_in_floors(self):
+        """Four Belgorod apartment blocks have 17 floors and rooftop parts spanning floors 17–19."""
+        items = self._items((-30, -20, 60, 40), height=np.nan, floors=17,
+                            part_top=np.nan, part_floors=19, part_min_floor=17)
+        spans = sorted((s.min_h, s.height + s.min_h) for s, _, _ in items)
+        self.assertEqual(spans, [(0, 51), (51, 57)])
+
+    def test_elevated_part_below_the_roof_does_not_fill_the_outline(self):
+        items = self._items((-30, -20, 60, 40), height=np.nan, floors=17,
+                            part_top=np.nan, part_floors=19, part_min_floor=3)
+        self.assertEqual([s.min_h for s, _, _ in items], [9.0])
+
+    def test_rooftop_parts_use_the_parent_floor_scale(self):
+        cases = [
+            (24.916, "Microsoft ML Buildings", np.nan, np.nan, 14, [(0, 42), (42, 48)]),
+            (49.0, "OpenStreetMap", np.nan, np.nan, 14, [(0, 49), (49, 56)]),
+            (49.0, "OpenStreetMap", np.nan, 57.0, 14, [(0, 49), (49, 57)]),
+            (49.0, "OpenStreetMap", 42.0, 57.0, 14, [(42, 57)]),
+            (49.0, "OpenStreetMap", np.nan, np.nan, 3, [(9, 48)]),
+            (49.0, "OpenStreetMap", np.nan, 57.0, 3, [(0, 49), (0, 57)]),
+        ]
+        for height, source, bottom, top, min_floor, expected in cases:
+            with self.subTest(height=height, bottom=bottom, top=top, min_floor=min_floor):
+                items = self._items((-30, -20, 60, 40), height=height, floors=14, height_src=source,
+                                    part_top=top, part_bottom=bottom, part_floors=16, part_min_floor=min_floor)
+                self.assertEqual(sorted((s.min_h, s.height + s.min_h) for s, _, _ in items), expected)
+
+    def test_rooftop_parts_at_different_heights_keep_the_body(self):
+        """A Belgorod apartment block has a dome at 55 m and a second rooftop part at 58 m."""
+        import geodesy
+        frame = geodesy.EnuFrame(50.5945, 36.5815)
+
+        def ll(x, y, w, d):
+            ring = rect(x, y, w, d)
+            ring = np.vstack((ring, ring[0]))
+            lat, lon, _ = frame.enu_to_geodetic(ring[:, 0], ring[:, 1], 0.0)
+            return np.stack((lon, lat), axis=1)
+
+        body = Feats(["B"], [ll(-20, -20, 40, 40)], **{"class": ["apartments"], "height": [55.0],
+                                                     "num_floors": [16]})
+        for second_base, expected in [(58.0, [0.0, 55.0, 58.0]), (20.0, [20.0, 55.0])]:
+            with self.subTest(second_base=second_base):
+                parts = Feats(["p1", "p2"], [ll(-10, -10, 20, 20), ll(-4, -4, 8, 8)],
+                              building_id=["B", "B"], height=[65.0, 73.0], min_height=[55.0, second_base],
+                              roof_shape=["dome", "pyramidal"], roof_height=[np.nan, 5.0])
+                items = bld.tile_buildings(frame, -128, -128, 128, 128, [body], lambda lat, lon: np.zeros_like(lat),
+                                          part_layers=[parts])
+                self.assertEqual(sorted(s.min_h for s, _, _ in items), expected)
+                if second_base == 58.0:
+                    self.assertEqual(next(s.height for s, _, _ in items if s.min_h == 0), 55.0)
+
+    def test_rooftop_parts_stand_on_the_body_on_a_slope(self):
+        """A 40 m body and a 10 m part on its roof on ground falling 1 in 10: each took its own highest ground, so the
+        part's bottom was 1.5 m under the roof. Drawn and driven into, the part starts at the body's roof."""
+        import geodesy
+        frame = geodesy.EnuFrame(50.5945, 36.5815)
+
+        def ll(x, y, w, d):
+            ring = rect(x, y, w, d)
+            ring = np.vstack((ring, ring[0]))
+            lat, lon, _ = frame.enu_to_geodetic(ring[:, 0], ring[:, 1], 0.0)
+            return np.stack((lon, lat), axis=1)
+
+        def slope(lat, lon):
+            e, _n, _u = frame.geodetic_to_enu(np.asarray(lat, float), np.asarray(lon, float), np.zeros(np.shape(lat)))
+            return 0.1 * e
+        for shape, bottom in (("", 51.0), ("flat", 51.4), ("flat", 50.6)):
+            with self.subTest(shape=shape, bottom=bottom):
+                body = Feats(["B"], [ll(-20, -20, 40, 40)], **{"class": ["apartments"], "height": [51.0],
+                                                             "roof_shape": [shape]})
+                parts = Feats(["p1"], [ll(-5, -5, 10, 10)], building_id=["B"], height=[57.0], min_height=[bottom])
+                items = bld.tile_buildings(frame, -128, -128, 128, 128, [body], slope, part_layers=[parts])
+                (low, low_g0, low_g1), (top, top_g0, top_g1) = sorted(items, key=lambda it: it[0].min_h)
+                roof = bld.base_z(low, low_g0, low_g1) + low.height
+                self.assertAlmostEqual(low_g1, 2.0, delta=0.05)
+                self.assertAlmostEqual(roof, 2.0 + bottom, delta=0.05)
+                self.assertAlmostEqual(bld.base_z(top, top_g0, top_g1) + top.min_h, roof, places=6)
+                self.assertAlmostEqual(top.height, 57.0 - bottom, places=6)
+                P = bld.build([(top, top_g0, top_g1)])[0]
+                self.assertAlmostEqual(float(P[:, 2].min()), roof, delta=0.02)
+                C = bld.collision_mesh([(top, top_g0, top_g1)])[0]
+                self.assertAlmostEqual(float(np.asarray(C)[:, 2].min()), roof, delta=0.02)
+
+    def test_parts_over_a_pitched_roof_do_not_match_it(self):
+        """A gabled outline's mapped height is its ridge's: a part starting there would hang over the slopes."""
+        import geodesy
+        frame = geodesy.EnuFrame(50.5945, 36.5815)
+
+        def ll(x, y, w, d):
+            ring = rect(x, y, w, d)
+            ring = np.vstack((ring, ring[0]))
+            lat, lon, _ = frame.enu_to_geodetic(ring[:, 0], ring[:, 1], 0.0)
+            return np.stack((lon, lat), axis=1)
+        for shape, n in (("gabled", 1), ("flat", 2), ("", 2)):
+            body = Feats(["B"], [ll(-20, -8, 40, 16)], **{"class": ["apartments"], "height": [51.0],
+                                                        "roof_shape": [shape], "roof_height": [5.0]})
+            parts = Feats(["p1"], [ll(-18, -7, 6, 4)], building_id=["B"], height=[57.0], min_height=[51.0])
+            items = bld.tile_buildings(frame, -128, -128, 128, 128, [body], lambda la, lo: np.zeros(np.shape(la)),
+                                      part_layers=[parts])
+            self.assertEqual(len(items), n, shape)
 
     def _dome(self, num_floors, part_rect=(-6, -6, 12, 12)):
         """A 60 x 40 m building, height 54 to its lantern, with a dome part mapped without a height."""
@@ -1218,6 +2307,56 @@ class OverRoadTest(unittest.TestCase):
                   **{"class": ["train_station", ""], "height": [np.nan, 9.0], "level": [-2.0, np.nan]})
         items = bld.tile_buildings(self.f, 0, 0, 256, 256, [b], lambda la, lo: np.zeros(np.shape(la)))
         self.assertEqual(len(items), 1)
+
+    def test_a_level_below_zero_building_with_parts_above_ground_is_kept(self):
+        # Warszawa Centralna: layer=-1 under location=surface, its parts up to 41 m; Shot Tower (no parts) stays out
+        b = Feats(["W", "S"], [self.ll(10, 10, 60, 40), self.ll(100, 10, 30, 30)],
+                  **{"class": ["train_station", "train_station"], "height": [np.nan, np.nan],
+                     "level": [-1.0, -2.0], "has_parts": [1.0, 0.0], "num_floors": [3.0, 3.0]})
+        parts = Feats(["p1"], [self.ll(10, 10, 60, 40)], building_id=["W"], height=[15.0], min_height=[np.nan],
+                      num_floors=[np.nan], min_floor=[np.nan])
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        items = bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground, part_layers=[parts])
+        self.assertEqual(len(items), 1)
+        self.assertAlmostEqual(items[0][0].height, 15.0, delta=0.01)
+        # no part layer: has_parts with a mapped height; storeys alone are an underground station's as well
+        self.assertEqual(len(bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground)), 0)
+        b.attrs["height"] = np.array([15.0, np.nan])
+        self.assertEqual(len(bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground)), 1)
+
+    def test_a_level_below_zero_building_with_only_underground_parts_stays_out(self):
+        # parts mapped underground carry a levels-derived 3.5 m height: no proof of anything above ground
+        b = Feats(["U"], [self.ll(10, 10, 60, 40)],
+                  **{"class": ["train_station"], "height": [np.nan], "level": [-1.0], "has_parts": [1.0]})
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        for extra in ({"level": [-1.0], "is_underground": [0.0]}, {"level": [np.nan], "is_underground": [1.0]}):
+            parts = Feats(["p1"], [self.ll(10, 10, 60, 40)], building_id=["U"], height=[3.5], min_height=[np.nan],
+                          num_floors=[np.nan], min_floor=[np.nan], **extra)
+            items = bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground, part_layers=[parts])
+            self.assertEqual(len(items), 0, extra)
+
+    def test_a_level_below_zero_building_is_drawn_as_its_parts_above_ground_alone(self):
+        # one tall part, a concourse mapped by its storeys (7.5 m of them), a low part and one with no height: the
+        # tall one is drawn, near and in the skyline, with no outline round it where it covers little of it
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        b = Feats(["W"], [self.ll(10, 10, 100, 80)],
+                  **{"class": ["train_station"], "height": [200.0], "level": [-1.0], "has_parts": [1.0],
+                     "num_floors": [3.0]})
+        parts = Feats(["p1", "p2", "p3", "p4"], [self.ll(10, 10, 20, 20), self.ll(40, 10, 60, 60),
+                                                 self.ll(10, 40, 20, 20), self.ll(10, 65, 20, 20)],
+                      building_id=["W"] * 4, height=[200.0, np.nan, 3.5, np.nan], min_height=[np.nan] * 4,
+                      num_floors=[np.nan, 2.5, np.nan, np.nan], min_floor=[np.nan] * 4)
+        for sky in (None, bld.SKY_PARTS_MIN_M, 500.0):
+            items = bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground, part_layers=[parts], parts_min_top=sky)
+            self.assertEqual([round(it[0].height, 2) for it in items], [200.0], sky)
+
+    def test_a_level_below_zero_building_with_storeys_only_parts_stays_out(self):
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        b = Feats(["U"], [self.ll(10, 10, 60, 40)],
+                  **{"class": ["train_station"], "height": [np.nan], "level": [-1.0], "has_parts": [1.0]})
+        parts = Feats(["p1"], [self.ll(10, 10, 60, 40)], building_id=["U"], height=[np.nan], min_height=[np.nan],
+                      num_floors=[3.0], min_floor=[np.nan])
+        self.assertEqual(bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground, part_layers=[parts]), [])
 
     def test_a_footprint_over_a_street_is_lifted_over_it(self):
         b = Feats(["O", "H"], [self.ll(10, 10, 80, 60), self.ll(150, 10, 30, 30)],
@@ -1276,7 +2415,7 @@ class OverRoadTest(unittest.TestCase):
         mx, my = 50.0, 60.0
         mlat, mlon, _ = self.f.enu_to_geodetic(mx, my, 0.0)
 
-        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
             return (float(mlat), float(mlon), False, "api")
 
         ground = lambda la, lo: np.zeros(np.shape(la))
@@ -1306,7 +2445,7 @@ class OverRoadTest(unittest.TestCase):
         mlat, mlon, _ = self.f.enu_to_geodetic(50.0, 60.0, 0.0)
         ground = lambda la, lo: np.zeros(np.shape(la))
         for err in (ValueError("3dmr info 24: not a usable record"), http.client.IncompleteRead(b"<osm", 4096)):
-            def model_position(mid, cache_dir, iface=None, timeout=30.0):
+            def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
                 if mid == 24:
                     raise err
                 return (float(mlat), float(mlon), False, "api")
@@ -1482,10 +2621,10 @@ class CustomModelSuppressionTest(unittest.TestCase):
         self.f = geodesy.EnuFrame(39.28, -76.59)
 
     @staticmethod
-    def _gltf_mesh(pos_bbox):
+    def _gltf_mesh(pos_bbox, height=1.0):
         """A fake threedmr.gltf_mesh returning a one-triangle mesh whose horizontal bbox is pos_bbox (dx, dy)."""
         dx, dy = pos_bbox
-        pos = np.array([[0.0, 0.0, 0.0], [dx, 0.0, 0.0], [0.0, dy, 1.0]])
+        pos = np.array([[0.0, 0.0, 0.0], [dx, 0.0, 0.0], [0.0, dy, height]])
         return (pos, np.zeros((3, 2)), np.array([[0, 1, 2]]), None, [(None, None, None, False, None)],
                np.zeros(1, np.int64))
 
@@ -1510,6 +2649,139 @@ class CustomModelSuppressionTest(unittest.TestCase):
         items = [(house, 0.0, 6.0)]
         out = bld._suppress_under_models(items, [], 0.0, 0.0)
         self.assertEqual(out, items)
+
+    def test_storefront_overlay_keeps_host_and_is_visual_only(self):
+        model = {"id": "local_sign", "xy": (10., 10.), "local": {"storefront_overlay": True}}
+        shape = {"shape": "sign.cdae", "texture": None, "material": "sign",
+                 "has_alpha": False, "alpha_cutoff": None}
+        with mock.patch("threedmr.load_local_model", return_value=self._gltf_mesh((8., 1.))), \
+             mock.patch("threedmr.write_model", return_value=shape), \
+             mock.patch("threedmr.update_materials"):
+            entries, radii, _ = bld._custom_tile_entries(
+                self.f, [model], lambda la, lo: np.zeros(np.shape(la)), "/tmp/s1", "/temp/beamngEarth/s1")
+        self.assertEqual(len(entries), 1)
+        self.assertIs(entries[0]["col"], False)
+        self.assertEqual(radii, [])
+
+    def _lod_bake(self, model, kernel=lambda *_: (2, 48)):
+        """(the baked shape, the radii, what the kernel was asked) of model over one real house, detail levels on."""
+        house = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        asked = []
+
+        def ask(*a):
+            asked.append(a)
+            return kernel(*a)
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+              mock.patch.object(threedmr, "_model_lod_kernel", return_value=ask),
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.), 6.)),
+              mock.patch("threedmr.update_materials")):
+            entries, radii, _ = bld.custom_models(
+                self.f, [dict({"id": 90011, "xy": (110., 212.)}, **model)], lambda la, lo: np.zeros(np.shape(la)),
+                tmp, "/world", items=[(house, 0., 0.)], origin=(100., 200.))
+            shape = cdae.read(Path(tmp, Path(entries[0]["shape"]).name))
+        return shape, radii, asked, bld.build([(house, 0., 0.)], lite=True)
+
+    def test_a_real_procedural_building_is_the_far_detail(self):
+        shape, radii, asked, house = self._lod_bake({})
+        pos, _, tris, ids, names, colors = house
+        self.assertIsNotNone(colors)            # (the house has vertex colours, the imported mesh has none)
+        self.assertEqual(asked, [(1, 1, 0, len(tris), len(np.unique(ids)))])
+        self.assertEqual([d for d in shape["names"] if d.startswith("detail")], ["detail48", "detail2"])
+        near, far = shape["meshes"][:2]
+        self.assertEqual((near["indices"][0], far["indices"][0]), (3, 3 * len(tris)))
+        # the house stands where the procedural one would: its ENU position less the entry's own
+        want = pos + [100. - 110., 200. - 212., 0.]
+        got = np.frombuffer(far["verts"][2], "<f4").reshape(-1, 3)
+        np.testing.assert_allclose(got.min(0), want.min(0), atol=1e-3)
+        np.testing.assert_allclose(got.max(0), want.max(0), atol=1e-3)
+        used = {m["name"] for m in shape["materials"]}
+        self.assertLessEqual({names[i] for i in np.unique(ids)} | {"threedmr_90011"}, used)
+        self.assertEqual(len(radii), 1)
+
+    def test_storefronts_never_switch_to_a_procedural_building(self):
+        for model, circles in (({"local": {"storefront_overlay": True}}, 0),
+                               ({"local": {"branded_storefront": True}}, 1),
+                               ({"storefront_host": (110.5, 211.5)}, 1)):
+            with self.subTest(model=model):
+                shape, radii, asked, _ = self._lod_bake(model)
+                self.assertEqual(asked, [])
+                self.assertEqual([d for d in shape["names"] if d.startswith("detail")], ["detail2"])
+                self.assertEqual(len(radii), circles)
+
+    def test_flag_without_native_lod_keeps_the_import(self):
+        near = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+              mock.patch.object(threedmr, "_model_lod_kernel", return_value=None),
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.))),
+              mock.patch("threedmr.update_materials")):
+            entries, radii, _ = bld.custom_models(
+                self.f, [{"id": 90011, "xy": (110., 212.)}], lambda la, lo: np.zeros(np.shape(la)),
+                tmp, "/world", items=[(near, 0., 0.)], origin=(100., 200.))
+            shape = cdae.read(Path(tmp, Path(entries[0]["shape"]).name))
+        self.assertEqual(shape["smallestVisibleSize"], 2.)
+        self.assertEqual(len(radii), 1)
+
+    @unittest.skipUnless(hasattr(threedmr.fast._ef, "model_lod_sizes"), "requires the locally rebuilt model LOD kernel")
+    def test_model_bake_uses_its_procedural_replacement_only_with_lod_on(self):
+        near = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        far = bld.plan(rect(70, 80, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        items = [(near, 0., 0.), (far, 0., 0.)]
+        custom = [{"id": 90011, "xy": (110., 212.)}, {"id": 90012, "xy": (110., 212.)}]
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.), 6.)),
+              mock.patch("threedmr.update_materials")):
+            def bake(flag):
+                with mock.patch.dict(os.environ, {threedmr.LOD_ENV: flag}):
+                    entries, radii, _ = bld.custom_models(self.f, custom, ground, tmp, "/world", items=items,
+                                                          origin=(100., 200.))
+                shapes = [cdae.read(Path(tmp, Path(e["shape"]).name)) for e in entries]
+                self.assertEqual(bld._suppress_under_models(items, radii, 100., 200.), items[1:])
+                return [shape["smallestVisibleSize"] for shape in shapes]
+
+            self.assertEqual(bake("off"), [2., 2.])
+            self.assertEqual(bake("on"), [1., 2.])
+
+    def test_far_version_only_where_the_footprints_resemble_the_model(self):
+        # at (110, 210), 10 x 10 m; the circle it clears is wider than its box
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        plan = lambda ring, h: (bld.plan(ring, {"class": "house", "height": h}, 0, 39.28, -76.59), 0., 0.)
+        house, kiosk = plan(rect(5, 5, 10, 10), 9.), plan(rect(8, 8, 3, 3), 3.)
+        beside = plan(rect(15.5, 6, 4, 4), 9.)
+        halves = [plan(rect(5, 5, 5, 10), 9.), plan(rect(10, 5, 5, 10), 9.)]
+
+        def far(items, height):
+            seen = []
+
+            def write_model(*_a, procedural_lod=None, **_kw):
+                seen.append(procedural_lod)
+                return {"shape": "threedmr_x.cdae", "texture": None, "material": "threedmr_x", "has_alpha": False,
+                        "alpha_cutoff": None}
+
+            with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+                  mock.patch.object(threedmr, "_model_lod_kernel", return_value=lambda *_: (2, 64)),
+                  mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((10., 10.), height)),
+                  mock.patch("threedmr.write_model", side_effect=write_model),
+                  mock.patch("threedmr.update_materials", return_value=None)):
+                _e, radii, _b = bld._custom_tile_entries(
+                    self.f, [{"id": 90013, "xy": (110., 210.)}], ground, "/tmp/s1", "/temp/beamngEarth/s1",
+                    items=items, origin=(100., 200.))
+            self.assertEqual(bld._suppress_under_models(items, radii, 100., 200.), [], "all of them are replaced")
+            self.assertEqual(len(seen), 1)
+            return seen[0]
+
+        for items, height in (([house], 9.), (halves, 9.), ([house, beside], 9.)):
+            mesh = far(items, height)
+            self.assertIsNotNone(mesh)
+            self.assertLess(np.abs(mesh[0][:, :2]).max(), 7., "round the model's own place, nothing from beside it")
+        self.assertIsNone(far([kiosk], 60.), "a tower over a kiosk")
+        self.assertIsNone(far([kiosk], 3.), "a kiosk's plan is too small")
+        self.assertIsNone(far([house], 60.), "the same plan, far lower")
+        self.assertIsNone(far([house], 3.), "the same plan, far higher")
+        self.assertIsNone(far([beside], 9.), "only a footprint beside the model")
+        self.assertIsNone(far(halves[:1], 9.), "half of its plan")
 
     def test_suppress_radius_clamped(self):
         custom = [{"id": 41, "xy": (10.0, 10.0)}, {"id": 3, "xy": (20.0, 20.0)}]
@@ -1818,6 +3090,30 @@ class BridgePassageTest(unittest.TestCase):
         R2, *_ = bld._passages([ring], [{"height": 50.0}], [None], [2.0], road, tube, ground)
         self.assertEqual(len(R2), 1)                    # (not a portal building: on its highest ground, over the tube)
 
+    def test_walls_over_a_tunnel_stay_out_of_its_lanes(self):
+        """New York's ventilation building over the Hugh L. Carey Tunnel's mouth: its footprint's lowest ground is the
+        road in the trench, and its walls stood in the lanes down to it. Behind the mouth (Perth) the walls end over
+        the tube."""
+        ring = np.array([[-20, -15], [20, -15], [20, 15], [-20, 15], [-20, -15]], float)
+        road = [np.array([[0.0, -60.0], [0.0, 60.0]])]
+        tube = [(road[0], np.array([-3.6, -3.6]), 11.0)]
+
+        def at(lowest):
+            return bld._passages([ring], [{"height": 26.0}], [None], [0.0], road, tube,
+                                 lambda c, low=False: lowest if low else 3.2)
+        R, A, L, M = at(-3.6)
+        for r, m in zip(R, M):
+            if m <= bld.PASSAGE_FOOT_M:                 # (walls down to the lowest ground: beside the lanes)
+                self.assertGreaterEqual(np.abs(r[:, 0]).min(), 5.5 + bld.PASSAGE_MARGIN_M - 1e-6)
+        self.assertGreater(max(M), bld.PASSAGE_FOOT_M, "the rest over the way")
+        R, A, L, M = at(3.0)
+        self.assertEqual((len(R), M), (1, [0.0]), "on the ground over the tube: whole")
+        spec = types.SimpleNamespace(foot=A[0]["wall_foot"])
+        self.assertLessEqual(bld._foot(spec, bld.SKIRT_LITE_M), 0.2 + 1e-9)
+        self.assertEqual(bld._foot(types.SimpleNamespace(foot=None), bld.SKIRT_M), bld.SKIRT_M)
+        tube[0] = (road[0], np.array([-30.0, -30.0]), 11.0)
+        self.assertNotIn("wall_foot", at(3.0)[1][0], "far over it: as any other")
+
     def test_ground_pieces(self):
         import geodesy
         f = geodesy.EnuFrame(37.41, -122.21)
@@ -1936,6 +3232,22 @@ class MachineLearnedFootprintTest(unittest.TestCase):
         lane.half[0] = None
         self.assertTrue(bld._ml_false(car, None, None, lane), "(a line without a spec: ML_ROAD_M)")
 
+    def test_vehicle_in_a_bridges_outer_lane(self):
+        """GitHub #1709, NH34's flyover at Sikandarabad: a lorry's 9 x 2.5 m outline 2.3 m right of a 3-lane deck's
+        centre line (half-width 5.25 m) stood as a building: the line runs beside it, not 6 m through it (ML_BRIDGE_M),
+        and road_lines holds only the roads' ground parts. With the deck's half-width it is on the lanes; a house past
+        the deck's edge stays, and a line without a width (a plain list, a footbridge) drops nothing beside it."""
+        deck = bld.RoadLines([np.array([[0.0, 0.0], [200.0, 0.0]])])
+        deck.half.append(5.25)
+        lorry = np.array([[50, -3.55], [59, -3.55], [59, -1.05], [50, -1.05]], float)       # centre 2.3 m right
+        self.assertTrue(bld._ml_false(lorry, deck, None, bld.RoadLines()))
+        self.assertFalse(bld._ml_false(lorry, [deck[0]], None, bld.RoadLines()), "(a plain line: the 6 m test alone)")
+        house = np.array([[50, -16], [62, -16], [62, -8], [50, -8]], float)                 # centre 12 m out
+        self.assertFalse(bld._ml_false(house, deck, None, bld.RoadLines()))
+        foot = bld.RoadLines([deck[0]])
+        foot.half.append(None)
+        self.assertFalse(bld._ml_false(lorry, foot, None, bld.RoadLines()), "(no deck width: not a road's lanes)")
+
 
     def test_in_a_median(self):
         """GitHub #90: a 10 x 9 m footprint between the carriageways of Moscow's Bolshaya Tulskaya (7.6 m from each)
@@ -2049,6 +3361,23 @@ class TollBoothTest(unittest.TestCase):
 
 
 class RoadLinesTest(unittest.TestCase):
+    def test_directed_service_lanes_require_consistent_one_way_coverage(self):
+        from test_roads import FRAME, features, rules
+        for spans, expected in (
+            ([(0, 1., 0., .3)], 0),
+            ([(0, 1., 0., .5), (0, -1., .5, 1.)], 0),
+            ([(0, 1., 0., .3), (0, 1., .5, 1.)], 0),
+            ([(0, -1., .4, 1.), (0, -1., 0., .4)], -1),
+            ([(0, 1., 0., 1.)], 1),
+        ):
+            with self.subTest(spans=spans):
+                f = features([[(10, 20), (80, 20)]], ["service"])
+                f.rules["oneway"] = rules(spans, "float")
+                lines = bld.road_lines(FRAME, [f], 0., 0., classes={"service"}, directed=True)
+                self.assertEqual(len(lines), int(bool(expected)))
+                if expected:
+                    self.assertEqual(np.sign(lines[0][-1,0]-lines[0][0,0]), expected)
+
     def test_a_road_with_a_bridge_in_it_keeps_its_ground_pieces(self):
         """A motorway segment with a short overpass in it (the A7, GitHub #239): its pieces on the ground are public
         road lines (they were left out whole, and lorries machine-learned as buildings stood on its lanes)."""
@@ -2064,7 +3393,7 @@ class RoadLinesTest(unittest.TestCase):
         self.assertEqual(len(lines.half), len(lines), "a half-width per line")
 
     def test_a_machine_learned_outline_on_a_racetrack_is_not_a_building(self):
-        """Laguna Seca under the Perimeter Road's bridge (the player's report R04KNWVC): Microsoft's 49 x 12 m outline
+        """Laguna Seca under the Perimeter Road's bridge: Microsoft's 49 x 12 m outline
         along the track (its lanes and the pit wall's shadow) stood as a 5.5 m building across it. The ML test's lines
         (ML_ROAD_CLASSES) hold the raceway; the public roads' (roads_xy: lifts, sites, passages) do not."""
         from test_roads import FRAME, features
@@ -2094,6 +3423,26 @@ class RoadLinesTest(unittest.TestCase):
         lorry = np.array([[20, 131], [50.1, 131], [50.1, 139.1], [20, 139.1], [20, 131]], np.float64)
         self.assertTrue(bld._ml_false(lorry, [], [], lines))
         self.assertFalse(bld._ml_false(lorry, [], [], list(lines)), "(the plain lines: ML_ROAD_M alone missed it)")
+
+    def test_bridge_lines_carry_the_decks_half_width(self):
+        """bridge_lines' half-widths are the decks' (bridge_specs' width / 2) for the public roads' bridges, and the
+        NH34 lorry 2.3 m right of a 3-lane trunk deck's centre line is left out with them (GitHub #1709); road_lines
+        has no line on the deck at all."""
+        from test_roads import FRAME, features
+        f = features([[(-100, 128), (356, 128)], [(-100, 200), (356, 200)]], ["trunk", "residential"],
+                     widths=[(0, 10.5)], levels=[(0, 1.0, 0.0, 1.0), (1, 1.0, 0.0, 1.0)],
+                     flags=[(0, "is_bridge", 0.0, 1.0), (1, "is_bridge", 0.0, 1.0)])
+        decks = bld.bridge_lines(FRAME, [f], 0.0, 0.0)
+        self.assertEqual(len(decks), 2)
+        self.assertEqual(len(decks.half), 2, "a half-width per line")
+        self.assertAlmostEqual(decks.half[0], 5.25, places=3)
+        self.assertLess(decks.half[1], 5.25, "the street's own (narrower) deck")
+        roads = bld.road_lines(FRAME, [f], 0.0, 0.0, classes=bld.ML_ROAD_CLASSES)
+        self.assertEqual(len(roads), 0, "(no ground part)")
+        y = float(decks[0][:, 1].mean()) - 2.3
+        lorry = np.array([[20, y - 1.25], [29, y - 1.25], [29, y + 1.25], [20, y + 1.25], [20, y - 1.25]], np.float64)
+        self.assertTrue(bld._ml_false(lorry, decks, [], roads))
+        self.assertFalse(bld._ml_false(lorry, list(decks), [], roads), "(the plain lines: the 6 m test missed it)")
 
 
 
@@ -3125,6 +4474,66 @@ class RoundRoofTest(unittest.TestCase):
         mid = P[np.abs(P[:, 1] - 6.0) < 0.7]                           # (the crown along the middle)
         self.assertAlmostEqual(mid[:, 2].max(), 10.0, delta=0.05)
 
+    def test_a_wide_mapped_vault_keeps_its_vault(self):
+        """A mapped barrel vault wider than the box forms' 14 m half span (Chernobyl's New Safe Confinement, mapped
+        roof:shape=round, 110 m, its arch 257 m wide) was a flat box of window rows; it keeps its vault, one hall
+        with plain metal walls, its top at the mapped height."""
+        s = bld.plan(rect(0, 0, 250, 160), {"roof_shape": "round", "height": 110.0}, 0, 51.39, 30.1)
+        self.assertEqual(s.roof, "round")
+        self.assertEqual(s.floors, 1)
+        self.assertFalse(s.windows)
+        self.assertFalse(s.shop)
+        self.assertTrue(s.facade.startswith(bld.METALWALL))
+        m = bld.Mesh()
+        bld._roof(m, s, np.asarray(s.ring, np.float64), s.height, bld._Looks(s.seed))
+        P = np.asarray(m.P).reshape(-1, 3)
+        self.assertAlmostEqual(P[:, 2].max(), 110.0, delta=0.5)
+        hangar = bld.plan(rect(0, 0, 80, 40), {"class": "hangar", "roof_shape": "round", "height": 18.0}, 0, 48.1, 11.5)
+        self.assertEqual(hangar.roof, "round")                          # (a 20 m half span: was flat)
+        self.assertGreater(hangar.height, 2.5)                          # (walls under the vault)
+
+    def _top(self, s):
+        m = bld.Mesh()
+        bld._roof(m, s, np.asarray(s.ring, np.float64), s.height, bld._Looks(s.seed))
+        return float(np.asarray(m.P).reshape(-1, 3)[:, 2].max())
+
+    def test_a_wide_vault_over_storeys_keeps_its_windows(self):
+        """An office tower or a block of flats under a wide mapped round roof keeps the vault, and its floors and
+        windows: only a hall (its class, its proportions, two mapped floors at most) is one blank metal storey."""
+        for at in ({"class": "office", "height": 120.0}, {"class": "apartments", "height": 30.0},
+                   {"height": 30.0, "num_floors": 8}, {"height": 90.0}):
+            with self.subTest(at=at):
+                s = bld.plan(rect(0, 0, 60, 40), dict(at, roof_shape="round"), 0, 48.1, 11.5)
+                self.assertEqual(s.roof, "round")
+                self.assertGreater(s.floors, 4)
+                self.assertIsNot(s.windows, False)
+                self.assertFalse(str(s.facade).startswith(bld.METALWALL))
+                self.assertAlmostEqual(self._top(s), at["height"], delta=0.5)
+
+    def test_a_low_wide_vault_ends_at_its_mapped_height(self):
+        """A 120 x 100 m hall 15 m high: 0.45 x its 50 m half span is 22.5 m of vault, which stood on 2.5 m walls to
+        25 m. The vault is as high as the walls leave it, with a mapped roof height above that too."""
+        for more in ({}, {"roof_height": 14.5}):
+            s = bld.plan(rect(0, 0, 120, 100), dict(more, roof_shape="round", height=15.0), 0, 48.1, 11.5)
+            self.assertEqual((s.roof, s.height), ("round", bld.VAULT_WALL_MIN_M))
+            self.assertAlmostEqual(self._top(s), 15.0, delta=0.05)
+        s = bld.plan(rect(0, 0, 120, 100), {"roof_shape": "round", "height": 15.0, "roof_height": 5.0}, 0, 48.1, 11.5)
+        self.assertAlmostEqual(s.height, 10.0)
+        self.assertAlmostEqual(self._top(s), 15.0, delta=0.05)
+        self.assertEqual(bld.plan(rect(0, 0, 120, 100), {"roof_shape": "round", "height": 3.0}, 0, 48.1, 11.5).roof,
+                         "flat")
+
+    def test_a_wide_vault_round_a_yard_stays_flat(self):
+        hole = rect(30, 30, 40, 20)[::-1]
+        s = bld.plan(rect(0, 0, 100, 80), {"roof_shape": "round", "height": 20.0, "_holes": [hole]}, 0, 48.1, 11.5)
+        self.assertEqual(s.roof, "flat")
+
+    def test_a_vault_outline_that_does_not_fill_its_box_stays_flat(self):
+        L = np.array([[0, 0], [80, 0], [80, 20], [20, 20], [20, 80], [0, 80]], float)
+        s = bld.plan(L, {"roof_shape": "round", "height": 20.0}, 0, 48.1, 11.5)
+        self.assertEqual(s.roof, "flat")
+        self.assertIsNot(s.windows, False)
+
 
 class MlHeightTest(unittest.TestCase):
     def test_mapped_floors_overrule_an_implausible_ml_height(self):
@@ -3216,7 +4625,7 @@ class SkeletonGableTest(unittest.TestCase):
 
 class SkeletonValidTest(unittest.TestCase):
     def test_a_footprint_the_skeleton_gets_wrong_keeps_a_house_sized_roof(self):
-        """Eifel 50.2430,6.9358 (the player's report W545TFKJ): a house's outline cut at a carriageway's edge, its LoD2
+        """A house's outline cut at a carriageway's edge, its LoD2
         roof gabled 6.3 m on its 7.05 m height: the skeleton rose 18 km (an event of near-parallel edges far off) and the
         walls were cut to 2.5 m under it. The skeleton fails now (a node over its distance to the walls): the house's
         heightfield roof, its walls and roof the house's."""
@@ -3234,7 +4643,7 @@ class SkeletonValidTest(unittest.TestCase):
 
 class OnBridgeOverWaterTest(unittest.TestCase):
     def test_a_building_mapped_on_a_bridge_over_a_river_is_left_out(self):
-        """Blackfriars station (the player's report BEF94SAA): OSM's building, layer 1, along the railway bridge across
+        """Blackfriars station: OSM's building, layer 1, along the railway bridge across
         the Thames, drawn from the water up as a 300 m block. A layer 1 footprint mostly over water is left out; its part
         on land, one at ground level over the water (a moored ship's, a pier's tests are their own) and a part mapped with
         its own bottom up (the platforms' canopy) stay."""
@@ -3727,3 +5136,205 @@ class MappedRoofTest(unittest.TestCase):
         (mesh,) = bld._sky_mesh([(spec, 0.0, 0.0)])
         P = mesh[0]
         self.assertAlmostEqual(float(P[:, 2].max() - spec.height - spec.min_h), 362.0, delta=1.5)
+
+
+class TileModelsTest(unittest.TestCase):
+    """tq529 D1: the tile's 3dmr.eu / local model discovery (road_tile_items' old tail) is buildings.tile_models, run
+    by blockworker._tile_parts before worldprops.tile_props and handed to road_tile_items as custom=; road_tile_items
+    without custom= still runs it itself, at its end (earthd's no-pool path and the fallback caller, as before). Each
+    model of either scan (tile_models, bridge_footprints) first asks whether the job is still wanted
+    (xproc.check_cancel, outside the per-model try: pools.Abandoned is an Exception)."""
+
+    def setUp(self):
+        import geodesy
+        self.f = geodesy.EnuFrame(39.28, -76.59)
+        self.addCleanup(self._uncancel)
+
+    @staticmethod
+    def _uncancel():
+        import xproc
+        xproc.set_thread_cancel(None)
+
+    class MD:
+        def cell(self, key, layers=None, kind=None):
+            return type("C", (), {"layers": {}})()
+
+    def at(self, x, y):
+        la, lo, _ = self.f.enu_to_geodetic(x, y, 0.0)
+        return float(la), float(lo)
+
+    def test_tile_models_is_road_tile_items_custom(self):
+        inside = self.at(50.0, 60.0)
+        outside = self.at(900.0, 60.0)
+        pos = {24: inside, 25: outside, 26: inside}
+        local = {"id": "local_x", "lat": inside[0], "lon": inside[1]}
+
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
+            return (pos[mid][0], pos[mid][1], False, "api")
+
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        with mock.patch("threedmr.region_ids", return_value=[26, 24, 25]), \
+             mock.patch("threedmr.model_position", side_effect=model_position), \
+             mock.patch("threedmr.local_models", return_value=[local]):
+            want = bld.road_tile_items(self.f, 0, 0, self.MD(), ground, cache_dir="/tmp/whatever")[1]
+            got = bld.tile_models(self.f, 0, 0, "/tmp/whatever")
+        self.assertEqual([c["id"] for c in got], [26, 24, "local_x"], "region order, then the local catalog's")
+        self.assertEqual(got, want)
+        self.assertEqual(bld.tile_models(self.f, 0, 0, None), [], "no cache_dir: no search, no catalog")
+
+    def test_road_tile_items_takes_the_custom_it_is_given(self):
+        # (blockworker._tile_parts ran tile_models before tile_props: road_tile_items returns that very list and asks
+        # 3dmr.eu nothing more)
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        given = [{"id": 24, "xy": (50.0, 60.0), "latlon": self.at(50.0, 60.0), "source": "api"}]
+        with mock.patch("threedmr.region_ids", return_value=[24]) as rid, \
+             mock.patch("threedmr.model_position") as mp, \
+             mock.patch("threedmr.local_models", return_value=[]) as lm:
+            _items, custom = bld.road_tile_items(self.f, 0, 0, self.MD(), ground, cache_dir="/tmp/whatever",
+                                                 custom=given)
+            self.assertIs(custom, given)
+            self.assertEqual((rid.call_count, mp.call_count, lm.call_count), (0, 0, 0))
+            _items, empty = bld.road_tile_items(self.f, 0, 0, self.MD(), ground, cache_dir="/tmp/whatever",
+                                                custom=[])
+            self.assertEqual(empty, [], "an empty list given is the answer too (not None: no search)")
+            self.assertEqual(rid.call_count, 0)
+
+    def _cancel_run(self, scan, cancel_at):
+        """The model ids model_position was asked for when the job is cancelled at model cancel_at (0: before the
+        first), and whether the scan raised pools.Abandoned."""
+        import pools
+        import xproc
+        flag = [cancel_at == 0]
+        asked = []
+        xproc.set_thread_cancel(lambda: flag[0])
+        near = self.at(50.0, 60.0)
+
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
+            asked.append(mid)
+            if mid == cancel_at:
+                flag[0] = True          # (a teleport leaves the place while this model's requests are in flight)
+            return (near[0], near[1], False, "api")
+
+        try:
+            with mock.patch("threedmr.region_ids", return_value=[1, 2, 3]), \
+                 mock.patch("threedmr.model_position", side_effect=model_position), \
+                 mock.patch("threedmr.local_models", return_value=[]), \
+                 mock.patch("threedmr.bridge_footprint", return_value={"bridge": False}):
+                scan()
+        except pools.Abandoned:
+            return asked, True
+        finally:
+            xproc.set_thread_cancel(None)
+        return asked, False
+
+    def test_a_cancel_stops_the_scans_before_the_next_model(self):
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        scans = {
+            "road_tile_items": lambda: bld.road_tile_items(self.f, 0, 0, self.MD(), ground, cache_dir="/tmp/whatever"),
+            "bridge_footprints": lambda: bld.bridge_footprints(self.f, 0, 0, "/tmp/whatever",
+                                                               cell_fn=lambda key: None),
+        }
+        scans["tile_models"] = lambda: bld.tile_models(self.f, 0, 0, "/tmp/whatever")
+        for name, scan in scans.items():
+            with self.subTest(scan=name):
+                self.assertEqual(self._cancel_run(scan, 1), ([1], True),
+                                 "cancelled during model 1: Abandoned before model 2's first request")
+                self.assertEqual(self._cancel_run(scan, 2), ([1, 2], True))
+                self.assertEqual(self._cancel_run(scan, 0), ([], True), "cancelled before: no request at all")
+                self.assertEqual(self._cancel_run(scan, 99), ([1, 2, 3], False), "not cancelled: every model")
+
+    def test_a_shielded_or_unset_check_changes_nothing(self):
+        # (byte-neutral when not cancelled: a thread whose own check says False, and one with none)
+        import xproc
+        near = self.at(50.0, 60.0)
+        outs = []
+        for check in (None, lambda: False):
+            xproc.set_thread_cancel(check)
+            with mock.patch("threedmr.region_ids", return_value=[1, 2]), \
+                 mock.patch("threedmr.model_position", return_value=(near[0], near[1], False, "api")), \
+                 mock.patch("threedmr.local_models", return_value=[]):
+                outs.append(bld.road_tile_items(self.f, 0, 0, self.MD(), lambda la, lo: np.zeros(np.shape(la)),
+                                                cache_dir="/tmp/whatever")[1])
+        self.assertEqual(outs[0], outs[1])
+        self.assertEqual([c["id"] for c in outs[0]], [1, 2])
+
+
+class PorchRoadTest(unittest.TestCase):
+    """A detached house's front porch stays clear of nearby carriageways (doors())."""
+
+    RING = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]], np.float64)
+
+    def spec(self, ring=None):
+        r = self.RING if ring is None else ring
+        s = bld.plan(r, {"class": "house", "roof_shape": "gabled", "seed_id": "porch-road-1"}, 0, 39.4, -77.4)
+        s.porch, s.stoop, s.eave, s.fr_house = True, None, None, None
+        return s
+
+    def run_doors(self, lines, ring=None):
+        s = self.spec(ring)
+        rows = bld.doors([(s, 10.0, 10.0)], lines, 0.0, 0.0, infer_fences=False)
+        door = [r for r in rows if r[0] == bld.G_DOOR]
+        self.assertEqual(len(door), 1)
+        return s, door[0]
+
+    def test_room_enough_keeps_porch_and_deck_door(self):
+        # 5.0 m from south wall (y=0) to road edge (y=-5.0) > 2.4 m porch roof + 0.3 m tolerance
+        road = (np.array([(-50.0, -8.0), (60.0, -8.0)]), 3.0, "residential", False)
+        s, door = self.run_doors([road])
+        self.assertTrue(s.porch)
+        self.assertAlmostEqual(door[3], 10.0 + bld.PORCH_DECK_M, places=2)
+
+    def test_close_front_road_drops_porch_and_grounds_door(self):
+        # 2.0 m from south wall (y=0) to road edge (y=-2.0): a 2.4 m porch roof would stand 0.4 m in the lane
+        road = (np.array([(-50.0, -6.0), (60.0, -6.0)]), 4.0, "residential", True)
+        s, door = self.run_doors([road])
+        self.assertFalse(s.porch)
+        self.assertAlmostEqual(door[3], 10.0, places=2)
+        built = bld.build([(s, 10.0, 10.0)])
+        # Only the gabled roof's 0.35 m eave overhangs south of y=0; no 2.4 m porch deck/roof is built.
+        self.assertGreater(float(np.asarray(built[0])[:, 1].min()), -0.5)
+
+    def test_clearance_boundary_matches_roof_plus_tolerance(self):
+        # Porch roof reaches PORCH_DEPTH_M + 0.2 = 2.40 m; with ROAD_CLEAR_TOL_M = 0.30 m, 2.70 m is required.
+        clear_road = (np.array([(-50.0, -5.75), (60.0, -5.75)]), 3.0, "residential", False)
+        tight_road = (np.array([(-50.0, -5.65), (60.0, -5.65)]), 3.0, "residential", False)
+        s_ok, d_ok = self.run_doors([clear_road])
+        s_no, d_no = self.run_doors([tight_road])
+        self.assertTrue(s_ok.porch)
+        self.assertAlmostEqual(d_ok[3], 10.0 + bld.PORCH_DECK_M, places=2)
+        self.assertFalse(s_no.porch)
+        self.assertAlmostEqual(d_no[3], 10.0, places=2)
+
+    def test_side_street_clipping_porch_corner_drops_porch(self):
+        # Front road is 5.0 m away, but a service stub south of the wall clips the west roof edge (x=1.10, y=-2.40).
+        front = (np.array([(-50.0, -8.0), (60.0, -8.0)]), 3.0, "residential", False)
+        side = (np.array([(0.0, -12.0), (0.0, -2.0)]), 1.5, "service", False)
+        s, door = self.run_doors([front, side])
+        self.assertFalse(s.porch)
+        self.assertAlmostEqual(door[3], 10.0, places=2)
+
+    def test_footway_does_not_drop_porch(self):
+        footway = (np.array([(-50.0, -4.0), (60.0, -4.0)]), 2.0, "footway", False)
+        s, door = self.run_doors([footway])
+        self.assertTrue(s.porch)
+        self.assertAlmostEqual(door[3], 10.0 + bld.PORCH_DECK_M, places=2)
+
+    def test_narrow_wall_uses_clamped_porch_center(self):
+        # 8.0 m front wall (Le < 9.0 -> door at 0.22 or 0.78 of Le): porch width w=6.0 clamps c0 into [3.0, 5.0],
+        # roof spans [c0 - 3.15, c0 + 3.15]. Verify a side stub clipping that clamped roof drops the porch.
+        ring = np.array([[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]], np.float64)
+        front = (np.array([(-50.0, -8.0), (60.0, -8.0)]), 3.0, "residential", False)
+        s0, _ = self.run_doors([front], ring=ring)
+        self.assertTrue(s0.porch)
+        w = min(8.0 * 0.75, 7.5)
+        c0 = float(np.clip(s0.door[1], w / 2.0, 8.0 - w / 2.0))
+        roof_right = c0 + w / 2.0 + 0.15
+        clip_stub = (np.array([(roof_right + 1.4, -12.0), (roof_right + 1.4, -2.0)]), 1.5, "service", False)
+        clear_stub = (np.array([(roof_right + 2.5, -12.0), (roof_right + 2.5, -2.0)]), 1.5, "service", False)
+        s_clip, d_clip = self.run_doors([front, clip_stub], ring=ring)
+        s_clear, d_clear = self.run_doors([front, clear_stub], ring=ring)
+        self.assertFalse(s_clip.porch)
+        self.assertAlmostEqual(d_clip[3], 10.0, places=2)
+        self.assertTrue(s_clear.porch)
+        self.assertAlmostEqual(d_clear[3], 10.0 + bld.PORCH_DECK_M, places=2)
+

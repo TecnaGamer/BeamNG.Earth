@@ -22,28 +22,21 @@ static char g_ctl_path[512], g_found[160];
 static const char *g_status;
 static int g_mem = -1;
 
-static int cc_locate(const struct bnge_main *m, struct cc_targets *t, char *why, size_t size) {
+static const char *cc_locate(const struct bnge_main *m, struct cc_targets *t, char *why, size_t size) {
     const struct bnge_sig *sigs[] = {&cc_regen, &cc_offset, &cc_ctor, &cc_panel, &cc_id};
     uintptr_t at[sizeof sigs / sizeof *sigs];
-    for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) {
-        int n = bnge_sig_find(m, sigs[i], &at[i]);
-        if (n != 1) {
-            snprintf(why, size, "%s: %d matches", sigs[i]->name, n);
-            return 0;
-        }
-    }
+    for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++)
+        if (bnge_found_once(m, sigs[i], &at[i], why, size)) return why;
     uintptr_t layer = bnge_rel_target(at[0], 7, 11);
     uintptr_t id = bnge_rel_target(at[4], 20, 24);
     uintptr_t vt = bnge_rel_target(at[2], 0x35, 0x39);
     if (layer != bnge_rel_target(at[1], 7, 11) || layer != bnge_rel_target(at[4], 14, 18)
         || layer % 8 || id % 4 || !bnge_mapped(m, layer - m->base, 8, PF_R | PF_W)
         || !bnge_mapped(m, id - m->base, 4, PF_R | PF_W)
-        || vt % 8 || vt < m->relro_start || vt + 8 > m->relro_end || !m->relro_end) {
-        snprintf(why, size, "unexpected CloudLayer globals or vtable");
-        return 0;
-    }
+        || vt % 8 || vt < m->relro_start || vt + 8 > m->relro_end || !m->relro_end)
+        return bnge_refuse(why, size, "unexpected CloudLayer globals or vtable");
     *t = (struct cc_targets){layer, id, vt};
-    return 1;
+    return NULL;
 }
 
 static int read_ctl(struct cc_control *ctl) {
@@ -174,10 +167,12 @@ void bnge_cloudctl_init(void) {
     } else {
         struct bnge_main m;
         char why[160], id[80];
+        const char *refused;
+        why[0] = 0;
         bnge_find_main(&m);
         bnge_build_id(id, sizeof id);
-        if (!cc_locate(&m, &g_targets, why, sizeof why)) {
-            snprintf(failure, sizeof failure, "not applied: another game build (%s; build id %s); stock", why, id);
+        if ((refused = cc_locate(&m, &g_targets, why, sizeof why))) {      // (NULL or why, written: bnge_refuse)
+            snprintf(failure, sizeof failure, "not applied: another game build (%s; build id %s); stock", refused, id);
             g_status = failure;
         } else if ((g_mem = open("/proc/self/mem", O_RDONLY | O_CLOEXEC)) < 0) {
             g_targets.layer = 0;

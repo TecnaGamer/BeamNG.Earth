@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import busstations as bs  # noqa: E402
+import geodesy  # noqa: E402
 import railstations as rs  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "railstations")
@@ -79,6 +80,65 @@ class RailStationsTest(unittest.TestCase):
                     checked += 1
             self.assertGreater(checked, 20, name)
 
+    def test_a_long_lines_far_bridge_does_not_take_it_from_the_station(self):
+        # one feature 13 km long with a bridge 5 km from the station, no vertex near it: here it is a track on the ground
+        line = np.array([[-9000.0, 3000.0], [-3000.0, 10.0], [4000.0, 10.0]])
+        L = float(np.hypot(6000.0, 2990.0)) + 7000.0
+        far = [(0.2, 0.203, 1.0)]
+        (xy, lv, _mid), = rs.track_parts(line, far, (0.0, 0.0), 470.0)
+        self.assertEqual(lv, 0.0)
+        self.assertAlmostEqual(xy[0][0], -469.89, places=1)
+        self.assertAlmostEqual(xy[-1][0], 469.89, places=1)
+        self.assertTrue(np.allclose(xy[:, 1], 10.0))
+        at = float(np.hypot(6000.0, 2990.0)) + 3000.0           # (the station's own place along the line)
+        short = [((at - 10.0) / L, (at + 10.0) / L, 1.0)]       # a street under it: still a track on the ground
+        self.assertEqual(rs.track_parts(line, short, (0.0, 0.0), 470.0)[0][1], 0.0)
+        viaduct = [((at - 400.0) / L, (at + 400.0) / L, 1.0)]   # most of it here on a viaduct: at that level
+        self.assertEqual(rs.track_parts(line, viaduct, (0.0, 0.0), 470.0)[0][1], 1.0)
+        two = [((at - 400.0) / L, at / L, 1.0), (at / L, (at + 400.0) / L, 2.0)]        # ... or at two levels, half each
+        self.assertIn(rs.track_parts(line, two, (0.0, 0.0), 470.0)[0][1], (1.0, 2.0))
+        self.assertEqual(rs.track_parts(line, far, (0.0, 900.0), 470.0), [])
+        bunched = np.vstack([[[-900.0, 10.0]], np.column_stack([np.arange(300.0, 460.0, 5.0), np.full(32, 10.0)]),
+                             [[900.0, 10.0]]])          # points close together at one end: the middle is still the middle
+        self.assertTrue(np.allclose(rs.track_parts(bunched, [], (0.0, 0.0), 470.0)[0][2], (0.0, 10.0)))
+        whole = np.array([[-50.0, 0.0], [0.0, 3.0], [60.0, 5.0]])
+        self.assertTrue(np.allclose(rs.track_parts(whole, [], (0.0, 0.0), 470.0)[0][0], whole))
+        loop = np.array([[-900.0, 0.0], [900.0, 0.0], [900.0, 2000.0], [-900.0, -1700.0]])       # twice through
+        self.assertEqual(len(rs.track_parts(loop, [], (0.0, 0.0), 470.0)), 2)
+
+    def test_an_s_curved_track_is_the_stations(self):
+        # Leuven's: the centroid of a gentle S as if it were a polygon lies far off the line
+        class Frame:
+            def geodetic_to_enu(self, lat, lon, h):
+                return np.asarray(lon), np.asarray(lat), h
+
+        class Rule:
+            start, end, value = np.zeros(0), np.zeros(0), np.zeros(0)
+
+            def rows(self, _i):
+                return ()
+
+        s = np.array([[-300.0, 0.0], [-100.0, 6.0], [100.0, -6.0], [300.0, 0.1]])
+
+        class Feats:
+            attrs = {"subtype": np.array(["rail"]), "class": np.array(["standard_gauge"])}
+            rules = {"level": Rule()}
+            ids = np.array(["s"])
+
+            def __len__(self):
+                return 1
+
+            def boxes(self, _frame):
+                return np.array([[-300.0, -6.0, 300.0, 6.0]])
+
+            def parts(self, _i):
+                return [[s]]
+
+        self.assertGreater(float(np.hypot(*rs.bs.centroid(s))), 460.0)
+        (it,) = rs._station_tracks([], Frame(), [Feats(), None], (0.0, 0.0), 470.0)
+        self.assertLess(float(np.hypot(*rs.bs.item_centroid(it))), 1.0)
+        self.assertTrue(np.allclose(it["xy"], s))
+
     def test_links_across_the_tracks(self):
         kinds = {n: sorted(l.kind for l in stations_of(n)[0].links) for n in COUNTRY}
         # Vinnytsia: an underpass with stairs at both ends; Kozyatyn: a footbridge with stairs
@@ -133,6 +193,7 @@ class RailStationsTest(unittest.TestCase):
         self.assertAlmostEqual(rs.norm("UA", 5)[1], 1.10)
         self.assertAlmostEqual(rs.norm("UA", 1)[1], 0.20)
         self.assertAlmostEqual(rs.norm("CZ", 5)[0], 1.67)
+        self.assertEqual((rs.norm("BE", 5)[1], rs.norm("BE", 2)[1]), (0.76, 0.55))
         self.assertEqual(rs.norm(None, 5), (rs.EDGE_M["default"], rs.HEIGHT_M["default"]["high"]))
 
     def test_height_tag(self):
@@ -140,6 +201,130 @@ class RailStationsTest(unittest.TestCase):
         self.assertAlmostEqual(pl.height_tag, 0.55)
         self.assertIsNone(rs.Platform("x", np.zeros((3, 2)), {"height": "7"}).height_tag)    # (not metres of a platform)
         self.assertIsNone(rs.Platform("x", np.zeros((3, 2)), {}).height_tag)
+
+
+class ShortReadTest(unittest.TestCase):
+    """A station laid out from short reads, or not at all, is not one a kept block or tile may be built with."""
+
+    def test_stand_in_cells_are_remembered_as_such(self):
+        import mapcells
+        import revisit
+        from unittest import mock
+        short = [True]
+
+        def load(md, cells, names):
+            if short[0]:
+                revisit.fault(here=True)
+            return []
+        group, frame = [(-76.61, 39.29)], geodesy.EnuFrame(39.29, -76.61)
+        rs._memo.clear()
+        rs._short.clear()
+        self.addCleanup(rs._memo.clear)
+        self.addCleanup(rs._short.clear)
+        with mock.patch.object(mapcells, "load_cells", side_effect=load) as loads, \
+                mock.patch("countrybounds.bundled", side_effect=OSError):
+            for at, cells_short, complete, reads in ((0, True, False, 1), (10, False, False, 1), (40, True, False, 2),
+                                                     (80, False, True, 3), (300, True, True, 3)):
+                short[0] = cells_short
+                with mock.patch.object(rs.time, "monotonic", return_value=1000.0 + at), revisit.scope() as b:
+                    rs._group(None, frame, group)
+                self.assertEqual((b.complete, loads.call_count), (complete, reads), at)
+
+    def test_an_error_is_a_fault(self):
+        import revisit
+        from unittest import mock
+        with mock.patch.object(rs.fast, "_ef", mock.Mock(rail_station_groups=mock.Mock(side_effect=MemoryError))), \
+                mock.patch.object(rs, "_seeds_near", return_value=True), mock.patch.object(rs.fast, "require"), \
+                self.assertLogs("earthd.railstations", "WARNING"), \
+                revisit.scope() as b:
+            self.assertEqual(rs.stations_near(object(), None, (0, 0, 1, 1)), [])
+        self.assertFalse(b.complete)
+
+
+class SeedLayerTest(unittest.TestCase):
+    """The kernel is asked only where a layer may hold a station point; the answer is its own over every cell."""
+
+    BOX = (-200.0, -200.0, 200.0, 200.0)
+
+    def setUp(self):
+        self.frame = geodesy.EnuFrame(39.29, -76.61)
+
+    @staticmethod
+    def layer(classes, col=None):
+        import mapgeom
+        n = len(classes)
+        k = np.arange(n + 1)
+        return mapgeom.Features("infrastructure", np.array([f"i{i}" for i in range(n)], "U4"), np.zeros(n, np.uint8),
+                                k, k, k, np.tile([-76.61, 39.29], (n, 1)).astype(np.float64),
+                                attrs={"class": np.array(classes, "U40") if col is None else col})
+
+    def both(self, feats, short=False):
+        """((found, complete) now, (found, complete) of the kernel alone, times it was asked now)."""
+        import revisit
+        from types import SimpleNamespace
+        from unittest import mock
+
+        def cell(_key, layers, kind):
+            self.assertEqual(tuple(layers), ("infrastructure",))
+            if short:
+                revisit.fault(here=True)
+            return SimpleNamespace(layers={"infrastructure": feats} if feats is not None else {})
+        md, ef = SimpleNamespace(cell=cell), rs.fast._ef
+        st = SimpleNamespace(hub=(0.0, 0.0), platforms=[])
+        out = []
+        with mock.patch.object(rs, "_group", lambda _md, _frame, _group: [st]):
+            with mock.patch.object(ef, "rail_station_groups", wraps=ef.rail_station_groups) as asked, \
+                    revisit.scope() as b:
+                out.append(rs.stations_near(md, self.frame, self.BOX))
+            out[0] = out[0], b.complete
+            with revisit.scope() as b:
+                found = ef.rail_station_groups(md, self.frame, self.BOX, False, rs._group)
+                out.append(ef.rail_stations_near(found, self.frame, self.BOX))
+            out[1] = out[1], b.complete
+        return out[0], out[1], asked.call_count
+
+    def test_each_station_class_reaches_the_kernel_and_no_other(self):
+        for classes, stations in ((["bus_stop", "railway_station"], 1), (["railway_halt", "bus_stop"], 1),
+                                  (["bus_stop", "railway_station_x", "Railway_halt", "railway_halt ", ""], 0),
+                                  ([], 0), (None, 0)):
+            for short in (False, True):
+                with self.subTest(classes=classes, short=short):
+                    now, old, asked = self.both(None if classes is None else self.layer(classes), short)
+                    self.assertEqual(now, old)
+                    self.assertEqual((len(now[0]), now[1], asked), (stations, not short, stations))
+
+    def test_a_replaced_class_column_is_read_again(self):
+        feats = self.layer(["bus_stop"])
+        for cls, stations in (("bus_stop", 0), ("railway_halt", 1), ("bench", 0)):
+            feats.attrs["class"] = np.array([cls])
+            now, old, asked = self.both(feats)
+            self.assertEqual((now, len(now[0]), asked), (old, stations, stations), cls)
+        del feats.attrs["class"]
+        self.assertEqual(self.both(feats), (([], True), ([], True), 0))
+
+    def test_a_column_of_another_type_is_the_kernels_to_read(self):
+        class Odd(list):
+            vals = ("bus_stop",)            # (not what a text column's vals are)
+        for col in (np.array(["railway_halt"], object), ["railway_halt"], Odd(["railway_halt"])):
+            now, old, asked = self.both(self.layer(["railway_halt"], col))
+            self.assertEqual((now, len(now[0]), asked), (old, 1, 1), type(col))
+
+    def test_a_text_column_is_asked_by_its_distinct_texts(self):
+        import mapgeom
+        from unittest import mock
+
+        class TextCol:
+            def __init__(self, vals, at):
+                self.vals, self.at = vals, at
+
+            def __iter__(self):
+                return (np.str_(self.vals[k]) for k in self.at)
+        with mock.patch.object(mapgeom, "TextCol", TextCol, create=True):
+            for vals, at, stations, asks in ((("bench", "railway_halt"), (0, 1), 1, 1),
+                                             (("bench", "tree"), (0, 1), 0, 0),
+                                             (("bench", "railway_station"), (0, 0), 0, 1)):    # (a text no row has now)
+                now, old, asked = self.both(self.layer(["", ""], TextCol(vals, at)))
+                self.assertEqual((now, len(now[0]), asked), (old, stations, asks), vals)
 
 
 class SnapTest(unittest.TestCase):

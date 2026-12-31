@@ -207,7 +207,12 @@ fn terrain_failed(
         "terrain_wait",
         c.getattr("terrain_wait")?.extract::<i64>()? - 1,
     )?;
-    logger.call_method1("exception", ("terrain request %s failed", req))?;
+    // (pools.Abandoned: a teleport left its place, or the car passed it. No fault)
+    if err.get_type().name()? == "Abandoned" {
+        logger.call_method1("info", ("terrain request %s dropped: its place was left", req))?;
+    } else {
+        logger.call_method1("exception", ("terrain request %s failed", req))?;
+    }
     let m = PyDict::new(py);
     m.set_item("type", "terrain_error")?;
     m.set_item("requestId", req)?;
@@ -284,6 +289,10 @@ fn terrain_message<'py>(
             "ter",
             format!("{}/{}", s.getattr("vfs_dir")?.str()?, ter.str()?),
         )?;
+    }
+    // (temporary ground: the mod keeps a finished block in use until the edge comes near, follow.lua)
+    if info.call_method1("get", ("provisional",))?.is_truthy()? {
+        out.set_item("provisional", true)?;
     }
     Ok(out)
 }

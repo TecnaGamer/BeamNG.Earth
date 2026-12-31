@@ -6,9 +6,12 @@ import sys
 import tempfile
 import shutil
 from contextlib import ExitStack
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 import unittest
+
+import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import netfetch  # noqa: E402
@@ -17,6 +20,64 @@ import revisitpack  # noqa: E402
 
 
 class RevisitTest(unittest.TestCase):
+    def test_mapped_pole_modes_use_separate_road_cache_entries(self):
+        from pathlib import Path
+        self.assertTrue({"furniture.py", "mappedpoles.py"}.issubset(revisit.source_closure(str(Path(__file__).parents[1]))))
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.dict(os.environ, {"BNE_MAPPED_POLES": "on"}), mock.patch.object(revisit, "_code", []):
+                key = revisit.key("roadsg", "same place")
+                self.assertTrue(revisit.store(d, "roadsg", key, {"fixture": b"guessed"}))
+            with mock.patch.dict(os.environ, {"BNE_MAPPED_POLES": "only"}), mock.patch.object(revisit, "_code", []):
+                self.assertNotEqual(revisit.key("roadsg", "same place"), key)
+                self.assertIsNone(revisit.load(d, "roadsg", revisit.key("roadsg", "same place")))
+                self.assertEqual(revisit.load(d, "roadsg", key)[0]["fixture"], b"guessed")
+
+    def test_enabling_mapped_footpaths_does_not_reuse_old_meshes_or_terrain(self):
+        kinds = ("roads", "roadsg", "rskin", "block", "basephoto", "far")
+        with tempfile.TemporaryDirectory() as d, ExitStack() as cleanup:
+            cleanup.callback(revisitpack.reset)
+            with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "off"}), mock.patch.object(revisit, "_code", []):
+                keys = {kind: revisit.key(kind, "same place") for kind in kinds}
+                for kind, key in keys.items():
+                    self.assertTrue(revisit.store(d, kind, key, {"fixture": b"old"}))
+            with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "on"}), mock.patch.object(revisit, "_code", []):
+                for kind, key in keys.items():
+                    self.assertEqual(revisit.load(d, kind, key)[0]["fixture"], b"old")
+                    self.assertIsNone(revisit.load(d, kind, revisit.key(kind, "same place")))
+
+    def test_sidewalk_rule_invalidates_warm_specs_with_drive_features_off(self):
+        import drivefeat
+        import roads
+        from test_roads import features
+
+        def cell():
+            f = features([[(10, 60), (110, 60)]], ["residential"])
+            f.attrs.update(osm_sidewalk=np.array(["both"], object),
+                           osm_sidewalk_right=np.array(["separate"], object))
+            f.__dict__["_bnge_cell"] = ("15/1/2", "roads", '{"overture":"pinned"}')
+            return f
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(revisit, "CACHE_DIR", d), \
+                mock.patch.object(revisit, "ON", True), mock.patch.object(drivefeat, "ENDS", False), \
+                mock.patch.object(roads, "_FACTS_MEM", OrderedDict()):
+            self.addCleanup(revisitpack.reset)
+            old = roads.Spec(6., "paved", True, "residential", sides=(1, -1))
+            f = cell()
+            # Seed both the feature memo and the persisted facts under the previous rule version, with identical data.
+            with mock.patch.object(roads, "SIDEWALK_SIDES_VERSION", roads.SIDEWALK_SIDES_VERSION - 1), \
+                    mock.patch.object(roads, "_road_specs", return_value=[old]):
+                self.assertEqual(roads.road_specs(f), [old])
+            warm = roads.road_specs(f)
+            self.assertEqual(warm[0].sides, (1,))
+            roads._FACTS_MEM.clear()  # simulate another process reading the old and new persisted facts
+            with mock.patch.object(roads, "_road_specs", side_effect=AssertionError("should read new facts")):
+                persisted = roads.road_specs(cell())
+            with tempfile.TemporaryDirectory() as cold_dir, mock.patch.object(revisit, "CACHE_DIR", cold_dir):
+                roads._FACTS_MEM.clear()
+                cold = roads.road_specs(cell())
+            self.assertEqual(warm, persisted)
+            self.assertEqual(warm, cold)
+
     def test_an_item_comes_back_and_names_swap(self):
         with tempfile.TemporaryDirectory() as d, ExitStack() as cleanup:
             cleanup.callback(revisitpack.reset)  # close pack handles before removing the directory on Windows
@@ -66,7 +127,8 @@ class RevisitTest(unittest.TestCase):
                         mock.patch.object(roads, "_level_ranges_many", side_effect=AssertionError("made again")):
                     self.assertEqual(roads.road_specs(b_feats), a)
                     self.assertEqual([roads.level_ranges(b_feats, i) for i in range(2)], ra)
-                self.assertEqual(b_feats.__dict__["_road_specs"][(None, None, False)], a)
+                key = roads._street_spec_key(None, None, False)      # (with the versions of the country rules that are on)
+                self.assertEqual(b_feats.__dict__["_road_specs"][key], a)
                 self.assertEqual([roads.level_ranges(b_feats, i) for i in range(2)], ra)
                 self.assertEqual(b_feats.__dict__.get("_ranges_state"), "done")
             finally:
@@ -260,6 +322,80 @@ class FrameKeyTest(unittest.TestCase):
         """The mod's anchors (geodesy.snapAnchor: 6 decimals) are keyed as with the 7-decimal rounding of before."""
         for lat, lon in ((36.58, -118.24), (39.28, -76.56), (-33.87, 151.2), (0.0, -0.0), (84.99, 179.68)):
             self.assertEqual(repr(revisit.frame_parts(lat, lon)), repr((round(lat, 7), round(lon, 7))))
+
+
+def _fresh_ns():
+    """A new process's namespace (tq557 D3 S7): the memo of revisit.namespace() forgotten."""
+    getattr(revisit, "_NS_MEMO", {}).clear()
+
+
+class NamespaceKeyTest(unittest.TestCase):
+    """tq557 D3 S7 (T2): with the decision archive off on a cache that never had it on, every key is the one of before
+    (goldens taken on db446ba51 with the code key and switches fixed) but for tq557 iso-F's salt (PRE_ISO: those
+    goldens, never today's); with it on, or on a cache that had it on, the keys are other ones."""
+    # db446ba51 .. e65e78b81's keys (before tq557 iso-F's salt): never one of today's
+    PRE_ISO = {
+        ("key", "cellfacts", "a", (1, 2)): "cec3c5d845c089674f86c3d40737534b254e6098",
+        ("key", "roads", 1.5, 2.5, "x"): "b45f1aef8fc9b36a1e14226988b9cb2b580e10ae",
+        ("format_key", "cellfacts", 35, "specs", ("14/1/2", "roads", "{}"), (True, False)):
+            "172f385cc4ac43c9960a49004d3c8c6d18a29612",
+        ("format_key", "plans", 7, "sig", (14, 1, 2)): "0e17b453a366199ddf29362dbfa8d0361bd5f0dd",
+    }
+    # tq557 iso-F (revisit.ISO_EPOCH 1): the archive-off keys of a cache that never had it on, salted
+    GOLDEN = {
+        ("key", "cellfacts", "a", (1, 2)): "e3c4c1a44b963402ca7c5a4d49abd3cf7a3103a0",
+        ("key", "roads", 1.5, 2.5, "x"): "022f4fff58d84ea7527be8259d42e517cfb518c6",
+        ("format_key", "cellfacts", 35, "specs", ("14/1/2", "roads", "{}"), (True, False)):
+            "173b117dab32c3a336abde1fa9ad8453ccbde2f8",
+        ("format_key", "plans", 7, "sig", (14, 1, 2)): "3ea8364dcaf2224723d6643a1f3cde6e102337ab",
+    }
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        for p in (mock.patch.object(revisit, "code_key", lambda: "c0de0c0de0c0de00"),
+                  mock.patch.object(revisit, "SIM_BUMP", ""),
+                  mock.patch.object(revisit, "_switches", ["5w5w5w5w5w5w5w5w"]),
+                  mock.patch.object(revisit, "CACHE_DIR", self.dir)):
+            p.start()
+            self.addCleanup(p.stop)
+        env = {k: v for k, v in os.environ.items() if k not in ("BNGE_DECISIONS", "BNGE_DEC_NS")}
+        p = mock.patch.dict(os.environ, env, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+        _fresh_ns()
+        self.addCleanup(_fresh_ns)
+
+    def keys(self):
+        return {g: getattr(revisit, g[0])(*g[1:]) for g in self.GOLDEN}
+
+    def test_namespace_off_keys_golden(self):
+        self.assertEqual(self.keys(), self.GOLDEN, "archive off, never on: the keys of before, salted (iso-F)")
+        self.assertTrue(all(self.GOLDEN[g] != self.PRE_ISO[g] for g in self.GOLDEN), "no key of before the salt")
+        os.environ["BNGE_DECISIONS"] = "on"
+        _fresh_ns()
+        on = self.keys()
+        self.assertTrue(all(on[g] != self.GOLDEN[g] for g in self.GOLDEN), "archive on: a namespace of its own")
+        os.environ["BNGE_DECISIONS"] = "off"
+        os.makedirs(os.path.join(self.dir, "decisions"))
+        _fresh_ns()
+        seen = self.keys()
+        self.assertTrue(all(seen[g] != self.GOLDEN[g] and seen[g] != on[g] for g in self.GOLDEN),
+                        "off on a cache that had it on: neither the old keys nor the on run's")
+
+    def test_exported_namespace_wins(self):
+        """earthd decides it once a run (BNGE_DEC_NS): a worker takes it, whatever its own environment says."""
+        os.environ["BNGE_DECISIONS"] = "on"
+        _fresh_ns()
+        on = revisit.namespace()
+        os.environ.pop("BNGE_DECISIONS")
+        os.environ["BNGE_DEC_NS"] = revisit.namespace_value(on)
+        _fresh_ns()
+        self.assertEqual(revisit.namespace(), on)
+        os.environ["BNGE_DEC_NS"] = revisit.namespace_value(())
+        os.environ["BNGE_DECISIONS"] = "on"
+        _fresh_ns()
+        self.assertEqual(revisit.namespace(), ())
 
 
 if __name__ == "__main__":

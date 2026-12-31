@@ -1,11 +1,76 @@
 """The original NumPy roads._merge_overlaps and roads._ground_pins (bridge chain solving), kept only as test oracles
 for their Rust ports (native/earthfast/src/deckmerge.rs: deck_merge_round, deck_ground_pins): the ported functions
-must give the same heights and pins bit for bit (test_deckmerge.py)."""
+must give the same heights and pins bit for bit (test_deckmerge.py). _dijkstra, _ground_envelope, _smooth_pinned and
+_pin are roads.py's Python of 55183a9a4, unchanged: roads.py's own are Rust kernels since."""
+import math
+
 import numpy as np
 import dnp
 
-from roads import (DECK_MAX_GRADE, DUAL_DECK_M, MERGE_TOUCH_M, PIN_M, PIN_ROAD_M, DECK_SIGMA, _chain_graph,
-                   _dijkstra, _ground_envelope, _pin, _smooth_pinned)
+from roads import (DECK_MAX_GRADE, DUAL_DECK_M, MERGE_TOUCH_M, PIN_M, PIN_ROAD_M, DECK_SIGMA, _chain_graph)
+
+
+def _dijkstra(adj, seeds):
+    """Shortest distances along the chain from seeds {node: start distance}."""
+    import heapq
+    d = np.full(len(adj), np.inf)
+    q = []
+    for n, d0 in seeds.items():
+        if d0 < d[n]:
+            d[n] = d0
+            q.append((d0, n))
+    heapq.heapify(q)
+    while q:
+        dd, u = heapq.heappop(q)
+        if dd > d[u]:
+            continue
+        for v, w in adj[u]:
+            if dd + w < d[v]:
+                d[v] = dd + w
+                heapq.heappush(q, (dd + w, v))
+    return d
+
+
+def _ground_envelope(s, g, grade, curve=0.0):
+    """The least profile over the ground heights g (at arcs s) that falls from each no faster than grade * d + curve *
+    d^2 at d m from it: max_j g_j - grade |s - s_j| - curve (s - s_j)^2. Pure."""
+    s, g = np.asarray(s, np.float64), np.asarray(g, np.float64)
+    out = np.full(len(s), -np.inf)
+    for i0 in range(0, len(s), 512):        # (in blocks: a long chain's (n, n) would be large)
+        d = np.abs(s[None, :] - s[i0:i0 + 512, None])
+        out = np.maximum(out, (g[i0:i0 + 512, None] - grade * d - curve * d * d).max(axis=0))
+    return out
+
+
+def _smooth_pinned(z, step, sigma):
+    """Gaussian smoothing that keeps both end values and the trend at the ends (the profile is
+    point-reflected about each end: plain mirroring pulled a hump's height into its pinned ends and
+    made 15 % steps there). Pure."""
+    z = np.asarray(z, np.float64)
+    r = int(math.ceil(3 * sigma / step))
+    r = min(r, len(z) - 1)
+    if r < 1:
+        return z.copy()
+    k = dnp.exp(-0.5 * dnp.sq(np.arange(-r, r + 1) * step / sigma))
+    k /= k.sum()
+    pad = np.r_[2 * z[0] - z[r:0:-1], z, 2 * z[-1] - z[-2:-r - 2:-1]]
+    out = dnp.convolve(pad, k, mode="valid")
+    out[0], out[-1] = z[0], z[-1]
+    return out
+
+
+def _pin(nodes, deg, pins):
+    """deg with the joints at pins made ends (1): abutments, held at the ground. Two motorway decks met at a node the
+    motorway went on from on the ground; taken for a joint of decks it stood 3.9 m over the road it ran on to, a wall
+    (the Four Level Interchange, Los Angeles, 2026-10-27). Pure."""
+    if pins is None or not len(pins):
+        return deg
+    P = np.asarray(pins, np.float64).reshape(-1, 2)
+    deg = deg.copy()
+    for i, nd in enumerate(nodes):
+        if deg[i] > 1 and (dnp.hypot(P[:, 0] - nd[0], P[:, 1] - nd[1]) < PIN_M).any():
+            deg[i] = 1
+    return deg
 
 
 def _ground_pins(lines, ground_lines):
@@ -85,7 +150,8 @@ def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
         cnt = [np.zeros(len(z)) for z in zs]
         up = [np.zeros(len(z)) for z in zs]     # twin carriageways: how far up to the other's height
         for i, j in pairs:
-            A, B = lines[i][:, :2], lines[j][:, :2]
+            # (fast.DeckMerge took the projections' XY as float64; the last smoothing's step keeps the lines' own type)
+            A, B = np.asarray(lines[i], np.float64)[:, :2], np.asarray(lines[j], np.float64)[:, :2]
             P, Q = B[:-1], B[1:]
             ab = Q - P
             L2 = np.maximum(((ab * ab)).sum(1), 1e-12)

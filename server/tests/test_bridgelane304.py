@@ -1242,6 +1242,7 @@ class SwapInventoryTest(unittest.TestCase):
         "GeoTracker reskin self.swap_deferred =": "under swap_sealed",
         "GeoTracker reskin self.swap_deferred update": "under swap_sealed",
         "GeoTracker redo_all self.redo =": "swap-owned: only stale_swap calls it, after swap_begin (tr.swap set)",
+        "GeoTracker compare self.redo add": "not a swap's: with tr.swap / swap_sealed set compare leaves to again()",
         "GeoTracker swap_begin self.swap =": "the token: busy",
         "GeoTracker swap_begin self.swap_held =": "empty, tr.swap set",
         "GeoTracker swap_begin self.swap_staged =": "0",

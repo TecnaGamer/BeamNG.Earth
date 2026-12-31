@@ -17,6 +17,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import blockworker  # noqa: E402
 import grading  # noqa: E402
+import lateground  # noqa: E402
 import latework  # noqa: E402
 import mapcells  # noqa: E402
 import plancache  # noqa: E402
@@ -25,6 +26,18 @@ import roadz  # noqa: E402
 import xproc  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
+
+
+_DEFAULT, _ON = lateground.ON, mock.patch.object(lateground, "ON", True)     # (the switch is off by default)
+
+
+def setUpModule():
+    _ON.start()
+
+
+def tearDownModule():
+    _ON.stop()
+
 
 CELL = mapcells.CellKey(14, 1, 2)
 
@@ -211,9 +224,21 @@ class PlanUpgradeTest(unittest.TestCase):
             keys = self.keys(late)
             self.assertTrue(all(revisit.has(self.dir, "plans", late.shared._revisit_key(k)) for k in keys), "kept")
         self.assertFalse(np.array_equal(z_short, z_late))
-        b = self.grader(99.0)                           # (another process of the first run, reading from disk)
+        c = self.grader(99.0)                           # (another process of the first run, reading from disk)
         for k in keys:
-            self.assertTrue(os.path.exists(b.shared._path(k) + ".short"), "the run's own file stays short")
+            self.assertTrue(os.path.exists(c.shared._path(k) + ".short"), "the run's own file stays short")
+        with revisit.scope() as s:
+            z_c = c.apply(self.la, self.lo, np.zeros(50))
+        np.testing.assert_array_equal(z_c, z_short, "read complete before the server published the cells")
+        self.assertFalse(s.complete)
+        path = blockworker.late_file(self.dir)
+        self.assertEqual(path, c.shared.late_path)
+        plancache.late_append(path, keys)
+        self.assertIsNotNone(c.shared.load(keys[0]))
+        self.assertTrue(c.shared.is_short(keys[0]), "one job, one state: not before the next look")
+        self.assertTrue(plancache.published_look(path))
+        self.assertFalse(plancache.published_look(path))
+        b = self.grader(99.0)
         with revisit.scope() as s:
             z_b = b.apply(self.la, self.lo, np.zeros(50))
         np.testing.assert_array_equal(z_b, z_late, "the complete copy read")
@@ -222,6 +247,36 @@ class PlanUpgradeTest(unittest.TestCase):
             self.assertIsNotNone(b.shared.load(k))      # (as is_short's callers: in the thread that read them)
             self.assertFalse(b.shared.is_short(k))
             self.assertTrue(b.shared.known_complete(k))
+
+    def test_off_late_plans_kept_not_compared_and_read_from_disk(self):
+        """lateground.ON's default: the kept copy is read by the next process that takes the cell from the disk."""
+        import types
+        short = self.grader(10.0, rule=True)
+        z_short = short.apply(self.la, self.lo, np.zeros(50))
+        keys = self.keys(short)
+        with mock.patch.object(lateground, "ON", _DEFAULT):
+            with mock.patch.dict(os.environ):
+                blockworker.late_env()
+                late = self.grader(12.0)
+                s = types.SimpleNamespace(cache_dir=self.dir, anchor=lambda *a: (late, None), late_reset=lambda: None)
+                with mock.patch.object(blockworker, "_s", s):
+                    self.assertEqual([blockworker.late_plan(*k) for k in keys * 2], [True] * 2 * len(keys))
+                z_late = late.apply(self.la, self.lo, np.zeros(50))
+            np.testing.assert_array_equal(self.grader(99.0).apply(self.la, self.lo, np.zeros(50)), z_late)
+            np.testing.assert_array_equal(short.apply(self.la, self.lo, np.zeros(50)), z_short, "its memory stays")
+        self.assertFalse(os.path.exists(blockworker.late_file(self.dir)))
+
+    def test_a_late_process_reads_complete_unpublished(self):
+        self.grader(10.0, rule=True).apply(self.la, self.lo, np.zeros(50))
+        with mock.patch.dict(os.environ):
+            blockworker.late_env()
+            late = self.grader(12.0)
+            late.apply(self.la, self.lo, np.zeros(50))
+        b = self.grader(99.0)
+        b.shared.fresh = True
+        for k in self.keys(late):
+            self.assertIsNotNone(b.shared.load(k))
+            self.assertFalse(b.shared.is_short(k))
 
     def test_another_threads_short_read_stays_short(self):
         short = self.grader(10.0, rule=True)
@@ -232,10 +287,33 @@ class PlanUpgradeTest(unittest.TestCase):
         with mock.patch.dict(os.environ):
             blockworker.late_env()
             self.grader(12.0).apply(self.la, self.lo, np.zeros(50))
+        plancache.late_append(b.shared.late_path, [k])
+        self.assertTrue(plancache.published_look(b.shared.late_path))
         t = threading.Thread(target=b.shared.load, args=(k,))     # (another thread reads the complete copy)
         t.start()
         t.join()
         self.assertTrue(b.shared.is_short(k), "this thread read the short plans: still short")
+
+
+class LateFileTest(unittest.TestCase):
+    def test_half_a_line_is_not_read(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "run", plancache.LATE_CELLS)
+        self.assertEqual(plancache.published(p), frozenset())
+        self.assertFalse(plancache.published_look(p), "nothing late")
+        plancache.late_append(p, {(14, 1, 2), (14, 1, 3)})
+        self.assertEqual(plancache.published(p), frozenset(), "a job's state stays its own")
+        self.assertTrue(plancache.published_look(p))
+        self.assertEqual(plancache.published(p), {"14_1_2", "14_1_3"})
+        with open(p, "ab") as f:
+            f.write(b"14_7_7 14_7")                 # (an append under way)
+        self.assertFalse(plancache.published_look(p))
+        self.assertNotIn("14_7_7", plancache.published(p))
+        with open(p, "ab") as f:
+            f.write(b"_8\n")
+        self.assertTrue(plancache.published_look(p))
+        self.assertEqual(plancache.published(p), {"14_1_2", "14_1_3", "14_7_7", "14_7_8"})
 
 
 class LateWorkTest(unittest.TestCase):
@@ -292,6 +370,40 @@ class LateWorkTest(unittest.TestCase):
         self.assertEqual(len(built), 4 * latework.LATE_TRIES, "tried LATE_TRIES times, then left to the next visit")
         self.assertEqual(lw.stats["dropped"], 1)
 
+    def test_tries_go_on_when_noted_again(self):
+        """Each live build of a short geotile notes it again: LATE_TRIES builds a session, not a note; from 0 only
+        once it was kept."""
+        built, state = [], {"ok": False}
+        lw = latework.LateWork(lambda k: built.append(k) or state["ok"], lambda k: False, lambda k: [], None)
+        k = ("g", 5, 5)
+        with mock.patch.object(lw, "start"):            # (no thread: the builds are made here)
+            for n in range(1, latework.LATE_TRIES + 1):
+                lw.note(5, 5)
+                self.assertEqual(lw.q[k][0], n - 1)
+                lw._one(k, lw.q[k][0])
+                if n < latework.LATE_TRIES:
+                    lw.where = lambda k: latework.LATE_FAR_M + 1e4      # (the player left: dropped, then back)
+                    self.assertIsNone(lw._pick())
+                    self.assertNotIn(k, lw.q)
+                    lw.where = None
+            lw.note(5, 5)
+            self.assertNotIn(k, lw.q, "given up: not queued again")
+            self.assertEqual((len(built), lw.stats["given_up"]), (latework.LATE_TRIES, 1))
+            lw.note(6, 6)
+            lw._one(("g", 6, 6), 0)
+            state["ok"] = True
+            lw._one(("g", 6, 6), 1)
+            self.assertNotIn(("g", 6, 6), lw.tried, "kept: forgotten")
+            lw.note(6, 6)
+            self.assertEqual(lw.q[("g", 6, 6)][0], 0)
+
+    def test_tries_remembered_are_bounded(self):
+        lw = latework.LateWork(lambda k: False, lambda k: False, lambda k: [], None)
+        with mock.patch.object(lw, "start"), mock.patch.object(latework, "LATE_MAX", 2):
+            for gx in (1, 2, 1, 3):
+                lw._one(("g", gx, 0), lw.tried.get(("g", gx, 0), 0))
+        self.assertEqual(lw.tried, {("g", 1, 0): 2, ("g", 3, 0): 1}, "the one built longest ago goes")
+
     def test_kept_already_not_built(self):
         built = []
         lw = latework.LateWork(lambda k: built.append(k) or True, lambda k: True, lambda k: [], None)
@@ -311,6 +423,207 @@ class LateWorkTest(unittest.TestCase):
             lw.start()
             self.run_until(lw, lambda: len(scans) >= 4)
         self.assertEqual(built, [("c", 14, 1, 2)], "planned again once, kept")
+
+
+    def test_a_dropped_cell_is_noted_again_when_a_player_is_back(self):
+        a, b, built = ("c", 14, 1, 2), ("c", 14, 9, 9), []
+        lw = latework.LateWork(lambda k: built.append(k) or True, lambda k: False, lambda k: [], None,
+                               scan=lambda: [a])
+        with mock.patch.object(latework, "LATE_SCAN_S", 0.0), mock.patch.object(lw, "start"):
+            lw._scan()
+            lw.where = lambda k: latework.LATE_FAR_M + 1e4      # (the player left)
+            self.assertIsNone(lw._pick())
+            lw._scan()
+            self.assertEqual((lw.q, lw.stats["dropped"]), ({}, 1), "not queued while far")
+            lw.where = None
+            lw._scan()
+            self.assertEqual(list(lw.q), [a])
+            with mock.patch.object(latework, "LATE_MAX", 1):    # (the queue full: pushed out by another one)
+                lw.note_item(b)
+                self.assertEqual(list(lw.q), [b])
+                del lw.q[b]
+                lw._scan()
+            self.assertEqual(list(lw.q), [a])
+            lw.busy.add(a)
+            lw.where = lambda k: latework.LATE_FAR_M + 1e4
+            self.assertIsNone(lw._pick(), "dropped while it is built")
+            lw._one(a, 0)
+            lw.where = None
+            lw._scan()
+            self.assertEqual((built, lw.q), ([a], {}), "kept: not planned again")
+
+
+class LateLidarTest(unittest.TestCase):
+    """Lidar that fails first: it uses up no tries, and what was planned without it is made again."""
+
+    def lw(self, state, built, build):
+        class Prov:
+            lidar_wanted = staticmethod(lambda c: True)
+            lidar_on_disk = staticmethod(lambda c: state["st"] == "done")
+            prefetch_state = staticmethod(lambda c: state["st"])
+            prefetch = staticmethod(lambda keys: None)
+        lw = latework.LateWork(lambda k: built.append(k) or build(), lambda k: False, lambda k: [CELL], Prov())
+        self.addCleanup(setattr, lw, "stop", True)
+        for n in ("LATE_RETRY_S", "LATE_WAIT_S", "LATE_DOWN_S", "LATE_POLL_S"):
+            p = mock.patch.object(latework, n, 0.02)
+            p.start()
+            self.addCleanup(p.stop)
+        return lw
+
+    def until(self, cond, timeout=5.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not cond():
+            time.sleep(0.01)
+        self.assertTrue(cond())
+
+    def test_down_for_good_one_build_then_in_kept(self):
+        state, built = {"st": "failed"}, []
+        lw = self.lw(state, built, lambda: state["st"] == "done")
+        lw.note_item(("c", *CELL))
+        self.until(lambda: built)
+        for st in ("busy", "failed", "busy", "failed"):     # (the prefetch reads it again and fails again)
+            state["st"] = st
+            time.sleep(0.1)
+        self.assertEqual(len(built), 1, "built again with nothing new")
+        self.assertEqual(lw.stats["given_up"], 0, "a failed cell used up the tries")
+        state["st"] = "done"
+        lw.lidar_in(CELL)
+        self.until(lambda: lw.stats["kept"] == 1)
+        self.assertEqual(len(built), 2)
+
+    def test_given_up_starts_over_once_its_cell_is_in(self):
+        state, built = {"st": "done"}, []
+        lw = self.lw(state, built, lambda: state.get("ok", False))
+        lw.note_item(("c", *CELL))
+        self.until(lambda: lw.stats["given_up"] == 1)
+        state["ok"] = True
+        lw.lidar_in(mapcells.CellKey(14, 9, 9))
+        self.assertFalse(lw.q, "another cell's lidar")
+        lw.lidar_in(CELL)
+        self.until(lambda: lw.stats["kept"] == 1)
+        self.assertEqual(len(built), latework.LATE_TRIES + 1)
+
+    def test_prefetch_tells_and_the_rule_goes_in_two_processes(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        env = {roadz.PREFETCH_ENV: "1", roadz.SESSION_ENV: f"f{time.monotonic_ns()}"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(roadz, "sources_at", lambda la, lo, l=None: ["lidar"]), \
+                mock.patch.object(roadz.lidarz, "enabled", lambda: False), mock.patch.object(roadz, "PREFETCH_RETRY_S", 0.0):
+            a, b, server = provider(tmp), provider(tmp), provider(tmp)      # (two processes and the prefetch's)
+            ln = roadz.Lines.build([], corrected=True)
+            ln.gaps = [("f1", (1.0, 2.0), (3.0, 4.0))]
+            reads, told = [], []
+
+            def lines(src, key, cdn_only=False):
+                reads.append(key)
+                if len(reads) < 3:
+                    return None
+                p = server._path("lidar", key)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                open(p, "wb").close()
+                return ln
+            for rz in (a, b):
+                rz.lines = lambda src, key, cdn_only=False: ln
+                self.assertEqual(list(rz.gap_answers([tuple(CELL)]).values()), [None])
+                rz.forget_rules()
+                self.assertEqual(list(rz.gap_answers([tuple(CELL)]).values()), [None], "no data yet: the rule stays")
+            server.lines, server.lidar_in = lines, told.append
+            server.prefetch([CELL])
+            self.until(lambda: told)
+            self.assertEqual((told, len(reads)), ([CELL], 3), "told once, after two failures")
+            for rz in (a, b):
+                rz.forget_rules()
+                l0 = revisit.thread_lidar_faults()
+                self.assertEqual(rz.gap_answers([tuple(CELL)])[CELL], ln.gaps)
+                self.assertEqual(revisit.thread_lidar_faults(), l0)
+
+
+class LiveRefreshTest(PlanUpgradeTest):
+    """The SAME process, its planner having read the short plans, after blockworker.late_refresh."""
+
+    def test_same_state_gives_the_complete_heights(self):
+        import threading as th
+        import types
+        s = blockworker._State.__new__(blockworker._State)
+        s.lock, s.cache_dir, s.md = th.Lock(), self.dir, FakeMD(self.f)
+        short = self.grader(10.0, rule=True)
+        z_short = short.apply(self.la, self.lo, np.zeros(50))
+        s.plan_store, s.graders, s.chunks = short.store, {1: short}, {1: blockworker.heightmap.ChunkCache()}
+        with mock.patch.dict(os.environ):
+            blockworker.late_env()
+            z_all = self.grader(12.0).apply(self.la, self.lo, np.zeros(50))
+        np.testing.assert_array_equal(short.apply(self.la, self.lo, np.zeros(50)), z_short, "(memory: still short)")
+        path = blockworker.late_file(self.dir)
+        with mock.patch.object(blockworker, "_s", s), \
+                mock.patch.object(s, "late_refresh", wraps=s.late_refresh) as did:
+            blockworker.late_refresh()
+            self.assertEqual(did.call_count, 0, "nothing was late")
+            plancache.late_append(path, self.keys(short))
+            blockworker.late_refresh()
+            blockworker.late_refresh()
+            self.assertEqual(did.call_count, 1)
+        self.assertNotIn("plan_store", s.__dict__)
+        self.assertEqual((s.graders, s.chunks), ({}, {}))
+        np.testing.assert_array_equal(self.grader(99.0).apply(self.la, self.lo, np.zeros(50)), z_all)
+
+
+class ChangedBoxesTest(PlanUpgradeTest):
+    """late_plan's boxes: where the complete plans stand otherwise than the run's short ones."""
+
+    def boxes(self, z_late):
+        """(late_plan's answer, the cell)s of the late pool's process, its elevation z_late, after a short session."""
+        import types
+        short = self.grader(10.0, rule=True)
+        short.apply(self.la, self.lo, np.zeros(50))
+        with mock.patch.dict(os.environ):
+            blockworker.late_env()
+            late = self.grader(z_late)
+            s = types.SimpleNamespace(cache_dir=self.dir, anchor=lambda *a: (late, None), late_reset=lambda: None)
+            with mock.patch.object(blockworker, "_s", s):
+                first = [blockworker.late_plan(*k) for k in self.keys(short)]
+                again = [blockworker.late_plan(*k) for k in self.keys(short)]
+        self.assertEqual(first, again, "kept before: the same answer")
+        self.assertFalse(plancache.published(short.shared.late_path))
+        return list(zip(first, self.keys(short))), short
+
+    def test_the_same_plans_give_none(self):
+        got, _ = self.boxes(10.0)
+        self.assertTrue(got)
+        self.assertEqual([b for b, _k in got], [[]] * len(got))
+
+    def test_moved_roads_give_the_ground_they_are_on(self):
+        got, _ = self.boxes(12.0)
+        got = [b for bs, _k in got for b in bs]
+        inside = lambda la, lo: any(s <= la <= n and w <= lo <= e for s, w, n, e in got)     # noqa: E731
+        for x, y in ((-190.0, 20.0), (190.0, 20.0), (0.0, -25.0), (0.0, 55.0)):
+            la, lo, _ = FRAME.enu_to_geodetic(x, y, 0.0)
+            self.assertTrue(inside(float(la), float(lo)), (x, y))
+        la, lo, _ = FRAME.enu_to_geodetic(280.0, 280.0, 0.0)
+        self.assertFalse(inside(float(la), float(lo)), "no road there")
+
+    def test_an_unreadable_file_gives_the_cell(self):
+        import lateground
+        with mock.patch.object(plancache, "read_file", side_effect=ValueError):
+            for b, k in self.boxes(10.0)[0]:
+                self.assertEqual(b, [lateground.cell_degrees(k)])
+
+    def test_a_deck_only_move_gives_its_box(self):
+        import lateground
+        la, lo, _ = FRAME.enu_to_geodetic(0.0, 0.0, 0.0)
+        cell = tuple(mapcells.cell_of(float(la), float(lo)))
+        line = np.array([[-300.0, 50.0], [300.0, 50.0]])
+
+        def plans(z, nan=np.nan):
+            rows = np.array([[0.0, z, nan], [600.0, z, 1.0]])
+            return [], [], [], [], [("k", line, 5.0, rows)], None
+        self.assertEqual(lateground.changed_boxes(plans(3.0), plans(3.05), FRAME, cell), [])
+        got = lateground.frame_boxes(FRAME, lateground.changed_boxes(plans(3.0), plans(3.2), FRAME, cell))
+        self.assertGreater(len(got), 0)
+        self.assertLess(got[:, 0].min(), -299.0)
+        self.assertGreater(got[:, 2].max(), 299.0)
+        self.assertLess(got[:, 3].max(), 50.0 + 200.0)
+        self.assertTrue(lateground.changed_boxes(plans(3.0), plans(3.0, nan=0.0), FRAME, cell), "a number from none")
+        self.assertTrue(lateground.changed_boxes(plans(3.0), ([], [], [], [], None, None), FRAME, cell), "a deck gone")
 
 
 class LateIdleTest(unittest.TestCase):
@@ -334,8 +647,13 @@ class ServerGlueTest(unittest.TestCase):
         import types
         import earthd
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {plancache.RUN_ENV: "r1"}):
-            sig = os.path.join(d, "plans", "r1", plancache.FRAMES, "w1s1")
+            # (where the run's PlanCache keeps them: r10/iso1/<sig>, tq557 iso-F; r10/<sig> of before not scanned)
+            sig = plancache.PlanCache(os.path.join(d, "plans", "r1"), "w1s1").dir
+            self.assertEqual(sig, os.path.join(d, "plans", "r1", plancache.FRAMES, "iso1", "w1s1"))
             os.makedirs(sig)
+            old = os.path.join(d, "plans", "r1", plancache.FRAMES, "w1s1")
+            os.makedirs(old)
+            open(os.path.join(old, "14_5_6.npz.short"), "wb").close()
             for name in ("14_1_2.npz", "14_1_2.npz.short", "14_3_4.npz", "14_3_4.npz.complete"):
                 open(os.path.join(sig, name), "wb").close()
             self.assertEqual(earthd.Server.late_scan(types.SimpleNamespace(cache_dir=d)), [("c", 14, 1, 2)])

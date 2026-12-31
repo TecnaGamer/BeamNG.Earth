@@ -3,6 +3,11 @@ name: foundation quality
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      windows_all:
+        description: "Try every server test module on Windows, not only quality_gate.MODULES"
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -20,8 +25,49 @@ env:
   BNE_TELEMETRY: "off"
 
 jobs:
+  # Which jobs a pull request needs (tools/ci_tests.py changes): only one whose inputs it leaves alone is skipped.
+  plan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      radio: ${{ steps.changes.outputs.radio }}
+      wxrelay: ${{ steps.changes.outputs.wxrelay }}
+      kernels: ${{ steps.changes.outputs.kernels }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2      # (the merge and its first parent, the base)
+      - name: The planner's own tests
+        run: python3 -m unittest tools.test_ci_tests
+      - id: changes
+        run: python3 tools/ci_tests.py changes | tee -a "$GITHUB_OUTPUT"
+      - name: The shards, and what is not run
+        run: |
+          python3 tools/ci_tests.py plan --os linux --shards 4
+          python3 tools/ci_tests.py plan --os windows --shards 2
+
+  # The native module, every server test module (Windows: quality_gate.MODULES) and the rest of tools/quality_gate.py
+  linux:
+    name: Linux
+    uses: ./.github/workflows/tests-os.yml
+    with:
+      os: linux
+      runner: ubuntu-22.04
+      shards: "[1, 2, 3, 4]"
+
+  windows:
+    name: Windows
+    uses: ./.github/workflows/tests-os.yml
+    with:
+      os: windows
+      runner: windows-latest
+      shards: ${{ inputs.windows_all && '[1, 2, 3, 4]' || '[1, 2]' }}
+      all: ${{ inputs.windows_all || false }}
+
   kernels:
     name: earthfast unit tests
+    needs: plan
+    if: needs.plan.outputs.kernels != 'false'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -29,6 +75,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Test the standalone launcher policies
+        run: cargo test --locked --manifest-path native/launcher/Cargo.toml
       - name: Test the Rust kernels
         # The shipped extension resolves Python symbols in its host. A standalone test binary needs libpython.
         # (--features radio: Earth Radio's native/radio linked in, feature db; it adds no kernel and no test until S10,
@@ -36,7 +84,10 @@ jobs:
         run: |
           export RUSTFLAGS="-L native=$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))') -C link-arg=-lpython3.12 -C link-arg=-lstdc++"
           cargo test --locked --manifest-path native/earthfast/Cargo.toml --lib --features radio
-          cargo build --locked --manifest-path native/earthfast/Cargo.toml --features snowground-build --bin snowground_build
+          # The offline replay imports dem and queries the host memory budget.
+          # Load the extension from this checkout, just like the snowground binary.
+          cargo build --locked --manifest-path native/earthfast/Cargo.toml --features snowground-build --bin snowground_build --lib
+          cp native/earthfast/target/debug/libearthfast.so server/earthfast.abi3.so
       - name: Test the offline snowpack input fixtures
         run: >-
           cargo test --locked --manifest-path native/earthfast/Cargo.toml
@@ -64,6 +115,8 @@ jobs:
   # test-only offline stations). weathersynth's tests open no audio device.
   radio:
     name: radio crate (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.radio != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +156,8 @@ jobs:
 
   wxrelay:
     name: wxrelay crate (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.wxrelay != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -114,39 +169,20 @@ jobs:
       - name: Test offline radar replay
         run: cargo test --release --locked --manifest-path native/wxrelay/Cargo.toml -- --nocapture
 
-  regression:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+  # The one check to look at: red unless every job passed and every planned test module has its result
+  summary:
+    name: all checks
+    needs: [plan, linux, windows, kernels, radio, wxrelay]
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/download-artifact@v8
         with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-      - name: Dependencies
-        # SciPy is a test-only independent QP reference (PR #814); it is not a server requirement.
-        # The Germany tests use the regional-data builder: zstandard is its Python <3.14 compression backend.
-        run: python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard
-      - name: OSM tag inventory
-        run: python tools/build_taginfo.py --check
-      - name: Verify the checked-in native module before rebuilding it
-        working-directory: server/tests
-        run: python -m unittest -q test_fast.RequireTest.test_shipped_kernel_meets_server_calls
-      - name: Build required native kernels
-        run: python tools/build_native.py
-      - name: Foundation regression and package gate
+          pattern: results-*
+          path: results
+      - name: Sum up
         env:
-          BNE_REQUIRE_SNOWPACK: "1"
-        run: python tools/quality_gate.py
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: quality-logs-${{ matrix.os }}
-          path: build/quality-tests/*.log
-          if-no-files-found: warn
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 tools/ci_tests.py summary --results results ${{ inputs.windows_all && '--all' || '' }}

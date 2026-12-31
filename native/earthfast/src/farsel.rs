@@ -422,26 +422,13 @@ pub fn far_horizon_radius(py: Python<'_>, base: PyReadonlyArray2<'_, f64>, edges
     if a.nrows() != n || a.ncols() != n {
         return Err(PyValueError::new_err("far_horizon_radius: base (n, n) and n edges"));
     }
+    // Snapshot the caller's mutable grid before releasing the GIL.
     let z: Vec<f64> = a.iter().copied().collect();
-    Ok(py.detach(|| {
-        let dx: Vec<f64> = edges.iter().map(|&e| pmax(pmax(e - px, 0.0), px - (e + cell))).collect();
-        let dy: Vec<f64> = edges.iter().map(|&e| pmax(pmax(e - pyy, 0.0), pyy - (e + cell))).collect();
-        // (numpy: z[vis].max() over the visible cells, NaN spreading; 0 when none)
-        let mut zr: Option<f64> = None;
-        for j in 0..n {
-            for i in 0..n {
-                let zc = z[j * n + i];
-                let d = dx[i].dhypot(dy[j]);       // (dnp.hypot: the libm crate's)
-                let zp = if zc.is_nan() { f64::NAN } else if zc > 0.0 { zc } else { 0.0 };
-                if d <= reach + (2.0 * r * zp).sqrt() {
-                    zr = Some(match zr { Some(m) => nanmax(m, zc), None => zc });
-                }
-            }
-        }
-        let zr = zr.unwrap_or(0.0);
-        let hd = (2.0 * r * pmax(0.0, zr)).sqrt();
-        (pmin(pmax(reach + hd, r_min), r_max), zr)
-    }))
+    let view = crate::farhorizon::sight::View {
+        eye: (px, pyy), reach, radius: r, limits: (r_min, r_max),
+    };
+    py.detach(|| view.scan(&z, &edges, cell))
+        .ok_or_else(|| PyValueError::new_err("far_horizon_radius: base (n, n) and n edges"))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

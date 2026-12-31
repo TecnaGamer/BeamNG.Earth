@@ -14,6 +14,7 @@ rebases.
   geotile shows its own) shows each building of a square once, whichever road geotiles are in.
 """
 import hashlib
+import logging
 import math
 import os
 import re
@@ -22,8 +23,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -87,6 +91,39 @@ class SlabKernelTest(unittest.TestCase):
         got = one.get(None)
         self.assertGreater(n, 0)
         self.assertEqual(len(got[0]) if got else 0, 16 * n, "the box's segments: 4 quads each")
+
+
+    # a closed loop of deck (no end on the ground: roads.deck_heights knows no height for it) beside normal bridges
+    def test_part_without_heights_is_left_out(self):
+        import roads
+        a = np.linspace(0.0, 2 * np.pi, 25)
+        ring = np.c_[np.cos(a), np.sin(a)] * 30.0
+        ring[-1] = ring[0]
+        halves = [ring[:13], ring[12:]]
+        ends = lambda p: np.zeros(len(p))       # noqa: E731
+        for loop in ([ring], halves):
+            for z in roads.deck_heights(loop, ends):
+                self.assertTrue(np.isnan(z).all(), "the loop's heights")
+        loop = [(xy, z, 8.0) for xy, z in zip(halves, roads.deck_heights(halves, ends))]
+        gx, gy = geotiles.tile_of(LAT, LON, geotiles.BRIDGE_Z)
+        tile = geotiles.geobox(gx, gy, geotiles.BRIDGE_Z)
+        good = self.parts(tile.frame)
+        x0, y0, _, _ = tile.box
+        for kw in (dict(owners=(tile.frame, geotiles.FAR_Z, geotiles.BRIDGE_Z, gx, gy)), dict(box=(-500, -500, 500, 500))):
+            self.assertEqual(buildings.bridge_slabs(loop, (x0, y0), **kw), {})
+            want = buildings.bridge_slabs(good, (x0, y0), **kw)
+            got = buildings.bridge_slabs([loop[0], *good[:5], loop[1], *good[5:]], (x0, y0), **kw)
+            self.assertTrue(want)
+            self.assertEqual(sorted(got, key=str), sorted(want, key=str))
+            with tempfile.TemporaryDirectory() as d:
+                for k in want:
+                    for i in (0, 1, 2, 3, 5):
+                        self.assertEqual(np.asarray(got[k][i]).tobytes(), np.asarray(want[k][i]).tobytes())
+                    files = []
+                    for name, m in (("got", got[k]), ("want", want[k])):
+                        buildings.write(os.path.join(d, name + ".cdae"), m)     # (NaN: ValueError here before)
+                        files.append(Path(d, name + ".cdae").read_bytes())
+                    self.assertEqual(files[0], files[1])
 
 
 class Loop:
@@ -232,6 +269,169 @@ class TrackerTest(unittest.TestCase):
         c2.bldfar.close()
 
 
+def _crash(_n):
+    os._exit(11)
+
+
+class LeftOutTest(unittest.TestCase):
+    """vegetation.Tracker and tiles whose builds keep failing: left out for a while after FAIL_TRIES failures, the others
+    go on, then tried again; the network's errors never count."""
+
+    def setUp(self):
+        import vegetation
+        self.v, self.now = vegetation, [100.0]
+        quiet = logging.NullHandler()       # (the tracebacks of the failures made here)
+        vegetation.log.addHandler(quiet)
+        self.addCleanup(vegetation.log.removeHandler, quiet)
+        p = mock.patch.object(vegetation, "time", types.SimpleNamespace(
+            monotonic=lambda: self.now[0], perf_counter=time.perf_counter, time=time.time))
+        p.start()
+        self.addCleanup(p.stop)
+        self.frame = geodesy.EnuFrame(LAT, LON)
+        self.asks, self.bad, self.error = [], set(), lambda: ValueError("cannot convert float NaN to integer")
+        self.passed = threading.Event()
+
+    def tracker(self, geo=True):
+        """A far bridges' tracker (two at once, nearest first)."""
+        t = self.v.Tracker(3000.0, 3500.0, 2, "brfar", geo=geo, **(dict(z=geotiles.BRIDGE_Z) if geo else {}))
+        self.addCleanup(t.close)
+        return t
+
+    def build(self, *k):
+        self.passed.wait(30.0)
+        self.asks.append(k[-2:])
+        if k[-2:] in self.bad:
+            raise self.error()
+        return ("/x/b.json", 1) if len(k) == 3 else ("/x/b.json", 1, geotiles.centre(*k, geotiles.BRIDGE_Z), 0.0, {})
+
+    def drive(self, tr, conn, seconds, step=0.5, at=(0.0, 0.0), aid=1):
+        """Poses every step s of the clock."""
+        from concurrent.futures import wait
+        loop = Loop()
+        for _ in range(round(seconds / step)):
+            # (as in the server, whose loop takes a build in after the pass that started it, never during it)
+            self.passed.clear()
+            tr.on_pose(conn, aid, *at, loop, self.build, frame=self.frame)
+            self.passed.set()
+            wait(loop.futs)
+            end = time.monotonic() + 30.0       # (each taken in by the tracker: its own callback, on the worker's thread)
+            while tr.building and time.monotonic() < end:
+                time.sleep(0.0005)
+            self.now[0] += step
+
+    def nearest(self, n, geo=True):
+        self.drive(self.tracker(geo), Conn(), 60.0)
+        got, self.asks = self.asks[:n], []
+        return got
+
+    @staticmethod
+    def tiles(conn):
+        return [m["key"] for m in conn.msgs if m["type"] == "brfar_tile"]
+
+    def test_the_others_go_on_and_it_is_tried_again(self):
+        for geo in (True, False):
+            with self.subTest(geo=geo):
+                self.bad, self.asks = set(), []
+                self.bad = set(self.nearest(2, geo))
+                tr, conn = self.tracker(geo), Conn()
+                with self.assertLogs("earthd.vegetation", "WARNING") as said:
+                    self.drive(tr, conn, 50.0, step=0.1)
+                want = len(tr.car)
+                self.assertGreater(want, 20)
+                self.assertEqual(len(self.tiles(conn)), want - 2, "every other tile sent, nothing for the two")
+                self.assertEqual(tr.progress(), (want, want), "what waits for these goes on")
+                self.assertEqual(len(said.records), 2)
+                n = len(self.asks)
+                self.drive(tr, conn, 100.0)             # (tried again once after 60 s, then not for 120)
+                self.assertEqual(sorted(self.asks[n:]), sorted(self.bad))
+                self.assertEqual(len(self.tiles(conn)), want - 2)
+                self.bad = set()
+                self.drive(tr, conn, 100.0)             # (it works now)
+                self.assertEqual(len(set(self.tiles(conn))), want)
+                self.assertFalse(tr.fails or tr.redo)
+
+    def test_a_brief_error_leaves_nothing_out(self):
+        self.bad = set(self.nearest(2))
+        tr, conn = self.tracker(), Conn()
+        self.drive(tr, conn, 5.0, step=0.05)
+        self.assertFalse(self.bad & tr.sent)
+        self.bad = set()
+        self.drive(tr, conn, 20.0)
+        self.assertEqual(len(self.tiles(conn)), len(tr.car))
+        self.assertFalse(tr.fails)
+
+    def test_the_network_and_jobs_that_never_ran_do_not_count(self):
+        from concurrent.futures import CancelledError
+        import netfetch
+        import pools
+        self.bad = set(self.nearest(1))
+        for make in (lambda: netfetch.FetchFailed("503"), pools.Abandoned, netfetch.RequestCancelled, MemoryError,
+                     lambda: pools.NeverRan("far job cancelled with its pool"), CancelledError):
+            self.error, self.asks = make, []
+            tr = self.tracker()
+            self.drive(tr, Conn(), 60.0)
+            self.assertEqual(self.asks.count(*self.bad), 120)
+            self.assertFalse(tr.fails or self.bad & tr.sent)
+
+    def test_a_tile_that_kills_its_worker_is_left_out(self):
+        """A real pool: the nearest tile's job ends its process every time; the others come all the same."""
+        import multiprocessing
+        import pools
+        self.bad = set(self.nearest(1))
+        bad, = self.bad
+        with mock.patch.object(pools, "RESPAWN_S", 0.0), mock.patch.object(pools.log, "warning"):
+            pool = pools.RespawningPool("far test", 2, mp_context=multiprocessing.get_context("spawn"))
+            self.addCleanup(pool.shutdown, wait=False, cancel_futures=True)
+
+            def build(*k):
+                self.passed.wait(30.0)
+                self.asks.append(k)
+                pool.submit(_crash if k == bad else abs, 1).result(60)
+                return "/x/b.json", 1, geotiles.centre(*k, geotiles.BRIDGE_Z), 0.0, {}
+            tr, conn = self.tracker(), Conn()
+            with mock.patch.object(self, "build", build):
+                self.drive(tr, conn, 50.0, step=1.0)        # (its companion of the time left out too, for a while)
+                self.assertIn(bad, tr.sent)
+                self.assertLessEqual(self.asks.count(bad), 2 * self.v.FAIL_TRIES)
+                self.assertGreaterEqual(len(self.tiles(conn)), len(tr.car) - 2)
+                self.drive(tr, conn, 60.0, step=1.0)
+        self.assertEqual(len(set(self.tiles(conn))), len(tr.car) - 1, "every other one")
+
+    def test_dropped_or_started_afresh(self):
+        self.bad = set(self.nearest(1))
+        k, = self.bad
+        tr, conn = self.tracker(), Conn()
+
+        def tries(**kw):
+            self.asks = []
+            self.drive(tr, conn, 25.0, **kw)
+            return self.asks.count(k)
+        first = tries()
+        self.assertGreaterEqual(first, self.v.FAIL_TRIES)
+        self.assertEqual(tries(aid=2), 0, "a rebase: a geotile's content has no anchor")
+        self.assertEqual(tries(at=(20000.0, 0.0)), 0)
+        self.assertNotIn(k, tr.sent)
+        self.assertNotIn(k, tr.fails)
+        self.assertEqual(tries(), first, "back there")
+        tr.forget()
+        self.assertEqual(tries(), first, "the mod's level started again")
+        tr.drop_all(conn)
+        self.assertFalse(tr.fails)
+        self.assertEqual(tries(), first)
+
+    def test_a_tile_the_mod_has_stays(self):
+        """Asked for again (redo_all) and failing: the mod keeps the one it has, no drop, no message."""
+        tr, conn = self.tracker(), Conn()
+        self.drive(tr, conn, 40.0)
+        self.bad = {next(iter(tr.sent))}
+        n = len(conn.msgs)
+        tr.redo_all()
+        self.drive(tr, conn, 40.0)
+        self.assertLessEqual(self.bad, tr.sent)
+        self.assertFalse(tr.redo)
+        self.assertNotIn(geotiles.key(*next(iter(self.bad)), geotiles.BRIDGE_Z), [m["key"] for m in conn.msgs[n:]])
+
+
 class FarFirstTest(unittest.TestCase):
     def test_least_urgent_wait_for_the_first_far_field(self):
         """earthd.Connection.far_first_pending: after a teleport the packs, skyline and far bridges wait for the place's
@@ -304,7 +504,7 @@ class RealDataTest(unittest.TestCase):
         copy = work_cache()
         cache = copy.__enter__()
         self.addCleanup(copy.__exit__, None, None, None)
-        bw._s = bw._State(cache, True, True, True, True, True, True, True)
+        bw._s = bw._State(cache, True, True, True, True, True, bw.AIRPORTS_POINTER, True)
         raw = lambda la, lo: bw.ground(None, la, lo, bw._s.dem.sample(la, lo, 15))     # noqa: E731
         sx, sy = geotiles.tile_of(LAT, LON, geotiles.SKY_Z)
         keys = geotiles.children(sx, sy, geotiles.SKY_Z, geotiles.FAR_Z)

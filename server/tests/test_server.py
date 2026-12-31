@@ -144,7 +144,15 @@ class ServerHarness(unittest.TestCase):
         if self.server.imagery is not None:
             self.server.imagery.close()
         revisitpack.reset()
-        self.tmp.cleanup()
+        end = time.monotonic() + 10
+        while True:                         # (a photo still being fetched may write its tile meanwhile: imagery's close
+            try:                            # does not wait for it)
+                self.tmp.cleanup()
+                break
+            except OSError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.1)
 
     def conn(self):
         return next(iter(self.server.connections))
@@ -1722,14 +1730,14 @@ class WarmPlaceTest(unittest.TestCase):
             def warm(self, needs, kind="demand"):
                 got.extend(needs)
                 return len(needs)
-        s = SimpleNamespace(mapdata=MD(), sea=object(), buildings=True, road_widths=None,
-                            WARM_ORDER=earthd.Server.WARM_ORDER, WARM_PLACE_LAYERS=earthd.Server.WARM_PLACE_LAYERS)
+        s = SimpleNamespace(mapdata=MD(), sea=object(), buildings=True, road_widths=None)
         anchor = SimpleNamespace(frame=geodesy.EnuFrame(LAT, LON))
         n = earthd.Server.warm_place(s, anchor, 0.0, 0.0)
         self.assertEqual(n, len(got))
         self.assertEqual(len(got), len(set(got)))
         layers = [ly for _, ly in got]
-        self.assertEqual(layers, sorted(layers, key=lambda ly: earthd.Server.WARM_ORDER[ly]), "roads first")
+        order = {"roads": 0, "infrastructure": 1, "town_areas": 1}
+        self.assertEqual(layers, sorted(layers, key=order.__getitem__), "roads first")
         own = mapcells.cell_of(LAT, LON)
         self.assertEqual(got[0], (own, "roads"), "the anchor's own cell first")
         self.assertNotIn((own, "water"), got, "the tiles' own buildings and water: when each starts")
@@ -1739,6 +1747,85 @@ class WarmPlaceTest(unittest.TestCase):
         self.assertIn(own, towns)
         self.assertLessEqual(len(towns), 9)
         self.assertEqual(earthd.Server.warm_place(SimpleNamespace(mapdata=None), anchor, 0.0, 0.0), 0)
+
+    def test_coast_reuses_default_footprint_only(self):
+        """The sea floors asked for are always the default footprint's; its cells are looked up again only for another
+        radius."""
+        import roadz
+        frame = geodesy.EnuFrame(0.0, 0.0)
+        sea = mock.Mock()
+        server = SimpleNamespace(mapdata=mock.Mock(), sea=sea)
+        for radius in (None, earthd.roadsmod.SEND_M, 1.0):
+            with self.subTest(radius=radius), mock.patch.object(roadz, "PROVIDER", None), \
+                    mock.patch.object(earthd.roadsmod, "cells_of_tile", wraps=earthd.roadsmod.cells_of_tile) as query:
+                earthd.Server.warm_place(server, SimpleNamespace(frame=frame), 0.0, 0.0, radius)
+                full = list(earthd.roadsmod.tiles_near(0.0, 0.0, earthd.roadsmod.SEND_M))
+                extra = list(earthd.roadsmod.tiles_near(0.0, 0.0, 1.0)) if radius == 1.0 else []
+                self.assertEqual(query.call_count, len(full) + len(extra))
+        self.assertTrue(sea.prefetch_full.call_args.args[0])
+        self.assertEqual(sea.prefetch_full.call_args_list, [sea.prefetch_full.call_args] * 3)
+
+    def test_pick_reuses_cells_and_skips_later_building_layers(self):
+        """The road and bridge layers of tile_needs, without asking it for the buildings' and water's."""
+        import gradesep
+        from roads import cells_of_tile, tile_needs, tiles_near
+        for separate in (True, False):
+            with self.subTest(separate=separate), mock.patch.object(gradesep, "ON", separate):
+                frame = geodesy.EnuFrame(LAT, LON)
+                need = {pair for tx, ty in tiles_near(0.0, 0.0, 300.0)
+                        for pair in tile_needs(frame, tx, ty, True, True, 1) if pair[1] in ("roads", "infrastructure")}
+                need.update((k, "town_areas") for tx, ty in tiles_near(0.0, 0.0, 1.0)
+                            for k in cells_of_tile(frame, tx, ty))
+                seen = []
+
+                def warm(order, kind):
+                    self.assertEqual(kind, "prefetch")
+                    seen.extend(order)
+                    return len(order)
+                server = SimpleNamespace(mapdata=SimpleNamespace(warm=warm))
+                with mock.patch.object(earthd.roadsmod, "tile_needs", side_effect=AssertionError("unneeded layers")):
+                    n = earthd.Server.warm_place(server, SimpleNamespace(frame=frame), 0.0, 0.0, 300.0, "prefetch")
+                self.assertEqual(n, len(need))
+                self.assertEqual(set(seen), need)
+
+    def test_a_preloads_files_in_batches_the_cells_under_the_tiles_first(self):
+        """prefetch_place: the cells and layers warm_place starts from, as raw files (mapdata.tiles_prefetch)."""
+        got = []
+
+        class MD:
+            def tiles_prefetch(self, needs, kind="demand"):
+                got.append((set(needs), kind))
+                return len(needs)
+        s = SimpleNamespace(mapdata=MD(), sea=object(), buildings=True, road_widths=None)
+        anchor = SimpleNamespace(frame=geodesy.EnuFrame(LAT, LON))
+        n = earthd.Server.prefetch_place(s, anchor, 0.0, 0.0)
+        self.assertEqual(len(got), 1)
+        first = got[0][0]
+        n += earthd.Server.prefetch_place(s, anchor, 0.0, 0.0, None, True)
+        rest = set().union(*(needs for needs, _kind in got[1:]))
+        self.assertEqual((n, {kind for _needs, kind in got}), (len(first) + len(rest), {"prefetch"}))
+        self.assertEqual(first | rest, earthd.Server.place_needs(s, anchor, 0.0, 0.0))
+        batches = [{k for k, _ly in needs} for needs, _kind in got]
+        self.assertEqual(sum(map(len, batches)), len(set().union(*batches)), "a cell's layers in one batch")
+        self.assertLessEqual(max(map(len, batches)), earthd.Server.PREFETCH_CELLS)
+        cells = {k for k, _ly in first}
+        self.assertIn(mapcells.cell_of(LAT, LON), cells)
+        self.assertTrue(rest, "the rings round them after")
+        got.clear()
+        earthd.Server.prefetch_place(s, anchor, 0.0, 0.0, 256.0)
+        self.assertEqual(len(got), 1, "a hover: the cells under its tiles alone")
+        self.assertTrue({k for k, _ly in got[0][0]} <= cells)
+        self.assertEqual(earthd.Server.prefetch_place(SimpleNamespace(mapdata=None), anchor, 0.0, 0.0), 0)
+
+        got.clear()
+        self.assertEqual(earthd.Server.prefetch_place(s, anchor, 0.0, 0.0, None, True, lambda: len(got) < 1),
+                         len(got[0][0]), "no longer wanted: no batch after the one under way")
+        self.assertEqual(len(got), 1)
+
+        def refused(needs, kind):
+            raise OSError("busy")
+        s.mapdata.tiles_prefetch = refused
+        self.assertEqual(earthd.Server.prefetch_place(s, anchor, 0.0, 0.0), 0, "a refused fetch ends no preload")
 
 
 class FlagsTest(unittest.TestCase):
@@ -1772,6 +1859,24 @@ class FlagsTest(unittest.TestCase):
 
 
 class AnchorQTest(unittest.TestCase):
+    def test_survey_relief_matches_overlapping_windows(self):
+        import earthfast
+
+        self.assertEqual(earthfast.SURVEY_RELIEF_ABI, 1)
+        a = np.random.default_rng(1149).normal(size=(23, 19))
+        for grid in (a, a.T, a[::-1, ::2]):
+            for k in (1, 2, 9, min(grid.shape)):
+                windows = np.lib.stride_tricks.sliding_window_view(grid, (k, k))
+                relief = np.ptp(windows, axis=(2, 3))
+                for p in (0., 17., 50., 95., 100.):
+                    self.assertEqual(earthfast.survey_relief(grid, k, p), np.percentile(relief, p))
+        with self.assertRaises(ValueError):
+            earthfast.survey_relief(a, 20, 95.)
+        a[-1, -1] = np.nan
+        self.assertTrue(math.isnan(earthfast.survey_relief(a, 9, 95.)))
+        a[-1, -1] = np.inf
+        self.assertTrue(math.isnan(earthfast.survey_relief(a, 9, 100.)))
+
     def test_survey_q(self):
         import geodesy
 

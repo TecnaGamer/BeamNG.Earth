@@ -34,11 +34,13 @@ OUTPUT_MODULES = (
     "decisions", "l0roads", "sidewalks", "guardrails", "tunnellids", "subsea", "deckspans", "railroadseam",
     "junctions", "roadcorners", "medians", "medianbarriers", "railprofile", "railbridges", "portals", "germanroads",
     "franceroads", "europewalks", "roadsurf", "lidarz", "pmtiles", "hrdem", "lidarbc", "mtarchive", "polardem",
-    "bdtopo", "blockworker", "specs", "tapers", "experimental")
+    "bdtopo", "hkbuildings", "hklamps", "blockworker", "specs", "tapers", "experimental")
 
 # BNGE_* reads of those modules that change no output, and why.
 NO_OUTPUT = {
     "BNGE_FACTS_LOG": "a log line per cell's facts",
+    "BNGE_DEC_STATS": "tq557 D3 S10: the decision archive's counters as a log line (decisions, mapdata's decode "
+                      "counts, railtags' token counts); nothing made, kept or keyed reads it",
     "BNGE_RAIL_JOIN_MEMO": "railprofile's memo of the pure rail_join_beds kernel, keyed by every argument byte: "
                            "the same bytes on or off",
     "BNGE_HANDOVER_DUMP": "a probe's JSON of the deck ends' hand-over beside the exact deck (BNE_ROADSYS=structures)",
@@ -70,6 +72,9 @@ NO_OUTPUT = {
     "BNGE_MT_START_LIST": "the run's snapshot of Mapterhorn's file list (which copy of the file on disk, as unkeyed as "
                           "that file)",
     "BNGE_DEM_MIRROR_ZSTD": "the decoded tiles' on-disk packing (lossless)",
+    "BNGE_SHAREDMEM": "one copy of a decoded tile in memory for all processes, or one each: the same bytes",
+    "BNGE_MIRROR_AUTO_PRUNE": "the map-data mirror's background pruner started or not (tq1660; tools/run_tests.py sets "
+                              "0): which files stay on disk, never what a read returns",
     "BNGE_DEM_SINGLE_FLIGHT": "one download per tile on the machine (scheduling)",
     "BNGE_PLANCACHE": "the within-run plan cache on or off (the same plans)",
     "BNGE_DECISIONS": "the shared archives on or off (their items are this server's own keys' plans)",
@@ -87,6 +92,8 @@ NO_OUTPUT = {
     "BNGE_PMT_BASE": "where Overture's tiles are read",
     "BNGE_MT_BINDINGS": "where Mapterhorn's archive list is read",
     "BNGE_BDTOPO_WAIT": "a wait (when a tile is built, not what)",
+    "BNGE_HK_LAMPS_WAIT": "a wait (when a tile is built, not what)",
+    "BNGE_HK_BUILDINGS_WAIT": "a wait (when a tile is built, not what)",
     "BNGE_DEM_STATS": "statistics",
     "BNGE_FARTRACE": "a trace",
     "BNGE_JOBTRACE": "tq384's opt-in job trace (jobtrace.py): records only; no argument, order, lock or output "
@@ -137,6 +144,8 @@ class EnvReadTest(unittest.TestCase):
     def test_not_switches_stay_out(self):
         self.assertFalse(revisit.keyed_env("BNGE_DEM_CDN"))
         self.assertFalse(revisit.keyed_env("BNE_TELEMETRY"))
+        self.assertFalse(revisit.keyed_env("BNE_LANGUAGE"), "the launcher's interface language builds no different world")
+        self.assertFalse(revisit.keyed_env("BNE_START_PRELOAD"), "a test tool without it finds a player's kept items")
         self.assertTrue(revisit.keyed_env("BNE_ROADSURF"))
 
     def test_retired_tunnels_switch_keys_as_unset(self):
@@ -165,9 +174,27 @@ class EnvReadTest(unittest.TestCase):
         self.assertNotIn(name, revisit.SWITCH_VERSIONS)
         self.assertNotIn(name, revisit.UNKEYED_VALUES)
 
+    def test_the_launchers_notes_are_no_switches(self):
+        """What the launcher tells the server of the packaged app (selfupdate: the AppImage's path and file, a copy an
+        update restarted) is in no key: the Linux app keeps in its first session after an update, and before its
+        file is replaced, what later sessions find."""
+        import selfupdate
+        notes = {selfupdate.APP_PATH_ENV: "/d/BeamNG.Earth.AppImage", selfupdate.APP_ID_ENV: "1:2",
+                 selfupdate.RESTARTED_ENV: "1"}
+
+        def keys(more):
+            env = {k: v for k, v in os.environ.items() if k not in notes}
+            with mock.patch.dict(os.environ, dict(env, **more), clear=True), \
+                    mock.patch.object(revisit, "_switches", []), mock.patch.object(revisit, "_code", []):
+                return revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key()
+        self.assertEqual(keys(notes), keys({}))
+        self.assertNotEqual(keys({"BNE_ANOTHER": "1"}), keys({}))
+
     def test_on_only_switch(self):
-        """BNE_MT_ENDPOINT, the one on-only name left: keyed only when on (one spelling for every on value)."""
-        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT",))
+        """BNE_MT_ENDPOINT, BNE_MAPPED_FOOTPATHS (PR #1614) and Norway's two of PR #1622: keyed only when on (one spelling
+        for every on value)."""
+        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS", "BNE_NVDB_WIDTHS",
+                                           "BNE_NORWAY_ROCK_PORTALS"))
 
 # Every BNGE_* name the server (server/**/*.py but its tests), the native module (native/earthfast/src/**/*.rs) and
 # launcher.py read, as the terrain blocks' and chunks' base key (blockcache.env_key) treats it: KEYED (in the key: any
@@ -177,7 +204,6 @@ class EnvReadTest(unittest.TestCase):
 # PLANCACHE, ... that change output). The route-only set is 1.11.0's (v1.11.0-beta, a335e9730) plus NEW_ROUTE: a
 # default install's env_key and place-note filenames (_latest_path) stay 1.11.0's (Codex r294b-livelate P2).
 KEYED, ROUTE = "keyed", "route-only"
-_PER_RUN = "pre-existing, tracked separately (per-run value set by earthd; tq293-envkey-pernrun-names)"
 _KEPT = "keyed as in 1.11.0 (Codex r294b-livelate P1: output or accepted-answer identity not shown unchanged)"
 ENV_INVENTORY = {
     # --- route-only: 1.11.0's own (a335e9730's _ENV_IGNORED) ---
@@ -188,6 +214,7 @@ ENV_INVENTORY = {
     "BNGE_BLOCK_NOTE_LOG": (ROUTE, "a log line of what a place's note is keyed by"),
     "BNGE_BUDGET": (ROUTE, "budget: the memory tier forced (process counts and caches)"),
     "BNGE_CACHE_DIR": (ROUTE, "the cache folder (launcher sets it)"),
+    "BNGE_CACHE_WALK_BACKGROUND": (ROUTE, "cache: the I/O priority of the start-up walk and prunes on Windows (when, not what)"),
     "BNGE_CACHE_WALK_DELAY_S": (ROUTE, "cache: when the eviction walk starts"),
     "BNGE_CATCHUP_LEND": (ROUTE, "earthd: the game's cores lent while catching up (scheduling)"),
     "BNGE_CATCHUP_LEND_NORMAL": (ROUTE, "earthd: ... also at normal priority (scheduling)"),
@@ -199,10 +226,17 @@ ENV_INVENTORY = {
     "BNGE_MAPDATA_MB": (ROUTE, "budget: decoded map-data layers MB kept per process (memory)"),
     "BNGE_DEM_MIRROR_MB": (ROUTE, "dem: the decoded tiles' disk budget"),
     "BNGE_DEM_MIRROR_ZSTD": (ROUTE, "dem: the decoded tiles' on-disk packing (lossless)"),
+    "BNGE_SHAREDMEM": (ROUTE, "sharedmem: one copy of a decoded tile for all processes, or one each"),
     "BNGE_DEM_STATS": (ROUTE, "blockworker: DEM statistics in the log"),
     "BNGE_DUCKDB_THREADS": (ROUTE, "overture: DuckDB's threads per query"),
     "BNGE_EMERGENCY_TRIM": (ROUTE, "earthd: memory trimmed at an emergency"),
     "BNGE_FACTS_LOG": (ROUTE, "roads: a log line per cell's facts"),
+    "BNGE_DEC_STATS": (ROUTE, "decisions (tq557 D3 S10): the archive's counters in the log at exit; records only"),
+    "BNGE_DEC_NS": (KEYED, "revisit (tq557 D3 S7): earthd's archive namespace handed to its workers; keyed but "
+                           "\"off\" keys as unset (blockcache._ENV_UNSET_AT): archive-off keys stay db446ba51's, "
+                           "\"dec:N\" / \"decseen:N\" keep keys of their own (DecNamespaceEnvKeyTest)"),
+    "BNGE_ES_BORDERS": (KEYED, "spainhouses: the border data the Spanish look goes by this run (earthd sets it with "
+                               "BNE_ES_HOUSES on only, and it keys then only; in revisit.code_key too)"),
     "BNGE_FARTRACE": (ROUTE, "blockworker: a trace"),
     "BNGE_FAST_BASE_V": (ROUTE, "earthd: the fast base speed for scheduling (A/B)"),
     "BNGE_FIN_WORKER": (ROUTE, "earthd: which process renders the finishes (A/B)"),
@@ -250,10 +284,12 @@ ENV_INVENTORY = {
     "BNGE_SERVER_CORES": (ROUTE, "cpupin: the server's cores (set by cpupin)"),
     "BNGE_SERVER_CORE_CLASS": (ROUTE, "cpupin: the core type (set by cpupin)"),
     "BNGE_SERVER_LOG": (ROUTE, "reportsend: the server log's path"),
+    "BNGE_SHADER_STAMP": (ROUTE, "launcher: whether the native game gets -noLoadShaderCache (Linux direct start)"),
     "BNGE_SHARE_BPS": (ROUTE, "mpshare: send rate"),
     "BNGE_SHARE_PREFETCH_M": (ROUTE, "mpshare: which cells are asked for"),
     "BNGE_SHARE_WAIT_S": (ROUTE, "mpshare: a wait for a cell coming"),
     "BNGE_SHED_MB": (ROUTE, "budget: the shed ceiling (A/B)"),
+    "BNGE_SOURCE_ID": (ROUTE, "revisit.SOURCE_ENV: the source fingerprint the code id is made of, for the workers"),
     "BNGE_SIM_BUMP": (ROUTE, "revisit.SIM_BUMP: in the code id; an older generation's blocks must still be found"),
     "BNGE_SMALL_COMPACT": (ROUTE, "earthd: the small machine's compact pools (process layout)"),
     "BNGE_SQUARE": (KEYED, "heightmap: the ground square's size, read beside BNGE_GROUND_SQUARE (block geometry)"),
@@ -271,6 +307,7 @@ ENV_INVENTORY = {
     "BNGE_WARM_READ": (ROUTE, "staging: files read ahead to warm the OS cache"),
     "BNGE_WIN_TRIM": (ROUTE, "budget: Windows working-set trim"),
     # --- route-only: new on this branch (NEW_ROUTE); none is set by any server start ---
+    "BNGE_RANGE_MAP": (ROUTE, "rangeread: a worker keeps its blocks as their files' mappings or as copies, the same bytes"),
     "BNGE_LIVE_LATE": (ROUTE, "earthd build_roads_geo: which pool runs a live road rebuild (same job, same args)"),
     "BNGE_LATE_PROCS": (ROUTE, "latework.processes: the late pool's process count (which process runs a job)"),
     "BNGE_ROAD_SLOTS": (ROUTE, "earthd: the road pool as n 1-process pools or one n-process executor (same jobs)"),
@@ -278,7 +315,13 @@ ENV_INVENTORY = {
     "BNGE_JOBTRACE": (ROUTE, "jobtrace.py (tq384 stage 0, set by no start): the opt-in job trace's directory; records only, no job argument, order or output reads it; stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_JOBTRACE_RUN": (ROUTE, "jobtrace.py: the trace's run id, made by its first process and inherited by its workers; records only"),
     "BNGE_SHORT_CLIMB": (ROUTE, "roads.py (tq408, set by no start): GeoTracker's short-retry climb; only when a short road tile is built again, never what; stripped from BNGE_SERVER_ENV's key too"),
+    "BNGE_DEM_LEDGER_KEY": (ROUTE, "demledger.py (tq334): the session answer ledger's loopback port and per-start secret, set by earthd's start only with a token (whose keys are per start already) and inherited by its workers; which process answers, never what is kept; masked in reports by its name"),
+    "BNGE_LOCKS_LOCAL": (ROUTE, "xproc.local_locks: the switch for where the lock and claim files go (auto/on/off); which file a lock is, never what is made; stripped from BNGE_SERVER_ENV's key too"),
+    "BNGE_XPROC_LOCAL": (ROUTE, "xproc: the run's folder for lock and claim files, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
+    "BNGE_XPROC_ROOT": (ROUTE, "xproc: the cache folder whose locks go to that folder, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
+    "BNGE_XPROC_WAITS": (ROUTE, "xproc.py / pools.py: per-run external lock wait folder; watchdog scheduling only, changes no kept byte"),
     # --- keyed ---
+    "BNGE_ROAD_ORDER": (KEYED, "earthd (tq528 D6, set by no start, default off): the default tier's road pool order (roads first, trees after a grace); not shown to change no kept byte (trees batch composition, who plans), and ROUTE would need blockcache._ENV_IGNORED, inside the closure"),
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
     "BNGE_3DMR_NO_REPOSITION": (KEYED, "threedmr: skips the model's repositioning (model placement)"),
     "BNGE_3DMR_NO_YAW": (KEYED, "threedmr: skips the model's yaw (model placement)"),
@@ -321,23 +364,28 @@ ENV_INVENTORY = {
     "BNGE_GPU_DECK": (KEYED, "gpu.rs: the Deck's GPU policy (GPU or CPU kernels)"),
     "BNGE_GPU_DRIVING": (KEYED, "gpu.rs: GPU while driving on the Deck (GPU or CPU kernels)"),
     "BNGE_GPU_LOG": (KEYED, "fast: GPU log lines; keyed as in 1.11.0"),
-    "BNGE_GPU_OWNER": (KEYED, _PER_RUN),
+    "BNGE_GPU_OWNER": (ROUTE, "the server's process id (fast.gpu_owner): which process may use the graphics card, never "
+                              "what a block holds"),
     "BNGE_GPU_PARK_S": (KEYED, "gpu.rs: when the GPU is parked (GPU or CPU kernels)"),
     "BNGE_GRADED_SHARE": (KEYED, _KEPT),
     "BNGE_GRAVITY_NMAX": (KEYED, "gravity: the EGM2008 degree (heights)"),
     "BNGE_GROUND_SQUARE": (KEYED, "heightmap: the ground square's size (block geometry)"),
     "BNGE_GUTTER_FETCH": (KEYED, "imagery: photo gutters fetched (photo pixels)"),
     "BNGE_HANDOVER_DUMP": (KEYED, "blockworker: a probe's dump; keyed as in 1.11.0"),
+    "BNGE_HK_BUILDINGS_WAIT": (KEYED, _KEPT),
+    "BNGE_HK_LAMPS_WAIT": (KEYED, _KEPT),
     "BNGE_HOST": (KEYED, "protocol: the native host on or off; keyed as in 1.11.0"),
     "BNGE_HOST_MERGE": (KEYED, _KEPT),
     "BNGE_HOST_RECORD": (KEYED, "protocol: a session recording; keyed as in 1.11.0"),
     "BNGE_HOST_RECORD_OUT": (KEYED, "protocol: ... with the answers; keyed as in 1.11.0"),
+    "BNGE_JOIN_WITNESS": (KEYED, "joinwit (tq557, the decisions builder only, set by no start): the join witness on, the roads decode cache off; witness runs get their own block keys"),
     "BNGE_L0_BLEND_POW": (KEYED, "l0roads: the provisional block's road blend"),
     "BNGE_L0_BLUR_M": (KEYED, "l0roads: the provisional block's road blur"),
     "BNGE_L0_GROUND": (KEYED, "l0roads: the provisional block's stand-in photo"),
     "BNGE_L0_REFRESH": (KEYED, "earthd: provisional blocks refreshed; keyed as in 1.11.0"),
     "BNGE_L0_ROADS": (KEYED, "l0roads: the provisional block's roads"),
     "BNGE_LATE": (KEYED, _KEPT + ": the late pool there or not (what gets kept)"),
+    "BNGE_LATE_GROUND": (KEYED, _KEPT + ": late ground published into the session (lateground.ON)"),
     "BNGE_LEAFTYPE": (KEYED, "winterpacks: the leaf-type pack version (output)"),
     "BNGE_LIDARZ": (KEYED, _KEPT + ": CDN lidar answers or local point clouds"),
     "BNGE_LIDARZ_URL": (KEYED, _KEPT + ": which published lidar answers"),
@@ -348,6 +396,7 @@ ENV_INVENTORY = {
     "BNGE_LOD": (KEYED, "farselect.rs: far LOD selection"),
     "BNGE_LOOP_RAISE": (KEYED, _KEPT),
     "BNGE_MAP_SOURCE": (KEYED, "mapdata: the map data's source"),
+    "BNGE_MIRROR_AUTO_PRUNE": (KEYED, "mapdata (tq1660): the mirror's background pruner started or not (tools/run_tests.py sets 0); keyed as any unclassified name is, not shown route-only"),
     "BNGE_MEMWATCH_LOG_S": (KEYED, _KEPT),
     "BNGE_MT_BINDINGS": (KEYED, "mtarchive: where the archive list is read; keyed as in 1.11.0"),
     "BNGE_NATIVE_THREADS": (KEYED, _KEPT + " (earthd sets it from the core split)"),
@@ -361,7 +410,8 @@ ENV_INVENTORY = {
     "BNGE_OVERTURE_DEDUP_ALWAYS": (KEYED, "overture: dedup policy; keyed as in 1.11.0"),
     "BNGE_OVERTURE_RELEASE": (KEYED, "overture: the map data release (launcher sets it)"),
     "BNGE_PADS_REFRESH": (KEYED, "earthd: pads refreshed while in use; keyed as in 1.11.0"),
-    "BNGE_PAGES_SESSION": (KEYED, _PER_RUN),
+    "BNGE_PAGES_SESSION": (ROUTE, "the run's folder of its weekly builds' names (pagesdata.start_session): the builds "
+                                  "are in the keys themselves (MapData.versions, else blockcache._own_run)"),
     "BNGE_PAINT_STATS": (KEYED, _KEPT),
     "BNGE_PAINT_WORKER": (KEYED, "earthd: which process paints; keyed as in 1.11.0"),
     "BNGE_PLANCACHE": (KEYED, _KEPT + ": also bypasses persisted and baked plans"),
@@ -401,9 +451,17 @@ IGNORED_UNREAD = {
     "BNGE_SHARE_PORT": "retired (no reader left)",
     "BNGE_MCP_URL": "read by tools/mcp.py only (a dev tool, not the server)",
 }
-# Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once; no server start sets one).
+# (BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT are the exception to "set by no start": earthd sets them for its own workers,
+# from BNGE_LOCKS_LOCAL; where lock files go, never what is made.)
+# Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once). The server start sets
+# only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), BNGE_DEM_LEDGER_KEY in a tokened
+# session, and BNGE_PAGES_SESSION and BNGE_GPU_OWNER, whose values are new at every start (keyed, no start found a
+# block of an earlier one); none of the others.
 NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
-                       "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB"})
+                       "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
+                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_XPROC_WAITS",
+                       "BNGE_DEC_STATS", "BNGE_CACHE_WALK_BACKGROUND", "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
+                       "BNGE_RANGE_MAP", "BNGE_SHADER_STAMP", "BNGE_SOURCE_ID", "BNGE_SHAREDMEM"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
@@ -483,7 +541,9 @@ class BlockEnvKeyTest(unittest.TestCase):
     def test_keyed_names_move_the_key(self):
         """Each keyed name set, to '' too, gives its own env_key (from an environment with no BNGE_* at all)."""
         import blockcache
-        with mock.patch.dict(os.environ, self._clean(), clear=True):
+        import spainhouses
+        with mock.patch.dict(os.environ, self._clean(), clear=True), mock.patch.object(spainhouses, "ON", True):
+            # (BNGE_ES_BORDERS: keyed with the look on only, test_spains_borders_key_only_with_the_look_on)
             base = blockcache.env_key()
             self.assertEqual(base, ())
             for name, (kind, _) in sorted(ENV_INVENTORY.items()):
@@ -500,6 +560,18 @@ class BlockEnvKeyTest(unittest.TestCase):
                             continue
                         self.assertNotIn(k, seen)
                         seen.add(k)
+
+    def test_spains_borders_key_only_with_the_look_on(self):
+        """BNGE_ES_BORDERS left by another run, or set by hand, with BNE_ES_HOUSES off: the key as without it."""
+        import blockcache
+        import spainhouses
+        with mock.patch.dict(os.environ, self._clean(), clear=True):
+            base = blockcache.env_key()
+            with mock.patch.dict(os.environ, {"BNGE_ES_BORDERS": "x"}):
+                with mock.patch.object(spainhouses, "ON", False):
+                    self.assertEqual(blockcache.env_key(), base)
+                with mock.patch.object(spainhouses, "ON", True):
+                    self.assertNotEqual(blockcache.env_key(), base)
 
     def test_route_only_names_leave_the_key(self):
         """Each route-only (and ignored-unread) name, for every value, alone and all at once, keys as unset; set beside
@@ -634,6 +706,83 @@ class BridgeLaneKeyTest(unittest.TestCase):
                 self.assertEqual(blockcache.env_key(), unset, value)
         with mock.patch.dict(os.environ, dict(base, BNGE_BRIDGE_LANE="0", BNGE_SOME_OUTPUT_SETTING="1"), clear=True):
             self.assertNotEqual(blockcache.env_key(), unset, "another BNGE_ setting still keyed")
+
+
+class DemLedgerKeyTest(unittest.TestCase):
+    """tq334's ledger variable (demledger.ENV, "port:secret", new each start) enters no terrain block or chunk key and no
+    place note's name: set or unset, one blockcache.env_key(), so a tokened start's notes are not a new set per start
+    and the secret is never in a key (design check P2-1)."""
+
+    def test_ledger_env_keys_as_unset(self):
+        import blockcache
+        import demledger
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+        for value in ("40000:" + "ab" * 32, "1:" + "00" * 32, ""):
+            with mock.patch.dict(os.environ, dict(base, **{demledger.ENV: value}), clear=True):
+                self.assertEqual(blockcache.env_key(), unset, value)
+                self.assertNotIn(demledger.ENV, repr(blockcache.env_key()))
+        self.assertIn(demledger.ENV, blockcache._ENV_IGNORED)
+
+
+class DecNamespaceEnvKeyTest(unittest.TestCase):
+    """tq557 D3-5: earthd exports BNGE_DEC_NS in every run since D3-1; "off" (archive off, a cache that never had it
+    on: every default player) keys as unset, so their block keys and place notes are db446ba51's byte for byte;
+    "dec:N" (archive on) and "decseen:N" (archive off on a cache that had it on) move them, as the revisit keys move;
+    epoch 2 (tq557 iso-C) keys apart from epoch 1's (fc0e80793's "dec:1" / "decseen:1")."""
+
+    # blockcache.env_key() of db446ba51 (D1 fix, before D3), run in a scratch copy for each environment below
+    GOLDEN_446 = (
+        ({}, ()),
+        ({"BNGE_DECISIONS": "off"}, (("BNGE_DECISIONS", "off"),)),
+        ({"BNGE_DECISIONS": "off", "BNGE_ROADS_IN_GROUND": "1", "BNGE_SERVER_ENV": "BNGE_X=1"},
+         (("BNGE_DECISIONS", "off"), ("BNGE_ROADS_IN_GROUND", "1"), ("BNGE_SERVER_ENV", "BNGE_X=1"))),
+    )
+
+    def _clean(self):
+        return {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+
+    def test_archive_off_keys_are_db446ba51s(self):
+        import blockcache
+        for env, want in self.GOLDEN_446:
+            for ns in ("off", " off ", None):
+                extra = {} if ns is None else {revisit.NS_ENV: ns}
+                with self.subTest(env=env, ns=ns), mock.patch.dict(os.environ, dict(self._clean(), **env, **extra),
+                                                                   clear=True):
+                    self.assertEqual(blockcache.env_key(), want)
+                    self.assertEqual(revisit._ns_parse(ns or "off"), (), "\"off\" is the plain namespace")
+
+    def test_earthds_export_keys_as_unset_when_off(self):
+        """earthd's own export (namespace_value of the namespace it decides) on a cache without decisions/."""
+        import blockcache
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, dict(self._clean(), BNGE_DECISIONS="off"), clear=True):
+            unset = blockcache.env_key()
+            revisit._NS_MEMO.clear()
+            try:
+                os.environ[revisit.NS_ENV] = revisit.namespace_value(revisit.namespace(d))
+            finally:
+                revisit._NS_MEMO.clear()
+            self.assertEqual(os.environ[revisit.NS_ENV], "off")
+            self.assertEqual(blockcache.env_key(), unset)
+
+    def test_archive_on_and_seen_keep_keys_of_their_own(self):
+        import blockcache
+        with mock.patch.dict(os.environ, dict(self._clean(), BNGE_DECISIONS="off"), clear=True):
+            seen = {blockcache.env_key()}
+            self.assertEqual(revisit.DEC_EPOCH, 2, "tq557 iso-C")
+            for ns in (("dec", 1), ("decseen", 1), ("dec", revisit.DEC_EPOCH), ("decseen", revisit.DEC_EPOCH),
+                       ("dec", revisit.DEC_EPOCH + 1)):
+                v = revisit.namespace_value(ns)
+                with self.subTest(ns=v), mock.patch.dict(os.environ, {revisit.NS_ENV: v}):
+                    k = blockcache.env_key()
+                    self.assertIn((revisit.NS_ENV, v), k)
+                    self.assertNotIn(k, seen)
+                    seen.add(k)
+        self.assertNotIn(revisit.NS_ENV, blockcache._ENV_IGNORED, "keyed, but \"off\" as unset")
+        self.assertEqual(blockcache._ENV_UNSET_AT, {revisit.NS_ENV: revisit.namespace_value(())})
 
 
 class ElevationKeyTest(unittest.TestCase):

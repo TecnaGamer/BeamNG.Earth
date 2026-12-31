@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
+from collections import OrderedDict
 from unittest.mock import patch
 
 import numpy as np
@@ -35,6 +36,113 @@ def curved(chunks, m="line_white"):
 
 
 class CurbCornerPaintTest(unittest.TestCase):
+    def test_concurrent_pad_readers_both_inherit_a_failed_shard(self):
+        self._concurrent_pad_readers(lidar=False)
+
+    def test_concurrent_pad_readers_both_inherit_missing_lidar(self):
+        self._concurrent_pad_readers(lidar=True)
+
+    def _concurrent_pad_readers(self, lidar):
+        import drivefeat
+        import revisit
+        from concurrent.futures import Future, ThreadPoolExecutor
+        from threading import Event
+
+        reading, waiting = Event(), Event()
+
+        class TrackedFuture(Future):
+            def result(self, *args, **kwargs):
+                waiting.set()
+                return super().result(*args, **kwargs)
+
+        def fail(*args):
+            reading.set()
+            if not waiting.wait(5.):
+                raise AssertionError("second pad reader did not join the in-flight build")
+            revisit.fault(lidar=lidar)
+            return None
+
+        f = features([[(10, 80), (50, 80)]], ["residential"])
+        roads.road_specs(f)
+
+        def read():
+            with revisit.scope() as build:
+                roadcorners.source([f], frame=FRAME)
+            return build.complete
+
+        with patch.object(drivefeat, "ENDS", True), patch.object(roadcorners, "Future", TrackedFuture), \
+                patch.object(roadcorners, "_CACHE", OrderedDict()), patch.object(roadcorners, "_PENDING", {}), \
+                patch("roadends._nodes_ll", side_effect=fail) as fetch, ThreadPoolExecutor(2) as pool:
+            owner = pool.submit(read)
+            self.assertTrue(reading.wait(5.))
+            waiter = pool.submit(read)
+            self.assertFalse(owner.result(timeout=10.))
+            self.assertFalse(waiter.result(timeout=10.))
+            self.assertEqual(fetch.call_count, 1)
+            self.assertFalse(roadcorners._CACHE)
+
+    def test_a_warm_ground_parts_memo_does_not_hide_missing_lidar_from_paint(self):
+        import paintlist
+        import revisit
+
+        f = tee()
+        roads.ground_parts(f, 0)
+        self.assertIn((0, "ground"), f._parts_by_level)
+        f._lidar_rule = True
+        paint = paintlist.cell_set(FRAME, [f])
+        with patch.object(roadcorners, "_CACHE", OrderedDict()), revisit.scope() as build:
+            paint.corners(-128., -128., 256., [f])
+            self.assertGreater(build.lidar, 0)
+            self.assertFalse(paint.corner_groups)
+            self.assertFalse(roadcorners._CACHE)
+
+    def test_failed_drive_shard_is_retried_and_paint_mask_and_kerbs_share_pads(self):
+        import drivefeat
+        import drivetags
+        import revisit
+        import roadends
+
+        for in_ground in (False, True):
+            with self.subTest(in_ground=in_ground), patch.object(drivefeat, "ENDS", True), \
+                    patch.object(roads, "ROADS_IN_GROUND", in_ground), patch.object(roadcorners, "_CACHE", OrderedDict()), \
+                    patch("countrybounds.bundled", return_value=SimpleNamespace(at=lambda *_: "US")):
+                f = features([[(10, 80), (50, 80)]], ["residential"], widths=[(0, 6.)])
+                f.attrs["osm_sidewalk"] = np.array(["separate"])
+                lat, lon, _ = FRAME.enu_to_geodetic(50., 80., 0.)
+                tags = drivetags.DriveTags(None, None)
+                shard = {"nodes": [[123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20"}]]}
+                with patch.object(tags, "version", return_value="pinned"), \
+                        patch.object(tags, "shard", side_effect=[None, shard]) as read, \
+                        patch.object(drivetags, "DEFAULT", [tags]):
+                    with revisit.scope() as failed:
+                        self.assertEqual(surface.corner_pads(FRAME, 0., 0., 256., [f]), [])
+                    self.assertFalse(failed.complete)
+                    self.assertFalse(roadcorners._CACHE)
+                    with revisit.scope() as retried:
+                        pads = surface.corner_pads(FRAME, 0., 0., 256., [f])
+                    self.assertTrue(retried.complete, retried.why_not())
+                    self.assertEqual(len(pads), 1)
+                    walks = []
+                    chunks = roads.build_tile(FRAME, 0, 0, [f], flat, walks=walks)
+                    self.assertEqual(read.call_count, 2, "the tile must reuse the ground's entry")
+                self.assertTrue(any(w.get("w") == roadends.CIRCLE_KERB_W for w in walks))
+                fills = [c for c in chunks if c.get("poly") and c["m"] == roads.look_of(roads.road_specs(f)[0])["m"]]
+                self.assertEqual(bool(fills), not in_ground)
+                sf = SimpleNamespace(urban=None)
+                with patch.object(surface, "_square_roads", return_value=[f]), \
+                        patch.object(surface, "_square_pads", return_value=[]), \
+                        patch.object(surface, "_square_lots", return_value=[]), \
+                        patch.object(surface, "_photo_pavement", return_value=None):
+                    mask = surface.road_mask(FRAME, 0., 0., 256., 256, sf)
+                self.assertGreater(mask[256 - 87, 50], 0, "pavement beyond the carriageway under the circle's kerb")
+                # Material paint uses its own frame, so allow another read of the same pinned shard.
+                with patch.object(tags, "version", return_value="pinned"), \
+                        patch.object(tags, "shard", return_value=shard), patch.object(drivetags, "DEFAULT", [tags]):
+                    yy, xx = np.meshgrid(np.arange(76., 93.), np.arange(42., 59.), indexing="ij")
+                    la, lo, _ = FRAME.enu_to_geodetic(xx, yy, 0.)
+                    paint = surface.paint_roads(np.full(xx.shape, surface.LAWN), la, lo, [f], 1.)
+                self.assertEqual(paint[11, 8], surface.ROAD_MATERIAL["paved"])
+
     def test_curb_return_fill_painted_in_the_road_tone(self):
         """The user, 2026-11-11: "side walk corners still need improvment, you can tell because the road paint is a
         diffrent shape": the asphalt between a curb return's arc and the old square corner is painted with the roads,
@@ -56,6 +164,24 @@ class CurbCornerPaintTest(unittest.TestCase):
         self.assertLess(np.abs(photo[r, c].astype(int) - road).max(), 6, "in the road's colour")
         far = int(round((32.0 - (hw + 6.0)) * 4)), int(round((hw + 6.0 + 32.0) * 4))
         np.testing.assert_array_equal(photo[far], image[far], "the block's corner beyond the arc: the photo")
+
+    def test_grading_uses_the_shared_mapped_pad(self):
+        import drivefeat
+        import mapcells
+        import roadends
+        from test_grading import FakeMD
+
+        f = features([[(10, 80), (55, 80)]], ["residential"], widths=[(0, 6.)])
+        lat, lon, _ = FRAME.enu_to_geodetic(55., 80., 0.)
+        node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20"})
+        g = grading._Planner(FRAME, FakeMD(f), flat)
+        with patch.object(drivefeat, "ENDS", True), patch.object(roadends, "_nodes_ll", return_value=[node]), \
+                patch.object(roadcorners, "source", wraps=roadcorners.source) as source:
+            _, plans, _ = g._make_cell_roads(mapcells.cell_of(float(lat), float(lon)))
+        source.assert_called_once()
+        pads = [plan for fid, plan in plans if fid.startswith("drivepad:") and ":flare:" not in fid]
+        self.assertEqual(len(pads), 1)
+        np.testing.assert_allclose(np.linalg.norm(pads[0].xy - (55., 80.), axis=1), 5., atol=0.001)
 
 
 class PavementCornerTest(unittest.TestCase):
@@ -212,6 +338,26 @@ class PavementCornerTest(unittest.TestCase):
         self.assertTrue(road[53, 75], "... and on the corner's")
         self.assertFalse(road[44, 84], "(10, 10) stays free")
 
+    def test_no_trees_beside_a_small_islands_kerb(self):
+        """A one-way loop's island (Irvine, 33.72056,-117.77967): its pointed noses past the rounded kerb are asphalt, a
+        palm stood on one."""
+        f = features([[(-24, 0), (0, -9), (24, 0)], [(24, 0), (0, 9), (-24, 0)]], ["tertiary"] * 2)
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        lon, lat = FRAME.lon0, FRAME.lat0
+        around = (lon - 0.001, lat - 0.001, lon + 0.001, lat + 0.001)
+        noses = roadcorners.island_noses([f], lonlat_bounds=around)
+        self.assertEqual(len(noses), 1)
+        kerb = np.column_stack(FRAME.geodetic_to_enu(noses[0][1][0], noses[0][1][1], np.zeros(len(noses[0][1][0])))[:2])
+        mx, my = vegetation._to3857(lon, lat)
+        scale = 1 / np.cos(np.radians(lat))
+        chm = SimpleNamespace(x0=mx - 32 * scale, y0=my + 32 * scale, dx=0.5 * scale, dy=0.5 * scale)
+        mask = np.zeros((128, 128), bool)
+        vegetation._mask_corners([f], (mask,), chm, around)
+        at = int(np.ceil((32.0 + kerb[:, 0].max() + 1.0) / 0.5))
+        self.assertTrue(mask[64, at], "past the kerb's nose, inside the loop")
+        self.assertFalse(mask[64, 64], "the island itself stays free")
+        self.assertFalse(mask[10, 64], "outside the loop too")
+
 
 class PassageTest(unittest.TestCase):
     """A bus station's drive lanes are the map's roads in the corners and specs, for the road tiles and the trees alike
@@ -341,6 +487,20 @@ class RuralTeeTest(unittest.TestCase):
         us = self.build("US")
         self.assertEqual(len(curved(us)), 0)
         self.assertEqual(len(curved(us, DECAL)), 2)
+
+    def test_no_gravel_edge_round_the_mouth_of_a_mapped_driveway(self):
+        # (its straight sides have none either, #2162; an alley's mouth keeps the two arcs)
+        def arcs(service):
+            f = tee()
+            f.attrs["class"] = np.array(["residential", "service"])
+            f.attrs["osm_service"] = np.array(["", service])
+            chunks = [c for t in (0, -1) for c in roads.build_tile(FRAME, t, 0, [f], flat, walks=[], country="US")]
+            lines = [np.array([q[:2] for q in c["n"]], float) for c in chunks if c["m"] == DECAL]
+            # (a service road's corners are small, fewer nodes than curved() asks: told by their turn)
+            return sum(np.dot(p[1] - p[0], p[-1] - p[-2]) < 0.5 * np.linalg.norm(p[1] - p[0]) *
+                       np.linalg.norm(p[-1] - p[-2]) for p in lines)
+        self.assertEqual(arcs("alley"), 2)
+        self.assertEqual(arcs("driveway"), 0)
 
     def test_straight_edges_end_at_the_tangents(self):
         chunks = self.build("DE")

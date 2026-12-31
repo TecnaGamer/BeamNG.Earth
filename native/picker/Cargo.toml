@@ -1,0 +1,16 @@
+[package]
+name = "earth-picker"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Same Microsoft bindings and version as earthfast. Keep Shell out of the server.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.58.0", default-features = false, features = [
+    "Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell",
+    "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+strip = true

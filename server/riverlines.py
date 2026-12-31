@@ -22,7 +22,6 @@ the banks, else WIDTH_M by class.
 """
 import hashlib
 import json
-import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -41,6 +40,7 @@ WIDTH_M = {"river": 12.0, "stream": 4.0, "canal": 8.0}         # without an outl
 WIDTH_MAX_M = 2000.0        # m: wide rivers (the Susquehanna at Harrisburg: ~1 km)
 WIDTH_OUTLIER = 4.0         # a node at most this times its river's median width (_nodes)
 WIDTH_STEP_M = 4.0          # the banks searched this finely
+WIDTH_LOOK = (12, 60)       # samples looked at first, then next (then all the others): _widths
 WIDTH_PAD, WIDTH_PAD_M = 1.1, 2.0   # a River this much wider than the bed: no carved edge left uncovered
 CHANNEL_PROBE_M = 3.0
 MEDIAN_N = 5
@@ -67,27 +67,13 @@ class RoadClearance:
     bucketed on a CLEAR_GRID_M grid."""
 
     def __init__(self, segs):
-        self.segs = np.asarray(segs, np.float64).reshape(-1, 5)
-        self.grid = {}
-        if not len(self.segs):
-            return
-        # every segment's grid squares at once (a loop per segment and square: with from_features' loop per point the
-        # main process's busiest job of a motorway drive, 9 % of its time, made again for every 1.6 km, 2026-11-17)
-        g = CLEAR_GRID_M
-        x0, y0, x1, y1, hw = self.segs.T
-        gx0 = np.floor((np.minimum(x0, x1) - hw) / g).astype(np.int64)
-        gx1 = np.floor((np.maximum(x0, x1) + hw) / g).astype(np.int64)
-        gy0 = np.floor((np.minimum(y0, y1) - hw) / g).astype(np.int64)
-        gy1 = np.floor((np.maximum(y0, y1) + hw) / g).astype(np.int64)
-        nx, ny = gx1 - gx0 + 1, gy1 - gy0 + 1
-        k = np.repeat(np.arange(len(self.segs)), nx * ny)
-        at = np.arange(len(k)) - np.repeat(np.cumsum(nx * ny) - nx * ny, nx * ny)    # a square's place in its segment's
-        gx, gy = gx0[k] + at // ny[k], gy0[k] + at % ny[k]
-        order = np.lexsort((k, gy, gx))
-        gx, gy, k = gx[order], gy[order], k[order]
-        first = np.flatnonzero(np.r_[True, (gx[1:] != gx[:-1]) | (gy[1:] != gy[:-1])])
-        for a, b in zip(first.tolist(), np.r_[first[1:], len(k)].tolist()):
-            self.grid[(int(gx[a]), int(gy[a]))] = k[a:b].tolist()
+        self.segs = np.require(segs, np.float64, "CA").reshape(-1, 5)
+        self._index = _river_index().RiverRoadGrid(self.segs, CLEAR_GRID_M)
+
+    @property
+    def grid(self):
+        """The original bucket mapping, materialized only for inspection."""
+        return self._index.snapshot()
 
     @staticmethod
     def cell_segs(frame, f):
@@ -129,27 +115,9 @@ class RoadClearance:
         return cls(np.concatenate(segs) if segs else np.zeros((0, 5), np.float64))
 
     def __call__(self, pts, search_m=60.0):
-        """The distance (m) from each point (n, 2) to the nearest road edge within search_m (else inf)."""
-        pts = np.asarray(pts, np.float64).reshape(-1, 2)
-        out = np.full(len(pts), np.inf)
-        g = CLEAR_GRID_M
-        r = int(math.ceil(search_m / g))
-        for k, (px, py) in enumerate(pts):
-            gx, gy = int(math.floor(px / g)), int(math.floor(py / g))
-            cand = set()
-            for dx in range(-r, r + 1):
-                for dy in range(-r, r + 1):
-                    cand.update(self.grid.get((gx + dx, gy + dy), ()))
-            if not cand:
-                continue
-            s_ = self.segs[sorted(cand)]
-            ax, ay, bx, by, hw = s_.T
-            vx, vy = bx - ax, by - ay
-            L2 = np.maximum(vx * vx + vy * vy, 1e-9)
-            t = np.clip(((px - ax) * vx + (py - ay) * vy) / L2, 0.0, 1.0)
-            d = dnp.hypot(ax + t * vx - px, ay + t * vy - py) - hw
-            out[k] = max(0.0, float(d.min()))
-        return out
+        """The minimum edge distance among road buckets within ceil(search_m / CLEAR_GRID_M), else inf."""
+        pts = np.require(pts, np.float64, "CA").reshape(-1, 2)
+        return self._index.distances(self.segs, pts, search_m)
 
 
 @dataclass(frozen=True)
@@ -160,8 +128,7 @@ class River:
     nodes: tuple            # ((x, y, z, width, depth), ...) in the anchor frame, downstream order
 
     def to_msg(self):
-        return [self.key, self.kind, self.flow,
-                [[round(x, 2), round(y, 2), round(z, 2), round(w, 1), round(d, 1)] for x, y, z, w, d in self.nodes]]
+        return [self.key, self.kind, self.flow, _flow_native().river_node_message(self.nodes)]
 
 
 def underground(f, i):
@@ -193,60 +160,32 @@ def _kind(sub, cls):
     return "river" if sub == "river" else "stream"
 
 
+def _river_index():
+    fast.require(703, "river road clearance and way chains")
+    if getattr(fast._ef, "RIVER_INDEX_ABI", None) != 1:
+        raise fast.NativeMissing(f"river index needs RIVER_INDEX_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def chains(ways):
     """Ways [(id, kind, lonlat (k, 2))] chained where one continues another (its last point is the
     next one's first and no other way starts or ends there), in flow order: [(ids, kind, lonlat)]."""
-    def key(p):
-        return (round(float(p[0]), 7), round(float(p[1]), 7))
-    starts, ends = {}, {}
-    for w in ways:
-        starts.setdefault(key(w[2][0]), []).append(w)
-        ends.setdefault(key(w[2][-1]), []).append(w)
+    return _river_index().river_chains(ways, np.concatenate)
 
-    def next_of(w):
-        k = key(w[2][-1])
-        s = starts.get(k, [])
-        if len(s) == 1 and len(ends.get(k, [])) == 1 and s[0][1] == w[1] and s[0] is not w:
-            return s[0]
-        return None
-    has_prev = set()
-    for w in ways:
-        n = next_of(w)
-        if n is not None:
-            has_prev.add(n[0])
-    out, used = [], set()
-    for w in sorted(ways, key=lambda w: w[0]):
-        if w[0] in has_prev or w[0] in used:
-            continue
-        ids, pts, cur = [], [], w
-        while cur is not None and cur[0] not in used:
-            used.add(cur[0])
-            ids.append(cur[0])
-            pts.append(cur[2] if not pts else cur[2][1:])
-            cur = next_of(cur)
-        out.append((tuple(ids), w[1], np.concatenate(pts)))
-    for w in ways:                      # loops (every way has a predecessor): each way alone
-        if w[0] not in used:
-            out.append(((w[0],), w[1], w[2]))
-    return out
+
+def _native():
+    fast.require(703, "river lines")
+    if getattr(fast._ef, "RIVER_LINES_ABI", None) != 1:
+        raise fast.NativeMissing(f"river lines need RIVER_LINES_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def _resample(xy, step):
-    seg = dnp.hypot(*np.diff(xy, axis=0).T)
-    s = np.r_[0.0, np.cumsum(seg)]
-    if s[-1] <= 0:
-        return xy[:1], s[:1]
-    n = max(2, int(math.ceil(s[-1] / step)) + 1)
-    t = np.linspace(0.0, s[-1], n)
-    return np.stack([dnp.interp(t, s, xy[:, 0]), dnp.interp(t, s, xy[:, 1])], -1), t
+    return _native().river_resample(np.require(xy, np.float64, "CA"), step)
 
 
 def _running_median(v, n):
-    if len(v) < 3:
-        return v.copy()
-    h = n // 2
-    p = np.pad(v, h, mode="edge")
-    return np.median(np.stack([p[i:i + len(v)] for i in range(n)]), axis=0)
+    return _native().river_smooth(np.require(v, np.float64, "CA"), n, 1)
 
 
 def plan(frame, x, y, cell_water, water_at, dem_at, outline_at=None, radius=None, level_at=None, road_clear=None,
@@ -324,24 +263,10 @@ def _confluences(rivers):
     """Where a river runs into a wider one (or a stream into a river), its nodes inside the other's ribbon
     are left out (two
     Rivers over each other: their ripples flow two ways, 2026-10-13); the wider one carries the water."""
-    rank_of = {"river": 0, "canal": 1, "stream": 2}     # a stream inside a river's outline measures the
-    # (by the median width: at its mouth the width probed across a tributary's outline runs on along the river it
-    # joins, the Vitba's 780 m at Vitebsk, so by its widest node it outranked the Daugava, whose nodes there were
-    # left out: no water under Castle Street's bridge, GitHub #323)
-    order = sorted(range(len(rivers)), key=lambda k: (rank_of[rivers[k]["kind"]],   # river's width there
-                                                     -float(np.median(rivers[k]["width"])), rivers[k]["ids"]))
-    for rank, k in enumerate(order):
-        rv = rivers[k]
-        for w in order[:rank]:
-            big = rivers[w]
-            if len(big["centre"]) < 2:
-                continue
-            a, b = big["centre"][:-1], big["centre"][1:]
-            hw = (big["width"][:-1] + big["width"][1:]) / 4.0
-            if len(rv["centre"]):
-                fast.require(1, "points_near_segments")
-                f64 = lambda x: np.ascontiguousarray(x, np.float64)     # noqa: E731
-                rv["into"] |= fast._ef.points_near_segments(f64(rv["centre"]), f64(a), f64(b), f64(hw))
+    channels = [(rv["kind"], rv["ids"], np.require(rv["centre"], np.float64, "CA"),
+                 np.require(rv["width"], np.float64, "CA")) for rv in rivers]
+    for rv, mask in zip(rivers, _native().river_confluences(channels)):
+        rv["into"] |= mask
 
 
 def _nodes(frame, ids, kind, pts, water_at, dem_at, outline_at, level_at=None, road_clear=None):
@@ -385,39 +310,17 @@ def _clear_of_roads(rv, road_clear):
     return rv
 
 
+def _flow_native():
+    fast.require(703, "river pieces")
+    if getattr(fast._ef, "RIVER_FLOW_ABI", None) != 1:
+        raise fast.NativeMissing(f"river pieces need RIVER_FLOW_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _pieces(rv, x, y, r):
-    ids, kind, pts, centre, z, width, depth = (rv[k] for k in ("ids", "kind", "pts", "centre", "z", "width",
-                                                               "depth"))
-    near = dnp.hypot(pts[:, 0] - x, pts[:, 1] - y) <= r + PIECE_M / 2
-    gone = rv["wet"] | rv["into"]       # a lake, the sea or a wider river carries the water there
-    keep = ~gone & near
-    # one node on into the water it flows into (and out of), so they meet without a gap
-    ext = keep.copy()
-    ext[1:] |= keep[:-1] & gone[1:] & near[1:]
-    ext[:-1] |= keep[1:] & gone[:-1] & near[:-1]
-    keep = ext
-    sq = np.floor(pts / PIECE_M).astype(np.int64)
-    out = []
-    base = hashlib.sha1("|".join(ids).encode()).hexdigest()[:10]
-    i, n = 0, len(pts)
-    while i < n:
-        if not keep[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < n and keep[j + 1] and tuple(sq[j + 1]) == tuple(sq[i]):
-            j += 1
-        # the piece and the first node of the next: they share a node, never a segment (two Rivers over
-        # the same stretch drew by turns as the camera moved, 2026-10-13)
-        a, b = i, (j + 1 if (j + 1 < n and keep[j + 1]) else j)
-        if b > a:
-            nodes = tuple((float(centre[k, 0]), float(centre[k, 1]), float(z[k]), float(width[k]), float(depth[k]))
-                          for k in range(a, b + 1))
-            # the key names the piece and its nodes: a piece whose nodes changed is made again by the mod
-            h = hashlib.sha1(repr([tuple(round(v, 1) for v in nd) for nd in nodes]).encode()).hexdigest()[:6]
-            out.append(River(f"R{base}_{sq[i][0]}_{sq[i][1]}_{i}_{h}", kind, FLOW_MS[kind], nodes))
-        i = j + 1
-    return out
+    kind = rv["kind"]
+    rows = _flow_native().river_piece_rows(rv, (x, y, r, PIECE_M), hashlib.sha1)
+    return [River(key, kind, FLOW_MS[kind], nodes) for key, nodes in rows]
 
 
 def _widths(frame, kind, pts, outline_at):
@@ -435,12 +338,19 @@ def _widths(frame, kind, pts, outline_at):
     side = []
     for sgn in (1.0, -1.0):
         s = np.zeros(len(pts))
-        if len(hi):
-            q = pts[hi, None, :] + sgn * nrm[hi, None, :] * steps[None, :, None]       # [n, s, 2]
-            inside = np.asarray(outline_at(*_lalo(frame, q.reshape(-1, 2))), bool).reshape(len(hi), len(steps))
-            # the distance to the first sample outside the outline
-            first_out = np.where(inside.all(axis=1), len(steps) - 1, np.argmin(inside, axis=1))
-            s[hi] = steps[first_out]
+        s[hi] = steps[-1]
+        # the distance to the first sample outside the outline, looked for outward from the node: nearly every bank is
+        # within the first few of the 1 km (all of them, at every node, were most of a river's planning)
+        still, k0 = hi, 0
+        for k1 in (*WIDTH_LOOK, len(steps)):
+            st = steps[k0:k1]
+            if not len(still) or not len(st):
+                break
+            q = pts[still, None, :] + sgn * nrm[still, None, :] * st[None, :, None]       # [n, s, 2]
+            inside = np.asarray(outline_at(*_lalo(frame, q.reshape(-1, 2))), bool).reshape(len(still), len(st))
+            out = ~inside.all(axis=1)
+            s[still[out]] = st[np.argmin(inside[out], axis=1)]
+            still, k0 = still[~out], k1
         side.append(s)
     left, right = side
     measured = left + right
@@ -454,12 +364,7 @@ def _widths(frame, kind, pts, outline_at):
 def _smooth(v):
     """A running median, then a running mean over SMOOTH_N nodes: a centre or a width that changes from
     node to node folds a River's surface over itself (stretched, streaky texture, 2026-10-13)."""
-    v = _running_median(v, MEDIAN_N)
-    if len(v) < 3:
-        return v
-    h = SMOOTH_N // 2
-    p = np.pad(v, h, mode="edge")
-    return dnp.convolve(p, np.ones(SMOOTH_N) / SMOOTH_N, mode="valid")
+    return _native().river_smooth(np.require(v, np.float64, "CA"), MEDIAN_N, SMOOTH_N)
 
 
 def _lalo(frame, xy):

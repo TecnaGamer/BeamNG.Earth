@@ -517,8 +517,13 @@ class SeatLateWaitTest(unittest.TestCase):
                 self.assertNotIn(SKEY, s.hm)
                 self.assertEqual(s.roads_need.get(SKEY), "seat")        # (outlives the block ...)
                 self.assertIs(s.block_pool(SKEY, earthd.LANE_PREFETCH, None), s.block_pool_)   # (... and routes nothing)
-        src_prune = inspect.getsource(earthd.Server.prune)
-        self.assertIn("busy.update(k[0] for k in self.hm_inflight)", src_prune)
+        # (prune's busy set, retirement.rs: an old anchor stays while one of its blocks is in flight, and goes after)
+        old = types.SimpleNamespace(far_owner={}, far_deleting={}, far_waiters={}, hm_inflight={(1, 0.0, 0.0): None},
+                                    prov_info={}, anchors={1: types.SimpleNamespace(), 9: types.SimpleNamespace()},
+                                    connections=[], tiles={}, lod_errs={}, tex_rev={})
+        self.assertEqual(earthd.Server._retirement().anchor_retire(old, 9)[0], [])
+        old.hm_inflight.clear()
+        self.assertEqual([b[0] for b in earthd.Server._retirement().anchor_retire(old, 9)[0]], [1])
 
     def test_eviction_keeps_a_block_being_rebuilt(self):
         s, anchor, pool = _seat_server(hm={SKEY: dict(SHORT_BLOCK), (1, 0.0, 0.0): {"ter": "a"}})
@@ -545,6 +550,20 @@ class SeatLateWaitTest(unittest.TestCase):
         self.assertTrue(_late_job(late.calls[0]))
         self.assertEqual(s.block_pool_.calls, [])
         self.assertEqual(late.recycled, [])
+
+    def test_a_rebuild_hands_on_the_kept_seat(self):
+        """The last build's deck seat goes with the job that builds the block again (blockworker._build seat_kept); a
+        first build, or one after a build that kept none, has none."""
+        _SeatPatches(self)
+        for hm, want in (({SKEY: {"ter": "a", "seatKept": {"guard": b"g"}}}, {"guard": b"g"}),
+                         ({SKEY: {"ter": "a"}}, None), ({}, None)):
+            with self.subTest(hm=hm):
+                s, anchor, pool = _seat_server(late=None, hm=hm)
+                self.addCleanup(pool.shutdown)
+                got, submit = [], s.block_pool_.submit
+                s.block_pool_.submit = lambda *a, **k: (got.append(k.get("seat_kept")), submit(*a, **k))[1]
+                self._make(s, anchor)
+                self.assertEqual(got, [want])
 
     def test_queued_late_job_given_up_when_the_block_leaves_hm(self):
         _SeatPatches(self)

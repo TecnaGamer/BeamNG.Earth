@@ -373,7 +373,14 @@ def sha256_of(path):
     return h.hexdigest()
 
 
-def download(net, current, path=None, progress=None):
+OFFER_CHANGED = "The available BeamNG.Earth version changed. Review the current update and try again."
+
+
+class UpdateOfferChanged(UpdateError):
+    """The release no longer matches the version offered for confirmation."""
+
+
+def download(net, current, path=None, progress=None, *, expected_version=None):
     """Download the latest release's file for the packaged app at path (default: this one) and install it. Linux: the
     AppImage is replaced in place (the verified real path is returned). Windows: the new file is put beside the running
     one and staged. Returns (version, the new file's path). progress(done bytes, total bytes) is called as it goes.
@@ -404,6 +411,8 @@ def download(net, current, path=None, progress=None):
     if got is None:
         raise UpdateError("the latest release has no download for this system")
     version, name, url, size, digest = got
+    if expected_version is not None and version != expected_version:
+        raise UpdateOfferChanged(OFFER_CHANGED)
     if not updates.newer(version, current):
         raise UpdateError(f"already up to date ({current})")
     if real:

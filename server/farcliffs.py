@@ -12,6 +12,7 @@ import logging
 from functools import lru_cache
 from pathlib import Path
 import sys
+import time
 import numpy as np
 import cliffmaterial as cm
 import clifftypes
@@ -45,14 +46,14 @@ def classify(built, frame, surface=None):
     qualify too; ordinary forest slopes and other known exclusions still win.
     """
     p, t = built.positions, built.tris
-    labels = np.full(len(t), -1, np.int8)
     import fast
     fast.require(CLIFF_KERNEL, "distant cliff selection")
+    fast.require_abi("FACE_AXIS_ABI", 1, "distant cliff selection")
     index, centers, forest_wall = fast._ef.cliff_far_candidates(
         np.ascontiguousarray(p, float), np.ascontiguousarray(t, np.int64),
         built.size / (built.grid.shape[0] - 1))
     if not len(index):
-        return labels
+        return np.full(len(t), -1, np.int8)
     centers += np.asarray(built.pos)
     lat,lon,_ = frame.enu_to_geodetic(*centers.T)
     classes = np.zeros(len(index),np.uint8)
@@ -62,10 +63,11 @@ def classify(built, frame, surface=None):
     # nearly vertical wall below as forest. Keep ordinary forest slopes excluded,
     # but allow its existing terrain faces to carry the lightweight rock surface.
     # This never permits crops, buildings, snow, water or wetlands.
-    families = clifftypes.far_families(lat, lon, classes, (*EXPOSED_CLASSES, FOREST_CLASS))
-    families[(classes == FOREST_CLASS) & ~forest_wall] = -1
-    labels[index] = families
-    return labels
+    families = clifftypes.select(lat, lon)
+    rules = [(r.family, r.far_slot, r.unknown_cover)
+             for r in clifftypes.TYPES if r.context == "natural"]
+    return fast._ef.cliff_far_labels(len(t), index, forest_wall, np.asarray(classes, np.uint8),
+                                    families, rules, EXPOSED_CLASSES, FOREST_CLASS)
 
 
 def projection_axes(positions, tris, labels):
@@ -75,7 +77,7 @@ def projection_axes(positions, tris, labels):
         np.ascontiguousarray(tris, np.int64), np.ascontiguousarray(labels, np.int8))
 
 
-def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M):
+def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M, encoded=False):
     """Blur the tile's existing satellite DDS, sample south-up UV.
 
     Bake the macro photo field into existing vertices: no new GPU textures,
@@ -94,6 +96,10 @@ def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M):
                 and struct.unpack_from('<I', data, 128)[0] == 72):
             data = data[:128] + struct.pack('<I', 71) + data[132:]
         with Image.open(io.BytesIO(data)) as im:
+            if encoded:
+                # The local tint already uses the photo's 8-bit encoding.
+                # Sample it directly without filtering the whole tile.
+                return _sample_colors(np.asarray(im.convert('RGB')), uv, periodic=False)
             sigma = max(0.0, blur_m*im.width/max(size,1))
             rgb = fast._ef.cliff_far_photo_field(np.asarray(im.convert('RGB')), sigma)
     except (OSError, ValueError) as e:
@@ -213,3 +219,130 @@ def geometry(built, frame, terrain_uv, terrain_uv2, terrain_material, surface=No
     result={key:np.concatenate(values) for key,values in arrays.items()}
     result['material']=[terrain_material,*MATERIALS]
     return result
+
+
+PROJECTED = 'bne_sheer_ground'
+
+
+def _weight_inputs(built, up):
+    import fast
+    fast.require(744, "distant cliff weights")
+    fast.require_abi("CLIFF_WEIGHT_ABI", 2, "distant cliff weights")
+    precision = built.planar.dtype == np.float32, up.dtype == np.float32
+    return fast._ef, np.require(built.planar, float, "CA"), np.require(up, float, "CA"), precision
+
+
+def _wall_weight(built, step, up):
+    import colormatch
+    ef, xy, slope, precision = _weight_inputs(built, up)
+    core, radius, sigma = ef.cliff_apron(xy, slope, built.grid.shape, step, precision)
+    # Keep the blur's pacing loop outside both native calls.
+    apron = colormatch.dilate(core, radius)
+    field = colormatch.dt_blur(apron[:, :, None], sigma)
+    return ef.cliff_wall_weights(xy, slope, built.size, field[:, :, 0], precision)
+
+
+def _ledge_weight(built, step, up):
+    """Recover short outcrops missed by averaged normals on the two finest grids."""
+    import sheerrock
+    ef, xy, slope, precision = _weight_inputs(built, up)
+    rise = sheerrock._rise_squared(built.grid)
+    return ef.cliff_ledge_weights(xy, slope, step, np.require(rise, requirements="CA"), precision)
+
+
+ROCK_FACTOR = 1.6      # the far rock layer's baseColorFactor (cliffmaterials.lua); the near wall's is 1
+
+
+def _rock_tint(cache_dir, lat, lon, built=None):
+    """The near wall's own colour (cliffcolors.rock_field) for the far rock layer. A photo still to come: the tile is
+    not kept, and says so (built.rock_pending: rockheal.py); none there: kept for a day."""
+    import cliffcolors
+    import revisit
+    rgb, missing = cliffcolors.rock_field(cache_dir, lat, lon)
+    if missing == 2:
+        revisit.fault(here=True)
+        if built is not None:
+            built.rock_pending = True
+    elif missing:
+        import sheerrock
+        revisit.expires(time.time() + sheerrock.NO_PHOTO_KEEP_S, here=True)
+    return cliffcolors.rock_tint(rgb) / ROCK_FACTOR
+
+
+def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None):
+    """Use the existing far surface beyond the streamed wall, never its skirts. cache_dir: the photo cache the rock's
+    colour comes from (None: neutral)."""
+    import fast
+    import sheerrock
+    import cliffcolors
+    if surface is None or texture is None or built.grid is None or len(built.grid) < 2 or abs(frame.lat0) >= 75:
+        return None
+    step = built.size / (len(built.grid) - 1)
+    if not 0 < step <= 16:
+        return None
+    fast.require(CLIFF_KERNEL, "distant cliff projection")
+    fast.require_abi("CLIFF_PROJECT_ABI", 1, "distant cliff projection")
+    ef = fast._ef
+    source_up = built.normals[:, 2]
+    up = np.require(source_up, float, "CA")
+    broad = ef.cliff_project_kind(up, step)
+    if broad is None:
+        return None
+    weight = _wall_weight(built, step, source_up) if broad else _ledge_weight(built, step, source_up)
+    if weight is None:
+        return None
+    p = np.ascontiguousarray(built.positions, float)
+    t = np.ascontiguousarray(built.tris, np.int64)
+    # Restrict geographic conversion and land-cover sampling to the
+    # candidate triangles. Include all three corners for exclusions.
+    plan = ef.cliff_project_sample(t, weight)
+    if plan is None:
+        return None
+    idx, sample = plan
+    lat, lon, height = frame.enu_to_geodetic(*(p[sample] + built.pos).T)
+    cover, complete = surface.classes(lat, lon, fetch=False)
+    if not complete:
+        import revisit
+        revisit.fault(here=True)
+    # Keep the cover query and retry bookkeeping outside the numeric kernels.
+    labels = ef.cliff_project_labels(p, t, idx, sample, up, weight, np.require(cover, float, "CA"),
+                                     broad, (*EXPOSED_CLASSES, FOREST_CLASS))
+    if labels is None:
+        return None
+    edges = ef.cliff_far_boundaries(p, t, labels)
+    split = ef.cliff_project_split(t, labels, weight, edges)
+    if split is None:
+        return None
+    idx, ground_mask = split
+    ids, tris = sheerrock._compact(t[idx].ravel())
+    tris = tris.reshape(-1, 3)
+    normals = built.normals[ids]
+    weight = weight[ids]
+    rgb = terrain_colors(texture, uv[ids], built.size, blur_m=0, encoded=not broad)
+    if rgb is None:
+        return None
+    pos = p[ids]
+    local = np.searchsorted(sample, ids)
+    lat, lon, height = lat[local], lon[local], height[local]
+    vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos))
+    photo = cliffcolors.srgb(rgb) * 255 if broad else rgb
+    target = _rock_tint(cache_dir, lat, lon, built)
+    if broad:
+        values, _, _ = sheerrock.mineral(lat, lon, height)
+    else:
+        values = normals[:, 2]
+    # Preserve the array cast for invalid colour samples and NumPy's error policy.
+    fast.require_abi("CLIFF_TONE_ABI", 2, "projected cliff colours")
+    colors, fade = fast._ef.cliff_tone(np.require(photo, float, "CA"), np.require(target, float, "CA"),
+                                       np.require(weight, float, "CA"), np.require(values, float, "CA"),
+                                       ROCK_FACTOR if broad else None, weight.dtype == np.float32,
+                                       values.dtype == np.float32)
+    colors = colors.astype(np.uint8)
+    ground, remap = sheerrock._compact(t[ground_mask].ravel())
+    fast.require_abi("CLIFF_JOIN_ABI", 1, "projected cliff assembly")
+    channels = tuple(np.require(a, float, "CA") for a in (uv, uv2, built.planar))
+    points, directions, faces, photo_uv, detail_uv, tangent_uv, rgba, materials = fast._ef.cliff_join(
+        p, np.require(built.normals, requirements="CA"), channels, (ground, remap),
+        (ids, vtx, rock, chart, fade, colors))
+    return dict(positions=points, normals=directions, tris=faces, uvs=photo_uv, uvs2=detail_uv,
+                tangent_uvs=tangent_uv, colors=rgba, material=[material, PROJECTED], tri_materials=materials)

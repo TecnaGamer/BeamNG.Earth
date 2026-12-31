@@ -48,18 +48,25 @@ CLI (development):  python3 server/mapdata.py --cell 39.2834,-76.5934 --dump --p
                     python3 server/mapdata.py --latest
 """
 import argparse
+import errno
 import hashlib
+import itertools
 import jobtrace
+import joinwit
 import json
 import logging
 import os
+import stat
 import sys
 import threading
 import time
 from collections import OrderedDict
+from functools import cache
 from runtimeprofiler import ThreadPoolExecutor
+import contextlib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 import dnp
@@ -72,11 +79,13 @@ import maprasters
 import bnwt
 import cip
 import netfetch
+import linz
 import osmml
 import overture
 import pmtiles
 import rangeread
 import revisit
+import revisitpack
 import levelways
 import roadsmooth
 import staging
@@ -250,8 +259,17 @@ def _mode_ok(layer, arrays):
         return True
 
 
-def _if_mode_ok(layer, arrays):
-    return arrays if arrays is not None and _mode_ok(layer, arrays) else None
+def _placed(key, layer, arrays):
+    """False for a roads cell made before pmtiles.FOLLOW (a cell file, a CIP or prebaked cell) that holds a long road cut
+    short with its bridges in the wrong place: read from Overture's tiles again. Few cells do (1 in 100 or so)."""
+    if layer != "roads" or not pmtiles.follows():
+        return True
+    try:
+        if (json.loads(str(arrays["provenance"])) or {}).get("follow") == pmtiles.FOLLOW:
+            return True                 # (followed: a road longer than pmtiles.FAR stays as it is)
+        return not pmtiles.unplaced(key, arrays)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return True
 
 
 def _cip_layer(layer):
@@ -299,7 +317,14 @@ STAND_IN_N = 256
 _FALLBACK_KINDS = ("demand", "urgent")      # (the kinds _build falls back to the parquet files for: DEFERRED)
 BUILD_WAIT_S = 180.0        # a cell layer another process is building is waited for this long (xproc.once)
 MIRROR_MB = 2048
-MIRROR_PRUNE_S = 120.0  # the mirror pruned at most this often per process (each prune walks it all)
+MIRROR_PRUNE_S = 120.0  # the mirror pruned at most this often per root process (each pass walks it all)
+MIRROR_RETRY_S = 30.0   # a pass that could not finish (descriptors or memory ran out) is tried again this soon
+POLL_S = 5.0            # the pruner thread looks at the workers' signal (mapdata-mirror/.grew) this often
+SIGNAL_UNIT = 1 << 20   # a pool worker appends one byte to .grew per this many bytes it wrote to the mirror
+# a root process's first mirror write starts its pruner (a fallback: every pool host calls start_pruner itself).
+# Off in the test runner (tools/run_tests.py sets BNGE_MIRROR_AUTO_PRUNE=0): no background pass races a test's
+# assertions on its temp mirror; tests start a pruner explicitly (design 2 review P3).
+AUTO_PRUNE = os.environ.get("BNGE_MIRROR_AUTO_PRUNE", "1") != "0"
 _ASK = object()         # (MapData._rails / _lanes: the tag data's version not asked for yet)
 MIRROR_SMALL = 65536    # bytes: an array this small is read into memory (no mapping)
 MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3x3 build still reads ~97 roads layers,
@@ -309,6 +334,9 @@ MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3
                     # its neighbours too: ~8 ms of decompression and a coordinate transform each time, 2026-10-15).
                     # A road tile's layers of Baltimore's 4 cells are ~124 MB by _nbytes (the infrastructure 65):
                     # at 64 every tile decoded them again, 446 loads for 36 tiles (7.5 s of 87 on a Steam Deck)
+
+MEASURING_CELLS = 16 # roads layers MapData.measuring() keeps: a cell's nine and the next one's
+SWEEP_IDLE_S = 20.0 # s without an asker before a memo of layers MEM_MB dropped goes (MapData.sweep_memos)
 
 
 # The road tiles read a cell's places (gas stations, EV chargers, the development context's pedestrian places) through
@@ -457,8 +485,24 @@ class StandIn(dict):
     since = None
 
 
-class _NoTags(tuple):
-    """MapData._osm_cell's answer when no source answered (no tags: the roads keep their guesses), marked."""
+def _json_plain(o):
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, np.generic):
+        return o.item()
+    raise TypeError(type(o).__name__)
+
+
+def osm_join_digest(tags, ways, geom):
+    """The digest (32 hex) of a cell's OSM join inputs (tq557 PLAN-v6 1.2; decisions' "osmtags" slice): tags
+    ({way id: tag dict}) in their order (the join keeps the first of two equal same-name candidates, so the order is
+    read), each tag dict's fields canonical; the extra ways in order; the geometry ({way id: coords}, read by key)
+    sorted by way id. Taken from osmtags.from_tile's answer, before osmtags.join changes the dicts."""
+    doc = {"tags": [[int(w), sorted(t.items())] for w, t in tags.items()],
+           "ways": [{k: w[k] for k in sorted(w)} for w in ways],
+           "geom": sorted([int(w), c] for w, c in geom.items())}
+    b = json.dumps(doc, sort_keys=True, separators=(",", ":"), default=_json_plain, allow_nan=True).encode("utf-8")
+    return hashlib.sha256(b).hexdigest()[:32]
 
 
 class _OsmTagsSource:
@@ -470,13 +514,50 @@ class _OsmTagsSource:
     def known(self):
         return self.md.osm_tags_build(network=False)
 
+    def build(self, network=True):
+        """The run's OSM road tags build (osm_tags_build: "layercake" / "none" / None are not an immutable build)."""
+        return self.md.osm_tags_build(network=network)
+
     def cell_slice(self, key, fetch=True):
         return self.md.osm_tags_slice(key, fetch)
 
 
+# tq557 D3 S10: this process's layer decodes (decode_stats): a layer made from its file, one restored (roadlayercache),
+# and the decodes of a (cell, layer) decoded before in this process (the cost a design that re-decodes would add). The
+# (cell, layer) seen are kept only with BNGE_DEC_STATS=1 (decisions.STATS_ON): else repeat_decodes stays 0.
+_DECODES = {"decodes": 0, "restores": 0, "repeat_decodes": 0}
+_DECODED = set()
+_DECODES_LOCK = threading.Lock()
+
+
+def _note_decode(key, layer, restored):
+    import decisions
+    with _DECODES_LOCK:
+        if restored:
+            _DECODES["restores"] += 1
+            return
+        _DECODES["decodes"] += 1
+        if decisions.STATS_ON:
+            k = (str(key), layer)
+            if k in _DECODED:
+                _DECODES["repeat_decodes"] += 1
+            else:
+                _DECODED.add(k)
+
+
+def decode_stats():
+    """{"decodes", "restores", "repeat_decodes"} of this process (S10)."""
+    with _DECODES_LOCK:
+        return dict(_DECODES)
+
+
 def _joins(v):
-    """A roads layer's join generation in versions() v: the rail, lane and drive tags' builds (_bnge_joins)."""
-    return v.get("rails"), v.get("lanes"), v.get("drive")
+    """Builds that can change during a run, shared by cached and in-flight road reads."""
+    builds = v.get("rails"), v.get("lanes"), v.get("drive")
+    # (the weekly OSM shards' build is fixed for the run; the Layercake file's version, named with standalone paths on
+    # only, can be replaced during it)
+    osm = v.get("osmtags")
+    return builds + (osm,) if isinstance(osm, str) and osm.startswith("layercake:") else builds
 
 
 def _stand_in_stale(f):
@@ -557,6 +638,7 @@ def _fresh(arrays, since):
 class MapData:
     """See the module docstring. fetcher: the server's netfetch.Fetcher (None: one of its own);
     release: the Overture release (default: overture.effective(), the process's own)."""
+    MEASURING = False           # (_Measuring: the roads by the measuring rules)
 
     def __init__(self, cache_dir=DEFAULT_CACHE, fetcher=None, release=None,
                  threads=overture.DUCKDB_THREADS, use_switch=False):
@@ -590,6 +672,14 @@ class MapData:
         self.lod2_roofs = lod2roofs.Source(cache_dir, self.fetcher) if lod2roofs.ON else None
         import bdtopo                   # (France's measured buildings: IGN BD TOPO, joined in cell(), BNE_BDTOPO)
         self.bdtopo = bdtopo.Source(cache_dir, self.fetcher) if bdtopo.ON else None
+        import hedgerows                # (France's mapped hedgerows, vegetation.py, BNE_BDTOPO_HAIE)
+        self.haie = hedgerows.Source(cache_dir, self.fetcher) if hedgerows.ON else None
+        import cropland                 # (France's declared vineyards and orchards, vegetation.py, BNE_RPG)
+        self.rpg = cropland.Source(cache_dir, self.fetcher) if cropland.ON else None
+        import hklamps                  # (Hong Kong's street lamps: the Highways Department's points, worldprops.tile_props)
+        self.hklamps = hklamps.Source(cache_dir, self.fetcher) if hklamps.ON else None
+        import hkbuildings              # (Hong Kong's: LandsD's Building layer, joined in cell(), BNE_HK_BUILDINGS)
+        self.hkbuildings = hkbuildings.Source(cache_dir, self.fetcher) if hkbuildings.ON else None
         import railtags                 # (OSM's railway tags joined to the roads layer's rail segments)
         self.rail_tags = railtags.RailTags(cache_dir, self.fetcher) if railtags.ON else None
         # the weekly station shards (railtags.StationTags: fuel and charging stations, capacity, charge points)
@@ -609,6 +699,8 @@ class MapData:
         roadsys.set_water_fn(lambda key: self.cell(key, layers=("water",), kind="demand").layers.get("water"))
         import germanroads              # (Germany's surveyed road widths, lanes and surfaces, fetched on demand)
         germanroads.configure(cache_dir, self.fetcher)
+        import nvdb_widths
+        self.nvdb_widths = nvdb_widths.source(self)     # (Norway's surveyed widths, None while off: BNE_NVDB_WIDTHS)
         import roadz                    # (real road / deck / tunnel heights where a source has them: BNE_ROADZ)
         roadz.install(cache_dir, self.fetcher, self)
         self.lane_tags = railtags.LaneTags(cache_dir, self.fetcher) if railtags.LANES_ON else None   # (markings.py)
@@ -651,35 +743,58 @@ class MapData:
     def _rails(self, key, layer, feats, built=_ASK):
         """The roads layer's rail segments with OSM's railway tags (railtags.py), once per build of them."""
         rt = getattr(self, "rail_tags", None)
-        if rt is None or layer != "roads" or feats is None or not len(feats):
+        if rt is None or layer != "roads" or feats is None:
+            return
+        import railtags
+        # (tq557 D3 S3: the join's evidence on the layer, railtags._joinev: none / skipped / joined; read by the decision
+        # archive's lookup only)
+        if not len(feats):
+            railtags._joinev(feats, "rails", ("none",))
             return
         sub = feats.attrs.get("subtype")
         if sub is None or not (np.asarray(sub).astype(str) == "rail").any():
+            railtags._joinev(feats, "rails", ("none",))
             return                          # (no rails: nothing to ask for)
         if built is _ASK:
             built = rt.version()
-        if built is None or feats.__dict__.get("_rails_built") == built:
+        if built is None:
+            railtags._joinev(feats, "rails", ("skipped", "nobuild"))
+            return
+        if feats.__dict__.get("_rails_built") == built:
             return
         try:
             if rt.join(feats, key) is not False:    # (False: its shard unreachable, joined again next time)
                 feats.__dict__["_rails_built"] = built
+            else:
+                railtags._joinev(feats, "rails", ("skipped", "unreachable"))
         except Exception as e:      # (Overture's classes alone: its reader's stand-in, decoded again, tq503 r1)
+            railtags._joinev(feats, "rails", ("skipped", "error"))
             revisit.fault(here=True)
             log.debug("railtags join %s: %s: %s", key, type(e).__name__, e)
 
     def _lanes(self, key, layer, feats, built=_ASK):
         """The roads layer's road segments with OSM's lane tags (railtags.LaneTags), once per build of them."""
         lt = getattr(self, "lane_tags", None)
-        if lt is None or layer != "roads" or feats is None or not len(feats):
+        if lt is None or layer != "roads" or feats is None:
+            return
+        import railtags
+        if not len(feats):
+            railtags._joinev(feats, "lanes", ("none",))     # (tq557 D3 S3, as _rails)
             return
         if built is _ASK:
             built = lt.version()
-        if built is None or feats.__dict__.get("_lanes_built") == built:
+        if built is None:
+            railtags._joinev(feats, "lanes", ("skipped", "nobuild"))
+            return
+        if feats.__dict__.get("_lanes_built") == built:
             return
         try:
             if lt.join(feats, key) is not False:    # (False: its shard unreachable, joined again next time)
                 feats.__dict__["_lanes_built"] = built
+            else:
+                railtags._joinev(feats, "lanes", ("skipped", "unreachable"))
         except Exception as e:      # (no lane data: the markings' guesses; its reader's stand-in, decoded again)
+            railtags._joinev(feats, "lanes", ("skipped", "error"))
             revisit.fault(here=True)
             log.debug("lanetags join %s: %s: %s", key, type(e).__name__, e)
 
@@ -711,7 +826,8 @@ class MapData:
         layer with rail segments; _lanes: one with features): a layer without rails must not fetch the rail tags'
         manifest for its key."""
         import roadlayercache
-        if not roadlayercache.ON or MIRROR_MB <= 0:
+        # (the builder's witness: no decode without one; the measuring layer stays in memory)
+        if not roadlayercache.ON or MIRROR_MB <= 0 or joinwit.ON or self.MEASURING:
             return None, {}
         stamp = self._dec_stamp(layer, str(key))
         if stamp is None:
@@ -729,8 +845,12 @@ class MapData:
                 vers[name] = t.version()        # (raises as in _rails / _lanes: the decode's own error)
         # (the OSM road tags' build the decode joins: every roads layer, an empty file's too, gets the join's columns)
         vers["osm_tags"] = self.osm_tags_build()
+        if vers["osm_tags"] is None:        # (the Layercake file's version not known before its first read)
+            return None, vers
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
                     roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON]
+        if railtags.XSEC_ON:
+            switches.append(("xsec", railtags.xsec_identity()))
         try:
             return roadlayercache.key(revisit.code_key(), stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
                                       switches, vers["osm_tags"]), vers
@@ -764,6 +884,8 @@ class MapData:
         without a mirror."""
         if MIRROR_MB <= 0:
             return None
+        if name != "lanes":          # (the grammar's only product: '<y>.lanes', roadsurf3's; '.dec' is _dec_dir's)
+            raise ValueError(f"roads product name {name!r} is not one the mirror's grammar accepts")
         return self._mirror_dir(self.path(_key(key), "roads")) + "." + name
 
     def layer_stamp(self, key, layer):
@@ -809,6 +931,11 @@ class MapData:
         key = _key(key)
         if feats is None or feats.__dict__.get("_bnge_fallback") or self._dec_stamp("roads", str(key)) is None:
             return False
+        import lanesections
+        if lanesections.PROFILE in feats.attrs:
+            # (split: made from its neighbours' layers too, whose files a product's own read list does not name; the
+            # decoded layer itself is kept with their stamps: _dec_store)
+            return False
         n = len(feats)
         sub = feats.attrs.get("subtype") if n else None
         asked = {"rail_tags": bool(n) and sub is not None and bool((np.asarray(sub).astype(str) == "rail").any()),
@@ -835,10 +962,10 @@ class MapData:
         shift = key.z - railtags.SHARD_ZOOM
         return (key.x >> shift, key.y >> shift) in shards
 
-    def _dec_store(self, key, layer, dec, f, ctx, vers):
+    def _dec_store(self, key, layer, dec, f, ctx, vers, read=None):
         """Keep the decoded roads f of cell key (ctx: [(neighbour cell, read)] of its lane sections; vers: the tag
-        data's versions its key was made with) when complete: the tags that are there joined, every neighbour read
-        and its file there."""
+        data's versions its key was made with; read: {neighbour cell: its file's stamp when it was read}) when complete:
+        the tags that are there joined, every neighbour read and its file there, the one that was read."""
         import roadlayercache
         for name, mark in (("rail_tags", "_rails_built"), ("lane_tags", "_lanes_built")):
             if vers.get(name) is not None and (f.__dict__.get(mark) != vers[name] or not self._tags_read(name, key)):
@@ -848,7 +975,7 @@ class MapData:
         stamps = []
         for cell, ok in ctx:
             stamp = self._dec_stamp(layer, cell) if ok else None
-            if stamp is None:
+            if stamp is None or (read is not None and read.get(cell) != stamp):
                 return
             if vers.get("lane_tags") is not None:       # (the neighbour's lanes joined too: its mouths' sections)
                 z, x, y = (int(v) for v in cell.split("/"))
@@ -856,19 +983,21 @@ class MapData:
                     return
             stamps.append((cell, stamp))
         d = self._dec_dir(key, layer)
-        if roadlayercache.has(d, dec) or roadlayercache.pending(d, dec):
+        stamps = sorted(set(stamps))
+        if roadlayercache.pending(d, dec) or (roadlayercache.has(d, dec) and roadlayercache.same_ctx(d, stamps)):
             return              # (another process kept it while this one made it: a first visit's processes read the
             #                     same cells at once; or this one's write of it is queued)
         # (written on roadlayercache's writer thread: the tiles waiting for this decode get it before the pack and the
         # files are written, 2026-11-21)
-        roadlayercache.store_later(d, dec, f, sorted(set(stamps)), self._mirror_note)
+        roadlayercache.store_later(d, dec, f, stamps, self._mirror_note)
 
-    def _lane_sections(self, key, layer, kind, frame, f, ctx=None, stand_in=None):
+    def _lane_sections(self, key, layer, kind, frame, f, ctx=None, stand_in=None, read=None):
         """The roads layer with its merged highways' lane sections split out (lanesections.split, from PR #880 by
         DerEifrige-f; BNE_LANE_SECTIONS=off: as before). A slip road whose mouth lies in another cell reads that
         cell's own arrays (not cell(): two workers resolving the two ends of one link would wait on each other), so
         every copy of the link has one geometry. stand_in (a list): the neighbour cells whose OSM road tags were not
-        the run's build's are appended to it (the layer is then a stand-in too)."""
+        the run's build's are appended to it (the layer is then a stand-in too). read (a dict): the stamps of the
+        neighbour cells' files as they were read (_dec_store)."""
         import lanesections
         import railtags
         if not lanesections.ON or railtags.LANE_PARTS not in f.attrs:
@@ -886,13 +1015,18 @@ class MapData:
                 return f
             if owner not in context:
                 ck = (str(owner), layer, built, osm)
+                stamp = self._dec_stamp(layer, str(owner))
                 ok = True
                 with self._lock:
                     other = kept.get(ck)
+                    if other is not None and other.__dict__.get("_ctx_stamp") != stamp:
+                        other = None    # (its file written again since: read again, else this decode, made from the
+                        #                  old one, would be kept under the new one's stamp: _dec_store)
                     if other is not None:
                         kept.move_to_end(ck)
                 if other is None:
                     ok = False
+                    wc = joinwit.begin(owner, full=False) if joinwit.ON and not self.MEASURING else None   # (its own: never the decode's)
                     try:
                         # (tq523: the memo's own scope round the neighbour's reads and joins (revisit.scope(local=True),
                         # as tunnellids and buildings.bridge_align): an answer in them that holds only for a while
@@ -901,6 +1035,8 @@ class MapData:
                         # next cells' decodes took it with no expiry and no fault and were stored as clean)
                         with revisit.scope(local=True) as rd:
                             ar, _hit = self.layer_arrays(owner, layer, kind)
+                            if stamp is None:       # (no file before: the one this read made)
+                                stamp = self._dec_stamp(layer, str(owner))
                             other = mapgeom.Features.from_arrays(layer, {k: v for k, v in ar.items()
                                                                          if k not in ("provenance", "en.local")}, "")
                             # (its OSM road tags, as its own decode joins them: the file is Overture's alone)
@@ -917,7 +1053,12 @@ class MapData:
                         # kept it out, so the next decode read it again in that source's cooldown, a stand-in: Codex
                         # r1, as dem's and deckseat's inputs_complete) and the layer not marked a stand-in or short;
                         # ok alone stays what ctx and stand_in say, so no decode's bytes change)
+                        if wc is not None:
+                            joinwit.end(wc, ok and rd.inputs_complete and _lane_context_whole(other))
+                            wc = None
                         if ok and rd.inputs_complete and _lane_context_whole(other):
+                            other.__dict__["_ctx_stamp"] = stamp
+                            mapgeom.share_nones(other.attrs)
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:
@@ -925,9 +1066,14 @@ class MapData:
                     except Exception as e:
                         ok = False          # (whatever raised, after the OSM join too: a stand-in reason)
                         log.debug("lane mouth context %s: %s", owner, e)
+                    finally:
+                        if wc is not None:
+                            joinwit.end(wc, False)
                     if not ok and stand_in is not None:
                         stand_in.append(str(owner))
                 context[owner] = other
+                if read is not None:
+                    read[str(owner)] = stamp
                 if ctx is not None:         # (what this layer's lane sections read: roadlayercache's validity)
                     ctx.append((str(owner), other is not None and ok))
             return context[owner]
@@ -958,6 +1104,34 @@ class MapData:
         feats.__dict__["_bdtopo"] = recs.n
         return feats
 
+    def _hkbuildings(self, key, layer, feats):
+        """A Hong Kong buildings layer with the Lands Department's heights and storeys (hkbuildings.py), joined as
+        _bdtopo does France's: once its cell's records are here, never waiting for them nor asking for them. Without
+        them, asked for or not, the layer is handed out as the map has it; a revisit fault when they were asked for."""
+        src = getattr(self, "hkbuildings", None)
+        if src is None or layer != "buildings" or feats is None or feats.__dict__.get("_hkbuildings") is not None:
+            return feats
+        import hkbuildings
+        if not hkbuildings.covers(_key(key).bounds()):
+            feats.__dict__["_hkbuildings"] = False
+            return feats
+        recs = src.cached(key)
+        if recs is None:
+            # (asked for and not here: a build that takes the layer as the map has it is not kept, as with the
+            # fallback's cell. A cell no one asked for, the rings of outlines a road tile's walls read, is no fault)
+            if src.asked(key):
+                revisit.fault(here=True)
+            return feats
+        try:
+            got = hkbuildings.join(feats, recs) if len(feats) else None
+        except Exception as e:      # (the map's attributes alone)
+            log.warning("hkbuildings join %s: %s: %s", key, type(e).__name__, e)
+            got = None
+        if got is not None:
+            feats.attrs = got       # (one swap: a reader holds either the old attrs or the new ones)
+        feats.__dict__["_hkbuildings"] = recs.n
+        return feats
+
     def bdtopo_wait(self, keys, wait=True):
         """A building tile's wait for its French cells' measured buildings (bdtopo.Source.wait: together, bounded;
         wait=False: their downloads started, not waited for). True when they are all here (or none is French); else
@@ -971,15 +1145,31 @@ class MapData:
             revisit.fault()
         return ok
 
+    def hkbuildings_wait(self, keys, wait=True):
+        """bdtopo_wait for Hong Kong's cells (hkbuildings.Source.wait): a miss is a revisit fault."""
+        src = getattr(self, "hkbuildings", None)
+        if src is None:
+            return True
+        ks = [_key(k) for k in keys]
+        ok = src.wait(ks) if wait else (not src.prefetch(ks) and src.wait(ks))
+        if not ok:
+            revisit.fault()
+        return ok
+
     def versions(self, buildings=False):
         """The map data's identity for cache keys; buildings: for a tile that draws buildings, with the OSM building
         years' and colours' builds too ("osmyears": osmyears.identity, "osmcolours": osmcolours.identity, each frozen
         per process; "off" / "none" without one)."""
         if buildings:
+            import lod2roofs
             import osmcolours
             import osmyears
-            return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self))
+            # ("lod2": the measured roofs' shard revisions and builds, lod2roofs.identity: tiles built with another
+            # revision's or build's roofs are not served, the review of PR #1577, 2026-12-01)
+            return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self),
+                        lod2=lod2roofs.identity(self))
         import europewalks
+        import railtags
 
         rails = getattr(self, "rail_tags", None)
         lanes = getattr(self, "lane_tags", None)
@@ -987,10 +1177,12 @@ class MapData:
              "canopy": maprasters.CHM_RELEASE, "rails": rails.known() if rails is not None else None,
              "lanes": lanes.known() if lanes is not None else None,
              # (the OSM road tags joined into the roads at their decode: the run's build of the tag shards,
-             # "layercake" without one; roads 10, R7 of ~/bnge-tests/manifestaudit)
+             # "layercake" without one (its version too with standalone paths on); roads 10, R7 of ~/bnge-tests/manifestaudit)
              "osmtags": self.osm_tags_build(network=False),
              "gradesep": (gradesep.VERSION, gradesep.MODE) if gradesep.TUNNELS else None,
              "osmfuel": OSM_POI_VERSION if OSM_FUEL else False}
+        if railtags.XSEC_ON:
+            v["lane_xsec"] = railtags.xsec_identity()
         st = getattr(self, "station_tags", None)
         if st is not None:                      # (the chargers' capacity and charge points: the weekly build in use)
             v["stations"] = st.known()
@@ -1003,14 +1195,26 @@ class MapData:
             # (the cells from Overture's tiles: their own key, so plans, cell facts and tiles built from them never mix
             # with the parquet cells'; BNGE_MAP_SOURCE=parquet keeps the keys as before)
             v["mapsrc"] = pmtiles.source_key()
+            if pmtiles.follows():               # (long roads followed until their bridges have a place: pmtiles.FAR)
+                v["follow"] = pmtiles.FOLLOW
+        if linz.ON:                             # (New Zealand's LINZ fences and shelter belts: keyed only while on)
+            v["linz"] = linz.VERSION
         if roadsmooth.ON:                       # (a key only while on: what is built without it keeps its cache keys)
             v["roadsmooth"] = roadsmooth.VERSION
         import lanesections
         if lanesections.ON:                     # (likewise the merged highways' lane sections, PR #880)
             v["lanesections"] = lanesections.VERSION
         import roads
+        v["sidewalk_sides"] = roads.SIDEWALK_SIDES_VERSION
         if not roads.WIDTH_MODEL_ON or not roads.WINDING_ON:    # (the measured default widths' switches: off keyed)
             v["widths"] = (roads.WIDTH_MODEL_ON, roads.WINDING_ON)
+        if getattr(self, "nvdb_widths", None) is not None:
+            import nvdb_widths
+            v["nvdb_widths"] = nvdb_widths.identity()
+        import portals
+        rock = portals.rock_identity()          # (Norway's bare-rock mouths: keyed only while they are built)
+        if rock is not None:
+            v["norway_rock"] = rock
         if europewalks.enabled():               # (PR #505's European street edges: the same, keyed only while on)
             v["street_edges"] = europewalks.VERSION
         if levelways.ON:
@@ -1035,8 +1239,8 @@ class MapData:
     def freeze_manifests(self, wait_s=None):
         """The server's main process, before its workers start: the run's build of every weekly dataset decided now
         (pagesdata.Manifest's session: rails, lanes, stations, signs, drive, FRA crossings, the OSM tag / year / colour /
-        area archives, the tall buildings, the regional scenery), each in a thread of its own: the pin on disk at once,
-        a first run's fetched (pagesdata.FETCH_WAIT_S at most, else none for the run). Every process of the run reads
+        area archives, the measured roofs' revisions, the tall buildings, the regional scenery), each in a thread of
+        its own: the pin on disk at once, a first run's fetched (pagesdata.FETCH_WAIT_S at most, else none for the run). Every process of the run reads
         those (the workers inherit the session's folder), so the tiles, plans and cell facts of one session are of one
         build each, and a first run's are keyed with the builds from its first tile on (versions). Returns a function
         that waits for them (wait_s at most; None: FETCH_WAIT_S and a little): called before the worker processes
@@ -1070,6 +1274,12 @@ class MapData:
                 import dedom
                 import types
                 out.append(types.SimpleNamespace(name="dedecks", frozen=lambda: dedom.manifest().current()))
+            roofs = getattr(self, "lod2_roofs", None)
+            if roofs is not None and not roofs.local:   # (the measured roofs' revisions: their builds are in the
+                import lod2roofs                        # building tiles' key, lod2roofs.identity; a country still on
+                import types                            # its rev 1 folder has none there and is not asked)
+                for ns in filter(lod2roofs.revised, map(lod2roofs.namespace, lod2roofs.SOURCES)):
+                    out.append(types.SimpleNamespace(name=ns, frozen=lambda ns=ns: roofs.build(ns)))
             try:
                 import bldhz            # (the horizon ring's tall buildings, the same way)
                 tall = bldhz.source(self)
@@ -1131,6 +1341,13 @@ class MapData:
         """Does this layer come from Overture's tiles (pmtiles.py; BNGE_MAP_SOURCE)?"""
         return getattr(self, "pmtiles", None) is not None and layer in pmtiles.LAYERS
 
+    def _if_good(self, key, layer, arrays):
+        return arrays if self._good(key, layer, arrays) else None
+
+    def _good(self, key, layer, arrays):
+        """May a stored layer of this cell be used as it is (_mode_ok, _placed)?"""
+        return arrays is not None and _mode_ok(layer, arrays) and (not MapData._pmt(self, layer) or _placed(key, layer, arrays))
+
     @staticmethod
     def layer_name(layer):
         """A layer's name with its own version (LAYER_VERSIONS: "roads.9"), as its cache folder and CIP section."""
@@ -1177,6 +1394,16 @@ class MapData:
         return r is not None and _cip_layer(layer) and r.has_section(_key(key), f"m:{self.layer_name(layer)}")
 
     def layer_provenance(self, key, layer, wait=False):
+        """_layer_provenance, with LINZ among the roads' datasets where its fences and shelter belts are on disk (the
+        credits line: CC BY 4.0 asks for the credit where the data is used)."""
+        got = self._layer_provenance(key, layer, wait)
+        if layer == "roads" and got and str(got.get("id", "")).startswith("overture:") \
+                and linz.credited(self.cache_dir, _key(key).bounds()):
+            got = dict(got, datasets=list(got.get("datasets") or ()) + [
+                {"dataset": linz.CREDIT_DATASET, "license": "CC BY 4.0", "features": 1}])
+        return got
+
+    def _layer_provenance(self, key, layer, wait=False):
         """The provenance dict of a cached layer file, None when it is not cached (or has none, or, wait false, not
         read yet: read on a thread of its own, the next ask has it): only that entry of the file is read (np.load is
         lazy per array), and remembered per file (credits.feature_ids asks every second, from the event loop). Never
@@ -1279,7 +1506,7 @@ class MapData:
         arrays)."""
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
-            if got is not None and _mode_ok(layer, got):
+            if MapData._good(self, key, layer, got):
                 return got
         if layer in VECTOR_LAYERS:
             # the roads' OpenStreetMap tag shard tile is fetched alongside Overture's (each half a fresh cell's wait),
@@ -1289,9 +1516,13 @@ class MapData:
             feats = fell = None
             if self._pmt(layer) and getattr(self, "bnwt", None) is not None and layer in bnwt.LAYERS:
                 feats, sources = self._bnwt_query(layer, key, kind, bnwt.PMT)
+                if feats is not None and not self._good(key, layer, dict(_layer_arrays(feats), provenance="null")):
+                    feats = None        # (a long road cut short: from the tiles, followed on)
+            followed = False
             if self._pmt(layer) and feats is None:
                 try:
                     feats, sources = self.pmtiles.query(layer, key, kind)
+                    followed = layer == "roads" and pmtiles.follows()
                 except Exception as e:      # (any: the parquet files have the same layer, slower)
                     if refusal_raises(e, kind):
                         if osm is not None:
@@ -1328,6 +1559,8 @@ class MapData:
             prov = overture.sources_provenance(THEME_OF[layer], self.release, sources) if len(feats) else None
             if prov is not None and self._pmt(layer):
                 prov["format"] = "parquet" if fell is not None else "pmtiles"
+                if followed:
+                    prov["follow"] = pmtiles.FOLLOW
             if fell is not None:
                 arrays["_fallback"] = np.array(True)
         elif layer == "landcover":
@@ -1404,46 +1637,12 @@ class MapData:
             for part in got[1].get("_parts", ()):      # (each archive part's head: head() takes a part, not the
                 shards.head(got[0], part, kind)        # manifest, which failed with KeyError: 3 at every start)
 
-    def _osm_geometry(self, key, kind, need):
-        """{way id: lon/lat line} of the cell's tagged motorways and trunks (roadlanes.join's callback): from the tag
-        shards when they answer, else the Layercake file."""
+    def _layercake(self):
         import osmtags
-        t = self._osm_tile(key, kind)
-        if t is not False:
-            return osmtags.geometry_from_tile(t, key.bounds(), need)
         with self._lock:
             if getattr(self, "osmtags", None) is None:
                 self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
-        return self.osmtags.highway_geometry(key.bounds(), kind, need)
-
-    def _osm_cell(self, key, kind):
-        """(tags, extra ways) of the cell's OpenStreetMap highways (osmtags.py): from the weekly tag shards
-        (osmtagshards.py, one small read), else the Layercake file; none when both fail (the roads keep their width
-        guesses). Extra ways are the raceways and busways Overture does not emit."""
-        import osmtags
-        if self.fetcher is None:
-            return {}, []
-        try:
-            t = self._osm_tile(key, kind)
-            if t is not False:
-                return osmtags.from_tile(t, key.bounds())
-            with self._lock:
-                if getattr(self, "osmtags", None) is None:
-                    self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
-            return self.osmtags.cell(key.bounds(), kind)
-        except DEFERRED as e:
-            # a prefetch the host had no room for: the cell is not built now (MapData.prefetch: False) rather than cached
-            # for good without its tags (a player's start cell in Baltimore kept the roads' guesses, 2026-10-23); on
-            # demand the roads go on without them, as below
-            if refusal_raises(e, kind):
-                raise
-            log.warning("mapdata: OSM road tags of %s: the host is busy (%s); the roads go on without them", key, kind)
-            return _NoTags(({}, []))
-        except Exception as e:          # optional: the roads go on with their guesses
-            if executor_closed(e):
-                raise                   # (not a source's failure: the roads would be stored without their tags)
-            log.warning("mapdata: OSM road tags of %s: %s: %s", key, type(e).__name__, e)
-            return _NoTags(({}, []))
+            return self.osmtags
 
     # --- the OSM road tags joined at the decode (roads 10: the layer file is Overture's alone) ------------------------
     def osm_tags_on_disk(self, key):
@@ -1498,37 +1697,41 @@ class MapData:
         """The OSM road tags' build this run joins into the roads (versions()' "osmtags", so in every key made of the
         joined roads): the weekly tag shards' build of the run (pagesdata's session: one build for every process of a
         server run), "layercake" when the run has none (BNE_OSMTAGS_SHARDS=off, none published, a first run that had
-        no answer, a manifest this cannot read: the Layercake file then, as before), "none" without a fetcher. None
-        while not known yet (network false: not decided, none pinned)."""
+        no answer, a manifest this cannot read: the Layercake file then), "none" without a fetcher. None while not
+        known yet (network false: not decided, none pinned). With standalone paths on (their lamps follow `lit` way by
+        way) the Layercake file is named by its version, "layercake:<etag>", None until one is in use."""
         if self.fetcher is None:
             return "none"
         sh = self._osm_shards()
-        if sh is None:
-            return "layercake"
-        got = sh.build_in_use(network)
-        if got is None:
-            return None
-        return got or "layercake"
+        built = sh.build_in_use(network) if sh is not None else ""
+        if built != "":
+            return built
+        import standalonepaths
+        return self._layercake().known_build() if standalonepaths.enabled() else "layercake"
 
     def _osm_read(self, key, kind):
-        """(tags, extra ways, geometry(need), source) of cell key's OpenStreetMap highways for its join: from the run's
-        tag shards (source: their build), else the Layercake file ("layercake"; _osm_cell), else none ("none": both
-        failed). One tile for the tags and the geometry: never two builds in one join. Raises as _osm_tile (a busy
-        prefetch: DEFERRED; a closed pool)."""
+        """Read the tags, extra ways, geometry callback and identity from the same source."""
         import osmtags
+        empty = ({}, [], lambda need: {}, "none")
         if self.fetcher is None:
-            return {}, [], (lambda need: {}), "none"
-        key = _key(key)
+            return empty
         bounds = key.bounds()
         t = self._osm_tile(key, kind)
         if t is not False:
-            sh = self._osm_shards()
-            built = sh.pages.built if sh is not None else None
             tags, ways = osmtags.from_tile(t, bounds)
-            return tags, ways, (lambda need: osmtags.geometry_from_tile(t, bounds, need)), built
-        got = self._osm_cell(key, kind)
-        return got[0], got[1], (lambda need: self._osm_geometry(key, kind, need)), \
-            "none" if isinstance(got, _NoTags) else "layercake"
+            built = self._osm_shards().pages.built
+            return tags, ways, lambda need: osmtags.geometry_from_tile(t, bounds, need), built
+        try:
+            import standalonepaths
+            source = self._layercake()
+            (tags, ways), etag, remote = source.versioned_cell(bounds, kind)
+            return tags, ways, lambda need: source.highway_geometry(bounds, kind, need, remote=remote), \
+                "layercake:" + etag if standalonepaths.enabled() else "layercake"
+        except Exception as e:
+            if refusal_raises(e, kind) or executor_closed(e):
+                raise
+            log.warning("mapdata: OSM road tags of %s: %s: %s", key, type(e).__name__, e)
+            return empty
 
     def _osm_join(self, key, f, kind, ident=_ASK):
         """(f with cell key's OpenStreetMap road tags joined as the cell's build joined them before roads 10: the
@@ -1542,12 +1745,18 @@ class MapData:
         import osmtags
         if ident is _ASK:
             ident = self.osm_tags_build()
+        deferred = False
         try:
             tags, ways, geometry, src = self._osm_read(key, kind)
         except DEFERRED:
             # (a prefetch's / background read's tile the host had no room for: the layer without tags, a stand-in,
             # decoded again after STAND_IN_S; the file is there, the read is not refused for want of its tags)
             tags, ways, geometry, src = {}, [], (lambda need: {}), "none"
+            deferred = True
+        if ident is None:
+            ident = self.osm_tags_build(network=False)  # first Layercake read established its ETag
+        if joinwit.ON and not self.MEASURING:   # (the builder's witness, tq557: what this join reads, before osmtags.join changes it)
+            self._osm_witness(key, tags, ways, geometry, src, ident, deferred)
         n0 = len(f)
         # (as _build joined them before roads 10: busways first, "osm-busway-..." sorting before "osm-raceway-...", as
         # mapgeom.concat requires; a way with no highway tag a raceway; then the tags, then the one-way ends)
@@ -1555,7 +1764,7 @@ class MapData:
             picked = [w for w in ways if str(w.get("highway") or "raceway") == cls]
             if picked:
                 f = mg.concat(f, build(picked))
-        osmtags.join(f, tags, geometry)
+        osmtags.join(f, tags, geometry, own_ways=not self.MEASURING)
         orig = f.lonlat
         if len(f) == n0 and orig is not None:
             # (oneway_joins moves ends in place: a copy of the caller's lonlat, never its arrays, which a mirror's
@@ -1575,7 +1784,23 @@ class MapData:
         f.attrs = {k: f.attrs[k] for k in sorted(f.attrs)}     # (from_arrays' order: a stored file's decode)
         f.rules = {k: f.rules[k] for k in sorted(f.rules)}
         f.__dict__["_osm_built"] = src
-        return f, src == ident, moved
+        return self._ruled(f), src == ident, moved
+
+    @staticmethod
+    def _osm_witness(key, tags, ways, geometry, src, ident, deferred):
+        """joinwit's osmtags part of cell key's join: osm_join_digest of the read (as osm_tags_slice takes it), via
+        its source; None (not good) when the read was deferred or not the run's build (a stand-in: nothing made from
+        it is kept, its line ignored). The run's read whose digest cannot be taken (its geometry unreadable here,
+        though the join may never ask for it and be made): the cell's context poisoned, since a plan of that decode
+        could be kept with no record of what it read (Codex impl r1 P2-C)."""
+        d = None
+        if not deferred and src == ident:
+            try:
+                d = osm_join_digest(tags, ways, geometry(None))
+            except Exception as e:
+                log.debug("joinwit osmtags %s: %s: %s", key, type(e).__name__, e)
+                joinwit.poison("osmtags_witness", key)
+        joinwit.note(key, "osmtags", d, src)
 
     def roads_joined_arrays(self, key, arrays, kind="demand"):
         """(cell key's roads layer file arrays with its OSM road tags joined as the decode joins them, as the file
@@ -1600,8 +1825,6 @@ class MapData:
         None: not to be had from the run's build (fetch false: not in this process's memory)."""
         import osmtags
         ident = self.osm_tags_build(network=fetch)
-        if ident is None:
-            return None
         key = _key(key)
         bounds = key.bounds()
         if fetch:
@@ -1610,10 +1833,14 @@ class MapData:
             except Exception as e:
                 log.debug("osmtags slice %s: %s: %s", key, type(e).__name__, e)
                 return None
+            if ident is None:
+                ident = self.osm_tags_build(network=False)
             if src != ident:
                 return None
             geom = geometry(None)
         else:
+            if ident is None:
+                return None
             sh = self._osm_shards()
             if sh is None or ident != sh.pages.built:
                 return None
@@ -1623,17 +1850,7 @@ class MapData:
             tags, ways = osmtags.from_tile(t, bounds)
             geom = osmtags.geometry_from_tile(t, bounds, None)
 
-        def plain(o):
-            if isinstance(o, np.ndarray):
-                return o.tolist()
-            if isinstance(o, np.generic):
-                return o.item()
-            raise TypeError(type(o).__name__)
-        doc = {"tags": sorted([int(w), sorted(t.items())] for w, t in tags.items()),
-               "ways": [{k: w[k] for k in sorted(w)} for w in ways],
-               "geom": sorted([int(w), c] for w, c in geom.items())}
-        b = json.dumps(doc, sort_keys=True, separators=(",", ":"), default=plain, allow_nan=True).encode("utf-8")
-        return hashlib.sha256(b).hexdigest()[:32]
+        return osm_join_digest(tags, ways, geom)
 
     def osm_fuel_path(self, key):
         return os.path.join(self.raw_dir, "osmfuel_cells", f"v{OSM_POI_VERSION}", f"{_key(key)}.json")
@@ -1727,17 +1944,21 @@ class MapData:
         key = _key(key)
         path = self.path(key, layer)
         arrays = self._mirror_load(path)
-        if arrays is not None and _mode_ok(layer, arrays):
+        if self._good(key, layer, arrays):
             return arrays, True
         arrays = self._load(path)
-        if arrays is not None and _mode_ok(layer, arrays):
+        if self._good(key, layer, arrays):
             return self._mirrored(key, layer, path, arrays), True
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             # (CIP on: the cell's arrays from its CIP cell as they are, ~ms; no cell file, no mirror: the CIP cell is
             # the copy on disk)
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
-            if got is not None and _mode_ok(layer, got):    # (a CIP built with LidarBC's blend: from the sources)
+            if self._good(key, layer, got):     # (a CIP built with LidarBC's blend: from the sources)
                 return got, True
+            if got is not None and _mode_ok(layer, got):
+                arrays = got
+        # (a roads cell with a long road cut short, _placed: what is used where the tiles cannot be read now)
+        short = arrays if arrays is not None and _mode_ok(layer, arrays) else None
         # (the tiles failed less than STAND_IN_S ago: the fallback's outcome again, a stand-in still; the tiles' file,
         # once there, is read above before this)
         got = self._stand_in_get(path, kind)
@@ -1745,7 +1966,7 @@ class MapData:
             return got, False
         with self._key_lock(key, layer):
             # another thread, or another of the server's processes (xproc), built it meanwhile
-            arrays, mine = xproc.once(path + ".lock", lambda: _if_mode_ok(layer, self._load(path)), BUILD_WAIT_S, kind)
+            arrays, mine = xproc.once(path + ".lock", lambda: self._if_good(key, layer, self._load(path)), BUILD_WAIT_S, kind)
             if arrays is not None:
                 self._stand_in_drop(path)
                 return self._mirrored(key, layer, path, arrays), True
@@ -1760,6 +1981,9 @@ class MapData:
                     bare = _bare_error(e) if _fell.on and kind in _FALLBACK_KINDS and _keeps(e) else None
                     if bare is not None:
                         self._stand_in_put(path, None, bare, kind)     # (the fallback failed too, lastingly: kept too)
+                    if short is not None and not refusal_raises(e, kind):
+                        revisit.fault()             # (nothing built from it is kept)
+                        return short, False
                     raise
                 finally:
                     fell, _fell.on = _fell.on, False
@@ -1857,6 +2081,11 @@ class MapData:
                 return None
             if names and names[0] == PACK_MARK:
                 out = _unpack(os.path.join(d, PACK_FILE), json.loads(names[1]))
+                if not str(out.get("provenance", "")):
+                    # (a pack of the right size with only zeros in it, beside a whole "ok": a power cut before the data
+                    # reached the disk. Every build of the cell failed on its empty provenance record)
+                    log.warning("mapdata mirror: %s is empty: made again", d)
+                    return None
             else:                   # (a mirror written before the pack: one .npy per array)
                 out = {}
                 for n in names:
@@ -1876,18 +2105,17 @@ class MapData:
 
     def _repack(self, d, stamp, arrays):
         """An old mirror folder (one .npy per array) written again as a pack (PACK_FILE), in place."""
-        tmp = f"{d}.{os.getpid()}.{threading.get_ident()}.tmp"
-        import shutil
         try:
-            os.makedirs(tmp, exist_ok=True)
-            header, _ = _pack(os.path.join(tmp, PACK_FILE), arrays)
-            with open(os.path.join(tmp, "ok"), "w") as fh:
-                fh.write(stamp + "\n" + PACK_MARK + "\n" + json.dumps(header) + "\n")
-            shutil.rmtree(d, ignore_errors=True)
-            os.rename(tmp, d)
+            with _MirrorTmp(d) as t:    # (the old folder moved aside, never deleted here: _MirrorTmp.publish)
+                with t.open(PACK_FILE) as fh:
+                    header, size = _pack(fh, arrays)
+                with t.open(_MARK, text=True) as fh:
+                    fh.write(stamp + "\n" + PACK_MARK + "\n" + json.dumps(header) + "\n")
+                published = t.publish()
+            if published:               # (the old folder now an aside: its sweep waits on growth, Codex r4 P2)
+                self._mirror_note(size)
         except (OSError, ValueError) as e:
             log.debug("mapdata mirror %s: not packed: %s", d, e)
-            shutil.rmtree(tmp, ignore_errors=True)
 
     def _mirrored(self, key, layer, path, arrays):
         """arrays written to the mirror and read back from it (memory-mapped), or as they are when it cannot be."""
@@ -1901,52 +2129,36 @@ class MapData:
                 lat_c, lon_c = key.center()
                 full["en.local"] = f.localize(geodesy.EnuFrame(lat_c, lon_c, 0.0)).en
             stamp = self._stamp(path)
-            tmp = f"{d}.{os.getpid()}.{threading.get_ident()}.tmp"
-            os.makedirs(tmp, exist_ok=True)
-            header, size = _pack(os.path.join(tmp, PACK_FILE), full)
-            with open(os.path.join(tmp, "ok"), "w") as fh:
-                fh.write(stamp + "\n" + PACK_MARK + "\n" + json.dumps(header) + "\n")
-            try:
-                if os.path.isdir(d):            # (stale: another file's; or another process's, the same)
-                    import shutil
-                    shutil.rmtree(d, ignore_errors=True)
-                os.rename(tmp, d)
-            except OSError:
-                import shutil
-                shutil.rmtree(tmp, ignore_errors=True)
-            self._mirror_note(size)
+            # (an old folder there (another file's, or another process's the same) moved aside whole, never deleted by
+            # a writer: the root process's pruner sweeps it; refused (a pack still mapped on Windows): the old folder
+            # stays whole with its ok, counted, our tmp dropped)
+            with _MirrorTmp(d) as t:
+                with t.open(PACK_FILE) as fh:
+                    header, size = _pack(fh, full)
+                with t.open(_MARK, text=True) as fh:
+                    fh.write(stamp + "\n" + PACK_MARK + "\n" + json.dumps(header) + "\n")
+                published = t.publish()
+            if published:
+                self._mirror_note(size)
         except (OSError, ValueError) as e:
             log.debug("mapdata mirror %s: %s", d, e)
             return arrays
         got = self._mirror_load(path)
         return got if got is not None else arrays
 
-    # (a process's first write prunes: the count of a session's own writes alone never reached the threshold when
-    # each run wrote less, and the mirror grew past MIRROR_MB across sessions: 6.3 GB on a Steam Deck, 2026-10-23)
-    _mirror_written = MIRROR_MB * 1e6
-    _mirror_pruned = -1e9
-    _mirror_lock = threading.Lock()
-
     def _mirror_note(self, nbytes):
-        """Count what this process wrote; every MIRROR_MB / 8 of it, the mirror cut back to MIRROR_MB. Only in the
-        server's own process: every worker process walked the whole mirror (~100k files) at its first write, several
-        at once on a first visit, on the server's few CPUs while the world loaded (2026-10-30); earthd prunes it at
-        its start too (prune_own_caches)."""
-        import multiprocessing
-        if multiprocessing.current_process().name != "MainProcess":
+        """Count what this process published to the mirror (tq1660 design 2). A pool worker (a process with a
+        parent) only signals it to its root process (_signal: one byte appended to mapdata-mirror/.grew per MiB; a
+        worker never walks or deletes in the mirror). A root process (earthd's main, a tool, the CLI) gives it to its
+        cache dir's pruner (_Pruner: one daemon thread, the only code that unlinks in the mirror), started here
+        when no host started it (AUTO_PRUNE; every pool host calls start_pruner itself: its main may never write)."""
+        if MIRROR_MB <= 0:
             return
-        with MapData._mirror_lock:
-            MapData._mirror_written += nbytes
-            now = time.monotonic()
-            # (at most every MIRROR_PRUNE_S: each prune walks the whole mirror, as dem.Dem's)
-            if MapData._mirror_written < MIRROR_MB * 1e6 / 8 or now - MapData._mirror_pruned < MIRROR_PRUNE_S:
-                return
-            MapData._mirror_written, MapData._mirror_pruned = 0, now
-        # (beside the write: the walk stat()s every file, 0.5-1 s on a desktop, in the block build that wrote)
-        threading.Thread(target=self._mirror_prune, daemon=True, name="mapdata-mirror-prune").start()
-
-    def _mirror_prune(self):
-        prune_mirror(self.cache_dir)
+        import multiprocessing
+        if multiprocessing.parent_process() is not None:
+            _signal(os.path.join(self.cache_dir, "mapdata-mirror"), nbytes)
+            return
+        _pruner_note(self.cache_dir, nbytes)
 
     # --- cells -----------------------------------------------------------------------------------
     def cell_stats(self):
@@ -1965,6 +2177,7 @@ class MapData:
         # one made short: not stored (_dec_store), marked a stand-in. local: it covers no thread, revisit._uncovered)
         rd = revisit.begin()
         rd.local = True
+        wc = None           # (the builder's witness context of a roads decode, joinwit: closed below or on a raise)
         try:
             t0 = time.perf_counter()
             read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
@@ -1982,6 +2195,7 @@ class MapData:
                 dec, vers = self._dec_key(key, layer, arrays) if layer == "roads" and not fallback else (None, {})
                 f = self._dec_load(key, layer, dec) if dec is not None else None
                 made = f is None
+                _note_decode(key, layer, not made)
                 osm_ok = True
                 if made:
                     f = mapgeom.Features.from_arrays(layer, arrays, "")
@@ -1989,7 +2203,13 @@ class MapData:
                     if layer == "roads":
                         # (OpenStreetMap's road tags of the run's build: the file is Overture's alone, roads 10)
                         n0 = len(f)
+                        if joinwit.ON and not self.MEASURING:
+                            wc = joinwit.begin(key, full=True)
                         f, osm_ok, moved = self._osm_join(key, f, kind, vers.get("osm_tags", _ASK))
+                        # (tq557 D3-3: the OSM build joined, in the evidence lanesections' KEPT carries to a split
+                        # layer; read by the decision archive's lookup only)
+                        import railtags
+                        railtags._joinev(f, "osm", ("joined", f.__dict__.get("_osm_built")))
                         if not n0 and len(f) and "lane_tags" not in vers:
                             dec = None      # (ways appended to a file without roads: its key asked for no lane tags)
                     if en is not None and len(en) == len(f.lonlat) and not moved:
@@ -2000,18 +2220,19 @@ class MapData:
                     self._rails(key, layer, f, **({"built": vers["rail_tags"]} if "rail_tags" in vers else {}))
                     self._lanes(key, layer, f, **({"built": vers["lane_tags"]} if "lane_tags" in vers else {}))
                 if made and layer == "roads":
-                    f = levelways.promote(f, frame)         # (a street mapped as a footway over a level crossing: a road)
+                    f = self._ruled(levelways.promote(f, frame))    # (a street mapped as a footway over a level crossing: a road)
                     # (a merged highway's own lane sections as their own pieces, before the bends are rounded:
                     # lanesections.py, from PR #880)
-                    ctx, bad = [], []
-                    f = self._lane_sections(key, layer, kind, frame, f, ctx, bad)
+                    ctx, bad, read = [], [], {}
+                    f = self._lane_sections(key, layer, kind, frame, f, ctx, bad, read)
                     osm_ok = osm_ok and not bad
-                    f = roadsmooth.smooth(f, frame)         # (bends as arcs, not corners: roadsmooth.py)
+                    f = self._ruled(roadsmooth.smooth(f, frame))    # (bends as arcs, not corners: roadsmooth.py)
+                    f.__dict__["_bnge_ctx"] = tuple(ctx)    # (tq557 D3 S4: the lane-section context read, for the archive)
                     if v0 is not None and _joins(self.versions()) != _joins(v0):
                         revisit.fault(here=True)    # (another join build in use since its reader's: not stored)
                     if (dec is not None and osm_ok and revisit.thread_faults() == read_faults
                             and revisit.thread_lidar_faults() == read_lidar and rd.until is None):
-                        self._dec_store(key, layer, dec, f, ctx, vers)
+                        self._dec_store(key, layer, dec, f, ctx, vers, read)
                 if layer == "roads":
                     self._drive(key, layer, f)             # (after the decode is kept: drivefeat's way tags)
                 v = self.versions()
@@ -2039,15 +2260,21 @@ class MapData:
                                          else "osm_tags" if not osm_ok else "decode_fault"
                                          if revisit.thread_faults() != read_faults
                                          or revisit.thread_lidar_faults() != read_lidar else "expires")
+                if wc is not None:      # (the one stand-in mark covers fallback, OSM, lanes, faults and until)
+                    f.__dict__["_bnge_wit"] = joinwit.end(wc, "_bnge_fallback" not in f.__dict__)
+                    wc = None
                 if layer == "roads":
                     f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     # (the join builds it was decoded with, of the same versions as its cid: never joined again once
                     # published; a reader of others decodes it again: _cell_submit, rule G of tq503)
                     jv = f.__dict__["_bnge_joins"] = _joins(v)
                     f.__dict__["_bnge_neighbours"] = gradesep.neighbours_hook(self, key, jv)
+                    if getattr(self, "nvdb_widths", None) is not None:
+                        f.__dict__["_nvdb_width_source"] = self.nvdb_widths
                 f.__dict__["_bnge_cell"] = (str(key), layer, json.dumps(v, sort_keys=True))
             else:
                 f = None if "missing" in arrays else _raster_from(arrays)
+                _note_decode(key, layer, False)
             if layer in STAMPED_LAYERS and not fallback:
                 # (the file it was decoded from, unchanged across the read: layer_stamp_of; or the file this process
                 # built and wrote just now, under the cell's cross-process lock: layer_arrays' last branch, hit False)
@@ -2066,6 +2293,7 @@ class MapData:
             nb = _nbytes(arrays)
             if layer == "roads" and f is not None:     # (the joined tags' columns: not in the file since roads 10)
                 nb += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in arrays)
+                mapgeom.share_nones(f.attrs)
             entry = (f, prov, nb)
             if remember:
                 self._remember(k, entry)
@@ -2076,6 +2304,8 @@ class MapData:
                 jobtrace.ms_decoded(layer, key)
             return entry, hit, t1 - t0
         finally:
+            if wc is not None:
+                joinwit.end(wc, False)      # (a raise between: a line not good; the error goes on)
             revisit.end(rd)
             # Errors are shared by current waiters; a later request can retry. An evicted result
             # remains alive in its Future until every admitted caller has consumed it.
@@ -2083,6 +2313,20 @@ class MapData:
                 cur = self._loading.get(k)
                 if cur is not None and cur[2] is token:     # (not a more urgent load that took its place)
                     del self._loading[k]
+
+    def measuring(self):
+        """This map data with its roads layers by the measuring rules (roads.MEASURING_LANES_2026_12_28): what the lidar
+        bridge heights are measured along, roadz._bridge_parts and _gap_candidates alone. A second decode of the cell and
+        of those round it, so only asked when something is measured or a kept file's inputs are checked."""
+        m = self.__dict__.get("_measuring")
+        return m if m is not None else self.__dict__.setdefault("_measuring", _Measuring(self))
+
+    def _ruled(self, f):
+        """Roads layer f, marked as one of the measuring rules' when this is measuring()'s map data."""
+        if self.MEASURING and f is not None:
+            import roads
+            f.__dict__[roads.MEASURING] = True
+        return f
 
     def cell(self, key, layers=LAYERS, kind="demand"):
         """CellData of one cell with the given layers (fetched / built / cached as needed)."""
@@ -2208,6 +2452,7 @@ class MapData:
                 revisit.fault(here=True)
             if layer == "buildings":
                 self._bdtopo(key, layer, cd.layers[layer])
+                self._hkbuildings(key, layer, cd.layers[layer])
             elif layer == "roads" and getattr(cd.layers[layer], "__dict__", {}).get("_lidar_rule"):
                 # (its ranges made on the lidar rule for want of the lidar: what is made on them is kept on the layer,
                 # so whatever takes the layer is not kept either: revisit.fault in the taker's thread)
@@ -2297,6 +2542,37 @@ class MapData:
                      getattr(self, "osm_shards", None), getattr(self, "overture", None)):
             if tags is not None:
                 tags.clear_memory()
+        m = self.__dict__.get("_measuring")
+        if m is not None:
+            m.clear_memory()
+        # (the archives' tiles as stored and CIP's decoded sections: up to ~130 MB a process stayed after a shed, the
+        # sections holding on to the arrays of the layers just dropped)
+        for r in (getattr(self, "cip", None), getattr(self, "bnwt", None), getattr(self, "pmtiles", None)):
+            if r is not None:
+                r.clear_memory()
+
+    def let_go(self):
+        """gone(f): is f a decoded layer of this map data's that its memory cache does not keep now? A memo keyed by its
+        id can only be hit again by a build that still holds it: the next cell() decodes a new object (sweep_memos)."""
+        with self._mem_lock:
+            kept = {id(v[0]) for v in self._mem.values()}
+        return lambda f: "_bnge_cell" in getattr(f, "__dict__", {}) and id(f) not in kept
+
+    def sweep_memos(self):
+        """The memos keyed by the ids of map layers (roads' Placements, roadcorners' entries) let go of the ones made of
+        layers the memory cache dropped (budget.register_sweep: any thread, builds running): they were kept by count
+        alone (16 each), and an 8 GB machine's server process held 18-20 road layers here past MEM_MB, ~85-98 MB of
+        arrays and ~73-82 MB of what is kept on them. Only those nobody asked for in SWEEP_IDLE_S: a build under way
+        that still holds the old layers asks about a dozen times, and makes its Placement again (12-79 ms) at most
+        once per gap that long. Freed by their reference counts, no collection needed. Returns how many it let go."""
+        m = self.__dict__.get("_measuring")
+        gone, n = None, m.sweep_memos() if m is not None else 0
+        for name, fn in (("roads", "sweep_placements"), ("roadcorners", "sweep")):
+            mod = sys.modules.get(name)             # (not imported by anyone: no memo to sweep)
+            if mod is not None and hasattr(mod, fn):    # (hasattr: another thread is importing it right now)
+                gone = gone or self.let_go()
+                n += getattr(mod, fn)(gone, SWEEP_IDLE_S) or 0
+        return n
 
     def _remember(self, k, entry):
         """Keep a decoded layer for the next cell() of it (at most MEM_MB in all, least recently used out)."""
@@ -2390,6 +2666,8 @@ class MapData:
         roadwidth's walls: 30 downloads for 4 Aix tiles built from 2 cells)."""
         if getattr(self, "bdtopo", None) is not None:
             self.bdtopo.prefetch(keys)
+        if getattr(self, "hkbuildings", None) is not None:
+            self.hkbuildings.prefetch(keys)
         for src in self.side_sources:
             try:
                 src.prefetch(keys)
@@ -2449,10 +2727,85 @@ PACK_MARK = "#pack1"
 PACK_ALIGN = 64
 
 
-def _pack(path, arrays):
-    """arrays written to path (PACK_*): (header, bytes of the arrays)."""
+class _Measuring(MapData):
+    """MapData.measuring(): map data base's roads layers decoded by the measuring rules. Files, fetches and tag sources
+    are base's; the decoded layers its own, in memory only (no roadlayercache, no facts kept: roads._fact_cell) and under
+    their own cell id (versions), so none is ever taken for a layer the world is made of. The last MEASURING_CELLS are
+    kept, for the measuring of the cells beside them (a cell reads up to eight round it)."""
+    MEASURING = True
+
+    def __init__(self, base):
+        self._base = base
+        self._locks = {}
+        self._lock = threading.Lock()
+        self._mem = OrderedDict()
+        self._mem_bytes = 0
+        self._mem_lock = threading.Lock()
+        self._loading = {}
+        self._cell_stats = dict(memory_hits=0, loads=0, coalesced=0, wait_s=0.0, load_s=0.0, decode_s=0.0)
+        self._slim = OrderedDict()
+        self._slim_bytes = 0
+        self._lane_context = OrderedDict()
+        self._none_stamps = {}
+        self._used = 0.0
+
+    def __getattr__(self, name):        # (what is not its own, base's as it is now: dem is set after __init__)
+        if name == "_base":
+            raise AttributeError(name)
+        return getattr(self._base, name)
+
+    def measuring(self):
+        return self
+
+    def layer_arrays(self, key, layer, kind="demand"):
+        return self._base.layer_arrays(key, layer, kind)
+
+    def osm_tags_build(self, network=True):
+        return self._base.osm_tags_build(network)
+
+    def _osm_read(self, key, kind):
+        return self._base._osm_read(key, kind)
+
+    def versions(self, buildings=False):
+        return dict(self._base.versions(buildings), measuring="lanes-2026-12-28")
+
+    def _cell_submit(self, key, layers, kind):
+        if tuple(layers) != ("roads",):     # (the other layers know no rules: base's)
+            raise ValueError(f"the measuring map data holds roads alone, not {layers}")
+        self._used = time.monotonic()
+        return super()._cell_submit(key, layers, kind)
+
+    def _remember(self, k, entry):
+        super()._remember(k, entry)
+        with self._mem_lock:
+            while len(self._mem) > MEASURING_CELLS:
+                _, (_, _, n) = self._mem.popitem(last=False)
+                self._mem_bytes -= n
+
+    def clear_memory(self):
+        """Its own layers only (base's clear_memory asks for it too)."""
+        with self._mem_lock:
+            self._mem.clear()
+            self._mem_bytes = 0
+        with self._lock:
+            self._lane_context.clear()
+
+    def sweep_memos(self):
+        """The layers of a measuring that ended SWEEP_IDLE_S ago let go. Returns how many."""
+        n = len(self._mem)
+        if not n or time.monotonic() - self._used < SWEEP_IDLE_S:
+            return 0
+        self.clear_memory()
+        return n
+
+    def close(self):
+        self.clear_memory()                 # (the sources are base's)
+
+
+def _pack(dst, arrays):
+    """arrays written to dst (PACK_*; a path, or a binary file open for writing): (header, bytes of the arrays)."""
     header, off = [], 0
-    with open(path, "wb") as fh:
+    with (open(dst, "wb") if isinstance(dst, (str, bytes, os.PathLike)) else contextlib.nullcontext(dst)) as fh:
         for n, a in arrays.items():
             a = np.asarray(a)
             if not a.flags.c_contiguous:    # (not ascontiguousarray: it makes a 0-d array 1-d)
@@ -2471,12 +2824,18 @@ def _pack(path, arrays):
 
 def _unpack(path, header):
     """{name: array} of a PACK_FILE (its header): views of one read-only mapping, the small ones (MIRROR_SMALL)
-    copied into memory as a plain load gave them (writable)."""
+    copied into memory as a plain load gave them (writable). Opened with FILE_SHARE_DELETE so held mappings do not
+    block unlink where the OS permits."""
     import mmap
-    with open(path, "rb") as fh:
-        size = os.fstat(fh.fileno()).st_size
-        mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) if size else None
-    out = {}
+    fd = revisitpack._open_read(path)
+    try:
+        size = os.fstat(fd).st_size
+        mm = mmap.mmap(fd, 0, access=mmap.ACCESS_READ) if size else None
+    finally:
+        os.close(fd)
+    out, kept = {}, False
+    # (on an error below, no mm.close(): a kept view in out still exports the buffer and close() would raise
+    # BufferError instead of the error; the mapping is freed when the last view goes)
     for n, descr, shape, off in header:
         dt = np.lib.format.descr_to_dtype(descr if isinstance(descr, str) else [tuple(x) for x in descr])
         count = int(np.prod(shape)) if shape else 1
@@ -2489,35 +2848,1130 @@ def _unpack(path, header):
             a = np.frombuffer(mm, dt, count, off).reshape(shape)
             if nbytes <= MIRROR_SMALL:
                 a = a.copy()
+            else:
+                kept = True
         out[n] = a
+    if mm is not None and not kept:
+        mm.close()
     return out
 
 
-def prune_mirror(cache_dir):
-    """The uncompressed mirror cut back to 80 % of MIRROR_MB when over it, the least recently written folders first
-    (a process's writes, and earthd at start: a session that only reads it never pruned it)."""
-    root = os.path.join(cache_dir, "mapdata-mirror")
-    entries, total = [], 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        if "ok" in filenames:
+# --- the mirror's pruning -------------------------------------------------------------------------------------------
+# Every eviction (the prune's and a writer's replacement of a folder) unlinks the folder's payload first and its 'ok'
+# marker LAST, only once every payload name went: a pack.bin Windows will not delete (a live mapping) keeps its 'ok',
+# so the entry stays a counted entry the next prune retries, and an eviction cut short never leaves a payload no walk
+# counts again (tq1660 design: the sweep of markerless folders #1660 proposed was dropped, its junction and republish
+# races found twice by Codex; folders older versions orphaned are left to "Clear cache").
+_ROAD_BLOB = "roads.zst"        # (roadlayercache.BLOB: mapdata imports roadlayercache only where it calls it)
+_MARK = "ok"
+_EXHAUSTED = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+# (descriptors: each folder opened relative to its parent with O_NOFOLLOW, every unlink by name in the opened folder,
+# as maptiles._sat_tiles_fd; elsewhere (Windows) paths, checked again before each unlink: _evict_path)
+_DIR_FD = (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY") and os.open in os.supports_dir_fd
+           and os.unlink in os.supports_dir_fd and os.stat in os.supports_dir_fd and os.rmdir in os.supports_dir_fd
+           and os.mkdir in os.supports_dir_fd and os.rename in os.supports_dir_fd and os.listdir in os.supports_fd
+           and os.scandir in os.supports_fd)
+_mirror_logged = set()
+
+
+def _log_once(key, msg, *args):
+    if key not in _mirror_logged:
+        _mirror_logged.add(key)
+        log.info(msg, *args)
+
+
+def _warn_once(key, msg, *args):
+    if key not in _mirror_logged:
+        _mirror_logged.add(key)
+        log.warning(msg, *args)
+
+
+# --- the mirror's path grammar (tq1660 design 3: tq1660-grammar.md, amended by its review C1-C7) ----------------------
+# One positive grammar says what a path under the mirror's root is (child / classify), one rule which names of a unit
+# go (payload); the walk, the eviction, the asides' sweep and the writers all use them. A name the grammar does not
+# accept is FOREIGN: never descended, counted, opened, unlinked or removed (Codex r4 P1, r5 P1a/P1a'/P1b/P2a: three
+# rules for "ours" leaked twice). What the writers make, and so all the grammar accepts (rel under the root):
+#   v<VERSION>/<source>/<release>/<layer>[.<N>]/<z>/<x>/<y>[.dec|.lanes]   ENTRY (MapData.path, _dec_dir,
+#       roads_product_dir; .dec / .lanes only under roads): its MEMBERs: ok, pack.bin (MIRROR; legacy 086fc28ff:
+#       <array>.npy), ok, roads.zst (DEC: roadlayercache), ok (LANES: roadsurf3)
+#   ... /<y>[p].<pid>.<thread>.<n>.old   ASIDE (_MirrorTmp.publish: the entry moved aside whole)
+#   ... /<y>[p].<pid>.<thread>.<n>.tmp, /<y>[p].<pid>.<thread>.tmp (the base writer's)   TMP (a writer's own)
+#   .grew   SIGNAL (_signal)
+# sources: overture and overture-pmt<FORMAT> (VECTOR_LAYERS, whatever BNGE_PMT_BASE: review C2), worldcover
+# (landcover), chm (canopy; LidarBC's blend: -bc<ident>). The pruner (_Pruner, prune_mirror) is the only UNATTENDED
+# code that deletes in the mirror; the others are a person's: cache.py clear() / clear_all() (the player's "Clear
+# cache") and tools/portcheck/build.py drop_decoded_roads (a developer's work copies).
+_NT = os.name == "nt"           # (Windows' name rules: _canon; a module switch so every OS's tests run them)
+
+
+@cache
+def _mirror_paths():
+    import fast
+    fast.require(738, "MapData mirror paths")
+    fast.require_abi("MIRROR_PATHS_ABI", 1, "MapData mirror paths")
+    return fast._ef.MirrorPaths(VECTOR_LAYERS, _MARK, PACK_FILE, _ROAD_BLOB, PACK_MARK)
+
+
+def _canon(c):
+    """A listed name's canonical form, or None (FOREIGN: no grammar rule may match it). Printable ASCII without space,
+    1-255 characters (review C7: Unicode look-alikes (fullwidth, the Kelvin sign, NFC/NFD forms), control characters
+    and DEL out), never '.' or '..', no separator. Windows (_NT) also refuses a trailing dot (Win32 strips it: an
+    unlink of 'ok.' by path would hit 'ok'), a stream's ':', the 8.3 short name's '~', <>"|?* and a device name
+    ('con.npy'), and folds case (its readers open d/ok whatever its case); POSIX keeps the exact case (the writers
+    write lowercase: a hand-made 'OK' is foreign)."""
+    return _mirror_paths().canon(c, _NT)
+
+
+class G(NamedTuple):
+    """What a path under the mirror's root is: tag ROOT PREFIX SIGNAL ENTRY ASIDE TMP MEMBER FOREIGN; kind (ENTRY,
+    ASIDE, TMP, MEMBER) MIRROR | DEC | LANES; depth (components); source (from depth 2: overture, overture-pmt,
+    worldcover, chm) and base (from depth 4: the layer's name without its version)."""
+    tag: str
+    kind: object
+    depth: int
+    source: object
+    base: object
+
+
+ROOT_G = G("ROOT", None, 0, None, None)
+
+
+class _RX_NPY:
+    """Keep the legacy array-name predicate shared with the pruner and its tests."""
+    @staticmethod
+    def fullmatch(name):
+        return _mirror_paths().npy(name)
+
+
+WRITE_NAMES = {"MIRROR": frozenset([_MARK, "pack.bin"]), "DEC": frozenset([_MARK, _ROAD_BLOB]),
+               "LANES": frozenset([_MARK])}
+_TMP_STALE_S = 24 * 3600.0      # a writer's tmp untouched this long is a killed writer's (review C3): swept
+
+
+def child(parent, name, is_dir):
+    """What name (is_dir: a real folder by lstat; a link or junction is never one) in the folder parent (a G) is:
+    design 3 sec. 2. FOREIGN absorbs (a TMP's and a MEMBER's insides are foreign too)."""
+    return G(*_mirror_paths().child(parent, name, is_dir, _NT))
+
+
+def classify(rel, is_dir):
+    """What the path rel (its components under the mirror's root) is: child() folded from ROOT_G, every component but
+    the last a folder."""
+    return G(*_mirror_paths().classify(tuple(rel), is_dir, _NT))
+
+
+def payload(kind, members, head):
+    """Which names of a unit (an ENTRY or ASIDE of kind) go: (its 'ok' as listed, or None; the payload's listed names,
+    or None: cannot say). members: {canonical name: listed name} of the unit's regular, non-link MEMBER files; head:
+    its marker's bytes (_read_ok; MIRROR only, b"" for DEC and LANES), None when unreadable. No 'ok': no payload at all (nothing counted or unlinked).
+    MIRROR (review C1): pack.bin whatever the marker says (a writer-only name at a writer-only place: a damaged or
+    empty 'ok' must not strand it), and the .npy the marker lists when it marks no pack (legacy, 086fc28ff; read by
+    lines: '\\r\\n' too): legacy is what the MARKER says, never the listing (Codex r5 P2a), and a listed name is only
+    ever looked up, never joined into a path. DEC: roads.zst. LANES: nothing but its 'ok'."""
+    return _mirror_paths().payload(kind, members, head, _NT)
+
+
+def _ambiguous(names):
+    """Two listed names with one canonical form (a case-sensitive NTFS folder, WSL): the unit is not counted, nothing
+    of it unlinked (design 3 sec. 3)."""
+    return _mirror_paths().ambiguous(names, _NT)
+
+
+def _regular(st):
+    return stat.S_ISREG(st.st_mode) and not getattr(st, "st_file_attributes", 0) & _REPARSE_POINT
+
+
+def _ident(st):
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+_GONE = object()        # (_read_ok: the marker is no longer there)
+
+
+def _read_ok(name, st, dir_fd=None, content=True):
+    """A unit's 'ok' marker (name in the folder dir_fd, or a path) as listed with lstat st: its first 512 bytes, or up
+    to 64 KiB when line 2 is not '#pack1' (a legacy marker lists every array: payload() needs the whole list);
+    content False (DEC, LANES: their marker is a key and a JSON of any size, up to ~170 KB seen, that payload() never
+    reads: tq1660 attack H1): b"" once it is opened and is the file listed, nothing read; _GONE
+    when it is no longer there (another pruner's eviction ran to its end: Codex r5 P2b); None when it cannot be read,
+    is larger, or is not the file listed (review C6: opened O_NONBLOCK, so a FIFO swapped in never blocks the pruner;
+    the descriptor's fstat must be a regular file with the listed identity). Descriptors or memory run out: raised
+    (the pass is incomplete, not the marker unreadable: Codex r4 P2)."""
+    flags = (os.O_RDONLY | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_CLOEXEC", 0))
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd) if dir_fd is not None else os.open(name, flags)
+    except FileNotFoundError:
+        return _GONE
+    except OSError as e:
+        if e.errno in _EXHAUSTED:
+            raise
+        return None
+    try:
+        fs = os.fstat(fd)
+        same = (fs.st_size, fs.st_mtime_ns) == (st.st_size, st.st_mtime_ns) and (
+            os.name == "nt" or (fs.st_ino, fs.st_dev) == (st.st_ino, st.st_dev))   # (Windows: lstat's inode may differ)
+        if not _regular(fs) or not same:
+            return None
+        if not content:
+            return b""
+        head = os.read(fd, 512)
+        if head.splitlines()[1:2] != [PACK_MARK.encode()]:
+            while len(head) <= 65536:
+                more = os.read(fd, 65537 - len(head))
+                if not more:
+                    break
+                head += more
+            if len(head) > 65536:
+                return None
+        return head
+    except OSError as e:
+        if e.errno in _EXHAUSTED:
+            raise
+        return None
+    finally:
+        os.close(fd)
+
+
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def _is_link(path, st=None):
+    """A symlink, a Windows junction or any other reparse point (maptiles._is_link's test; a junction is not a
+    symlink to os.path.islink); st: path's lstat when at hand. A path that cannot be read counts as one (not entered)."""
+    try:
+        if st is None:
+            st = os.lstat(path)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+        return True
+    isjunction = getattr(os.path, "isjunction", None)          # (Python 3.12+)
+    return bool(isjunction and isjunction(path))
+
+
+def _plain(path, top, rel):
+    """path is top joined with rel, and nothing on the way is a link (maptiles._sat_tiles_paths' check: the resolved
+    path must be the same path)."""
+    if _is_link(path):
+        return False
+    try:
+        return os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.join(top, *rel))
+    except (OSError, ValueError):
+        return False
+
+
+def _pin_dir(path):
+    """Windows: a handle on folder path held without FILE_SHARE_DELETE, so that no one renames or removes the folder
+    (a writer's publish included) while it is held; None elsewhere, or when it cannot be opened (the eviction goes
+    on unpinned, with its identity rechecks); False when a sharing violation refuses it (being removed)."""
+    k32 = getattr(revisitpack, "_k32", None) if os.name == "nt" else None
+    if k32 is None:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    # (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING,
+    # FILE_FLAG_BACKUP_SEMANTICS (a folder) | FILE_FLAG_OPEN_REPARSE_POINT (a link's own, never its target))
+    h = k32.CreateFileW(path, 0x0001 | 0x0080, 0x1 | 0x2, None, 3, 0x02000000 | 0x00200000, None)
+    if h is None or h == wintypes.HANDLE(-1).value:
+        return False if ctypes.get_last_error() == 32 else None
+    return h
+
+
+def _unpin(h):
+    if h:
+        from ctypes import wintypes
+        revisitpack._k32.CloseHandle(wintypes.HANDLE(h))
+
+
+def _evict_names(g, names, lst, unlink, check, read, walked_ns, folder_st, verify=None):
+    """The eviction's order in one opened unit g (classify: ENTRY, ASIDE or TMP): (bytes freed, "gone" | "absent" |
+    "kept" | "skipped" | "failed"). names: its fresh listing; lst/unlink(name), read(name, lstat, content): in that
+    folder; check(): the folder is still the one meant; verify(name) (the path fallback): the name really went (a
+    delete-pending name on FAT/exFAT or old Windows still lists); folder_st: the folder's own stat.
+    ENTRY / ASIDE (design 3 sec. 4, one rule; an aside is only swept whatever the total): members (regular files
+    child() calls MEMBER); no 'ok' member: "absent" (the unit has no payload; another pruner's ok-last eviction ran to
+    its end: Codex r4 P2); 'ok' with another mtime than walked_ns (None: the walk saw the folder empty): "skipped" (read
+    or published again since the walk); its marker opened (_read_ok; its bytes read for MIRROR only, attack H1: gone:
+    "absent", r5 P2b; unreadable: "skipped", nothing unlinked, r3 P2); payload() names unlinked, then 'ok' LAST, only once no payload name is left ("kept"
+    otherwise: a Windows mapping; counted at the next walk, retried) and only while it is the listed 'ok' (tq1660
+    design review R1; on the path fallback a publish landing between that recheck and the unlink, microseconds, still
+    loses its new 'ok': K3). TMP (review C3): a killed writer's, swept only when the folder and every file in it are
+    older than _TMP_STALE_S and every name is a regular file the writer of its kind writes. Two listed names with one
+    canonical form (_ambiguous), or a name that cannot be classified (an lstat error other than ENOENT): "skipped"
+    ("failed" when descriptors or memory ran out); never taken for absent (r3 P2, EIO)."""
+    if _ambiguous(names):
+        return 0, "skipped"
+    by = {}
+    for nm in names:
+        try:
+            by[nm] = lst(nm)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            return 0, "failed" if e.errno in _EXHAUSTED else "skipped"
+    if g.tag == "TMP":
+        now = time.time()
+        allowed = WRITE_NAMES[g.kind]
+        for nm, st in by.items():
+            c = _canon(nm)
+            if (not _regular(st) or c is None or now - st.st_mtime <= _TMP_STALE_S
+                    or not (c in allowed or (g.kind == "MIRROR" and _RX_NPY.fullmatch(c)))):
+                return 0, "skipped"
+        if folder_st is None or now - folder_st.st_mtime <= _TMP_STALE_S:
+            return 0, "skipped"
+        go = sorted(by, key=lambda nm: (_canon(nm) == _MARK, nm))
+    else:
+        members = {_canon(nm): nm for nm, st in by.items() if _regular(st) and child(g, nm, False).tag == "MEMBER"}
+        ok = members.get(_MARK)
+        if ok is None:
+            return 0, "absent"
+        if by[ok].st_mtime_ns != walked_ns:
+            return 0, "skipped"
+        try:
+            head = read(ok, by[ok], g.kind == "MIRROR")
+        except OSError as e:        # (descriptors or memory ran out: the pass is incomplete, Codex r4 P2)
+            return 0, "failed" if e.errno in _EXHAUSTED else "skipped"
+        if head is _GONE:
+            return 0, "absent"
+        if head is None:
+            return 0, "skipped"
+        ok, names_go = payload(g.kind, members, head)
+        if names_go is None:
+            return 0, "skipped"
+        go = sorted(names_go) + [ok]
+    freed = 0
+    for nm in go:                   # ('ok' last: ENOENT on it too is another pruner's end, "gone")
+        try:
+            if not check() or _ident(lst(nm)) != _ident(by[nm]):
+                return freed, "kept"
+            unlink(nm)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return freed, "kept"    # (a Windows mapping, a reader's handle: the rest stays for the next pass)
+        freed += by[nm].st_size
+        if verify is not None and not verify(nm):
+            return freed, "kept"
+    return freed, "gone"
+
+
+def _evict_fd(root, rel, walked_ns, g):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fds = []
+    try:
+        try:
+            for c in rel:
+                fds.append(os.open(c, flags, dir_fd=fds[-1] if fds else root.fd))
+            names = os.listdir(fds[-1])
+            folder_st = os.fstat(fds[-1])
+        except FileNotFoundError:   # (evicted meanwhile by another pruner, or moved aside by a writer)
+            return 0, "absent", False
+        except OSError as e:        # (a link on the way: ELOOP; no longer a folder: ENOTDIR)
+            return 0, "failed" if e.errno in _EXHAUSTED else "skipped", False
+        fd = fds[-1]
+        freed, state = _evict_names(
+            g, names, lambda nm: os.stat(nm, dir_fd=fd, follow_symlinks=False), lambda nm: os.unlink(nm, dir_fd=fd),
+            lambda: True, lambda nm, st, c: _read_ok(nm, st, dir_fd=fd, content=c), walked_ns, folder_st)
+        removed = False
+        if state in ("gone", "absent"):     # (absent: emptied by another pruner; only an empty folder goes)
             try:
-                n = sum(os.path.getsize(os.path.join(dirpath, f)) for f in filenames)
-                entries.append((os.path.getmtime(os.path.join(dirpath, "ok")), n, dirpath))
-                total += n
+                os.rmdir(rel[-1], dir_fd=fds[-2] if len(fds) > 1 else root.fd)
+                removed = True
+            except FileNotFoundError:
+                removed = True
+            except OSError:         # (a foreign file or a link left, or a writer's new folder there now)
+                pass
+        return freed, state, removed
+    finally:
+        for f in fds:
+            os.close(f)
+
+
+def _evict_path(root, rel, walked_ns, g):
+    top = root.top
+    d = os.path.join(top, *rel)
+    if not _plain(d, top, rel):
+        try:
+            os.lstat(d)
+        except FileNotFoundError:
+            return 0, "absent", False
+        except OSError as e:
+            return 0, "failed" if e.errno in _EXHAUSTED else "skipped", False
+        return 0, "skipped", False
+    pin = _pin_dir(d)
+    if pin is False:                # (a sharing violation: another pruner's pin, or a scanner's handle)
+        return 0, "busy", False
+    try:
+        if pin is not None and not _plain(d, top, rel):
+            return 0, "skipped", False
+        try:
+            names = os.listdir(d)
+            folder_st = os.lstat(d)
+        except FileNotFoundError:
+            return 0, "absent", False
+        except OSError as e:
+            return 0, "failed" if e.errno in _EXHAUSTED else "skipped", False
+
+        def went(nm):
+            try:
+                os.lstat(os.path.join(d, nm))
+                return False
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+        freed, state = _evict_names(
+            g, names, lambda nm: os.lstat(os.path.join(d, nm)), lambda nm: os.unlink(os.path.join(d, nm)),
+            lambda: _plain(d, top, rel), lambda nm, st, c: _read_ok(os.path.join(d, nm), st, content=c), walked_ns, folder_st,
+            verify=went)
+    finally:
+        _unpin(pin)
+    removed = False
+    if state in ("gone", "absent") and _plain(d, top, rel):
+        try:
+            os.rmdir(d)
+            removed = True
+        except FileNotFoundError:
+            removed = True
+        except OSError:
+            pass
+    return freed, state, removed
+
+
+def _evict(root, rel, walked_ns=None):
+    """Evict unit rel (its path components under the pinned root, a _Root; classify() must call it an ENTRY, ASIDE or
+    TMP, else nothing is done: "skipped"): (bytes freed, state, the folder removed); state "gone" | "absent" (not there:
+    another pruner or a writer's aside took it) | "kept" | "skipped" | "busy" (Windows: held by another) | "failed"
+    (descriptors or memory ran out). _evict_names' order, through descriptors from the root's own (nothing outside the
+    pinned root reached: a folder swapped for a link refused, Codex r2 P1 on our take of #1660), else by paths from
+    the root's resolved top, each checked again before its unlink, the folder pinned on Windows. The folder itself is
+    removed (rmdir: only when empty) after "gone" or "absent"; no other folder ever is."""
+    rel = tuple(rel)
+    g = classify(rel, True)
+    if g.tag not in ("ENTRY", "ASIDE", "TMP"):
+        return 0, "skipped", False
+    if root.fd is not None:
+        return _evict_fd(root, rel, walked_ns, g)
+    return _evict_path(root, rel, walked_ns, g)
+
+
+_SEQ = itertools.count()       # (a writer's tmp and aside names: '<y>.<pid>.<thread>.<n>.tmp' / '.old')
+def _publish_rename(src, dst, dfd):
+    """A writer's rename inside one folder: relative to its descriptor dfd (POSIX), else by paths."""
+    if dfd is None:
+        os.rename(src, dst)
+    else:
+        os.rename(src, dst, src_dir_fd=dfd, dst_dir_fd=dfd)
+
+
+def _writer_kind(d):
+    """(kind, the G of d's parent or None) of a writer's folder d (_MirrorTmp, review C4): in a mirror, d must be an
+    ENTRY of it, else ValueError (logged once at warning); outside any, the kind from d's suffix."""
+    comps = [c for c in d.replace(os.altsep or os.sep, os.sep).split(os.sep)]
+    mm = [(c.lower() if _NT else c) == "mapdata-mirror" for c in comps]
+    if not any(mm):
+        y = comps[-1]
+        return ("DEC" if y.endswith(".dec") else "LANES" if y.endswith(".lanes") else "MIRROR"), None
+    rel = tuple(comps[-7:])
+    g = classify(rel, True) if len(comps) >= 8 and mm[-8] else None
+    if g is None or g.tag != "ENTRY":
+        _warn_once(("refused",) + tuple(comps[-7:-3]), "mapdata mirror: %s is not a folder of the mirror's grammar: "
+                   "not mirrored (tq1660 design 3)", d)
+        raise ValueError(f"mapdata mirror: {d} is not a folder of the mirror's grammar")
+    return g.kind, classify(rel[:-1], True)
+
+
+class _MirrorTmp:
+    """A writer's own tmp folder beside mirror folder d, published by rename only (tq1660 design 2: only the root
+    process's pruner deletes in the mirror; a writer deletes nothing but the files it made in its own tmp).
+    POSIX (_DIR_FD): d's parent is opened once; the tmp is made there with mkdir, never an existing one (EEXIST: the
+    next n), opened O_NOFOLLOW, its files created O_EXCL|O_NOFOLLOW through its descriptor; every rename and unlink is
+    relative to those descriptors, so a link planted at a tmp name, or the parent swapped for a link between the steps,
+    never sends a write, rename or unlink outside the parent first opened (Opus review of design 2, probe 1).
+    Elsewhere (Windows) by paths: mkdir without exist_ok and O_EXCL creates, a parent swapped for a junction between
+    the steps not caught (design 2 K3). publish() (design 2 sec. 3a): tmp renamed to d; d there: d first renamed to an
+    aside ('<y>.<pid>.<thread>.<n>.old', whole with its ok, swept by the pruner), then tmp to d. False (the tmp
+    dropped on exit): the aside refused (Windows: a file in d open or mapped) or another writer published first.
+    The grammar (design 3 sec. 4, review C4): a d in a mirror (a component 'mapdata-mirror') must be an ENTRY there
+    (that component 8th from the end), else ValueError before anything is made (logged once at warning: the
+    caller's except keeps it quiet); its tmp and aside names are the grammar's TMP and ASIDE; open() refuses a name
+    its kind's writer does not write (WRITE_NAMES). A d outside any mirror (a tool's or a test's folder) is in no
+    pruner's domain: only the names are checked (its kind from its suffix)."""
+
+    def __init__(self, d):
+        self.parent, self.y = os.path.split(os.fspath(d))
+        self.pfd = self.tfd = None
+        self.made, self.done, self.name = [], False, None
+        self.kind, self.pg = _writer_kind(os.fspath(d))
+        os.makedirs(self.parent, exist_ok=True)
+        cloexec = getattr(os, "O_CLOEXEC", 0)
+        try:
+            if _DIR_FD:
+                self.pfd = os.open(self.parent, os.O_RDONLY | os.O_DIRECTORY | cloexec)
+            for _ in range(64):
+                name = self._leaf_name("tmp")
+                try:
+                    os.mkdir(self._p(name), 0o755, **self._at())
+                    self.name = name    # (ours: made just now)
+                    break
+                except FileExistsError:     # (a link or a folder there: never used)
+                    continue
+            else:
+                raise FileExistsError(errno.EEXIST, "no free tmp name", self.parent)
+            if self.pfd is not None:
+                self.tfd = os.open(self.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec, dir_fd=self.pfd)
+        except BaseException:
+            self._drop()
+            self._close()
+            raise
+
+    def _leaf_name(self, suffix):
+        """A new tmp ('tmp') or aside ('old') name beside d: '<y>.<pid>.<thread>.<n>.<suffix>', the grammar's."""
+        name = f"{self.y}.{os.getpid()}.{threading.get_ident()}.{next(_SEQ)}.{suffix}"
+        if self.pg is not None and child(self.pg, name, True).tag != ("TMP" if suffix == "tmp" else "ASIDE"):
+            raise ValueError(f"mapdata mirror: {name!r} is not a writer's {suffix} name")
+        return name
+
+    def _p(self, name):
+        return name if self.pfd is not None else os.path.join(self.parent, name)
+
+    def _at(self):
+        return {"dir_fd": self.pfd} if self.pfd is not None else {}
+
+    def open(self, name, text=False):
+        """A new file name in the tmp, open for writing (text: UTF-8, '\n' line ends on every OS); a name the writer of
+        this kind does not write: ValueError."""
+        if _canon(name) not in WRITE_NAMES[self.kind]:
+            raise ValueError(f"mapdata mirror: {name!r} is not a {self.kind} writer's name")
+        flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_CLOEXEC", 0))
+        if self.tfd is not None:
+            fd = os.open(name, flags, 0o644, dir_fd=self.tfd)
+        else:
+            fd = os.open(os.path.join(self.parent, self.name, name), flags, 0o644)
+        self.made.append(name)
+        return os.fdopen(fd, "w", encoding="utf-8", newline="\n") if text else os.fdopen(fd, "wb")
+
+    def publish(self):
+        try:
+            _publish_rename(self._p(self.name), self._p(self.y), self.pfd)
+            self.done = True
+            return True
+        except OSError:
+            pass
+        try:
+            os.stat(self._p(self.y), follow_symlinks=False, **self._at())
+        except FileNotFoundError:
+            return False                # (the tmp's own rename failed, not a folder in the way)
+        except OSError:
+            pass
+        aside = self._leaf_name("old")
+        try:
+            _publish_rename(self._p(self.y), self._p(aside), self.pfd)
+        except FileNotFoundError:
+            pass                        # (moved or evicted meanwhile)
+        except OSError as e:
+            _log_once(("aside", self.parent, self.y), "mapdata mirror %s: not replaced: %s",
+                      os.path.join(self.parent, self.y), e)
+            return False
+        try:
+            _publish_rename(self._p(self.name), self._p(self.y), self.pfd)
+            self.done = True
+            return True
+        except OSError:                 # (another writer published first: the same layer; our aside is swept)
+            return False
+
+    def _drop(self):
+        """Exactly the files this writer made in its tmp unlinked, then the tmp itself: nothing else, never recursing."""
+        for n in self.made:
+            try:
+                if self.tfd is not None:
+                    os.unlink(n, dir_fd=self.tfd)
+                else:
+                    os.unlink(os.path.join(self.parent, self.name, n))
             except OSError:
                 pass
-            dirnames[:] = []
-    if total <= MIRROR_MB * 1e6:
-        return 0
-    import shutil
-    removed = 0
-    for _, n, dpath in sorted(entries):
-        shutil.rmtree(dpath, ignore_errors=True)
-        total -= n
-        removed += 1
-        if total <= 0.8 * MIRROR_MB * 1e6:
-            break
-    return removed
+        if self.name is not None:
+            try:
+                os.rmdir(self._p(self.name), **self._at())
+            except OSError:
+                pass
+
+    def _close(self):
+        for fd in (self.tfd, self.pfd):
+            if fd is not None:
+                os.close(fd)
+        self.tfd = self.pfd = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if not self.done:
+                self._drop()
+        finally:
+            self._close()
+        return False
+
+
+class _Root:
+    """The mirror's root folder (cache_dir/mapdata-mirror, the path as given) as the pruner holds it. POSIX
+    (_DIR_FD): pinned by a descriptor opened once (O_NOFOLLOW; a root that is itself a link, e.g. to an SD card, is
+    followed at the first pin only, logged once: base's os.walk followed it too), every walk and eviction relative
+    to it; ready() checks that the path still names that folder (a root swapped for a link or renamed away after the
+    pin: the pass does nothing; a real folder at the name again: pinned again, the old descriptor closed after). By
+    paths elsewhere (Windows): its resolved top, checked the same way. Never creates the root."""
+
+    def __init__(self, cache_dir):
+        self.path = os.path.join(cache_dir, "mapdata-mirror")
+        self.fd = self.top = self.ident = None
+        self.linked = False
+        self.missing = self.exhausted = False   # (the last pin: no folder there; descriptors or memory ran out)
+
+    def _pin(self, first):
+        self.missing = self.exhausted = False
+        try:
+            st = os.lstat(self.path)
+        except OSError as e:
+            self.missing = isinstance(e, FileNotFoundError)
+            self.exhausted = e.errno in _EXHAUSTED
+            return False
+        linked = stat.S_ISLNK(st.st_mode) or _is_link(self.path, st)
+        if linked and not first:
+            return False
+        if not linked and not stat.S_ISDIR(st.st_mode):
+            return False
+        if linked:
+            _log_once(("linked", self.path), "mapdata mirror %s is a link: followed (%s)", self.path,
+                      os.path.realpath(self.path))
+        try:
+            if _DIR_FD:
+                flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | (0 if linked else os.O_NOFOLLOW)
+                fd = os.open(self.path, flags)
+                try:
+                    ident = os.fstat(fd)[1:3]   # (st_ino, st_dev)
+                except OSError:
+                    os.close(fd)
+                    raise
+                old, self.fd, self.top = self.fd, fd, None
+                if old is not None:
+                    os.close(old)
+            else:
+                top = os.path.realpath(self.path)
+                ident = os.stat(top)[1:3]
+                if self.fd is not None:
+                    os.close(self.fd)
+                self.fd, self.top = None, top
+        except OSError as e:
+            self.exhausted = e.errno in _EXHAUSTED  # (an incomplete pass, retried: Codex r4 P2)
+            self.missing = isinstance(e, FileNotFoundError)
+            _log_once(("pin", self.path, getattr(e, "errno", None)), "mapdata mirror %s not pinned: %s", self.path, e)
+            return False
+        self.ident, self.linked = ident, linked
+        return True
+
+    def _check(self):
+        try:
+            if self.fd is not None:
+                st = os.fstat(self.fd)
+                return (st[1:3] == self.ident and st.st_nlink > 0
+                        and os.stat(self.path, follow_symlinks=self.linked)[1:3] == self.ident)
+            if self.linked:
+                return os.path.realpath(self.path) == self.top and os.stat(self.top)[1:3] == self.ident
+            return not _is_link(self.path) and os.lstat(self.path)[1:3] == self.ident
+        except OSError:
+            return False
+
+    def ready(self):
+        """The root pinned and still the folder at its path (pinned again when a real folder replaced it)."""
+        if self.ident is None or (self.fd is None and self.top is None):
+            return self._pin(True)
+        if self._check():
+            return True
+        if self._pin(False):
+            return True
+        _log_once(("moved", self.path), "mapdata mirror %s is no longer the folder pinned: not pruned", self.path)
+        return False
+
+    def close(self):
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+        self.fd = self.ident = None
+
+
+def _walk_mirror(root, stop=None):
+    """The mirror under root (a _Root, ready): (entries [(the ok's mtime_ns, bytes, path components)], asides [(bytes,
+    path components, the ok's mtime_ns or None)], total bytes, failed). Only what the grammar accepts is walked (design
+    3: child()): a folder is entered only when it is a PREFIX, ENTRY or ASIDE, or a TMP older than _TMP_STALE_S, and a
+    real folder (no symlink, junction or other reparse point: os.walk descends junctions, Codex r1 P1 on our take of
+    #1660); anything else is FOREIGN, never entered or counted. A unit (ENTRY / ASIDE) with its 'ok' marker counts the
+    marker and its payload: DEC roads.zst; MIRROR pack.bin, or when none is listed every MEMBER .npy (review C5: an
+    upper bound for a legacy folder; the walk opens no file, the eviction reads the marker and is exact). A unit
+    without 'ok' is not listed, unless its listing is empty (an aside of 0 bytes, mtime None: its folder removed).
+    A stale TMP (review C3: a killed writer's, every name a regular file its kind writes, all older than
+    _TMP_STALE_S) is listed as an aside (its files' bytes, mtime None). Two listed names with one canonical form
+    (_ambiguous): the unit not listed. failed (the pass is incomplete): the root unreadable, descriptors or memory ran
+    out, or stop set. A folder gone or replaced under the walk is skipped silently, one that cannot be read logged
+    once."""
+    entries, asides = [], []
+    acc = {"total": 0, "failed": False}
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+    def fail_on(e):
+        if e.errno in _EXHAUSTED:
+            acc["failed"] = True
+
+    def unit(rel, items, g):
+        by = {}
+        for x in items:
+            try:
+                by[x.name] = x.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                fail_on(e)
+                return
+        if _ambiguous(by):
+            return
+        if g.tag == "TMP":
+            now = time.time()
+            for nm, st in by.items():
+                c = _canon(nm)
+                if (not _regular(st) or c is None or now - st.st_mtime <= _TMP_STALE_S
+                        or not (c in WRITE_NAMES[g.kind] or (g.kind == "MIRROR" and _RX_NPY.fullmatch(c)))):
+                    return
+            n = sum(st.st_size for st in by.values())
+            asides.append((n, rel, None))
+            acc["total"] += n
+            return
+        if not by:
+            asides.append((0, rel, None))
+            return
+        members = {_canon(nm): st for nm, st in by.items() if _regular(st) and child(g, nm, False).tag == "MEMBER"}
+        ok = members.get(_MARK)
+        if ok is None:
+            return
+        n = ok.st_size
+        if g.kind == "DEC" and _ROAD_BLOB in members:
+            n += members[_ROAD_BLOB].st_size
+        elif g.kind == "MIRROR":
+            if PACK_FILE in members:
+                n += members[PACK_FILE].st_size
+            else:
+                n += sum(st.st_size for c, st in members.items() if _RX_NPY.fullmatch(c))
+        if g.tag == "ENTRY":
+            entries.append((ok.st_mtime_ns, n, rel))
+        else:
+            asides.append((n, rel, ok.st_mtime_ns))
+        acc["total"] += n
+
+    def visit(rel, fd, g):
+        if stop is not None and stop.is_set():
+            acc["failed"] = True
+            return
+        try:
+            with os.scandir(fd if fd is not None else os.path.join(root.top, *rel)) as it:
+                items = list(it)
+        except OSError as e:
+            if not rel or e.errno in _EXHAUSTED:
+                acc["failed"] = True
+            elif e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                _log_once(("walk",) + rel, "mapdata mirror: %s not walked: %s", os.path.join(root.path, *rel), e)
+            return
+        if g.tag in ("ENTRY", "ASIDE", "TMP"):
+            unit(rel, items, g)
+            return
+        for x in items:
+            try:
+                if not x.is_dir(follow_symlinks=False):
+                    continue
+                c = child(g, x.name, True)
+                if c.tag not in ("PREFIX", "ENTRY", "ASIDE", "TMP"):
+                    continue
+                st = x.stat(follow_symlinks=False)
+            except OSError as e:
+                fail_on(e)
+                continue
+            if not stat.S_ISDIR(st.st_mode) or _is_link(os.path.join(root.path, *rel, x.name), st):
+                continue
+            if c.tag == "TMP" and time.time() - st.st_mtime <= _TMP_STALE_S:
+                continue                # (a live writer's: its own)
+            sub = rel + (x.name,)
+            sfd = None
+            if fd is not None:
+                try:
+                    sfd = os.open(x.name, flags, dir_fd=fd)
+                except OSError as e:
+                    if e.errno in _EXHAUSTED:
+                        acc["failed"] = True
+                    elif e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                        _log_once(("walk",) + sub, "mapdata mirror: %s not walked: %s",
+                                  os.path.join(root.path, *sub), e)
+                    continue
+            try:
+                visit(sub, sfd, c)
+            finally:
+                if sfd is not None:
+                    os.close(sfd)
+
+    visit((), root.fd, ROOT_G)
+    return entries, asides, acc["total"], acc["failed"]
+
+
+def _pass(root, stop=None, walked=None):
+    """One pruning pass over the mirror (root: a _Root): (folders evicted, complete). The writers' asides (and stale
+    tmps, empty units) are swept first, whatever the total (their 'ok' and payload names only: _evict). Then, over MIRROR_MB, the least recently read
+    entries are evicted down to 80 % of it, subtracting only what really went: an entry Windows will not delete
+    (kept: a mapping) counts its remaining bytes and turns the goal to the cap from then on (locked entries past the
+    target never make a pass evict every other entry, the newest too); one held by another pruner (busy) is counted
+    as pending. Incomplete (retried after MIRROR_RETRY_S): the walk failed, descriptors or memory ran out in an
+    eviction, or stop was set. Not under a lock: two passes from one snapshot never cut more than one would (an entry
+    another took is absent: its bytes subtracted). walked: a walk taken before (tests)."""
+    if not root.ready():            # (no mirror, or not the folder pinned: nothing to do; not pinned for want of
+        return 0, not root.exhausted    # descriptors or memory: incomplete, retried, Codex r4 P2)
+    rpin = _pin_dir(root.top) if root.fd is None else None
+    try:
+        entries, asides, total, failed = walked if walked is not None else _walk_mirror(root, stop)
+        removed = 0
+        for n, rel, mt in asides:
+            if stop is not None and stop.is_set():
+                return removed, False
+            freed, state, _ = _evict(root, rel, mt)
+            if state == "failed":
+                return removed, False
+            total -= n if state in ("gone", "absent") else freed
+        cap = MIRROR_MB * 1e6
+        goal = 0.8 * cap
+        pending = 0
+        if total > cap:
+            for mt, n, rel in sorted(entries):
+                if total - pending <= goal:
+                    break
+                if stop is not None and stop.is_set():
+                    return removed, False
+                freed, state, _ = _evict(root, rel, mt)
+                if state == "gone":
+                    total -= n
+                    removed += 1
+                elif state == "absent":
+                    total -= n
+                elif state == "kept":
+                    total -= freed
+                    if goal < cap:
+                        goal = cap
+                        _log_once("locked", "mapdata mirror: an entry in use: cut to the %.0f MB cap", cap / 1e6)
+                elif state == "busy":
+                    pending += n
+                elif state == "failed":
+                    return removed, False
+        return removed, not failed and not (stop is not None and stop.is_set())
+    finally:
+        _unpin(rpin)
+
+
+_UNSEEN = object()
+_UNUSABLE = object()            # (_Pruner._grew: something at .grew that no worker can append to)
+
+
+class _Pruner:
+    """The one pruner of a root process for one cache dir (tq1660 design 2 sec. 4): a daemon thread, the only code
+    that deletes in the mirror. Its credit (bytes written since its last complete pass; it starts at the threshold,
+    so the thread's first step is the start-time prune) grows by what this process publishes (note) and by its pool
+    workers' signals (the growth of <mirror>/.grew, stat'ed only, never opened or read: _look); a pass runs once the
+    credit reaches MIRROR_MB / 8, at most once per MIRROR_PRUNE_S (MIRROR_RETRY_S after an incomplete pass, which
+    keeps the credit). While .grew is something no worker writes to (a folder, a link, a FIFO, a hard-linked file:
+    _signal refuses it), the credit is held at the threshold: a pass per MIRROR_PRUNE_S, the poll without the signal
+    (tq1660 attack H21; nothing at .grew is removed for it)."""
+
+    def __init__(self, cache_dir):
+        self.cache_dir = cache_dir
+        self.root = _Root(cache_dir)
+        self.lock = threading.Lock()
+        self.credit = MIRROR_MB * 1e6 / 8
+        self.wait = MIRROR_PRUNE_S
+        self.last_pass = None
+        self.clock = time.monotonic
+        self.stop = threading.Event()
+        self._wake = threading.Event()
+        self.thread = None
+        self.passes = 0
+        self.seen = _UNSEEN
+        self.tried = None
+
+    def note(self, n):
+        with self.lock:
+            self.credit += n
+
+    def _grew(self):
+        """(inode, size) of the workers' signal file, None when absent, _UNUSABLE when not a regular file or a
+        hard-linked one (never followed; _signal writes to no other)."""
+        try:
+            if self.root.fd is not None:
+                st = os.stat(".grew", dir_fd=self.root.fd, follow_symlinks=False)
+            else:
+                st = os.lstat(os.path.join(self.root.top, ".grew"))
+        except OSError:
+            return None
+        if not _regular(st) or st.st_nlink > 1:     # (0: a Windows stat that could not open it, no link count)
+            _log_once(("grew", self.root.path), "mapdata mirror %s: .grew is not a file: a pass every %d s instead",
+                      self.root.path, MIRROR_PRUNE_S)
+            return _UNUSABLE
+        return st.st_ino, st.st_size
+
+    def _look(self):
+        if not self.root.ready():
+            if self.seen is _UNSEEN and self.root.missing:
+                self.seen = None        # (no mirror yet: every signal of its first workers counts, Codex r4 P2)
+            return
+        cur = self._grew()
+        prev, self.seen = self.seen, cur
+        thr = MIRROR_MB * 1e6 / 8
+        if cur is _UNUSABLE:            # (the workers cannot signal: a pass whenever the throttle allows)
+            with self.lock:
+                self.credit = max(self.credit, thr)
+            return
+        if prev is _UNUSABLE:           # (usable again: what the workers' file holds is new)
+            prev = None
+        if prev is _UNSEEN:             # (the first look: a baseline; a large leftover from older runs dropped)
+            if cur is not None and cur[1] > SIGNAL_UNIT:
+                try:
+                    if self.root.fd is not None:
+                        os.unlink(".grew", dir_fd=self.root.fd)
+                    else:
+                        os.unlink(os.path.join(self.root.top, ".grew"))
+                except OSError:
+                    pass
+                self.seen = self._grew()
+            return
+        if cur == prev:
+            return
+        if prev is None:
+            add = cur[1] * SIGNAL_UNIT
+        elif cur is None:
+            add = thr
+        elif cur[0] != prev[0]:
+            add = thr + cur[1] * SIGNAL_UNIT
+        elif cur[1] > prev[1]:
+            add = (cur[1] - prev[1]) * SIGNAL_UNIT
+        else:
+            add = thr
+        self.note(add)
+
+    def step(self):
+        """Look at the signal; a pass when the credit and the throttle allow: None, else (removed, complete)."""
+        self._look()
+        with self.lock:
+            taken = self.credit
+        if taken < MIRROR_MB * 1e6 / 8 or (self.last_pass is not None and self.clock() - self.last_pass < self.wait):
+            return None
+        if not self.root.ready() and not self.root.exhausted:
+            return None                 # (no mirror yet, or not the folder pinned: credit and throttle kept, Codex r4 P2)
+        t0 = time.monotonic()
+        removed, complete = _pass(self.root, self.stop)
+        self.passes += 1
+        self.last_pass = self.clock()
+        if complete:
+            with self.lock:
+                self.credit = max(0.0, self.credit - taken)
+            self.wait = MIRROR_PRUNE_S
+        else:
+            self.wait = MIRROR_RETRY_S
+        took = time.monotonic() - t0
+        if took > 1.0 and not self.stop.is_set():
+            log.info("mapdata mirror: pass took %.1f s (%d evicted%s)", took, removed,
+                     "" if complete else ", incomplete")
+        return removed, complete
+
+    def _run(self):
+        try:
+            while not self.stop.is_set():
+                try:
+                    self.step()
+                except Exception as e:  # noqa: BLE001 (a pruner never takes its process down)
+                    if not self.stop.is_set():
+                        _log_once(("prune", type(e).__name__), "mapdata mirror: pass failed: %r", e)
+                if not os.path.isdir(self.cache_dir):     # (the cache gone: a test's temp dir, "Clear cache")
+                    with _REG_LOCK:
+                        if _pruners.get(self.cache_dir) is self:
+                            del _pruners[self.cache_dir]
+                    break
+                self._wake.wait(POLL_S)
+                self._wake.clear()
+        finally:
+            self.root.close()           # (only the thread closes its descriptor: never under a blocked pass)
+
+    def start(self):
+        """Start the thread (once). A failed start (RuntimeError: no thread to be had) is retried at most once a
+        second; the credit is kept meanwhile."""
+        if self.thread is not None:
+            return
+        now = time.monotonic()
+        if self.tried is not None and now - self.tried < 1.0:
+            return
+        t = threading.Thread(target=self._run, name="mapdata-mirror-prune", daemon=True)
+        try:
+            t.start()
+        except RuntimeError as e:
+            self.tried = now
+            _log_once("start", "mapdata mirror: pruner not started: %s", e)
+            return
+        self.thread = t
+
+    def wake(self):
+        self._wake.set()
+
+
+_pruners = {}                   # cache_dir (as given) -> its _Pruner, in this process
+_stopped = set()                # cache dirs whose pruner stop_pruner stopped: no note restarts one (Codex r4 P3)
+_REG_LOCK = threading.Lock()
+_PASS_LOCK = threading.Lock()   # (prune_mirror: one synchronous pass at a time in this process)
+
+
+def _pruner_note(cache_dir, n):
+    """A root process published n bytes to cache_dir's mirror: its pruner's credit (registered whatever: the credit
+    is kept), and the pruner started when no host started it (AUTO_PRUNE). After stop_pruner stopped cache_dir's
+    pruner (a shutdown: a late asynchronous writer), nothing: only an explicit start_pruner starts one again."""
+    with _REG_LOCK:
+        p = _pruners.get(cache_dir)
+        if p is None:
+            if cache_dir in _stopped:
+                return
+            p = _pruners[cache_dir] = _Pruner(cache_dir)
+        p.note(n)
+        if p.thread is None and AUTO_PRUNE:
+            p.start()
+
+
+def start_pruner(cache_dir):
+    """Start cache_dir's mirror pruner in this root process (every pool host calls this: its main may never write to
+    the mirror, its workers only signal); its first step is the start-time prune. None in a pool worker or without a
+    mirror. Idempotent."""
+    import multiprocessing
+    if MIRROR_MB <= 0 or multiprocessing.parent_process() is not None:
+        return None
+    with _REG_LOCK:
+        _stopped.discard(cache_dir)
+        p = _pruners.get(cache_dir)
+        if p is None:
+            p = _pruners[cache_dir] = _Pruner(cache_dir)
+        p.start()
+    return p
+
+
+def stop_pruner(cache_dir=None, timeout=2.0):
+    """Stop cache_dir's pruner (every one with None): told to stop and joined for at most timeout seconds in all
+    (a pass blocked in the file system is left to finish: the thread is a daemon; its descriptor is closed by the
+    thread alone, never under it). A note to a stopped cache dir starts no pruner (_stopped) until start_pruner."""
+    with _REG_LOCK:
+        ps = list(_pruners.values()) if cache_dir is None else [_pruners.get(cache_dir)]
+        if cache_dir is not None:
+            _stopped.add(cache_dir)
+        for p in ps:
+            if p is not None:
+                _pruners.pop(p.cache_dir, None)
+                _stopped.add(p.cache_dir)
+    deadline = time.monotonic() + timeout
+    for p in ps:
+        if p is None:
+            continue
+        p.stop.set()
+        p._wake.set()
+        t = p.thread
+        if t is not None and t is not threading.current_thread():
+            t.join(max(0.0, deadline - time.monotonic()))
+
+
+_carry_lock = threading.Lock()
+_carry = [0, True]              # (bytes not yet signalled, the first note of this process)
+
+
+def _signal_reset():
+    global _carry_lock, _carry
+    _carry_lock = threading.Lock()
+    _carry = [0, True]
+
+
+def _grew_open(path):
+    """A descriptor appending to the signal file path, created if absent; never through a link, never blocking (a
+    FIFO there: ENXIO). Windows: FILE_APPEND_DATA only, the link's own (OPEN_REPARSE_POINT)."""
+    if os.name != "nt":
+        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+                       | getattr(os, "O_CLOEXEC", 0), 0o644)
+    k32 = getattr(revisitpack, "_k32", None)
+    if k32 is None:
+        raise OSError(errno.ENOSYS, "no kernel32", path)
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    # (FILE_APPEND_DATA, FILE_SHARE_READ | WRITE | DELETE, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL |
+    # FILE_FLAG_OPEN_REPARSE_POINT)
+    h = k32.CreateFileW(path, 0x0004, 0x7, None, 4, 0x80 | 0x00200000, None)
+    if h is None or h == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return msvcrt.open_osfhandle(h, os.O_WRONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        k32.CloseHandle(wintypes.HANDLE(h))
+        raise
+
+
+def _signal(root_path, nbytes):
+    """A pool worker's note of nbytes published to the mirror at root_path: one byte appended to root_path/.grew per
+    SIGNAL_UNIT (the rest carried; the process's first note always one at least: a one-job worker), at most 4096 at
+    once. Only to a regular file with one link; every error swallowed, the carry kept for the next note."""
+    with _carry_lock:
+        _carry[0] += nbytes
+        k = _carry[0] // SIGNAL_UNIT
+        n = min(4096, max(1, k) if _carry[1] else k)
+        if n <= 0:
+            return
+        try:
+            fd = _grew_open(os.path.join(root_path, ".grew"))
+        except OSError:
+            return
+        try:
+            st = os.fstat(fd)
+            if not _regular(st) or st.st_nlink != 1:
+                return
+            os.write(fd, b"\0" * int(n))
+        except OSError:
+            return
+        finally:
+            os.close(fd)
+        _carry[0] = max(0, _carry[0] - n * SIGNAL_UNIT)
+        _carry[1] = False
+
+
+def _after_fork():
+    """A forked child (a pool worker): its own carry and locks; the parent's pruners are not its own."""
+    global _REG_LOCK, _PASS_LOCK
+    _signal_reset()
+    _REG_LOCK = threading.Lock()
+    _PASS_LOCK = threading.Lock()
+    _pruners.clear()
+    _stopped.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
+def prune_mirror(cache_dir):
+    """One synchronous pruning pass over cache_dir's mirror in this process (the CLI, tests): its asides swept, and
+    cut back to 80 % of MIRROR_MB when over it, the least recently read entries first. The folders evicted."""
+    with _PASS_LOCK:
+        r = _Root(cache_dir)
+        try:
+            return _pass(r)[0]
+        finally:
+            r.close()
+
 
 # --- CLI ------------------------------------------------------------------------------------------
 LANDCOVER_RGB = {0: (255, 255, 255), 10: (0, 100, 0), 20: (255, 187, 34), 30: (255, 255, 76), 40: (240, 150, 255),

@@ -35,7 +35,7 @@ def main():
     lat, lon = (float(v) for v in a.at.split(","))
 
     import blockworker
-    blockworker.init(a.cache_dir, True, True, True, True, True, queue.Queue(), 30, True, True)
+    blockworker.init(a.cache_dir, True, True, True, True, True, queue.Queue(), 30, blockworker.AIRPORTS_POINTER, True)
     import earthd
     import geodesy
     import dem as demmod

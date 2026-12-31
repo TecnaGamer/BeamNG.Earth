@@ -21,6 +21,7 @@ import dem  # noqa: E402
 import fast  # noqa: E402
 import mtrelease  # noqa: E402
 import pagesdata  # noqa: E402
+import quality  # noqa: E402
 
 PIN_PATH = HERE.parents[1] / "data" / "cip_pin.json"
 HAVE = getattr(fast._ef, "VERSION", 0) >= cip.NATIVE
@@ -83,6 +84,19 @@ class PinTest(unittest.TestCase):
                       f"build / code / data from its index and bump null; or record a bump (sha, why, code: these "
                       f"keys' new values) on purpose.\n"
                       + "\n".join(f"  {k}: now {json.dumps(got.get(k), sort_keys=True)[:300]}" for k in diff))
+
+    def test_an_optional_osm_tag_column_is_not_a_cip_input(self):
+        """#1605's osm_bridge (osmtags.OPTIONAL_TEXT): a CIP build bakes no OSM road tags in (CONTENT 2: the reader
+        joins its own run's tag build at the decode, CIP or not; quality.KEEP reads none of these), so a column a tag
+        build may lack is never one of the build's code inputs: players keep the published build."""
+        import osmtags
+        pin = load_pin()
+        with mock.patch.object(mtrelease, "MT_CDN_RELEASE", pin["dem_cdn"]):
+            got = cip.code_inputs(pin["release"])
+        for c in osmtags.OPTIONAL_TEXT:
+            self.assertIn(c, osmtags.COLUMNS)
+            self.assertNotIn(c, json.dumps(got, sort_keys=True))
+            self.assertNotIn(f"attr.{c}", quality.KEEP)
 
     def test_the_pinned_dem_is_the_packs_id(self):
         # (a pinned release whose packs id is not in the allowed code: the pin's dem_cdn is not the switch's)

@@ -8,12 +8,15 @@ import sys
 import tempfile
 import math
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
 import geodesy  # noqa: E402
+import mapcells  # noqa: E402
 import mapgeom  # noqa: E402
 import roads  # noqa: E402
 import surface as sf  # noqa: E402
@@ -334,6 +337,339 @@ class BuildTileTest(unittest.TestCase):
 
     def tearDown(self):
         roads.ROADS_IN_GROUND = self._rig
+
+    def test_separate_sidewalk_gets_a_kerb_without_a_generated_footpath(self):
+        for cls, general, left, right, expected in (
+            ("residential", "separate", None, None, {1: roads.SEPARATE_KERB_W, -1: roads.SEPARATE_KERB_W}),
+            ("residential", "", "separate", "no", {1: roads.SEPARATE_KERB_W}),
+            ("residential", "", "separate", None, {1: roads.SEPARATE_KERB_W, -1: roads.SIDEWALK["w"]}),
+            ("residential", "", None, "no", {1: roads.SIDEWALK["w"]}),
+            ("living_street", "both", "yes", "separate", {1: roads.SIDEWALK["w"], -1: roads.SEPARATE_KERB_W}),
+            ("residential", "both", None, "no", {1: roads.SIDEWALK["w"]}),
+            ("residential", "no", None, None, {}),
+            ("tertiary", "", "separate", "no", {}),
+        ):
+            with self.subTest(cls=cls, general=general, left=left, right=right):
+                f = features([[(10, 60), (110, 60)]], [cls])
+                f.attrs.update(osm_sidewalk=np.array([general], object),
+                               osm_sidewalk_left=np.array([left], object), osm_sidewalk_right=np.array([right], object))
+                walks = []
+                roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool), walks=walks)
+                self.assertEqual({w["side"]: w["w"] for w in walks}, expected)
+                sp = roads.road_specs(f, urban_fn=lambda la, lo: np.ones(np.shape(la), bool))[0]
+                for walk in walks:
+                    self.assertEqual(bool(walk.get("kerb_only")), walk["w"] == roads.SEPARATE_KERB_W)
+                    y = walk["pts"][:, 1].mean()
+                    self.assertAlmostEqual(y, 60 + walk["side"] * (sp.width + walk["w"]) / 2, delta=0.2)
+
+    def test_australian_suburban_kerbs_do_not_depend_on_which_side_has_a_footpath(self):
+        f = features([[(10, 60), (110, 60)]], ["residential"])
+        f.attrs.update(osm_sidewalk_left=np.array(["separate"]), osm_sidewalk_right=np.array(["no"]))
+        urban = lambda la, lo: np.ones(np.shape(la), bool)
+        for kerb_tag, sides in (("", {-1, 1}), ("no", {1}), ("flush", {1})):
+            f.attrs["osm_kerb_right"] = np.array([kerb_tag])
+            walks = []
+            roads.build_tile(FRAME, 0, 0, [f], flat, urban, walks=walks, country="AU", left_hand=True)
+            self.assertEqual({w["side"] for w in walks if w.get("kerb_only")}, sides)
+
+    def test_explicit_kerbs_and_xsec_separate_sidewalk_apply_outside_australia(self):
+        f = features([[(10, 60), (110, 60)]], ["residential"])
+        f.attrs["osm_xsec"] = np.array([{"sidewalk": "separate", "kerb": "flush", "kerb:left": "raised"}], object)
+        walks = []
+        roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool),
+                         walks=walks, country="NL")
+        self.assertEqual([(w["side"], w.get("kerb_only")) for w in walks], [(1, True)])
+
+    def test_circle_kerbs_use_explicit_sides_and_profile_height(self):
+        import roadends
+        centre = np.array([50., 80.])
+        angles = np.linspace(0., 2 * np.pi, 48, endpoint=False)
+        ring = np.c_[centre + 8 * np.c_[np.cos(angles), np.sin(angles)], np.zeros(len(angles))]
+        line = np.array([[10., 80., 0.], [50., 80., 0.]])
+        rows = [("street", roads.Spec(6., "paved", True, "unclassified"), line, LON)]
+        pads = [{"fid": "street", "fills": [ring], "centre": centre, "radius": 8.}]
+        box = (0., 0., 100., 100.)
+        self.assertEqual(roadends.circle_edges(pads, rows, box, profiles={"street": ((), .1)}), [])
+        runs = roadends.circle_edges(pads, rows, box, profiles={"street": ((1,), .1)})
+        self.assertTrue(runs)
+        self.assertTrue(all(w["h"] == .1 and np.min(w["pts"][:, 1]) >= 80. - 1e-6 for w in runs))
+
+    def test_joined_kerbs_keep_the_profile_height(self):
+        def run(start, end, height):
+            return dict(pts=np.array([[start, 0., 0.], [end, 0., 0.]]), side=1, fid=start,
+                        w=roads.SEPARATE_KERB_W, j=(False, False), open=(True, True),
+                        kerb_only=True, h=height)
+
+        first = run(0., 10., 0.10)
+        joined = roads.join_walk_ends([first, run(11., 20., 0.10)], [])
+        self.assertEqual(len(joined), 1)
+        self.assertEqual(joined[0]["h"], 0.10)
+        self.assertEqual(len(roads.join_walk_ends([first, run(11., 20., 0.13)], [])), 2)
+
+    def test_australian_kerb_returns_match_the_pavement_corner(self):
+        import roadcorners
+
+        f = features([[(20, 100), (120, 100), (220, 100)], [(120, 100), (120, 210)]], ["residential"] * 2)
+        f.attrs["osm_sidewalk"] = np.array(["no", "separate"])
+        walks, rows = [], []
+        roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool),
+                         walks=walks, roads_out=rows, country="AU", left_hand=True)
+        arcs = {c["road_sides"]: c["arc"] for c in roadcorners.find(rows)}
+        kerbs = {w["corner"]["road_sides"]: w["corner"]["arc"] for w in walks if "corner" in w and w.get("kerb_only")}
+        self.assertEqual(len(arcs), 2)
+        self.assertEqual(set(arcs), set(kerbs))
+        for key, arc in arcs.items():
+            np.testing.assert_allclose(kerbs[key][:, :2], arc[:, :2])
+
+    def _kerbs_at_a_tee(self, country, sidewalk, kerb=("", "")):
+        """(corners, bare kerb runs, bare corner kerbs) of a street ("id000") and its side street, tagged in that order;
+        no point of a kerb may lie on a corner's asphalt."""
+        import roadcorners
+        import sidewalks
+
+        f = features([[(20, 100), (120, 100), (220, 100)], [(120, 100), (120, 210)]], ["residential"] * 2)
+        f.attrs.update(osm_sidewalk=np.array(sidewalk, object), osm_kerb=np.array(kerb, object))
+        walks, rows = [], []
+        roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool), walks=walks,
+                         roads_out=rows, country=country, left_hand=country == "AU")
+        corners = roadcorners.find(rows)
+        self.assertEqual(len(corners), 2)
+        bare = [w for w in walks if w.get("kerb_only")]
+        self.assertTrue(bare)
+        self.assertEqual({w.get("h") for w in bare}, {roads.AU_SUBURBAN_KERB_H if country == "AU" else None})
+        runs, arcs = [w for w in bare if "pts" in w], [w for w in bare if "corner" in w]
+        lines = [w["pts"] for w in runs] + [sidewalks.run_geometry(w["pts"], w["side"], 2 * w["w"])[1] for w in runs]
+        lines += [np.asarray(w["corner"]["outer"]) for w in arcs]
+        q = np.vstack([roads.densify(np.c_[np.asarray(p)[:, :2], np.zeros(len(p))], 0.25)[:, :2] for p in lines])
+        for c in corners:
+            for poly in roadcorners.polygons(c):
+                a, b = poly[:, None, :2], np.roll(poly, -1, axis=0)[:, None, :2]
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    x = a[..., 0] + (q[:, 1] - a[..., 1]) * (b[..., 0] - a[..., 0]) / (b[..., 1] - a[..., 1])
+                hit = ((a[..., 1] > q[:, 1]) != (b[..., 1] > q[:, 1])) & (q[:, 0] < x)
+                self.assertFalse((hit.sum(axis=0) % 2).any(), "a kerb on the corner's asphalt")
+        return corners, runs, arcs
+
+    def _assert_kerbs_go_round(self, country, sidewalk):
+        corners, _, arcs = self._kerbs_at_a_tee(country, sidewalk)
+        drawn = {w["corner"]["road_sides"]: w["corner"]["arc"] for w in arcs}
+        self.assertEqual(set(drawn), {c["road_sides"] for c in corners})
+        for c in corners:
+            np.testing.assert_allclose(drawn[c["road_sides"]][:, :2], c["arc"][:, :2])
+
+    def test_kerbs_go_round_a_rounded_corner_outside_australia(self):
+        self._assert_kerbs_go_round("US", ("separate", "separate"))
+
+    def test_kerbs_go_round_a_rounded_corner_in_australia(self):
+        self._assert_kerbs_go_round("AU", ("no", "separate"))
+
+    def _assert_kerbs_stop(self, country, kerbed, sidewalk, kerb=("", "")):
+        """Only the street kerbed has kerbs: closed ends at the tangents of its corners, nothing round them."""
+        corners, runs, arcs = self._kerbs_at_a_tee(country, sidewalk, kerb)
+        self.assertFalse(arcs)
+        self.assertEqual({w["fid"] for w in runs}, {kerbed})
+        for c in corners:
+            for (fid, side), tangent in zip(c["road_sides"], (c["arc"][0], c["arc"][-1])):
+                if fid != kerbed:
+                    continue
+                gap, cap = min((float(np.hypot(*(w["pts"][i, :2] - np.asarray(tangent)[:2]))), w["caps"][i])
+                               for w in runs if w["side"] == side for i in (0, -1))
+                self.assertAlmostEqual(gap, roads.SEPARATE_KERB_W / 2, delta=0.02)
+                self.assertTrue(cap)
+
+    def test_a_kerb_on_one_street_stops_at_the_corner_outside_australia(self):
+        self._assert_kerbs_stop("US", "id000", ("separate", "no"))
+        self._assert_kerbs_stop("US", "id001", ("no", "separate"))
+
+    def test_a_kerb_on_one_street_stops_at_the_corner_in_australia(self):
+        self._assert_kerbs_stop("AU", "id000", ("separate", "separate"), ("", "flush"))
+        self._assert_kerbs_stop("AU", "id001", ("separate", "separate"), ("flush", ""))
+
+    def test_neighbouring_cells_draw_the_same_turning_circle(self):
+        import drivefeat
+        import roadcorners
+        import roadends
+
+        # (two streets of other widths end at the circle's node, each in its own cell only: the pad's street is a tie)
+        lat, lon, _ = FRAME.enu_to_geodetic(80., 80., 0.)
+        node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20 m"})
+
+        def pads(first):
+            west = features([[(20, 80), (80, 80)]], ["residential"], ids=["west"], widths=[(0, 6.5)])
+            east = features([[(80, 80), (140, 80)]], ["residential"], ids=["east"], widths=[(0, 8.0)])
+            cells = [west, east] if first == "west" else [east, west]
+            return [p for p in roadcorners.source(cells, frame=FRAME, bounds=(0, 0, 160, 160))[2] if "drive_pad" in p]
+
+        with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=[node]):
+            a, b = pads("west"), pads("east")
+        self.assertEqual(len(a), 1)
+        self.assertEqual([p["fid"] for p in a], [p["fid"] for p in b])
+        for p, q in zip(a, b):
+            self.assertEqual(p["radius"], q["radius"])
+            np.testing.assert_array_equal(p["fills"][0], q["fills"][0])
+
+    def test_mapped_turning_circle_keeps_its_centre_and_diameter_in_the_road_tile(self):
+        import drivefeat
+        import roadends
+
+        f = features([[(10, 80), (48, 80)]], ["residential"], widths=[(0, 8.0)])
+        lat, lon, _ = FRAME.enu_to_geodetic(50.0, 80.0, 0.0)
+        node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "10"})
+        for in_ground in (False, True):
+            with self.subTest(in_ground=in_ground), mock.patch.object(roads, "ROADS_IN_GROUND", in_ground), \
+                    mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=[node]):
+                walks = []
+                f.attrs["osm_sidewalk"] = np.array(["no"])
+                rural = []
+                roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.zeros(np.shape(la), bool),
+                                 walks=rural, country="AU")
+                self.assertFalse(rural)
+                chunks = roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool),
+                                          walks=walks, country="AU")
+                fills = [np.asarray(c["poly"]) for c in chunks if c.get("poly") and c["m"] == roads.look_of(roads.road_specs(f)[0])["m"]]
+                if in_ground:
+                    self.assertFalse(fills)
+                else:
+                    self.assertTrue(fills)
+                    xy = np.vstack(fills)[:, :2]
+                    self.assertAlmostEqual(float(xy[:, 0].max()), 55, delta=0.002)
+                    self.assertAlmostEqual(float(xy[:, 1].min()), 75, delta=0.002)
+                    back = xy[xy[:, 0] >= 50]
+                    self.assertTrue(np.all(np.linalg.norm(back - (50, 80), axis=1) <= 5.002))
+                self.assertTrue(walks)
+                for walk in walks:
+                    xy = walk["pts"][:, :2]
+                    if walk["w"] != roadends.CIRCLE_KERB_W:
+                        continue
+                    self.assertAlmostEqual(walk["h"], roads.AU_SUBURBAN_KERB_H)
+                    self.assertFalse(np.any((xy[:, 0] < 48) & (np.abs(xy[:, 1] - 80) < 3.9)))
+
+    def test_turning_circle_on_a_through_road_and_away_from_roads(self):
+        import drivefeat
+        import roadends
+
+        line = np.array([[10., 80., 10.], [95., 80., 10.]])
+        rows = [("street", roads.Spec(8., "paved", False, "residential"), line, LON)]
+        lat, lon, _ = FRAME.enu_to_geodetic(np.array([50., 50.]), np.array([80., 105.]), 0.0)
+        tags = {"highway": "turning_circle", "diameter": "40'"}
+        nodes = [(i, float(lo), float(la), tags) for i, (la, lo) in enumerate(zip(lat, lon))]
+        with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=nodes):
+            pads = roadends.corner_pads(rows, FRAME)
+        self.assertEqual(len(pads), 1)
+        self.assertNotIn("flare_cuts", pads[0])
+        np.testing.assert_allclose(pads[0]["centre"], (50, 80), atol=0.002)
+        np.testing.assert_allclose(np.linalg.norm(pads[0]["fills"][0][:, :2] - pads[0]["centre"], axis=1), 6.096)
+        nonresidential = [(fid, spec._replace(cls="tertiary"), pts, lon) for fid, spec, pts, lon in rows]
+        self.assertFalse(roadends.circle_edges(pads, nonresidential, (0, 0, 100, 100)))
+        self.assertEqual(len(roadends.circle_meshes(pads, nonresidential, (0, 0, 100, 100))), 1)
+
+    def test_turning_circle_flare_with_driveways_at_its_centre(self):
+        import drivefeat
+        import fast
+        import roadcorners
+        import roadends
+
+        if not hasattr(fast._ef, "drive_circle_flare"):
+            self.skipTest("requires rebuilt turning-circle kernel")
+        f = features([[(35, 80), (78, 80)], [(80, 80), (110, 80)], [(80, 80), (80, 110)]],
+                     ["residential", "service", "service"], ids=["street", "east", "north"],
+                     widths=[(0, 6.5)], subclasses=[(1, "driveway"), (2, "driveway")])
+        lat, lon, _ = FRAME.enu_to_geodetic(80., 80., 0.)
+        node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20.14 m"})
+        with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=[node]):
+            _, rows, pads = roadcorners.source([f], frame=FRAME, bounds=(0, 0, 128, 128))
+        circles = [pad for pad in pads if pad.get("drive_pad") == 1]
+        self.assertEqual([pad["fid"] for pad in circles], ["street"])
+        pad = circles[0]
+        ring = pad["fills"][0]
+        self.assertAlmostEqual(pad["radius"], 10.07)
+        self.assertEqual(set(pad["flare_cuts"]), {-1, 1})
+        self.assertAlmostEqual(float(ring[:, 0].max()), 90.07, delta=0.002)
+        self.assertLess(float(ring[:, 0].min()), 65)
+        kerbs = roadends.circle_edges(circles, rows, (0, 0, 128, 128), {"east", "north"}, lowered=True)
+        self.assertEqual(len(kerbs), 1)
+        self.assertEqual(len(kerbs[0]["drives"]), 2)
+        import grading
+        line = rows[0][2][:, :2]
+        plan = grading.Plan(line, np.full(len(line), 10.), 3.25)
+        graded = [p for _, p in roadends.grade(circles, [("street", plan)])]
+        self.assertAlmostEqual(graded[0].half, pad["radius"] / 2 + 0.3)
+        self.assertGreater(len(graded), 1)
+        for point in ring[:, :2]:
+            self.assertTrue(any(roads._seg_dist_min(p.xy, point) <= p.half + .001 for p in graded), point)
+        opposite = pad["centre"] + np.array([0., pad["radius"] + 2.])
+        self.assertFalse(any(roads._seg_dist_min(p.xy, opposite) <= p.half for p in graded))
+        from buildings import _area2
+        whole = roadends.circle_meshes(circles, rows, (0, 0, 128, 128))
+        west = roadends.circle_meshes(circles, rows, (0, 0, 67, 128))
+        east = roadends.circle_meshes(circles, rows, (67, 0, 128, 128))
+        self.assertTrue(west and east)
+        def area(parts):
+            return sum(abs(_area2(np.asarray(part["poly"])[:, :2])) for part in parts)
+        self.assertAlmostEqual(area(west + east), area(whole), delta=.02)
+        self.assertTrue(all(np.asarray(p["poly"])[:, 0].max() <= 67 for p in west))
+        self.assertTrue(all(np.asarray(p["poly"])[:, 0].min() >= 67 for p in east))
+
+    def test_a_mapped_circle_on_an_isolated_driveway_still_has_a_pad(self):
+        import drivefeat
+        import roadends
+        line = np.array([[10., 80., 10.], [50., 80., 10.]])
+        rows = [("drive", roads.Spec(4., "paved", False, "service"), line, LON)]
+        lat, lon, _ = FRAME.enu_to_geodetic(50., 80., 0.)
+        nodes = [(1, float(lon), float(lat), {"highway": "turning_circle", "diameter": "10"})]
+        with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=nodes):
+            pads = roadends.corner_pads(rows, FRAME, {"drive"})
+        self.assertEqual([p["fid"] for p in pads], ["drive"])
+
+    def test_dead_end_bulb_extends_into_the_next_tile(self):
+        import drivefeat
+        import roadends
+        boundary = roads.TILE
+        street = features([[(boundary - 40., 80.), (boundary - 2., 80.)]], ["residential"], widths=[(0, 6.5)])
+        lat, lon, _ = FRAME.enu_to_geodetic(boundary - 2., 80., 0.)
+        node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20"})
+        with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=[node]),                 mock.patch.object(roads, "ROADS_IN_GROUND", False):
+            after = roads.build_tile(FRAME, 1, 0, [street], flat)
+        fills = [np.asarray(c["poly"]) for c in after if c.get("poly")]
+        self.assertTrue(fills)
+        self.assertAlmostEqual(max(float(p[:, 0].max()) for p in fills), boundary + 8., delta=.02)
+
+    def test_turning_circle_mesh_is_clipped_to_adjacent_tiles_without_overlap(self):
+        import drivefeat
+        import roadends
+        import roadmesh
+
+        boundary = roads.TILE
+        radius = 5.
+        for distance, expected in ((7., (1, 0)), (2., (1, 1))):
+            with self.subTest(distance=distance):
+                centre = boundary - distance
+                street = features([[(centre - 40, 80), (centre + 20, 80)]], ["residential"], widths=[(0, 8.)])
+                lat, lon, _ = FRAME.enu_to_geodetic(centre, 80., 0.)
+                node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "10"})
+                with mock.patch.object(drivefeat, "ENDS", True), \
+                        mock.patch.object(roadends, "_nodes_ll", return_value=[node]):
+                    fills = []
+                    for tx in (0, 1):
+                        chunks = roads.build_tile(FRAME, tx, 0, [street], flat, skin_margin=12.)
+                        mat = roads.look_of(roads.road_specs(street)[0])["m"]
+                        parts = [np.asarray(c["poly"])[:, :2] for c in chunks if c.get("poly") and c["m"] == mat]
+                        for left, right, *_ in roadmesh.ribbons([c for c in chunks if c["n"] and c["m"] == mat]):
+                            for part in parts:
+                                y = part[:, 1]
+                                self.assertTrue(np.all(y >= left[:, 1].min() - .002)
+                                                or np.all(y <= right[:, 1].max() + .002))
+                        fills.append(parts)
+                self.assertEqual(tuple(bool(tile) for tile in fills), expected)
+                self.assertLessEqual(np.vstack(fills[0])[:, 0].max(), boundary)
+                if fills[1]:
+                    self.assertGreaterEqual(np.vstack(fills[1])[:, 0].min(), boundary)
+                area = 0.
+                for poly in fills[0] + fills[1]:
+                    x, y = (poly - (centre, 80.)).T
+                    area += abs(np.sum(x * np.roll(y, -1) - y * np.roll(x, -1))) / 2
+                expected_area = 2 * (radius * radius * np.arccos(4 / radius) - 4 * np.sqrt(radius * radius - 16))
+                self.assertAlmostEqual(area, expected_area, delta=0.5)
 
     def test_build_clips_and_styles(self):
         f = features([[(-300, 50), (300, 50)], [(100, 10), (100, 200)]], ["primary", "track"])
@@ -1625,6 +1961,26 @@ class UrbanBesideTest(unittest.TestCase):
 
 
 class TileNeedsTest(unittest.TestCase):
+    def test_geotile_on_the_equator_keeps_both_rows_and_columns(self):
+        import geotiles
+        import mapcells
+        tile = geotiles.GeoBox(*geotiles.tile_of(0., 0.))
+        self.assertEqual(roads.cells_of_tile(tile.frame, tile, None, 0.),
+                         [mapcells.CellKey(14, x, y) for y in (8191, 8192) for x in (8191, 8192)])
+
+    def test_water_without_buildings_and_polar_coverage(self):
+        import mapcells
+        frame = geodesy.EnuFrame(43.2965, 5.3698)
+        own = roads.cells_of_tile(frame, 0, 0)
+        needs = roads.tile_needs(frame, 0, 0, buildings=False, widths=False, water_ring=1)
+        water = [key for key, layer in needs if layer == "water"]
+        self.assertTrue(own)
+        self.assertTrue(set(own).issubset(water))
+        self.assertEqual(needs[-len(water):], [(key, "water") for key in water])
+        self.assertEqual(roads.tile_needs(geodesy.EnuFrame(89., 0.), 0, 0), [])
+        with self.assertRaises(mapcells.CellBudgetExceeded):
+            roads.cells_of_tile(geodesy.EnuFrame(0., 179.999), 0, 0)
+
     def test_the_cells_a_tile_asks_for(self):
         frame = geodesy.EnuFrame(43.2965, 5.3698)
         own = set(roads.cells_of_tile(frame, 0, 0))
@@ -1674,6 +2030,20 @@ def _strip_mesh(tx, feats):
     import roadmesh
     x0, y0, x1, y1 = roads.tile_bbox(tx, 0)
     return roadmesh.build(FRAME, _strips(tx, feats), flat, (x0, y0, 0.0), clip=(x0, y0, x1, y1)), x0
+
+
+class DrivewayEdgesTest(unittest.TestCase):
+    def test_mapped_paved_driveways_have_no_dirt_edge(self):
+        def chunks(surface_, service):
+            f = features([[(20, 60), (220, 60)]], ["service"], surfaces=[(0, surface_)], ids=["entry"])
+            f.attrs["osm_service"] = np.array([service])
+            return roads.build_tile(FRAME, 0, 0, [f], flat)
+        edge = lambda pieces: [p for p in pieces if p["m"] == roads.EDGE_DECAL["m"]]
+        self.assertTrue(edge(chunks("asphalt", "alley")))
+        self.assertFalse(edge(chunks("asphalt", "driveway")))
+        gravel = chunks("gravel", "alley")
+        self.assertTrue(gravel)
+        self.assertEqual(gravel, chunks("gravel", "driveway"))
 
 
 class DirtStripTest(unittest.TestCase):
@@ -1839,6 +2209,77 @@ class MedianTest(unittest.TestCase):
             self.assertEqual(result.width, sp.width)
             self.assertGreater(result.median, 25.)
 
+    def test_v3_the_next_piece_of_a_carriageway_is_not_the_other_one(self):
+        # Frankston-Dandenong Road (GitHub #1206): a three-lane piece, the next one a few metres aside at a bend and the
+        # opposite carriageway 18 m away in two pieces
+        import lanegraph
+        f = features([[(0, 0), (40, 0), (44, 4)], [(44, 4), (48, 5), (90, 5)],
+                      [(100, 18), (30, 18)], [(30, 18), (-20, 18)]], ["trunk"] * 4)
+        f.attrs["name"] = np.array(["Road"] * 4, dtype=object)
+        sp = roads.Spec(10.5, "paved", True, "trunk", True, 2.5, 1, 80., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp] * 4)
+        self.assertTrue(all(10.5 <= s.width <= roads.URBAN_DUAL_MAX_W for s in got), [s.width for s in got])
+        self.assertTrue(all(12. < s.median < 19. for s in got), [s.median for s in got])
+
+    def test_v3_a_wide_town_carriageway_keeps_its_lanes(self):
+        import lanegraph
+        f = features([[(-200, 0), (200, 0)], [(200, 22), (-200, 22)]], ["motorway"] * 2)
+        f.attrs["name"] = np.array(["Freeway"] * 2, dtype=object)
+        sp = roads.Spec(24.5, "paved", True, "motorway", True, 2.5, 1, 100., lanes=7)
+        other = sp._replace(width=14., lanes=4, dir=1)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp, other])
+        self.assertEqual([s.width for s in got], [24.5, 14.])
+
+    def test_v3_a_narrow_pair_shares_its_room_by_lanes(self):
+        # three lanes beside two, 7.2 m between their centre lines: 2.76 m a lane, the median the rest
+        import lanegraph
+        f = features([[(-200, 0), (200, 0)], [(200, 7.2), (-200, 7.2)]], ["secondary"] * 2)
+        f.attrs["name"] = np.array(["Street"] * 2, dtype=object)
+        sp = roads.Spec(10.5, "paved", True, "secondary", False, 0., 1, 60., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp, sp._replace(width=7., lanes=2)])
+        self.assertEqual([roads.lane_layout(s)[1] for s in got], [3, 2])
+        self.assertLess(sum(s.width for s in got) / 2, 7.2)
+
+    def test_v3_a_motorway_with_a_number_and_no_name_fits_its_other_side(self):
+        # the E6 at Vestby (GitHub #1252): 18 m wide each way with 12.9 m between the centre lines, its inner edge lines
+        # under the other side; its next piece, joined at its end, is no other side
+        import lanegraph
+        f = features([[(-200, 0), (100, 0)], [(100, 0), (104, 1), (300, 1)], [(300, 12.9), (-200, 12.9)]], ["motorway"] * 3)
+        f.attrs["name"] = np.array([""] * 3, dtype=object)
+        sp = roads.Spec(18., "paved", False, "motorway", True, 2.5, 1, 110., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "off"):
+            self.assertEqual(roads.dual_carriageways(f, [sp] * 3), [sp] * 3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp] * 3)
+        self.assertLess((got[0].width + got[2].width) / 2, 12.9)
+        self.assertTrue(all(s.width > 3 * 2.76 for s in got), [s.width for s in got])
+        self.assertTrue(all(s.median is None for s in got), "no town median between them")
+
+    def test_v3_a_carriageway_is_paired_where_its_cell_knows_the_other(self):
+        # the M62 at Milnrow: three of four parts of the road lie past the cell, whose layer has the other side's piece in
+        # it alone
+        import lanegraph
+        import mapcells
+        f = features([[(0, 0), (800, 0)], [(220, 14), (-40, 14)]], ["motorway"] * 2)
+        f.attrs["name"] = np.array(["M"] * 2, dtype=object)
+        self.assertEqual(roads._cell_box(f), {})
+        lon, lat = f.lonlat[:, 0], f.lonlat[:, 1]
+        x = lon[0] + (lon[1] - lon[0]) / 4
+        box = {"CELL_LON0": lon.min() - .01, "CELL_LAT0": lat.min() - .01, "CELL_LON1": x, "CELL_LAT1": lat.max() + .01}
+        sp = roads.Spec(18., "paved", False, "motorway", True, 2.5, 1, 110., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            alone = roads.dual_carriageways(f, [sp] * 2)
+            with mock.patch.object(roads, "_cell_box", return_value=box):
+                got = roads.dual_carriageways(f, [sp] * 2)
+        self.assertEqual(alone[0].width, 18.)
+        self.assertLess(got[0].width, 14.)
+        self.assertAlmostEqual(got[0].width, got[1].width, places=6)
+        f.__dict__["_bnge_cell"] = ("14/8096/5291", "roads", "{}")
+        self.assertEqual(tuple(roads._cell_box(f).values()), mapcells.parse("14/8096/5291").bounds())
+
     def test_divided_road_has_a_median(self):
         # report #48 (Boston Street): the carriageways' inner sides a curbed band and lawn, not two sidewalks
         sp = roads.Spec(7.0, "paved", True, "secondary", True, 2.5, 1, None, None, 19.0)
@@ -1868,6 +2309,108 @@ class MedianTest(unittest.TestCase):
         out = sf.paint_roads(np.full(lat.shape, sf.GRASS, np.uint8), lat, lon, [f], 2.0)
         self.assertEqual(int(out[64 - 5, 64]), sf.LAWN, "between the carriageways (a wide median): lawn")
         self.assertEqual(int(out[64, 64]), sf.ASPHALT)
+
+
+class WalksOffLanesTest(unittest.TestCase):
+    def slabs(self, run, side):
+        import sidewalks
+        curb, back = sidewalks._slab_edges({"pts": run["pts"], "side": side, "w": run["w"]})
+        return np.r_[curb, back]
+
+    def test_a_slab_ends_where_its_edge_reaches_another_roads_lanes(self):
+        # a sidewalk 2.5 m wide along x, its middle 2 m from the middle of a 3.5 m road that comes in beside it at x = 40
+        walk = np.c_[np.arange(0., 81., 2.), np.zeros(41), np.zeros(41)]
+        other = np.array([[90., 2., 0.], [44., 2., 0.], [20., 30., 0.]])
+        spec = SimpleNamespace(width=3.5)
+        tr = roads._TileRoads([("a", spec, walk + [0., -3., 0.], 0.), ("b", spec, other, 0.)])
+        cuts = roads._RoadCuts(tr, np.array([False, True]), tr.half)
+        self.assertGreater(roads.cut_outside(walk, cuts, 0.5)[0][-1, 0], 79., "its middle line stays outside")
+        slab = (1.25, roads._RoadCuts(tr, np.array([False, True]), tr.half - roads.WALK_IN_LANE_M))
+        got = roads.cut_outside(walk, cuts, 0.5, slab=slab)
+        self.assertEqual(len(got), 1)
+        self.assertTrue(38. < got[0][-1, 0] < 44., got[0][-1])
+        self.assertEqual(len(roads.cut_outside(walk + [0., -6., 0.], cuts, 0.5, slab=slab)), 1)
+
+    def test_sidewalks_of_two_widths_meet_with_their_kerbs(self):
+        # Queen Street's 4.5 m sidewalk into Cantonment Street's 2.5 m one (Fremantle), both kerbs on y = 0
+        def run(x0, x1, w, fid):
+            x = np.arange(x0, x1 + .1, 2.)
+            return {"pts": np.c_[x, np.full(len(x), w / 2), np.zeros(len(x))], "side": 1, "w": w, "fid": fid,
+                    "j": (False, False), "open": (True, True), "median": False}
+        for a, b in (((0., 40., 4.5), (43., 80., 2.5)), ((0., 40., 2.5), (43., 80., 4.5))):
+            got = roads.join_walk_ends([run(*a, "a"), run(*b, "b")], [])
+            self.assertEqual([(r["fid"], r["w"]) for r in got], [("a", a[2]), ("b", b[2])])
+            for r in got:
+                self.assertAlmostEqual(float(self.slabs(r, 1)[:, 1].min()), 0., places=6)
+            self.assertAlmostEqual(float(got[0]["pts"][-1, 0]), 41.5, places=6)
+            self.assertAlmostEqual(float(got[1]["pts"][0, 0]), 41.5, places=6)
+        same = roads.join_walk_ends([run(0., 40., 2.5, "a"), run(43., 80., 2.5, "b")], [])
+        self.assertEqual(len(same), 1, "one width: one run, as before")
+
+    @staticmethod
+    def t_junction(end):
+        # a street 8 m wide along x, a wide side street from the south that ends at (40, end)
+        x = np.arange(0., 81., 2.)
+        main = np.c_[x, np.zeros(len(x)), np.zeros(len(x))]
+        side = np.array([[40., -60., 0.], [40., -20., 0.], [40., end, 0.]])
+        return main, roads._TileRoads([("main", SimpleNamespace(width=8.), main, 0.),
+                                       ("side", SimpleNamespace(width=13.), side, 0.)])
+
+    @unittest.skipUnless(hasattr(fast._ef, "road_ends_beside"), "needs a newer earthfast kernel")
+    def test_a_side_streets_end_leaves_the_far_sidewalk_whole(self):
+        # Irvine, 33.72062,-117.77973: a 13 m wide crossover ending at a street cut the sidewalk on its far side
+        main, tr = self.t_junction(0.)
+        ends = tr.ends_beside(main)
+        self.assertEqual(ends[1].tolist(), [False, True])
+        keep = np.array([False, True])
+        far, near = main + [0., 5.25, 0.], main - [0., 5.25, 0.]
+        before = roads._RoadCuts(tr, keep, tr.half)
+        after = roads._RoadCuts(tr, keep, tr.half, open=ends)
+        self.assertEqual(len(roads.cut_outside(far, before, 0.5)), 2, "the round end reached over the street")
+        self.assertEqual(len(roads.cut_outside(far, after, 0.5)), 1)
+        self.assertEqual(len(roads.cut_outside(near, after, 0.5)), 2, "the side street's own mouth stays open")
+        # a street that goes on across it cuts both sides
+        main, tr = self.t_junction(30.)
+        ends = tr.ends_beside(main)
+        self.assertFalse(ends[1].any())
+        after = roads._RoadCuts(tr, keep, tr.half, open=ends)
+        self.assertEqual(len(roads.cut_outside(far, after, 0.5)), 2)
+
+    @unittest.skipUnless(hasattr(fast._ef, "road_ends_beside"), "needs a newer earthfast kernel")
+    def test_sidewalk_ends_meet_past_a_side_streets_end_only(self):
+        def run(x0, x1, y, side):
+            x = np.arange(x0, x1 + .1, 2.)
+            return {"pts": np.c_[x, np.full(len(x), y), np.zeros(len(x))], "side": side, "w": 2.5, "fid": "main",
+                    "j": (False, False), "open": (True, True), "median": False}
+        _main, tr = self.t_junction(0.)
+        none = np.zeros(2, bool)
+        far = roads.join_walk_ends([run(0., 34., 5.25, 1), run(46., 80., 5.25, 1)], [], tr, none)
+        self.assertEqual(len(far), 1)
+        near = roads.join_walk_ends([run(0., 34., -5.25, -1), run(46., 80., -5.25, -1)], [], tr, none)
+        self.assertEqual(len(near), 2, "not across the side street's mouth")
+        ring = roads.join_walk_ends([run(0., 34., 5.25, 1), run(46., 80., 5.25, 1)], [], tr, np.array([False, True]))
+        self.assertEqual(len(ring), 2, "a ring's end is kept clear all round")
+
+    @unittest.skipUnless(hasattr(fast._ef, "road_ends_beside"), "needs a newer earthfast kernel")
+    def test_no_sidewalk_straight_across_a_sharp_bends_asphalt(self):
+        # two streets 8 m wide that meet end to end in a bend: the outer sidewalks' straight join ran over the corner
+        x = np.arange(0., 41., 2.)
+        for turn in (75., 90., 120.):
+            c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+            along = np.c_[x - 40., np.zeros(len(x)), np.zeros(len(x))]
+            away = np.c_[x * c, -x * s, np.zeros(len(x))]
+            tr = roads._TileRoads([("a", SimpleNamespace(width=8.), along, 0.),
+                                   ("b", SimpleNamespace(width=8.), away, 0.)])
+            out = [{"pts": line + np.array([*off, 0.]) * 5.25, "side": 1, "w": 2.5, "fid": f, "j": (False, False),
+                    "open": (True, True), "median": False}
+                   for f, line, off in (("a", along, (0., 1.)), ("b", away, (s, c)))]
+            cuts = roads._RoadCuts(tr, np.ones(2, bool), tr.half - 0.05)
+            for r in roads.join_walk_ends(out, [], tr, np.zeros(2, bool)):
+                curb = np.asarray(self.slabs(r, 1))
+                s_ = np.linspace(0., 1., 21)[:, None]
+                fine = np.concatenate([a_ + s_ * (b_ - a_) for a_, b_ in zip(curb[:, :2], curb[1:, :2])
+                                       if np.hypot(*(b_ - a_)) < 12.])
+                self.assertFalse(cuts.inside(np.ascontiguousarray(fine)).any(), f"{turn:.0f} degrees")
 
 
 class WallRunsTest(unittest.TestCase):
@@ -1959,6 +2502,23 @@ class TunnelReachTest(unittest.TestCase):
     def _ranges(self, lines, classes, flags):
         return roads.level_ranges(features(lines, classes, flags=flags), 0)
 
+    def test_a_joint_with_a_short_tunnel_that_is_dropped_is_a_portal(self):
+        """The road goes on in another feature's tunnel of a few metres, which a street along it takes away altogether: the
+        first tunnel's end moves out of that street's lanes as with no tunnel behind it; with a long one it stays."""
+        main, street = [(-200.0, 0.0), (0.0, 0.0)], [(-60.0, -3.0), (60.0, 3.0)]
+
+        def got(*tail):
+            """(where the main tunnel ends, whether each piece of the tail has a tunnel)"""
+            f = features([main, street] + [[(a, 0.0), (b, 0.0)] for a, b, _e in tail], ["motorway", "primary"] + ["motorway"] * len(tail),
+                         flags=[(0, "is_tunnel", 0.5, 1.0)] + [(2 + i, "is_tunnel", 0.0, e) for i, (_a, _b, e) in enumerate(tail)])
+            r = [[v for v in roads.level_ranges(f, i) if v[2] == "tunnel"] for i in (0, *range(2, 2 + len(tail)))]
+            return r[0][0][1], [bool(v) for v in r[1:]]
+        self.assertEqual(got((0.0, 400.0, 1.0)), (1.0, [True]))
+        end, tail = got((0.0, 60.0, 0.2))
+        self.assertEqual(tail, [False])
+        self.assertLess(end, 0.9)
+        self.assertEqual(got((0.0, 60.0, 0.2))[0], got()[0])
+
     def test_a_portal_in_a_carriageway_moves_past_it(self):
         # the tunnel road east-west, 400 m, its tunnel -20 .. +20 m; a motorway crossing at +18 m
         got = self._ranges([[(-200.0, 0.0), (200.0, 0.0)], [(18.0, -100.0), (18.0, 100.0)]],
@@ -1999,6 +2559,119 @@ class TunnelReachTest(unittest.TestCase):
                            [(0, "is_tunnel", 0.0, 0.25)])
         self.assertEqual([(round(a, 4), round(b, 4), k) for a, b, k in got], [(0.0, 0.25, "tunnel")])
 
+    # a tunnel's last metres in the lanes of a street running along over it, and what goes on from its end
+    TUNNEL, STREET = [(-200.0, 0.0), (0.0, 0.0)], [(-60.0, -3.0), (60.0, 3.0)]
+
+    def _end(self, *more, flags=()):
+        got = self._ranges([self.TUNNEL, self.STREET, *(ln for ln, _c in more)], ["motorway", "primary", *(c for _l, c in more)],
+                           [(0, "is_tunnel", 0.5, 1.0), *flags])
+        (a, b, k), = got
+        self.assertEqual(k, "tunnel")
+        self.assertAlmostEqual(a, 0.5, places=4)
+        return b
+
+    def test_a_joint_of_two_tunnels_is_no_portal(self):
+        """A city motorway under an avenue: the map parts the tunnel at a fork right under the avenue. The rule
+        for a portal in another road's lanes cut 19 and 53 m off the arms, and the road rose into the avenue there."""
+        on = ([(0.0, 0.0), (200.0, 0.0)], "motorway")
+        arm = ([(0.0, 0.0), (200.0, -60.0)], "motorway")
+        self.assertLess(self._end(), 0.98)                                          # (its last portal: moved in, as before)
+        self.assertEqual(self._end(on, flags=[(2, "is_tunnel", 0.0, 1.0)]), 1.0)
+        self.assertEqual(self._end(on, arm, flags=[(2, "is_tunnel", 0.0, 1.0), (3, "is_tunnel", 0.0, 0.5)]), 1.0)
+
+    # a tunnel's last piece from its joint at 0 to its portal at 90, the joint in the lanes of a road along it, which a ramp
+    # beside the piece leaves
+    MAIN, PIECE, ALONG = [(-400.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (300.0, 0.0)], [(-60.0, -4.0), (10.0, -4.0)]
+    RAMP = [(10.0, -4.0), (60.0, -5.0), (90.0, -9.0), (250.0, -40.0)]
+
+    def _joint(self, *roads_, rule=True, piece=None, to=0.3, surface=False):
+        """(the start of the piece's tunnel, the end of the tunnel before it) as fractions of their roads."""
+        f = features([self.MAIN, piece or self.PIECE, *(ln for ln, _c in roads_)], ["motorway", "motorway", *(c for _l, c in roads_)],
+                     flags=[(0, "is_tunnel", 0.5, 1.0), (1, "is_tunnel", 0.0, to)])
+        with mock.patch.object(roads, "RAMP_JOINTS", rule), \
+                mock.patch.object(roads, "MAPPED_RANGES", lambda: surface):
+            before, piece = ([r for r in roads.level_ranges(f, i) if r[2] == "tunnel"] for i in (0, 1))
+        return piece[0][0] if piece else None, before[-1][1] if before else None
+
+    def test_a_joint_in_the_lanes_of_a_road_along_it_that_a_ramp_leaves_stays_a_portal(self):
+        """A dense city centre: the last piece, held down at that joint, kept its roof beside the ramp, and the ground over it stood
+        4 m high across it. (With the Revamped roads the map's own ranges.)"""
+        roads_ = (self.ALONG, "motorway"), (self.RAMP, "motorway")
+        self.assertEqual(self._joint(*roads_, rule=False), (0.0, 1.0))
+        start, _end = self._joint(*roads_)
+        self.assertGreater(start, 0.03)
+        self.assertEqual(self._joint(*roads_, surface=True), (0.0, 1.0))
+        # (its tunnel drawn the other way, and the ramp in two pieces of the map: the same)
+        back = features([self.MAIN, self.PIECE[::-1], self.ALONG, self.RAMP], ["motorway"] * 4,
+                        flags=[(0, "is_tunnel", 0.5, 1.0), (1, "is_tunnel", 0.7, 1.0)])
+        (_a, b, _k), = roads.level_ranges(back, 1)
+        self.assertAlmostEqual(1.0 - b, start, places=6)
+
+    def test_a_joint_by_any_other_road_is_no_portal(self):
+        """Washington: a street over the joint of a tunnel under it, the tunnel brought up to the ground there stood 1.3 m high in
+        it. The street across it, askew, along it without a ramp or on top of it, a ramp by a joint in no road's lanes, one of
+        another class, one beside a few metres, a longer or a shorter piece."""
+        m, along, ramp = "motorway", self.ALONG, self.RAMP
+        long, short = [(0.0, 0.0), (600.0, 0.0)], [(0.0, 0.0), (100.0, 0.0)]
+        for name, roads_, more in (
+                ("a street across it", [([(0.5, -80.0), (0.5, 80.0)], m)], {}),
+                ("a street across it and the ramp", [([(0.5, -80.0), (0.5, 80.0)], m), (ramp, m)], {}),
+                ("askew", [([(-40.0, -40.0), (40.0, 40.0)], m), (ramp, m)], {}),
+                ("along it, no ramp", [(along, m)], {}),
+                ("on top of it", [(along, m), ([(-60.0, 1.0), (250.0, 1.0)], m)], {}),
+                ("from side to side", [([(-60.0, -5.0), (120.0, 10.0)], m)], {}),
+                ("no road over it", [([(-60.0, -14.0), (10.0, -14.0)], m), (ramp, m)], {}),
+                ("a town's street", [(along, m), (ramp, "residential")], {}),
+                ("under a town's street", [(along, "residential"), (ramp, m)], {}),
+                ("a few metres", [(along, m), ([(10.0, -4.0), (35.0, -5.0), (60.0, -60.0)], m)], {}),
+                ("a longer piece", [(along, m), ([(10.0, -4.0), (170.0, -5.0), (200.0, -9.0), (350.0, -40.0)], m)],
+                 {"piece": long}),
+                ("a shorter piece", [(along, m), (ramp, m)], {"piece": short})):
+            with self.subTest(name):
+                self.assertEqual(self._joint(*roads_, **more), self._joint(*roads_, rule=False, **more))
+                if name not in ("on top of it", "from side to side", "a shorter piece"):        # (those: no piece left at all)
+                    self.assertEqual(self._joint(*roads_, **more), (0.0, 1.0))
+
+    def test_a_ramps_joint_after_a_piece_between_two_tunnels_is_no_portal(self):
+        """The tunnel before the joint a piece of 5 to 130 m from one joint to the next, 8 m of ground over them: that next joint
+        stayed held inside the hill, and the ground over the piece before it stood up to 5.4 m high in the road along them
+        (0 m without the rule at all). The rule stays where that piece has a road in the open at its other end, as at Porte
+        Maillot."""
+        m = "motorway"
+
+        def ground(la, lo):
+            e, n, _ = FRAME.geodetic_to_enu(np.asarray(la, float), np.asarray(lo, float), 0.0)
+            return np.where((np.asarray(e) <= -300.0) | (np.asarray(e) >= 90.0), 0.0, np.interp(e, [-300.0, -260.0], [0.0, 8.0]))
+
+        for middle, back in ((5, 0), (10, 0), (20, 0), (30, 0), (45, 0), (45, 100), (70, 100), (100, 100), (130, 100)):
+            along = [(-60.0 - back, -4.0), (10.0, -4.0)]
+            for turned in (False, True):
+                piece = [(-middle, 0.0), (0.0, 0.0)]
+                f = features([[(-400.0 - middle, 0.0), (-middle, 0.0)], piece[::-1] if turned else piece, self.PIECE, along, self.RAMP],
+                             [m] * 5, flags=[(0, "is_tunnel", 0.25, 1.0), (1, "is_tunnel", 0.0, 1.0), (2, "is_tunnel", 0.0, 0.3)])
+                with self.subTest(middle=middle, back=back, turned=turned), mock.patch.object(roads, "MAPPED_RANGES", lambda: False):
+                    key, box = str(mapcells.cell_of(LAT, LON)), (-400.0, -100.0, 400.0, 100.0)
+                    cell = lambda k: f if str(k) == key else None
+                    t = roads.TunnelProfiles(FRAME, cell, ground)
+                    t.raw = ground
+                    x = np.arange(along[0][0], 10.0)
+                    la, lo, _ = FRAME.enu_to_geodetic(x, np.full(len(x), -4.0), 0.0)
+                    up = roads.block_arch_raise(t, cell, FRAME, la, lo, ground(la, lo), box) - ground(la, lo)
+                    self.assertLess(float(np.max(up)), 0.05)
+                    self.assertEqual(roads.level_ranges(f, 2)[0][0], 0.0)
+        open_ = features([[(-30.0, 0.0), (0.0, 0.0)], self.PIECE, self.ALONG, self.RAMP], [m] * 4,
+                         flags=[(0, "is_tunnel", 0.0, 1.0), (1, "is_tunnel", 0.0, 0.3)])
+        with mock.patch.object(roads, "MAPPED_RANGES", lambda: False):
+            self.assertGreater(([r for r in roads.level_ranges(open_, 1) if r[2] == "tunnel"] or [(1.0,)])[0][0], 0.03)
+
+    def test_an_end_with_a_road_on_the_ground_at_it_is_a_portal(self):
+        on = ([(0.0, 0.0), (200.0, 0.0)], "motorway")
+        ramp = ([(0.0, 0.0), (200.0, -60.0)], "motorway")
+        # (the other arm comes out here; or the tunnel there begins only further on)
+        joined = self._end(on, ramp, flags=[(2, "is_tunnel", 0.0, 1.0)])
+        later = self._end(on, flags=[(2, "is_tunnel", 0.2, 1.0)])
+        self.assertEqual((joined, later), (self._end(on, ramp), self._end(on)))
+
 
 class TunnelCoverRoadsTest(unittest.TestCase):
     """GitHub #450: a covered tunnel section goes on until the road crossing over it is covered."""
@@ -2019,6 +2692,349 @@ class TunnelCoverRoadsTest(unittest.TestCase):
         far = np.asarray(fast._ef.tunnel_cover_roads(np.ascontiguousarray(xy), s, kinds, road + [50.0, 0.0],
                                                      np.array([0, 2], np.int64), np.array([6.5]), 2.0, 0.35, 15.0, 8.0))
         np.testing.assert_array_equal(far, kinds)          # a road far from the arch: as it was
+
+    def test_a_road_crossing_askew_is_covered_over_the_whole_tube(self):
+        # (Perth's Northbridge Tunnel, 18 m wide, at 45 degrees under a street: the lid ended under its centre line, a
+        # piece of the street hung in the lanes beside it)
+        s = np.arange(0.0, 120.1, 4.0)
+        xy = np.c_[s, np.zeros_like(s)]
+        kinds = np.where(s >= 60, 2, 0)
+        road = np.array([[10.0, -50.0], [110.0, 50.0]])
+        cover = np.full(len(s), 9.0)
+        edge = 60 - (6.5 + 9.0 * np.sqrt(.5)) / np.sqrt(.5)        # where its edge leaves the tube's far side
+        got = [s[roads.cover_roads(xy, s, kinds, [road], [6.5], cover, tube) > 0].min() for tube in (0.0, 9.0)]
+        self.assertGreater(got[0], edge)
+        self.assertLessEqual(got[1], edge)
+        square = np.array([[56.0, -50.0], [56.0, 50.0]])           # square across: the same whatever the tube's width
+        a, b = (roads.cover_roads(xy, s, kinds, [square], [6.5], cover, tube) for tube in (0.0, 9.0))
+        np.testing.assert_array_equal(a, b)
+        # (not where no tube fits under it: the ramp's last metres at Porte Maillot)
+        ramp = np.interp(s, [36.0, 60.0], [2.0, 9.0])
+        low = roads.cover_roads(xy, s, kinds, [road], [6.5], ramp, 9.0)
+        self.assertTrue((ramp[(low > 0) & (s < got[0])] >= roads.TUNNEL_LOW_H).all())
+        self.assertGreater(s[low > 0].min(), got[1])
+
+    def test_a_lid_goes_on_under_a_lane_s_edge_with_half_a_metre_over_the_lowest_tube(self):
+        # (Baltimore's Harbor Tunnel, 39.264166, -76.563307: a service lane on the ground across a lid at 45 degrees, its
+        # edge 5.63 and 5.57 m over the floor before the mouth; 5.7 m was asked and the lane's whole width fell into the
+        # cut. A minor road's tube is lower; under less room nothing is carried on, as before.)
+        from types import SimpleNamespace
+        floor = np.array([-1.56, -1.495])
+        lane = SimpleNamespace(_ground=lambda pts: np.full(len(pts), 4.074))
+        q, pts = np.array([0, 1]), np.zeros((2, 2))
+        for cls, low in (("motorway", roads.MAJOR_LOW_H), ("residential", roads.TUNNEL_LOW_H)):
+            room = roads.TunnelProfiles._room_over(lane, SimpleNamespace(cls=cls), floor)(q, pts)
+            np.testing.assert_allclose(room, 4.074 - floor)
+            self.assertTrue((room >= low + roads.ASKEW_FIT_M).all())
+            sunk = SimpleNamespace(_ground=lambda pts, low=low: np.full(len(pts), floor[0] + low + roads.ASKEW_FIT_M - 0.01))
+            got = roads.TunnelProfiles._room_over(sunk, SimpleNamespace(cls=cls), floor)(q, pts)
+            self.assertTrue(np.isnan(got).all(), "no tube fits under it: no lid")
+        major = roads.TunnelProfiles._room_over(SimpleNamespace(_ground=lambda pts: np.full(len(pts), 3.0)),
+                                                SimpleNamespace(cls="motorway"), floor)
+        self.assertEqual(np.isnan(major(q, pts, np.array([True, False]))).tolist(), [False, True])  # (along it: a low arch)
+        self.assertLess(4.074 - floor[0], roads.MAJOR_LOW_H + roads.BORE_FIT_M)      # (what failed before)
+        self.assertLess(roads.ASKEW_FIT_M, roads.BORE_FIT_M)
+        self.assertGreaterEqual(roads.ASKEW_FIT_M, roads.ARCH_SOIL_MIN - 0.1 - 1e-9)
+
+    def test_a_lid_goes_on_under_the_far_edge_of_a_street_before_an_open_cut(self):
+        # (Baltimore's I-895 between the Harbor Tunnel's lids: the elevation has the open cut up to the lid's edge, so no
+        # cover on the tunnel's own line, and the street over it at 25 degrees fell into the cut with its outer lane)
+        s = np.arange(0.0, 160.1, 1.0)
+        xy = np.c_[s, np.zeros_like(s)]
+        kinds = np.where(s <= 92, 2, 0)
+        cover = np.where(s <= 96, 7.0, 0.2)
+        t = np.radians(25.0)
+        street = 80.0 + np.linspace(-150.0, 150.0, 61)[:, None] * [[np.cos(t), 0.0]]
+        street = np.c_[street[:, 0], np.linspace(-150.0, 150.0, 61) * np.sin(t)]
+        half, tube, asked = 6.5, 5.2, []
+        edge = 80.0 + (half + tube * np.cos(t)) / np.sin(t)         # where the street's edge leaves the tube's
+
+        def over(room):
+            def f(q, pts, _along):
+                asked.append((q, pts))
+                return np.full(len(q), room)
+            return f
+
+        def end(o):
+            return s[roads.cover_roads(xy, s, kinds, [street], [half], cover, tube, o) > 0].max()
+        self.assertLess(end(None), edge - 4.0)                      # (by the ground on its own line alone)
+        self.assertGreaterEqual(end(over(7.0)), edge)
+        self.assertEqual(end(over(np.nan)), end(None))              # no room for a tube under the street: open as before
+        for q, pts in asked:                                        # the street's own middle line is what is asked, beside the tube
+            self.assertTrue((s[q] > 96).all())
+            np.testing.assert_allclose(pts[:, 1], (pts[:, 0] - 80.0) * np.tan(t), atol=1e-6)
+        # (nothing is asked where the ground on the line is cover enough, or the street crosses square)
+        del asked[:]
+        roads.cover_roads(xy, s, kinds, [street], [half], np.full(len(s), 7.0), tube, over(7.0))
+        roads.cover_roads(xy, s, kinds, [np.array([[80.0, -50.0], [80.0, 50.0]])], [half], cover, tube, over(7.0))
+        self.assertEqual(asked, [])
+
+    def test_a_lid_goes_on_under_a_road_that_leaves_the_tunnel_along_its_mouth(self):
+        # (a trunk road over a branch's lid turns away from it by a few degrees right at the
+        # mouth, its middle line never crosses the branch's: the lid ended and its outer lane fell 2.4 m into the cut)
+        s = np.arange(0.0, 160.1, 2.0)
+        xy = np.c_[s, np.zeros_like(s)]
+        kinds, cover, half, tube = np.where(s <= 80, 1, 0), np.where(s <= 82, 6.0, 1.0), 6.0, 4.0
+        road = np.array([[10.0, 1.0], [80.0, 3.0], [160.0, 19.0]])          # (clear of the tube's edge from 114 m on)
+        asked = []
+
+        def end(lines, rooms):
+            def over(q, _pts, along):
+                asked.append(np.asarray(along).copy())
+                return np.asarray(rooms, float)[q]
+            k = roads.cover_roads(xy, s, kinds, lines, [half] * len(lines), cover, tube, over)
+            self.assertTrue((np.diff(k) <= 0).all(), "one section")
+            return s[k > 0].max()
+        room = np.full(len(s), 5.0)
+        bare = end([road], room * np.nan)
+        self.assertLessEqual(bare, 82.0)                                    # no tube fits under it: open as before
+        self.assertTrue(asked[-1].all())                                    # (asked as a road along the tunnel)
+        self.assertTrue(108.0 <= end([road], room) <= 116.0)                # until the road has left the tube
+        self.assertEqual(end([road], np.where(s == 94, np.nan, room)), 92.0)        # never past a gap
+        beside = road + [0.0, 6.0]                                          # comes up beside the tunnel, not over it
+        self.assertEqual(end([beside], room), bare)
+        self.assertEqual(end([np.array([[0.0, 0.5], [160.0, 8.0]])], room), bare)   # begins with it: its own way on
+        flip = 160.0 - s[roads.cover_roads(xy, s, kinds[::-1], [road * [-1, 1] + [160.0, 0.0]], [half], cover[::-1], tube,
+                                           lambda q, _p, _a: room[q]) > 0].min()
+        self.assertEqual(flip, end([road], room))                           # at either end of a section
+
+    def test_no_lid_along_a_mouth_in_the_lanes_of_a_tunnel_open_beside_it(self):
+        """The street along one tunnel's mouth got its lid, and that roof stood 6 m high in two lanes of the next tunnel, open
+        to the sky there and closer than the two are wide."""
+        s = np.arange(0.0, 100.1, 5.0)
+        a, b, z = ("a", 0), ("b", 0), np.zeros(len(s))
+        pool = {k: (SimpleNamespace(width=16.0, cls="motorway"), np.c_[s, np.full(len(s), y)]) for k, y in ((a, 0.0), (b, 10.0))}
+        kinds = np.where(s > 40.0, 2, 0)
+        laid = {k: [z + 7.0, None, (False, False), z, kinds, True] for k in (a, b)}
+
+        def told(kinds_b, floor_b=z):
+            laid[b][3] = floor_b
+            return roads.TunnelProfiles._open_in_lanes(a, pool[a][1], z, laid, {a: kinds, b: kinds_b}, pool, [a, b])
+        near = told(kinds)
+        np.testing.assert_array_equal(near, (s <= 40.0) & (s > 0.0))        # (not at 0: the other's line ends there)
+        self.assertIsNone(told(np.full(len(s), 2)))                         # the other is roofed: a lid harms nobody
+        self.assertIsNone(told(kinds, z + 6.0))                             # it lies a street's height over this one
+        far = roads.TunnelProfiles._open_in_lanes(a, pool[a][1], z, {a: laid[a]}, {a: kinds}, pool, [a])
+        self.assertTrue(far[1:-1].all(), "another network's: not known to be roofed")
+        prof = SimpleNamespace(_ground=lambda p: np.full(len(p), 7.0))
+        q, pts = np.array([2, 7, 12]), np.zeros((3, 2))
+        room = lambda **kw: roads.TunnelProfiles._room_over(prof, pool[a][0], z, **kw)     # noqa: E731
+        self.assertTrue(np.isfinite(room()(q, pts, np.full(3, True))).all())
+        np.testing.assert_array_equal(np.isfinite(room(beside=near)(q, pts, np.full(3, True))), [False, False, True])
+        self.assertTrue(np.isfinite(room(beside=near)(q, pts, np.full(3, False))).all())    # a street across it: as before
+
+    def test_the_lid_under_a_road_along_a_motorways_mouth_fits_under_it(self):
+        """It goes on where there is room for a low arch: that stretch is one, not the motorway's 5 m tube standing up to
+        0.8 m through the road over it. The rest of the tunnel keeps its height. With the Revamped roads (MAPPED_RANGES,
+        where no full tube's mouth is made a low arch) so for every class: up to 2.9 m through it."""
+        import mapcells
+
+        def ground(room):
+            def g(la, lo):
+                e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, float), np.asarray(lo, float), 0.0)
+                e, n = np.asarray(e), np.asarray(n)
+                out = np.where((e >= -60.0) & (np.abs(n) < 1.5), 0.0, np.where(e < -60.0, 8.0, room))
+                return np.where((e >= 60.0) | (e <= -300.0), 0.0, out)
+            return g
+        key = mapcells.cell_of(LAT, LON)
+        for surface, cls, room in [(m, c, r) for m in (False, True) for c in ("motorway", "unclassified")
+                                   for r in (4.2, 4.6, 5.6, 6.0)]:
+            f = features([[(-400.0, 0.0), (-300.0, 0.0), (60.0, 0.0), (300.0, 0.0)], [(-200.0, -1.0), (-60.0, 3.0), (60.0, 14.0), (250.0, 40.0)]],
+                         [cls, "trunk"], flags=[(0, "is_tunnel", 1 / 7, 460 / 700)])
+            with self.subTest(surface=surface, cls=cls, room=room), mock.patch.object(roads, "MAPPED_RANGES", lambda on=surface: on):
+                t = roads.TunnelProfiles(FRAME, lambda k: f if k == key else None, ground(room))
+                parts = [(p, t.height(p[0])) for p in t.parts([f], (-400.0, -100.0, 400.0, 100.0))]
+                past = [(p, h) for p, h in parts if np.asarray(p[2])[:, 0].max() > -40.0]
+                self.assertTrue(past, "the lid goes on")
+                for p, h in past:
+                    self.assertLessEqual(float(np.asarray(p[3])[-1]) + h, room - 0.3)
+                    self.assertGreaterEqual(h, roads.TUNNEL_LOW_H)
+                self.assertGreaterEqual(max(h for _p, h in parts), roads.MAJOR_LOW_H)
+
+    def test_the_lid_fits_under_that_road_past_a_street_across_it(self):
+        """A street crossing the lid (its own piece was a full tube there, 1.9 m through the road along it; the lid before
+        it 2.5 m), and nothing is dug for a taller one with the Revamped roads (MAPPED_RANGES: 5.5 m down)."""
+        import mapcells
+        key, at = mapcells.cell_of(LAT, LON), -30.0
+        for surface, cls, room, street in [(m, c, r, h) for m in (False, True) for c in ("motorway", "secondary", "unclassified")
+                                           for r, h in ((4.6, 4.6), (4.6, 7.5), (5.6, 8.0))]:
+            def ground(la, lo, room=room, street=street):
+                e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, float), np.asarray(lo, float), 0.0)
+                e, n = np.asarray(e), np.asarray(n)
+                out = np.where((e >= -60.0) & (np.abs(n) < 1.5), 0.0, np.where(e < -60.0, 8.0, room))
+                out = np.where(np.abs(e - at) < 5.0, street, out)
+                return np.where((e >= 180.0) | (e <= -300.0), 0.0, out)
+            f = features([[(-400.0, 0.0), (-300.0, 0.0), (180.0, 0.0), (300.0, 0.0)],
+                          [(-200.0, -1.0), (-60.0, 3.0), (60.0, 14.0), (250.0, 40.0)], [(at, -60.0), (at, 60.0)]],
+                         [cls, "trunk", "residential"], flags=[(0, "is_tunnel", 1 / 7, 580 / 700)])
+            with self.subTest(surface=surface, cls=cls, room=room, street=street), \
+                    mock.patch.object(roads, "MAPPED_RANGES", lambda on=surface: on):
+                t = roads.TunnelProfiles(FRAME, lambda k: f if k == key else None, ground)
+                past = 0
+                for p in t.parts([f], (-400.0, -100.0, 400.0, 100.0)):
+                    x, z = np.asarray(p[2])[:, 0], np.asarray(p[3])
+                    on = (x > -58.0) & (x < -20.0)
+                    past += int(on.sum())
+                    if on.any():
+                        self.assertLessEqual(float(z[on].max()) + t.height(p[0]), room - 0.3)
+                        self.assertGreater(float(z[on].min()), -0.5)
+                self.assertGreater(past, 8, "covered past the street")
+
+    def test_a_measured_floor_is_the_one_without_that_lid(self):
+        """The same floor, point by point, with the lid and with none: a hill whose sides slope (a short low arch between
+        the tunnel and the lid took the measured depth at once), a street covered only because of the lid (a 3 m dip
+        under it), more room than a full tube needs (a 3 m step at a joint in the lid)."""
+        import mapcells
+        key, over = mapcells.cell_of(LAT, LON), roads.TunnelProfiles._room_over
+        for name, room, slope, street in (("slope", 5.7, 1.5, None), ("street", 5.7, 0.0, 100.0), ("high", 7.5, 0.0, None)):
+            def ground(la, lo, room=room, slope=slope, street=street):
+                e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, float), np.asarray(lo, float), 0.0)
+                e, n = np.asarray(e), np.asarray(n)
+                out = np.where(np.abs(e) <= 75.0, 9.0, np.where(np.abs(n) < 1.5, 0.0, room))
+                if slope:
+                    out = np.maximum(out, 9.0 - np.maximum(np.abs(e) - 75.0, 0.0) / slope)
+                if street:
+                    out = np.where(np.abs(e - street) < 4.0, 7.5, out)
+                return np.where((e >= 155.0) | (e <= -95.0), 0.0, out)
+            end = 105.0 if name != "slope" else 145.0       # (a joint in the lid; past the lid for the slope)
+            lines = [[(-195.0, 0.0), (-95.0, 0.0), (end, 0.0)], [(end, 0.0), (155.0, 0.0), (255.0, 0.0)],
+                     [(-72.0, -1.0), (75.0, 3.0), (125.0, 8.0), (165.0, 18.0)]] + ([[(street, -60.0), (street, 60.0)]] if street else [])
+            f = features(lines, ["motorway", "motorway", "trunk"] + ["residential"] * bool(street),
+                         flags=[(0, "is_tunnel", 100.0 / (end + 195.0), 1.0), (1, "is_tunnel", 0.0, (155.0 - end) / (255.0 - end))])
+            got = {}
+            for lids in (True, False):
+                with mock.patch.object(roads.TunnelProfiles, "_measured_floor", lambda _s, _k, _pool, xy: np.full(len(xy), -3.0)), \
+                        mock.patch.object(roads.TunnelProfiles, "_room_over",
+                                          lambda self, spec, floor, low=None, _l=True, lids=lids, **kw: over(self, spec, floor, low, lids and _l, **kw)):
+                    parts = roads.TunnelProfiles(FRAME, lambda k: f if k == key else None, ground).parts([f], (-400.0, -100.0, 400.0, 100.0))
+                got[lids] = {round(float(x), 2): float(z) for p in parts for x, z in zip(np.asarray(p[2])[:, 0], np.asarray(p[3]))}
+            both = sorted(set(got[True]) & set(got[False]))
+            with self.subTest(name):
+                self.assertGreater(len(both), 30)
+                self.assertGreater(len(got[True]), len(got[False]))         # (there is a lid)
+                self.assertLess(max(abs(got[True][x] - got[False][x]) for x in both), 0.01)
+                x = np.array(sorted(got[True]))
+                self.assertLess(np.abs(np.diff([got[True][v] for v in x]) / np.diff(x)).max(), 0.2)
+
+    def test_no_measured_floor_where_a_racetrack_opened_the_tunnel(self):
+        """racedig finds no room for a tube under the track and opens the whole part: the road there stays at its own
+        height, not at the depth its tunnel was measured at (7.5 to 12 m down, the lid's sections still said covered)."""
+        import mapcells
+        import racedig
+        key, seen = mapcells.cell_of(LAT, LON), []
+
+        def ground(la, lo):
+            e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, float), np.asarray(lo, float), 0.0)
+            e, n = np.asarray(e), np.asarray(n)
+            out = np.where(np.abs(e) <= 30.0, 9.0, np.where(np.abs(n) < 1.5, 0.0, 5.2))
+            return np.where((e >= 110.0) | (e <= -50.0), 0.0, out)
+        f = features([[(-150.0, 0.0), (-50.0, 0.0), (110.0, 0.0), (210.0, 0.0)], [(-27.0, -1.0), (30.0, 3.0), (80.0, 8.0), (120.0, 18.0)]],
+                     ["motorway", "trunk"], flags=[(0, "is_tunnel", 100 / 360, 260 / 360)])
+        real = roads.TunnelProfiles._observed_floor
+
+        def spy(self, k, pool, xy, s, floor, secs, *a, **kw):
+            out = real(self, k, pool, xy, s, floor, secs, *a, **kw)
+            seen.append((len(secs), float(np.abs(np.asarray(out) - floor).max())))
+            return out
+        P = roads.TunnelProfiles
+        for opened in (False, True):
+            def dig(_self, _spec, _xy, _s, floor, kinds, _ground, opened=opened):
+                return (floor, np.zeros(len(kinds), np.int64), None) if opened else None
+            seen.clear()
+            with self.subTest(opened=opened), mock.patch.object(racedig, "ON", True), mock.patch.object(P, "_race_dig", dig), \
+                    mock.patch.object(P, "_observed_floor", spy), \
+                    mock.patch.object(P, "_measured_floor", lambda _s, _k, _pool, xy: np.full(len(xy), -3.0)):
+                P(FRAME, lambda k: f if k == key else None, ground).parts([f], (-400.0, -100.0, 400.0, 100.0))
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(seen[0][1] > 1.0, not opened)
+
+    def test_a_streets_sloped_sides_do_not_make_a_motorways_lid_lower(self):
+        """The street across the lid stands on a bank 7.5 m over the floor: at the foot of its slopes the ground is lower
+        than any tube, the motorway's whole lid was 3.9 m high for it."""
+        import mapcells
+        key = mapcells.cell_of(LAT, LON)
+
+        def ground(la, lo):
+            e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, float), np.asarray(lo, float), 0.0)
+            e, n = np.asarray(e), np.asarray(n)
+            out = np.where((e >= -60.0) & (np.abs(n) < 1.5), 0.0, np.where(e < -60.0, 8.0, 6.0))
+            out = np.maximum(out, 7.5 - np.maximum(np.abs(e + 30.0) - 5.0, 0.0) / 1.5)
+            return np.where((e >= 60.0) | (e <= -300.0), 0.0, out)
+        f = features([[(-400.0, 0.0), (-300.0, 0.0), (60.0, 0.0), (300.0, 0.0)], [(-200.0, -1.0), (-60.0, 3.0), (60.0, 14.0), (250.0, 40.0)],
+                      [(-30.0, -60.0), (-30.0, 60.0)]], ["motorway", "trunk", "residential"], flags=[(0, "is_tunnel", 1 / 7, 460 / 700)])
+        for surface in (False, True):
+            with self.subTest(surface=surface), mock.patch.object(roads, "MAPPED_RANGES", lambda on=surface: on):
+                t = roads.TunnelProfiles(FRAME, lambda k: f if k == key else None, ground)
+                lid = [t.height(p[0]) for p in t.parts([f], (-400.0, -100.0, 400.0, 100.0)) if np.asarray(p[2])[:, 0].max() > -40.0]
+                self.assertTrue(lid)
+                self.assertGreaterEqual(min(lid), roads.MAJOR_LOW_H)
+
+    def test_a_short_tunnel_keeps_its_own_height_beside_that_lid(self):
+        """A main tunnel of 25 or 60 m, a road along each of its mouths, 6.5 m over the floor at one and 5.2 m at the other:
+        the first one's lid is 6 m high, and the tunnel took that height (0.8 m through the second road) or a full tube
+        (1.6 m) for the 5 m it has without the lid. The road along the mouth crosses its middle line at a few degrees: it
+        is no street across the lid."""
+        import mapcells
+        key = mapcells.cell_of(LAT, LON)
+        for surface, half in [(m, h) for m in (False, True) for h in (12.5, 30.0)]:
+            a, b = -half, half
+
+            def ground(la, lo, a=a, b=b):
+                e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, float), np.asarray(lo, float), 0.0)
+                e, n = np.asarray(e), np.asarray(n)
+                out = np.where((e >= a) & (e <= b), 10.0, np.where(np.abs(n) < 1.5, 0.0, np.where(e < 0.0, 6.5, 5.2)))
+                return np.where((e >= b + 80.0) | (e <= a - 80.0), 0.0, out)
+            f = features([[(a - 180.0, 0.0), (a - 80.0, 0.0), (b + 80.0, 0.0), (b + 180.0, 0.0)],
+                          [(a + 3.0, -1.0), (b, 3.0), (b + 50.0, 8.0), (b + 90.0, 18.0)],
+                          [(a - 90.0, -18.0), (a - 50.0, -8.0), (a, -3.0), (b - 3.0, 1.0)]], ["motorway", "trunk", "trunk"],
+                         flags=[(0, "is_tunnel", 100.0 / (b - a + 360.0), (b - a + 260.0) / (b - a + 360.0))])
+            with self.subTest(surface=surface, half=half), mock.patch.object(roads, "MAPPED_RANGES", lambda on=surface: on):
+                t = roads.TunnelProfiles(FRAME, lambda k: f if k == key else None, ground)
+                got = sorted((float(np.asarray(p[2])[:, 0].min()), float(np.asarray(p[2])[:, 0].max()), t.height(p[0]))
+                             for p in t.parts([f], (-400.0, -100.0, 400.0, 100.0)))
+                self.assertEqual(len(got), 2)                   # (the lid, the tunnel)
+                self.assertAlmostEqual(got[0][2], 6.0, delta=0.1)
+                self.assertGreater(got[1][1], b)
+                self.assertLessEqual(got[1][2], roads.MAJOR_LOW_H + 1e-6)
+
+    def test_that_lid_changes_no_measured_floor(self):
+        """The tunnel's measured floor lies 2 m deeper: it eases to the tunnel's own mouth as without the lid (it once took
+        the lid for more tunnel and fell at once: 3.9 m within 4 m), whether the lid is measured
+        too or not."""
+        import mapcells
+        key = mapcells.cell_of(LAT, LON)
+
+        def ground(la, lo, west=-300.0):
+            e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, float), np.asarray(lo, float), 0.0)
+            e, n = np.asarray(e), np.asarray(n)
+            out = np.where((e >= -60.0) & (np.abs(n) < 1.5), 0.0, np.where(e < -60.0, 8.0, 4.6))
+            return np.where((e >= 60.0) | (e <= west), 0.0, out)
+        f = features([[(-400.0, 0.0), (-300.0, 0.0), (60.0, 0.0), (300.0, 0.0)], [(-200.0, -1.0), (-62.0, 3.0), (-46.0, 14.0), (0.0, 60.0)]],
+                     ["motorway", "trunk"], flags=[(0, "is_tunnel", 1 / 7, 460 / 700)])
+        long = features([[(-400.0, 0.0), (-150.0, 0.0), (60.0, 0.0), (300.0, 0.0)], [(-200.0, -1.0), (-60.0, 3.0), (60.0, 14.0), (250.0, 40.0)]],
+                        ["motorway", "trunk"], flags=[(0, "is_tunnel", 250 / 700, 460 / 700)])
+        with mock.patch.object(roads.TunnelProfiles, "_measured_floor",
+                               lambda _s, _k, _pool, xy: np.where(np.asarray(xy)[:, 0] < -64.0, -2.0, np.nan)):
+            low = [np.asarray(p[3]).min() for p in
+                   roads.TunnelProfiles(FRAME, lambda k: long if k == key else None,
+                                        lambda la, lo: ground(la, lo, -150.0)).parts([long], (-400.0, -100.0, 400.0, 100.0))]
+        self.assertGreater(len(low), 1)
+        self.assertLess(min(low), -1.5)
+        with mock.patch.object(roads.TunnelProfiles, "_measured_floor", lambda _s, _k, _pool, xy: np.full(len(xy), -2.0)):
+            parts = roads.TunnelProfiles(FRAME, lambda k: f if k == key else None, ground).parts([f], (-400.0, -100.0, 400.0, 100.0))
+        self.assertGreater(max(np.asarray(p[2])[:, 0].max() for p in parts), -57.0)     # (a lid of a few metres)
+        x, z = np.concatenate([np.asarray(p[2])[:, 0] for p in parts]), np.concatenate([np.asarray(p[3]) for p in parts])
+        self.assertLess(z.min(), -1.5)                      # (the measured floor is used)
+        x, i = np.unique(np.round(x, 3), return_index=True)
+        self.assertLess(np.abs(np.diff(z[i]) / np.diff(x)).max(), 0.2)
+
+    def test_a_low_arch_goes_on_past_a_street_for_as_long_as_its_mouth_is_cut_away(self):
+        s = np.arange(0.0, 60.1, 0.5)
+        xy = np.c_[s, np.zeros_like(s)]
+        road = np.array([[20.0, -50.0], [20.0, 50.0]])
+        for kind, past in ((1, roads.LOW_HOLE_M), (2, roads.TUNNEL_ROAD_CLEAR_M)):
+            got = roads.cover_roads(xy, s, np.where(s <= 22, kind, 0), [road], [5.0], np.full(len(s), 9.0), 8.0)
+            self.assertAlmostEqual(s[got > 0].max(), 25.0 + past, delta=0.6)
 
 
 class RingHeightsTest(unittest.TestCase):
@@ -2085,7 +3101,7 @@ class WorldConventionTest(unittest.TestCase):
 
 
 class RetainingWallTest(unittest.TestCase):
-    def _walls(self, ground_n):
+    def _walls(self, ground_n, bores=None):
         """retaining_walls beside a primary road along y = 0 (x 0..200) at 10 m, the ground ground_n(north m) + 10."""
         spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
         pts = np.c_[np.arange(0.0, 201.0, 5.0), np.zeros(41), np.full(41, 10.0)]
@@ -2093,8 +3109,48 @@ class RetainingWallTest(unittest.TestCase):
         def elev(la, lo):
             _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
             return 10.0 + ground_n(np.asarray(n))
-        return [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev, (0.0, -128.0, 256.0, 128.0))
-                if "base" in w]
+        return [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev, (0.0, -128.0, 256.0, 128.0),
+                                                 bores=bores) if "base" in w]
+
+    def test_a_parapet_ends_on_the_tunnel_it_crosses(self):
+        """The ground beside a street over a tunnel's portal is the motorway's trench, 7 m down: the street's parapet
+        went down to it, a pillar in the motorway's lane (Fort McHenry's west mouth). It ends on the tube; over an open
+        trench there is none; without the tunnel, and beside it, it reaches the ground as before."""
+        drop = lambda n: np.where(np.abs(n) > 7.0, -7.0, 0.0)       # noqa: E731
+        bore = lambda roof: (np.array([[100.0, -60.0, 3.0], [100.0, 60.0, 3.0]]), np.array([0, 2]), np.array([8.0]),  # noqa: E731
+                             np.array([roof]))
+
+        def feet(bores):
+            ws = [w for w in self._walls(drop, bores) if w.get("parapet")]
+            self.assertTrue(ws)
+            x = np.concatenate([np.asarray(w["base"])[:, 0] for w in ws])
+            return np.abs(x - 100.0) < 8.0, np.concatenate([w["foot"] for w in ws])
+        on, before = feet(None)
+        self.assertTrue(on.any() and (before < 3.0).all(), "down to the motorway")
+        on, foot = feet(bore(6.8))
+        np.testing.assert_allclose(foot[on], 9.8)
+        self.assertTrue(on.any() and (~on).any() and (foot[~on] < 3.0).all())
+        on, foot = feet(bore(np.nan))
+        self.assertTrue(not on.any() and (foot < 3.0).all())
+
+    def test_no_wall_rises_into_the_tunnel_beside_a_lower_road(self):
+        """A road 0.7 m under the floor of the tunnel beside it, cut 6 m deep: only its wall's foot was looked at, which is
+        under that floor, and the wall stood in the tunnel's lane (the Harbor Tunnel's north lid). A tunnel over the
+        wall's top, or deep under its foot, leaves it."""
+        import grading
+        rh = roads.carriageway("primary", "paved", True, None, False) / 2
+        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
+        cut = lambda n: np.clip((n - edge) / 0.8, 0.0, 1.0) * 6.0       # noqa: E731
+
+        def at(floor):
+            bores = (np.array([[60.0, edge + 2.0, floor], [140.0, edge + 2.0, floor]]), np.array([0, 2]), np.array([6.0]),
+                     np.array([5.0]))
+            ws = [w for w in self._walls(cut, bores) if not w.get("parapet")]
+            x = np.concatenate([np.asarray(w["base"])[:, 0] for w in ws])
+            return (np.abs(x - 100.0) < 38.0).any(), (np.abs(x - 100.0) > 42.0).any()
+        self.assertEqual(at(10.7), (False, True))
+        self.assertEqual(at(20.0), (True, True))
+        self.assertEqual(at(0.0), (True, True))
 
     def test_a_cut_step_gets_its_wall_a_natural_bank_none(self):
         """The grading's cut: flat to the core's edge, then 3 m up within a metre: a wall. A natural bank 3 m high over
@@ -2564,6 +3620,23 @@ class GravelTest(unittest.TestCase):
         f.attrs["name"] = np.array(["County Road 1089", "County Road 1090", "", "None", "County Road 1103"])
         self.assertEqual(roads.road_specs(f)[-1].kind, "gravel")      # (three names, two unnamed ways: 4 roads)
 
+    def test_in_the_us_the_tagged_roads_must_stand_for_the_area(self):
+        # GitHub #1321 (Georgia): 4.8 km of mapped gravel roads among 40 km without a surface decide nothing; the same
+        # share outside the US, or most of the roads tagged, does as before
+        def country(state, untagged):
+            f = features([[(-600.0, 30.0 * k), (600.0, 30.0 * k)] for k in range(4 + untagged)],
+                         ["residential"] * (4 + untagged))
+            f.attrs["osm_surface"] = np.array(["gravel"] * 4 + [""] * untagged)
+            f._marking_states = np.array([state] * len(f))
+            return f
+        self.assertEqual(roads.road_specs(country("GA", 33))[-1].kind, "paved")
+        self.assertEqual(roads.road_specs(country("GA", 33))[0].kind, "gravel", "a tagged road as it is tagged")
+        self.assertEqual(roads.road_specs(country("IA", 3))[-1].kind, "gravel")
+        self.assertEqual(roads.road_specs(country("", 33))[-1].kind, "gravel")
+        f = country("IA", 1)                    # (driveways without a surface are no evidence against the roads)
+        f.attrs["class"] = np.array(["residential"] * 4 + ["service"])
+        self.assertEqual(roads.road_specs(f)[-1].kind, "gravel")
+
     def test_a_street_with_built_up_land_beside_it_stays_paved(self):
         # a village's / subdivision's street (GitHub #824): built-up land 30 m south of the untagged road at y = -50,
         # none on it (not a town street by the land-cover test), none beside the mapped gravel roads
@@ -2583,6 +3656,76 @@ class GravelTest(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(roads, "REGIONAL_ON", False):
             self.assertEqual(roads.road_specs(self.roads(4, "gravel"))[-1].kind, "paved")
+
+
+class WalkEndsTest(unittest.TestCase):
+    """Sidewalk ends that face each other (_facing_ends): the far pairs left out at once are the ones the test of
+    every pair left out."""
+
+    @staticmethod
+    def every_pair(ends):
+        pairs = []
+        cos_t = roads.dmath.cos(math.radians(roads.JOIN_TURN_DEG))
+        for a in range(len(ends)):
+            for b in range(a + 1, len(ends)):
+                ki, ei, qi, di = ends[a]
+                kj, ej, qj, dj = ends[b]
+                if ki == kj:
+                    continue
+                gap = qj[:2] - qi[:2]
+                L = math.hypot(*gap)
+                if L < 0.3 or L > roads.JOIN_GAP_M:
+                    continue
+                u = gap / L
+                if float(roads.dnp.matmul(u, di)) < cos_t or float(roads.dnp.matmul(-u, dj)) < cos_t:
+                    continue
+                pairs.append((L, a, b))
+        return pairs
+
+    def same(self, ends):
+        got, old = roads._facing_ends(ends), self.every_pair(ends)
+        self.assertEqual([(repr(L), a, b) for L, a, b in got], [(repr(L), a, b) for L, a, b in old])     # (nan too)
+        return [(a, b) for _L, a, b in got]
+
+    def test_the_gap_limit_ties_and_nan(self):
+        east, west, nan = np.array([1.0, 0.0]), np.array([-1.0, 0.0]), float("nan")
+
+        def gap(x, y=0.0):
+            return [(0, True, np.array([0.0, 0.0]), east), (1, False, np.array([x, y]), west)]
+        for x, joined in ((roads.JOIN_GAP_M, True), (np.nextafter(roads.JOIN_GAP_M, 99.0), False),
+                          (np.nextafter(roads.JOIN_GAP_M, 0.0), True), (roads.JOIN_GAP_M + 5e-7, False),
+                          (roads.JOIN_GAP_M + 1e-3, False), (0.3, True), (0.29, False), (nan, True), (100.0, False)):
+            self.assertEqual(self.same(gap(x)), [(0, 1)] if joined else [], x)
+        self.assertEqual(self.same(gap(nan, 100.0)), [(0, 1)], "no distance: not left out as far")
+        self.assertEqual(self.same(gap(100.0, nan)), [(0, 1)])
+        self.assertEqual(self.same(gap(nan, float("inf"))), [])
+        self.assertEqual(self.same([]), [])
+        self.assertEqual(self.same(gap(5.0)[:1]), [])
+        # two ends as near as each other, and a run's own two ends
+        ties = [(0, True, np.array([0.0, 0.0, 3.0]), east), (1, False, np.array([5.0, 0.0, 9.0]), west),
+                (2, True, np.array([5.0, 0.0, 1.0]), west), (0, False, np.array([5.0, 0.0, 3.0]), west)]
+        self.assertEqual(self.same(ties), [(0, 1), (0, 2)])
+
+    def test_a_town_of_ends(self):
+        rng = np.random.default_rng(7)
+        at, turn = np.round(rng.uniform(0.0, 60.0, (70, 2))), rng.uniform(0.0, 2 * np.pi, 70)     # (whole metres: ties)
+        at[11, 0] = np.nan
+        ends = [(k // 2, bool(k % 2), at[k], np.array([np.cos(turn[k]), np.sin(turn[k])])) for k in range(70)]
+        self.assertGreater(len(self.same(ends)), 10)
+
+    def test_the_runs_joined_are_the_same(self):
+        def run(fid, *pts):
+            return {"pts": np.array(pts, np.float64), "side": 1, "w": 2.0, "fid": fid, "j": (False, False),
+                    "open": (True, True)}
+        gap = roads.JOIN_GAP_M
+        runs = [run("a", (0, 0), (50, 0)), run("b", (50 + gap, 0), (100, 0)), run("c", (100, gap + 0.01), (100, 90)),
+                run("d", (104, 0), (180, 0)), run("e", (100, 0), (100, -60))]
+        got = roads.join_walk_ends(runs, [])
+        with mock.patch.object(roads, "_facing_ends", self.every_pair):
+            old = roads.join_walk_ends(runs, [])
+        np.testing.assert_equal(got, old)
+        self.assertEqual([r["fid"] for r in got], ["a", "c", "e"])
+        self.assertEqual(tuple(got[0]["pts"][-1]), (180.0, 0.0))
 
 
 class MergedSurfaceTest(unittest.TestCase):
@@ -2667,6 +3810,81 @@ class MergedSurfaceTest(unittest.TestCase):
         self.assertIs(roads.osm_surface_column(f), col)
         self.assertEqual(str(col[0]), "gravel")
         self.assertEqual(str(f.attrs["osm_surface"][0]), "grass", "the layer's own column unchanged")
+
+
+class PiersOverOpenTunnelsTest(unittest.TestCase):
+    """A bridge's piers off a road the map calls a tunnel where it lies open (Washington, E Street over I-395)."""
+
+    def _piers(self, ground, cell_fn=None, flags=((0, "is_tunnel", 0.45, 0.9),), mid=20.0, wet=None,
+                split=False):
+        """The bridge's piers, its open tunnels and whether all was read: a motorway along x = mid from y = -200 to 200,
+        in a tunnel over the bridge's crossing at y = 0 (split: its ground part there another road); ground(x, y) m."""
+        from types import SimpleNamespace
+        import geodesy
+        import revisit
+        feats = features([[(mid, -200), (mid, 200)]], ["motorway"], flags=list(flags)) if not split else \
+            features([[(mid, -200), (mid, -20)], [(mid, -20), (mid, 60)]], ["motorway"] * 2, flags=[(1, "is_tunnel")])
+        frame = geodesy.EnuFrame(LAT, LON)
+        here = roads.mapcells.cell_of(LAT, LON)
+
+        def elev(la, lo):
+            e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            return np.array([ground(float(a), float(b)) for a, b in zip(np.ravel(e), np.ravel(n))])
+        bp = roads.BridgeProfiles(frame, cell_fn or (lambda k: feats if k == here else None), elev)
+        if wet is not None:
+            def is_wet(la, lo):
+                e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+                return np.array([float(wet(float(a), float(b))) for a, b in zip(np.ravel(e), np.ravel(n))])
+            bp.wet = is_wet
+        x = np.arange(-60.0, 61.0, 4.0)
+        part = (SimpleNamespace(width=9.0), np.c_[x, np.zeros(len(x))], np.full(len(x), 24.0), LON)
+        with revisit.scope() as read:
+            got = bp._precommit("k", part, {})
+        return [p[0] for p in got], read.complete
+
+    def test_in_an_open_cut_and_buried(self):
+        half = roads.tunnel_specs(features([[(0, -200), (0, 200)]], ["motorway"], flags=[(0, "is_tunnel")]))[0].width / 2
+        cut = lambda x, y: 4.0 if abs(x - 20) < 15 and y < 60 else 12.0           # noqa: E731
+        plain, _ = self._piers(cut, flags=())
+        self.assertTrue(any(abs(x - 20) < half for x in plain), plain)
+        got, whole = self._piers(cut)
+        self.assertTrue(whole)
+        self.assertTrue(got)
+        self.assertTrue(all(abs(x - 20) >= half + roads.PIER_SIDE_M for x in got), got)
+        # buried under the bridge (its mouth in a cut south of it), whatever the bridge's own ends lie on
+        for ends in (12.0, 18.0):
+            hill = lambda x, y, ends=ends: 4.0 if abs(x - 20) < 15 and y < -18 else ends if abs(x) > 50 else 12.0  # noqa: E731
+            self.assertEqual(self._piers(hill)[0], self._piers(hill, flags=())[0])
+        # no mouth known: as before
+        whole_tube = ((0, "is_tunnel", 0.0, 1.0),)
+        self.assertEqual(self._piers(cut, flags=whole_tube)[0], plain)
+
+    def test_the_road_goes_on_as_another_one(self):
+        cut = lambda x, y: 4.0 if abs(x - 20) < 15 and y < 60 else 12.0      # noqa: E731
+        self.assertEqual(self._piers(cut, split=True), self._piers(cut))
+
+    def test_under_a_river(self):
+        # the bed lies lower than the tunnel's mouths; the tube is under it all the same
+        bed = lambda x, y: 1.0 if abs(y) < 18 else 4.0          # noqa: E731
+        river = lambda x, y: abs(y) < 18                        # noqa: E731
+        self.assertEqual(self._piers(bed, wet=river), self._piers(bed, wet=river, flags=()))
+        self.assertNotEqual(self._piers(bed), self._piers(bed, flags=()))
+
+    def test_a_failed_read_keeps_the_piers(self):
+        def broken(_key):
+            raise ValueError("no cell")
+        ground = lambda x, y: 12.0          # noqa: E731
+        got, whole = self._piers(ground, cell_fn=broken)
+        self.assertEqual(got, self._piers(ground, flags=())[0])
+        self.assertTrue(got)
+        self.assertFalse(whole, "read again, not kept")
+
+    def test_an_older_module_is_refused(self):
+        # (never piers in the tunnel's lanes for want of the kernel: not one of the reads that may fail)
+        import fast
+        cut = lambda x, y: 4.0 if abs(x - 20) < 15 and y < 60 else 12.0      # noqa: E731
+        with mock.patch.object(fast._ef, "BRIDGE_ENDS_ABI", 1), self.assertRaises(fast.NativeMissing):
+            self._piers(cut)
 
 
 if __name__ == "__main__":

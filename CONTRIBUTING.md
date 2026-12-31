@@ -63,7 +63,8 @@ folders and exact locations before posting a log.
 
 Use the installer's `.venv` Python, not the system one: `.venv/bin/python` on Linux and macOS,
 `.\.venv\Scripts\python` on Windows (written `.venv/bin/python` below; on Windows use the other). Install the test
-packages into it once: `.venv/bin/python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard`.
+packages into it once:
+`.venv/bin/python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard fonttools==4.68.0`.
 
 | What you changed | Run (from the repo root) |
 |---|---|
@@ -73,20 +74,30 @@ packages into it once: `.venv/bin/python -m pip install -r server/requirements.t
 | Rust | `native/earthfast`: [The Rust kernels](#the-rust-kernels). Another crate: the `cargo` commands quality.yml runs for it, with their feature flags (`native/radio`, `native/weathersynth`); a crate it does not test: `cargo test --locked --manifest-path native/<crate>/Cargo.toml` |
 | OSM tags read | `.venv/bin/python tools/build_taginfo.py --check` |
 
-Always run the test modules for the area you changed and for the code that imports it. CI does not run them all:
-its Python gate selects 64 of the 600+ server test modules (`test_areas` and `test_addons`, for example, are outside).
+Always run the test modules for the area you changed and for the code that imports it. CI runs every server test module
+on Linux (a new `test_*.py` is picked up by itself) and the ones in `tools/quality_gate.py` on Windows. The tests it
+cannot run and the skips it accepts are in `tools/ci_tests.txt`: a new skip needs a line there, with its reason.
 
-**What CI runs** is defined in `.github/workflows/quality.yml`, the source of truth; every job in it must pass. Its
-`regression` job (Linux and Windows) checks the checked-in Rust module, rebuilds it, then runs `tools/quality_gate.py`
-(the selected server modules, the Lua tests, some `.mjs` tests, one Rust crate's tests and a package build); other
-jobs test Rust crates with their own feature flags. To run the gate locally, build the Rust module (below), then run
-it with the environment quality.yml gives that step and the whole workflow (today these two; check the file):
+To see, check and compare what a server change does to a place without the game: `tools/worldlab`
+([docs/WORLDLAB.md](docs/WORLDLAB.md)). It does not replace a drive in the game.
+
+**What CI runs** is defined in `.github/workflows/quality.yml`, the source of truth; its last job, `all checks`, is red
+unless every job passed and every planned test module has a result. For Linux and Windows it checks the checked-in Rust
+module and builds it once (`tests-os.yml`), then runs the server tests in shards (`tools/ci_tests.py`) and the rest of
+`tools/quality_gate.py` (the Lua tests, `tools/native_server_gate.py`, `tools/native_drift.py` (a report only),
+`tools/native_compare.py`, some `.mjs` tests, one more Rust crate's tests and a package build); other jobs test Rust
+crates with their own feature flags, when a pull request changes what they test. To run the gate locally, build the Rust module (below), then run it with the
+environment quality.yml gives that step and the whole workflow (today these two; check the file):
 
 ```sh
 BNE_TELEMETRY=off BNE_REQUIRE_SNOWPACK=1 .venv/bin/python tools/quality_gate.py
 ```
 
 In PowerShell: `$env:BNE_TELEMETRY="off"; $env:BNE_REQUIRE_SNOWPACK="1"; .\.venv\Scripts\python tools\quality_gate.py`.
+
+`tools/native_compare.py` only warns, like `tools/native_drift.py`, while no release has the native server: a change of
+the Python server alone needs nothing more. It fails only when the Python server ends before or during the comparison.
+
 GitHub may hold a new contributor's first run until a maintainer starts it. A red job you believe is unrelated: say
 so in the PR, with the failing test name. Name the tests you ran in the PR, and what you could not run ("not tested
 in game").
@@ -199,10 +210,21 @@ in-game number for a frame-time claim. If you cannot measure in game, say so; ma
 
 ## Reviews: what to expect
 
-Maintainers review PRs, and automated review may be used too. The team is small, so review times vary and we cannot
+Maintainers review PRs; an automated AI review comes on top. The team is small, so review times vary and we cannot
 promise one; small, well-tested PRs with a clear description are usually quickest. We may ask for changes, merge your
 PR together with others, merge it and fix small things on top, or take a big change in parts. If a PR goes quiet for
 a long time, a polite ping on the PR or in the Discord is fine.
+
+A PR that touches sensitive paths (workflows, native code, binaries, dependency lists, install or release scripts and
+the like) gets a label and a comment automatically, with no AI involved; it is not a rejection.
+
+**Your PR is sent to Anthropic's API automatically.** When you open a PR that is not a draft, and again when you push to it
+or change its base branch, a workflow sends its public diff, title and description (with basic details such as your user
+name and branch names) to Anthropic, and Claude's review is posted as a comment. If you do not want that, do not open a PR
+here; a draft is not sent until you mark it ready. The comment is a machine's opinion, not a verdict: it can be wrong,
+maintainers decide, and you may disagree with it. Maintainers can also request a review of any open PR with a label.
+Anthropic deletes API inputs and outputs from its backend within 30 days, with exceptions; the review comment itself stays
+public on GitHub. Details: [docs/PR_REVIEW_AUTOMATION.md](docs/PR_REVIEW_AUTOMATION.md#data-sent-to-anthropic).
 
 ## Credit
 

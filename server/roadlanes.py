@@ -8,6 +8,7 @@ import numpy as np
 import dnp
 
 import fast
+import joinwit
 
 HIGHWAYS = {"motorway", "trunk"}
 MAX_LANES = 12
@@ -73,7 +74,7 @@ def invalidate(feats):
     for key in ("_road_specs", "_sign_specs", "_sign_rows", "_bridge_specs", "_tunnel_specs", "_generated_lanes",
                 "_raw_level_ranges", "_level_ranges", "_ranges_state", "_lane_flow_rows", "_lane_flow",
                 "_lane_flow_home", "_ramp_rule_home", "_lane_shifts", "_road_tapers", "_deck_tapers", "_lane_overrides", "_ramp_junction",
-                "_placement_rows", "_structure_w", "_structure_w_bridges", "_level_layer", "_spec_inputs",
+                "_placement_rows", "_oneway_decks", "_deck_room", "_structure_w", "_structure_w_bridges", "_level_layer", "_spec_inputs",
                 "_map_surface_values", "_lengths_all", "_raw_flat", "_raw_flat_kinds", "_lane_section_joints",
                 "_faulty", "_ranges_short_until", "_ranges_owner", "_ranges_claim"):
         feats.__dict__.pop(key, None)
@@ -110,6 +111,8 @@ def join(feats, tags, ids, geometry=None):
                     if wid in tags:
                         tags[wid]["_coords"] = p
             except Exception as e:      # (the counts from the ways' own ids only)
+                if joinwit.ON:          # (the builder's witness, tq557: a cell joined so is never recorded)
+                    joinwit.poison("geometry")
                 import logging
                 logging.getLogger("earthd.roadlanes").warning("highway geometry: %s: %s", type(e).__name__, e)
     _ef_lanes.lanes_join(feats.attrs, tags, ids, n, *off, hw, lambda i: _direction(feats, i),

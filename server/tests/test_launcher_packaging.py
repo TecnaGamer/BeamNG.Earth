@@ -5,9 +5,11 @@ PyInstaller builds of launcher.py from the repo root: its analysis follows the s
 import ast
 import importlib.util
 import os
+import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
 
 
 def package():
@@ -66,6 +68,21 @@ class SourceZipTest(unittest.TestCase):
             with self.subTest(start):
                 self.assertEqual(sorted(root_closure(start) - packed), [])
         self.assertIn("clifftextures.py", root_closure("launcher.py"))
+
+    def test_the_launcher_language_files_are_packed(self):
+        """localization.py (imported by launcher.py), its guide, and the catalogs it reads (the mod tree, in the ZIP and
+        bundled whole into the .exe and AppImage by tools/build_app.py)."""
+        pkg = package()
+        self.assertIn("localization.py", root_closure())
+        self.assertIn("localization.py", pkg.FILES)
+        self.assertIn("docs/LOCALIZATION.md", pkg.FILES)
+        self.assertIn("mod/beamng_earth", pkg.TREES)
+        import localization
+        catalogs = os.path.relpath(localization._CATALOGS, ROOT).replace(os.sep, "/")
+        self.assertTrue(catalogs.startswith("mod/beamng_earth/"), catalogs)
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, catalogs, "en.json")))
+        with open(os.path.join(ROOT, "tools", "build_app.py"), encoding="utf-8") as f:
+            self.assertIn("os.path.join(ROOT, 'mod', 'beamng_earth')}{SEP}mod/beamng_earth", f.read())
 
 
 if __name__ == "__main__":

@@ -258,11 +258,99 @@ class LookChangeTest(unittest.TestCase):
         self.assertTrue(tiles[(1, "hidden")].stale)
         self.assertEqual(srv.base_stale, {(1, 0, 0)})
         self.assertEqual((srv.snow_gen, sorted(srv.snow_hist)), (2, [1, 2]), "each change a generation")
+        # with the 3D map open too: by the size each texture was rendered at, not its level's or the map's
+        for what, px in (("near", 128), ("hidden", 1024), ("far", 1024)):
+            tiles[(1, what)].tex_px, tiles[(1, what)].stale = px, False
+        srv.map_on = lambda: True
+        self.assertEqual(earthd.Server.snow_changed(srv, fields=(b, a)), 1)
+        self.assertEqual([k[1] for k, i in tiles.items() if i.stale], ["hidden"])
         # snow gone: everything with a texture
         queued.clear()
-        self.assertEqual(earthd.Server.snow_changed(srv, fields=(b, None)), 3)
+        self.assertEqual(earthd.Server.snow_changed(srv, fields=(a, None)), 3)
         self.assertTrue(tiles[(1, "far")].stale)
         self.assertNotIn((1, "bare"), queued)
+
+    def test_a_far_tile_is_keyed_by_the_roads_it_draws(self):
+        """far_snow's spec holds the road shares, and a share's change makes the texture again, exactly where the
+        render's snow has a road mask (snow_masks, snowcover.masks over real roads): by the tile
+        and the size it is rendered at: all with road paint (texels up to 2 m), so no painted road is under the fields'
+        snow. The mapped water is drawn at all of those."""
+        import earthd
+        import farfield
+        import surface
+        from test_paintlist import FakeSurface
+        from test_roads import FRAME, features
+        if not surface.far_photo_roads(256.0, 1024):
+            self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
+        roads = features([[(-900, y), (900, y)] for y in (-600, -300, -100, 100, 300, 600)], ["residential"] * 6)
+        river = features([[(-900, 50), (900, 50)]], ["river"], subtypes=["river"])
+        water_map = SimpleNamespace(cell=lambda key, layers, kind: SimpleNamespace(layers={"water": river}))
+        srv = SimpleNamespace(surface=FakeSurface([roads], [], []), road_widths=None, mapdata=water_map,
+                              map_on=lambda: True, tex_size=lambda level: 1024)     # (the 3D map open: its sizes)
+        srv.tile_where = lambda a, t: (FRAME, *(t.base if isinstance(t, farfield.Piece) else t).bbox[:2], 1000.0)
+        anchor = SimpleNamespace(frame=FRAME)
+        tiles = [farfield.Tile(0, 0, 0), farfield.Tile(1, 0, 0), farfield.Tile(2, 0, 0),
+                 farfield.Piece(1, 0, 0, 8, 1, 1, (), (0.0,) * 8), farfield.GTile(8, 1, 1, 4, (0.0,) * 8, 1000.0)]
+        plowed, white = table(self.ROWS, (0, 5, 5, 5, 8) * 3), table(self.ROWS)
+        self.addCleanup(snowcover.set_provider, None)
+        seen = set()
+        for snow_roads in (True, False):
+            with mock.patch.object(snowroad, "ON", snow_roads), \
+                    mock.patch.multiple(snowcover, ON=True, MODE="real"):
+                for tile in tiles:
+                    for px in (128, 256, 512, 1024):
+                        what = (snow_roads, tile.key, px)
+                        mask, water = earthd.Server.snow_masks(srv, anchor, tile, px, "spec", None)
+                        sigs = []
+                        for f in (plowed, white):
+                            snowcover.set_provider(lambda *_, f=f: f)
+                            sigs.append(earthd.Server.far_snow(srv, anchor, tile, px).sig)
+                        self.assertEqual(sigs[0] != sigs[1], mask is not None, what)
+                        self.assertEqual(earthd.Server._snow_roads_of(srv, tile, SimpleNamespace(tex_px=px)),
+                                         mask is not None, what)
+                        if not isinstance(tile, farfield.GTile):
+                            node = tile.base if isinstance(tile, farfield.Piece) else tile
+                            painted = surface.far_photo_roads(node.size, px)
+                            seen.add((painted, mask is not None))
+                            drawn = water is not None and (water == snowcover.WATER_MOVING).any()
+                            self.assertEqual(drawn, painted, what)
+        self.assertEqual(seen, {(False, False), (True, True)}, "a painted road has its own share of the snow")
+
+    def test_a_plowed_road_stays_dark_on_the_near_far_tiles(self):
+        """The 256 m far tile at its usual 256 px (1.07 m texels with the gutter): its painted residential road, plowed
+        bare, is not as white as the field beside it, with W3's zones and with the paved mask alone."""
+        import earthd
+        import farfield
+        import imagery
+        import numpy as np
+        import surface
+        from test_paintlist import FakeSurface
+        from test_roads import FRAME, features
+        if not surface.far_photo_roads(256.0, 1024):
+            self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
+        tile = farfield.Tile(0, 0, 0)
+        px = farfield.Layout(64, 1024, True).tex_size(tile.level)
+        sq = imagery.gutter_square(*tile.bbox[:2], tile.size, px)
+        self.assertGreater(sq[2] / px, 1.0)
+        ground = 100.0 + 0.08 * np.arange(65.0)[:, None] + np.zeros((65, 65))   # (2 %: exactly flat reads as a lake)
+        srv = SimpleNamespace(surface=FakeSurface([features([[(-900, 128), (900, 128)]], ["residential"])], [], []),
+                              road_widths=None, mapdata=None)
+        self.addCleanup(snowcover.set_provider, None)
+        for snow_roads in (True, False):
+            with self.subTest(zones=snow_roads), mock.patch.object(snowroad, "ON", snow_roads), \
+                    mock.patch.multiple(snowcover, ON=True, MODE="real"):
+                photo = np.full((px, px, 3), (130, 135, 100), np.uint8)
+                photo = surface.paint_square(photo, FRAME, *sq, srv.surface)
+                snowcover.set_provider(lambda *_: table(((0, 8, 4, 0),), (0,) * 15))
+                spec = snowcover.spec_for_square(FRAME, *sq)
+                road, water = earthd.Server.snow_masks(srv, SimpleNamespace(frame=FRAME), tile, px, spec, None)
+                look = snowcover.look(spec, FRAME, *sq, ground, *sq[:2], sq[2] / 64, road, water)
+                out = look.apply(photo).astype(int)
+                row = int((sq[1] + sq[2] - 128.0) / sq[2] * px)     # (rows from the north)
+                self.assertGreater(out[row - 40, px // 2, 0], 200, "the field: white")
+                lanes = np.s_[row - 1:row + 2, px // 2]
+                self.assertLessEqual(int(np.abs(out[lanes] - photo[lanes].astype(int)).max()), 2,
+                                     "the plowed road: its painted asphalt")
 
     def server(self, tiles=None):
         import earthd
@@ -278,11 +366,72 @@ class LookChangeTest(unittest.TestCase):
         farowner.init(srv)
         return earthd.Server, srv, queued
 
-    def built(self, tile):
+    def built(self, tile, px=0):
         fut = Future()
         fut.set_result(SimpleNamespace(material="m", texture="t.dds", stale=False, retex_repeat=0,
-                                       cm_pending=frozenset(), tile=tile))
+                                       cm_pending=frozenset(), rock_pending=False, tile=tile, tex_px=px))
         return fut
+
+    def test_a_sharper_render_through_a_change_is_made_again(self):
+        """The 3D map sharpens a tile whose texture draws no roads while a road share changes: the texture it has does
+        not change, the one being rendered does (it may have read the old shares), judged by its own size when it is
+        in."""
+        import surface
+        if not surface.far_photo_roads(256.0, 1024):
+            self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
+        tile, ck = SimpleNamespace(level=0, size=256.0), (1, "k")
+        for px, stale in ((1024, True), (128, False)):
+            old = self.built(tile, 64).result()
+            S, srv, queued = self.server({ck: old})
+            srv.map_on = lambda: True
+            srv._cm_unwait = srv._send_retex = lambda *a: None
+            srv.degraded_fails, srv.degraded_retry = {}, {}
+            lease = farowner.admit(srv, ck, "retex")
+            self.assertEqual(S.snow_changed(srv, fields=(table(self.ROWS, (0, 5, 5, 5, 8) * 3),
+                                                         table(self.ROWS, (0, 5, 5, 6, 8) * 3))), 0)
+            self.assertFalse(old.stale)
+            fut = self.built(tile, px)
+            S._tile_done(srv, ck, fut, lease)
+            self.assertEqual((fut.result().stale, queued), (stale, [ck] * stale), px)
+
+    def test_a_change_through_a_render_at_the_colour_cap_is_made_again(self):
+        """Codex's third review: a sharper render that is still stale for a colour correction (its region pending though
+        its status says ready) at the last of its RETEX_REPEAT attempts skipped the check for a snow change since its
+        start: the scheduler dropped it and the old road snow stayed. The change starts the count over, once: the
+        renders after it, no snow change among them, stop at the cap again. A change that leaves its look alone starts
+        nothing over."""
+        import earthd
+        import surface
+        if not surface.far_photo_roads(256.0, 1024):
+            self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
+        tile, ck, cap = SimpleNamespace(level=0, size=256.0, distance=lambda *_: 0.0), (1, "k"), earthd.RETEX_REPEAT
+        a, b = table(self.ROWS, (0, 5, 5, 5, 8) * 3), table(self.ROWS, (0, 5, 5, 6, 8) * 3)
+        for px, again in ((1024, cap), (128, 0)):
+            old = self.built(tile, 64).result()
+            old.stale, old.retex_repeat = True, cap - 1
+            S, srv, _queued = self.server({ck: old})
+            srv.anchors = {1: object()}
+            srv._cm_unwait = srv._send_retex = lambda *a: None
+            srv.degraded_fails, srv.degraded_retry, srv.cm_waiting, srv.retex_todo = {}, {}, {}, set()
+            srv.retex_stats = {"dropped": 0}
+            srv._region_status = lambda rk: True
+            srv._retex_viewers = lambda ck: [SimpleNamespace(view_focus=(0.0, 0.0))]
+            srv.retex_request = lambda ck, pump=True: srv.retex_todo.add(ck)
+
+            def render(change=None):
+                srv.retex_todo.discard(ck)
+                lease = farowner.admit(srv, ck, "retex")
+                if change:
+                    self.assertEqual(S.snow_changed(srv, fields=change), 0, "the texture it has draws no roads")
+                fut = self.built(tile, px)
+                fut.result().stale, fut.result().cm_pending = True, frozenset({"region"})
+                S._tile_done(srv, ck, fut, lease)
+            render((a, b))
+            renders = 0
+            while S._retex_pick(srv) == ck and renders < 3 * cap:
+                render()
+                renders += 1
+            self.assertEqual(renders, again, px)
 
     def test_a_first_render_through_a_change_is_made_again(self):
         """Codex on 17fb1d0e: a FIRST build (nothing cached yet) submitted before a snow change read the old state;

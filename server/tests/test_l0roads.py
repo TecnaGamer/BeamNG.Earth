@@ -175,5 +175,22 @@ class GroundPhotoTest(unittest.TestCase):
         self.assertGreater(int(dry[-10, 256, 0]), 150, "unknown land in a desert: sand-coloured, not brown")
 
 
+class RimColourFixtureTest(unittest.TestCase):
+    def test_fixture_is_the_server_tables(self):
+        """mod/tests/fixtures/rim_colour_tables.json (rimskirt.lua's mirrors are checked against it) is the imported
+        GROUND_RGB, ground_palette's fallback and surface.MATERIALS' ASPHALT_OLD names (regenerate: python3
+        tools/make_rim_template.py)."""
+        import json
+
+        import surface as sf
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, "mod", "tests", "fixtures", "rim_colour_tables.json"), encoding="utf-8") as f:
+            fx = json.load(f)
+        self.assertEqual(fx["GROUND_RGB"], {k: [int(c) for c in v] for k, v in l0roads.GROUND_RGB.items()})
+        self.assertEqual(fx["ROAD"], sorted({nm for nm, model in sf.MATERIALS if model == "ASPHALT_OLD"}))
+        fallback = l0roads.ground_palette(["noSuchMaterial"], 0.0, 0.0, True)[0].tolist()
+        self.assertEqual(fallback, list(l0roads.GROUND_RGB[fx["DIRT"]]), "the fixture's dirt is the palette fallback")
+
+
 if __name__ == "__main__":
     unittest.main()

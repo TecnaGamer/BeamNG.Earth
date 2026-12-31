@@ -201,6 +201,52 @@ class WatchTest(unittest.TestCase):
                          "the largest process's pool without a backlog")
         self.assertEqual(memwatch._state["rotations"], 1)
 
+    def test_five_of_one_size(self):
+        """All under the share: nobody is asked under the limit, and no gap starts; past it the largest is."""
+        limit = memwatch._state["limit"]
+        mbs = {1: 760, 11: 740, 12: 745, 13: 700, 14: 735}
+        self.assertGreater(sum(mbs.values()), 0.9 * limit)
+        self.assertEqual(self.w.step(mbs, sum(mbs.values()), 8000, []), "wait")
+        self.assertEqual((self.asks, memwatch._state["sheds"]), ([], 0))
+        self.t[0] += 10
+        mbs = {1: 960, 11: 850, 12: 940, 13: 800, 14: 835}
+        self.assertEqual(self.w.step(mbs, sum(mbs.values()), 8000, []), "shed")
+        self.assertEqual([pid for pid in mbs if mbs[pid] >= self.asks[0]], [1, 12])
+        self.t[0] += 10
+        self.assertEqual(self.w.step(mbs, sum(mbs.values()), 8000, []), "wait", "one request a minute")
+        small = {pid: 0.9 * budget.SHED_FLOOR_MB for pid in range(9)}      # (none would answer)
+        self.t[0] += 60
+        self.assertEqual(self.w.step(small, sum(small.values()), 8000, []), "wait")
+        self.assertEqual(len(self.asks), 1)
+
+    def test_nobody_asked_who_would_not_answer(self):
+        """Eleven processes: an equal share's 1.25 times is under budget.SHED_FLOOR_MB, below which none drops, by its own
+        count: that has the pages it shares with the others whole (Linux), the watch's only a part."""
+        eff, floor = 5035.0, budget.SHED_FLOOR_MB
+        mbs = {pid: floor - 20.0 for pid in range(11)}
+        share = memwatch.SHED_SHARE * eff / len(mbs)
+        self.assertLess(share, floor - 20.0)
+
+        def ask(own):
+            return memwatch.shed_from(mbs, sum(mbs.values()), eff, own)
+        self.assertIsNone(ask(mbs.get))
+        self.assertIsNone(ask(lambda pid: None), "gone meanwhile")
+        self.assertEqual(ask(lambda pid: mbs[pid] + 26.0), share, "they would answer")
+        self.assertIsNone(memwatch.shed_from({}, 0.0, eff, mbs.get))
+        mbs[3] = floor                                  # (over it by the watch's count already)
+        self.assertEqual(ask(mbs.get), share)
+
+    def test_a_process_asked_answers(self):
+        """This one's own count (budget.memory_mb), with the floor just under it and the watch's count of it."""
+        mine, pid = budget.memory_mb(), os.getpid()
+        if mine is None:
+            self.skipTest("no count of this process")
+        with mock.patch.object(budget, "SHED_FLOOR_MB", mine - 2.0):
+            mbs = {pid: mine - 5.0, **{k: 1.0 for k in range(-20, 0)}}
+            ask = memwatch.shed_from(mbs, 10.0, 100.0)
+            self.assertIsNotNone(ask)
+            self.assertGreaterEqual(mine, max(budget.SHED_FLOOR_MB, ask))
+
     def test_burst_stopped_before_any_replacement(self):
         """tq248: over the limit for HARD_HOLD_S with a burst running, the burst stops ("burst"), in place of the
         replacement; no pool's processes are replaced while the stopped burst's processes are alive (Codex r248a
@@ -435,13 +481,117 @@ class WatchTest(unittest.TestCase):
             self.assertIn("low on free memory", msg)
             self.assertIn("4.0 GB of its Max RAM (32 GB)", msg)
             self.assertNotIn("raise it", msg)
-            with memwatch._lock:
-                memwatch._state.update(eff=32768.0)
-            self.assertIn("is too low for this place", memwatch.too_low())
+            with memwatch._lock:                    # (32 GB is the highest choice: the next test)
+                memwatch._state.update(limit=24576.0, setting=24.0, eff=24576.0, avail=None)
+            with mock.patch.object(budget, "total_gb", return_value=64.0):
+                self.assertIn("is too low for this place", memwatch.too_low())
         finally:
             with memwatch._lock:
                 memwatch._state.clear()
                 memwatch._state.update(saved)
+
+    def _run(self, total, avail, n, setting=None, limit=None):
+        """n checks CHECK_S apart, the server at total MB in one process whose pool is never replaced (a backlog)."""
+        if limit is not None:
+            memwatch._state.update(limit=limit, setting=setting, tooLow=False)
+        for _ in range(n):
+            self.w.step({1: total}, total, avail, [_Pool([1], inflight=5)])
+            self.t[0] += memwatch.CHECK_S
+
+    MINUTES_5 = 60          # checks
+
+    def test_caches_filling_the_limit_are_not_too_low(self):
+        """One check over the limit, then minutes at 92 % of it (the caches fill it: a shed is asked from 90 %): the
+        time counted ran on down to 90 %, so the player was told to raise Max RAM after 5 s over it, a 48 GB one too."""
+        for gb, ram in ((0.0, 64.0), (48.0, 64.0)):
+            with self.subTest(setting=gb), mock.patch.object(budget, "total_gb", return_value=ram):
+                self.w = memwatch._Watch(clock=lambda: self.t[0])
+                limit = budget.limit_mb(setting=gb)
+                self._run(limit + 100, 20000, 1, gb, limit)
+                self._run(0.92 * limit, 20000, self.MINUTES_5)
+                self.assertEqual(memwatch.too_low(), "")
+                self._run(limit + 100, 20000, self.MINUTES_5)
+                self.assertNotEqual(memwatch.too_low(), "", "really over it for minutes: said")
+
+    def test_a_short_pc_is_named_however_little_it_lacks(self):
+        """The PC short of free memory by less than a tenth of the limit: the limit in force is what the server
+        holds less what is missing, at these settings and at a higher one alike, so the note must not ask for one."""
+        import fast
+        budget.LOW_FREE_GB = 3.0
+        reserve = 3e9 / 2 ** 20
+        with mock.patch.object(budget, "total_gb", return_value=64.0):
+            for gb, total in ((0.0, 25000.0), (0.0, 27000.0), (24.0, 25000.0), (48.0, 46000.0)):
+                with self.subTest(setting=gb, total=total):
+                    self.w = memwatch._Watch(clock=lambda: self.t[0])
+                    self._run(total, 2000, self.MINUTES_5, gb, budget.limit_mb(setting=gb))
+                    self.assertLess(fast.ram_effective_mb(budget.limit_mb(setting=48.0), total, 2000, reserve), total,
+                                    "over the highest limit too")
+                    self.assertIn("low on free memory", memwatch.too_low())
+                    self.assertNotIn("raise it", memwatch.too_low())
+
+    def test_the_highest_limit_is_not_asked_to_be_raised(self):
+        """GitHub #1695: at the last choice (32 GB), or at 90 % of the RAM, there is nothing higher to pick."""
+        for gb, ram, highest in ((32.0, 64.0, True), (48.0, 64.0, True), (48.0, 32.0, True), (24.0, 24.0, True),
+                                 (24.0, 64.0, False), (24.0, 32.0, False), (0.0, 64.0, False), (0.0, 32.0, False)):
+            with self.subTest(setting=gb, ram=ram), mock.patch.object(budget, "total_gb", return_value=ram):
+                self.w = memwatch._Watch(clock=lambda: self.t[0])
+                limit = budget.limit_mb(setting=gb)
+                self._run(limit + 1000, 8000, self.MINUTES_5, gb, limit)
+                msg = memwatch.too_low()
+                self.assertEqual("highest limit" in msg, highest, msg)
+                self.assertEqual("raise it" in msg, not highest, msg)
+
+    def test_the_highest_choice_is_the_settings_pages(self):
+        import re
+        lua = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "mod", "beamng_earth", "lua", "ge",
+                           "extensions", "beamngEarth", "settings.lua")
+        with open(lua, encoding="utf-8") as f:
+            values = re.search(r"maxRamGb = \{ kind = 'enum'.*?values = \{([^}]*)\}", f.read()).group(1)
+        self.assertEqual(max(float(v) for v in re.findall(r"'(\d+)'", values)), memwatch.MAX_SETTING_GB)
+
+    def test_a_changed_limit_starts_the_note_anew(self):
+        """24 GB -> 48 GB with the server at 25: until the next check the old limit in force was read against the new
+        setting ("held to 24.0 GB of its Max RAM (48 GB)"); 16 -> 24 with it at 22.5: "too low" stayed for good."""
+        with mock.patch.object(budget, "total_gb", return_value=64.0), \
+                mock.patch.dict(os.environ, {budget.SETTING_ENV: ""}), \
+                mock.patch.object(memwatch, "start", return_value=True):
+            for old, new, total in ((24.0, 48.0, 25500.0), (16.0, 24.0, 22500.0)):
+                with self.subTest(old=old, new=new):
+                    self.w = memwatch._Watch(clock=lambda: self.t[0])
+                    self._run(total, 15000, self.MINUTES_5, old, budget.limit_mb(setting=old))
+                    self.assertIn("raise it", memwatch.too_low())
+                    memwatch.set_setting(new)
+                    self.assertEqual(memwatch.too_low(), "", "at once")
+                    self.assertFalse(memwatch.status()["tooLow"])
+                    self._run(total, 15000, self.MINUTES_5)
+                    self.assertEqual(memwatch.too_low(), "", "and under the new limit: not said")
+            # still over the new limit: said after TOO_LOW_S of its own
+            self.w = memwatch._Watch(clock=lambda: self.t[0])
+            self._run(26000.0, 15000, self.MINUTES_5, 12.0, budget.limit_mb(setting=12.0))
+            memwatch.set_setting(16.0)
+            self._run(26000.0, 15000, int(memwatch.TOO_LOW_S / memwatch.CHECK_S))
+            self.assertEqual(memwatch.too_low(), "")
+            self._run(26000.0, 15000, 1)
+            self.assertIn("Max RAM (16 GB) is too low", memwatch.too_low())
+
+    def test_a_limit_changed_during_a_check(self):
+        """The check under way when the limit changes was made for the old one: its verdict is not published."""
+        import fast
+        memwatch._state.update(limit=4000.0, setting=4.0)
+        self._run(5000, 8000, self.MINUTES_5)
+        self.assertTrue(memwatch.status()["tooLow"])
+        real = fast.ram_effective_mb
+
+        def eff(*a):
+            memwatch.set_setting(24.0)
+            return real(*a)
+        with mock.patch.dict(os.environ, {budget.SETTING_ENV: ""}), \
+                mock.patch.object(budget, "total_gb", return_value=64.0), \
+                mock.patch.object(memwatch, "start", return_value=True), \
+                mock.patch.object(fast, "ram_effective_mb", eff):
+            self._run(5000, 8000, 1)
+            self.assertEqual(memwatch.too_low(), "")
+            self.assertEqual(memwatch.status()["effMB"], 24576)
 
     def test_status_and_live_setting(self):
         with mock.patch.dict(os.environ, {budget.SETTING_ENV: ""}), \
@@ -455,18 +605,45 @@ class WatchTest(unittest.TestCase):
             memwatch.set_setting("bad")
             self.assertEqual(memwatch.status()["limitMB"], 24576)
 
+    def test_pool_report_groups_shared_names_and_breaks_ties_stably(self):
+        me = os.getpid()
+        a, b, c = _Pool([me, me + 1]), _Pool([me + 2]), _Pool([me + 2, me + 3])
+        a.name = c.name = "far"
+        b.name = "road"
+        burst = mock.Mock()
+        burst.name = "far"
+        burst.draining_pids.return_value = [me + 1, me + 4]
+        mbs = {me: 300, me + 1: 99.5, me + 2: 300, me + 3: 200.5, me + 4: 300, me + 5: 300}
+        self.assertEqual(memwatch.by_pool(mbs, [a, b, c], [burst]),
+                         "main 300, far 2 x 200 max = 300, far (stopping) 300, road 300, other 300")
+        burst.draining_pids.assert_called_once_with()
+        self.w.step(mbs, 1500, 8000, [a, b, c])
+        self.assertEqual(list(budget.POOL_MB.items()), [("far", 300), ("road", 300)])
+
+    def test_gate_release_and_pressure_clock_have_distinct_thresholds(self):
+        p = _Pool([11], inflight=2)
+        for dt, total in ((0, 4000), (5, 4000), (5, 3880)):
+            self.t[0] += dt
+            self.w.step({11: total}, total, 8000, [p])
+        self.assertTrue(budget.OVER_LIMIT)
+        self.w.step({11: 3600}, 3600, 8000, [p])
+        self.assertFalse(budget.OVER_LIMIT)
+        self.assertEqual(self.w.over_since, 1000.0)
+        self.w.step({11: 3599}, 3599, 8000, [p])
+        self.assertIsNone(self.w.over_since)
+
 
 if __name__ == "__main__":
     unittest.main()
 
 
 class OlderModuleTest(unittest.TestCase):
-    """(Gemini on 01df0d0f) a module older than earthfast 637 loaded by a tool or test: the ceilings count swap whole,
-    and an off watchdog asks nothing of the module."""
+    """The readings keep the module they were checked with (fast.process_api, fast.host_memory_api), whatever a test puts
+    in fast._ef; an off watchdog asks nothing of the module."""
 
     def test_counted_whole_without_the_kernel(self):
         import fast
-        with mock.patch.object(fast, "_ef", object()):
+        with mock.patch.object(fast, "_ef", object()), mock.patch.object(budget, "swap_weight", return_value=1.0):
             self.assertEqual(budget.counted_mb(1000.0, 500.0), 1500.0)
             mb = budget.memory_mb()
             if sys.platform.startswith("linux"):

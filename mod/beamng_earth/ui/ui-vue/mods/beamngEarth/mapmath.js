@@ -220,10 +220,11 @@ export function centreFirst(tiles, w, h) {
 // The EOX map layers' credit (maps.eox.at asks for a link back; the data are OpenStreetMap's and others'), or "".
 export const EOX_MAP_CREDIT = "EOX IT Services GmbH (maps.eox.at), data © OpenStreetMap contributors and others"
 // base: "sat" / "map" ("dark" too - EarthMap.vue passes "map", its tiles with a CSS filter, nothing fetched
-// separately for it)
-export function layerCredits(base, labels) {
-  if (base === "map") return `Map: Terrain Light${labels ? " and Overlay" : ""} by ${EOX_MAP_CREDIT}`
-  if (labels) return `Labels: Overlay by ${EOX_MAP_CREDIT}`
+// separately for it). translate (i18n.js t): what the credit is for, in the player's language; the credit stays as it is.
+export function layerCredits(base, labels, translate) {
+  const map = `Terrain Light${labels ? " and Overlay" : ""} by ${EOX_MAP_CREDIT}`, overlay = `Overlay by ${EOX_MAP_CREDIT}`
+  if (base === "map") return translate ? translate("map.credits.map", { sources: map }) : "Map: " + map
+  if (labels) return translate ? translate("map.credits.labels", { sources: overlay }) : "Labels: " + overlay
   return ""
 }
 
@@ -386,8 +387,8 @@ export function placeMinZoom(scalerank, capital) {
 }
 
 // The map's credit line for a view box [w, s, e, n] (viewBox): the imagery sources whose area meets it (entries
-// [credit, w, s, e, n]) or that cover everywhere ([credit]), then the other credits.
-export function creditsFor(imagery, other, box) {
+// [credit, w, s, e, n]) or that cover everywhere ([credit]), then the other credits. translate as in layerCredits.
+export function creditsFor(imagery, other, box, translate) {
   const used = []
   for (const c of imagery || []) {
     const name = c[0]
@@ -395,7 +396,8 @@ export function creditsFor(imagery, other, box) {
     if (c.length >= 5 && !boxMeets([c[1], c[2], c[3], c[4]], box)) continue
     used.push(name)
   }
-  const parts = used.length ? ["Map imagery: " + used.join("; ")] : []
+  const sources = used.join("; ")
+  const parts = used.length ? [translate ? translate("map.credits.imagery", { sources }) : "Map imagery: " + sources] : []
   if (other) parts.push(other)
   return parts.join("; ")
 }
@@ -485,9 +487,37 @@ export function cacheClass(mode, level, lat) {
   return c ? { ...c, partial: false } : null
 }
 
-// "1.2 m" / "4 ft" (the game's unit)
-export function fmtRes(m, metric) {
-  if (metric) return m < 10 ? `${m.toFixed(1)} m` : `${Math.round(m)} m`
-  const ft = m * 3.28084
-  return ft < 10 ? `${ft.toFixed(1)} ft` : `${Math.round(ft)} ft`
+// "1.2 m" / "4 ft" (the game's unit). number(value, digits): i18n.js's, the player's language's decimal mark
+export function fmtRes(m, metric, number = (value, digits) => value.toFixed(digits)) {
+  const v = metric ? m : m * 3.28084
+  return `${v < 10 ? number(v, 1) : number(Math.round(v), 0)} ${metric ? "m" : "ft"}`
+}
+
+// ---- the 2D map's boxes under its top bar (EarthMap.vue layout: px, from the map's top left) -------------------------
+export const PANEL_TOP = 56       // the GPS box and Places under a bar of one row
+export const PLACES_W = 376       // the Places panel's part of the right edge
+const BAR_TOP = 12, GAP = 8       // (.map-top)
+
+// Where the boxes under a bar of this height start: a second row of it moves them down.
+export function panelTop(barHeight) {
+  return Math.max(PANEL_TOP, BAR_TOP + barHeight + GAP)
+}
+
+// The left edge x of a menu `width` wide under a bar button { left, right }: its right edge under the button's, moved
+// right to be clear of the GPS box, which ends at gpsRight (0: none), or left to be clear of the Places panel, while
+// still under the button. overPlaces: it reaches over Places all the same.
+export function menuPlace(button, width, gpsRight, w) {
+  const x0 = button.right - width
+  const clear = gpsRight ? gpsRight + GAP : GAP, places = w - PLACES_W - GAP
+  let x = gpsRight ? Math.max(x0, Math.min(button.right - 30, clear)) : x0
+  if (x + width > places && places >= button.left + 30 && places - width >= clear) x = places - width
+  x = Math.max(GAP, Math.min(w - 10 - width, x))
+  return { x, overPlaces: x + width > places }
+}
+
+// The controller hint's top: under the GPS box (gpsBottom, 0: none, then right under the bar), or under the crosshair in
+// the map's centre when it would reach that.
+export function hintTop(gpsBottom, top, h) {
+  const y = gpsBottom ? gpsBottom + GAP : top - 7
+  return y + 52 > h / 2 - 30 ? h / 2 + 34 : y      // (52: two lines of it; 30: the crosshair's arm)
 }

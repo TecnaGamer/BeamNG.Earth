@@ -37,7 +37,11 @@ LANE_MAX = "lane_evidence_max"  # attrs: the most lanes the map's lane data gave
 # Not _road_revision: the new layer is a new object with none of the source's memos, and at 0 it never equals an
 # unsplit layer's of the same cell (>= 1: its joins' roadlanes.invalidate) in the memos keyed by cell and revision
 # (roadsys._Cells.table, paintlist._cell_key)
-KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes")
+# (_bnge_joinev: the joins' evidence, tq557 D3 S3: read by the decision archive only)
+# (_osm_built, the OSM road tags' build: without it mapdata._dec_store took every split cell for a stand-in, and each
+# process decoded it again at every read. Left out by tq483 while the neighbour cells a split reads were not checked
+# for their joins; they are since tq503 / tq523: one short is in MapData._lane_sections' stand_in, and nothing is kept)
+KEPT = ("_lanes_built", "_rails_built", "_osm_built", "_rail_nodes", "_sign_nodes", "_bnge_joinev")
 
 
 def _ease(s, length, reach, ends):
@@ -64,7 +68,7 @@ def _cols(f):
             np.ascontiguousarray(f.coord_off, np.int64), np.ascontiguousarray(f.lonlat, np.float64).reshape(-1, 2),
             a.get("class"), f.rules.get("oneway"), f.rules.get("subclass"), a.get("subclass"), a.get("osm_lanes"),
             a.get(railtags.lane_attr("lanes")), a.get(railtags.LANE_PARTS),
-            {str(k): float(v) for k, v in roads.LANE_W.items()}, float(roads.LANE_W_DEFAULT),
+            {str(k): float(v) for k, v in roads.lane_widths(f).items()}, float(roads.LANE_W_DEFAULT),
             (float(roads.SHOULDER_M), float(roads.SHOULDER_WIDE_M), int(roads.SHOULDER_WIDE_LANES)))
 
 
@@ -127,6 +131,8 @@ def _new_layer(f, jobs):
     for key in KEPT:
         if key in f.__dict__:
             out.__dict__[key] = f.__dict__[key]
+    if isinstance(out.__dict__.get("_bnge_joinev"), dict):     # (its own lists: entries appended to this layer only)
+        out.__dict__["_bnge_joinev"] = {k: list(v) for k, v in out.__dict__["_bnge_joinev"].items()}
     return out
 
 

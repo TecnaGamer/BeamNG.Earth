@@ -258,46 +258,106 @@ pub fn thin_tops<'py>(py: Python<'py>, jj: PyReadonlyArray1<'py, i64>, ii: PyRea
     let jj = jj.as_slice().unwrap().to_vec();
     let ii = ii.as_slice().unwrap().to_vec();
     let h = h.as_slice().unwrap().to_vec();
+    py.detach(|| thin_keep(&jj, &ii, &h, spacing, px)).into_pyarray(py)
+}
+
+/// thin_tops' rule. The kept tops so far are looked up on a flat grid of linked lists (it was a HashMap of Vecs: most
+/// of the time); its cell is at least the longest radius, so the 3 x 3 cells round a top hold every one it can touch,
+/// and whether any of them does is the same in every order.
+fn thin_keep(jj: &[i64], ii: &[i64], h: &[f32], spacing: f32, px: f32) -> Vec<bool> {
+    // (at least MIN_RAD_PX: a 9 m tree's 0.87 px let every pixel of a flat crown in the canopy map, its heights
+    // whole metres, stand as its own tree: clusters of up to 9 trees in 3 m by East Pratt Street, 2026-10-31)
+    const MIN_RAD_PX: f32 = 1.5;
+    const GRID_MAX: i64 = 1 << 22;
+    const NONE: u32 = u32::MAX;
     let n = jj.len();
-    let keep = py.detach(|| {
-        // (at least MIN_RAD_PX: a 9 m tree's 0.87 px let every pixel of a flat crown in the canopy map, its heights
-        // whole metres, stand as its own tree: clusters of up to 9 trees in 3 m by East Pratt Street, 2026-10-31)
-        const MIN_RAD_PX: f32 = 1.5;
-        let rad: Vec<f32> = h.iter().map(|&v| (spacing * (0.12f32 * v + 1.0f32) / px).max(MIN_RAD_PX)).collect();
-        let mut order: Vec<usize> = (0..n).collect();
-        // np.lexsort((ii, jj, -h)): by -h, then jj, then ii (stable)
-        order.sort_by(|&a, &b| {
-            (-h[a]).partial_cmp(&-h[b]).unwrap_or(std::cmp::Ordering::Equal)
-                .then(jj[a].cmp(&jj[b])).then(ii[a].cmp(&ii[b]))
-        });
-        let rmax = rad.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-        let cell = (rmax.ceil() as i64).max(1);
-        let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
-        let mut keep = vec![false; n];
-        for &k in &order {
-            let (j, i, r) = (jj[k], ii[k], rad[k]);
-            let (gj, gi) = (j.div_euclid(cell), i.div_euclid(cell));
-            let mut ok = true;
-            'outer: for a in gj - 1..=gj + 1 {
-                for b in gi - 1..=gi + 1 {
-                    if let Some(list) = grid.get(&(a, b)) {
-                        for &m in list {
-                            let d2 = (jj[m] - j) * (jj[m] - j) + (ii[m] - i) * (ii[m] - i);
-                            let rr = if r >= rad[m] { r } else { rad[m] };
-                            if (d2 as f64) < (rr * rr) as f64 {
-                                ok = false;
-                                break 'outer;
-                            }
-                        }
+    let mut keep = vec![false; n];
+    if n == 0 {
+        return keep;
+    }
+    let rad: Vec<f32> = h.iter().map(|&v| (spacing * (0.12f32 * v + 1.0f32) / px).max(MIN_RAD_PX)).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    // np.lexsort((ii, jj, -h)): by -h, then jj, then ii (stable)
+    order.sort_by(|&a, &b| {
+        (-h[a]).partial_cmp(&-h[b]).unwrap_or(std::cmp::Ordering::Equal)
+            .then(jj[a].cmp(&jj[b])).then(ii[a].cmp(&ii[b]))
+    });
+    let rmax = rad.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    let (j0, j1) = jj.iter().fold((i64::MAX, i64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+    let (i0, i1) = ii.iter().fold((i64::MAX, i64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+    let mut cell = (rmax.ceil() as i64).max(1);
+    // (points far apart: larger cells, never a grid past GRID_MAX)
+    while ((j1 - j0) / cell + 1).saturating_mul((i1 - i0) / cell + 1) > GRID_MAX {
+        cell = cell.saturating_mul(2);
+    }
+    let (rows, cols) = ((j1 - j0) / cell + 1, (i1 - i0) / cell + 1);
+    let mut head = vec![NONE; (rows * cols) as usize];
+    let mut kept: Vec<(i64, i64, f32, u32)> = Vec::new();       // (row, column, radius, the next one of its cell)
+    for &k in &order {
+        let (j, i, r) = (jj[k], ii[k], rad[k]);
+        let (gj, gi) = ((j - j0) / cell, (i - i0) / cell);
+        let mut ok = true;
+        'outer: for a in (gj - 1).max(0)..=(gj + 1).min(rows - 1) {
+            for b in (gi - 1).max(0)..=(gi + 1).min(cols - 1) {
+                let mut m = head[(a * cols + b) as usize];
+                while m != NONE {
+                    let (mj, mi, mr, next) = kept[m as usize];
+                    let d2 = (mj - j) * (mj - j) + (mi - i) * (mi - i);
+                    let rr = if r >= mr { r } else { mr };
+                    if (d2 as f64) < (rr * rr) as f64 {
+                        ok = false;
+                        break 'outer;
                     }
+                    m = next;
                 }
             }
-            if ok {
-                keep[k] = true;
-                grid.entry((gj, gi)).or_default().push(k);
-            }
+        }
+        if ok {
+            keep[k] = true;
+            let c = (gj * cols + gi) as usize;
+            kept.push((j, i, r, head[c]));
+            head[c] = (kept.len() - 1) as u32;
+        }
+    }
+    keep
+}
+
+#[cfg(test)]
+mod thin_tests {
+    use super::thin_keep;
+
+    /// The rule without a grid: every kept top against every other.
+    fn plain(jj: &[i64], ii: &[i64], h: &[f32], spacing: f32, px: f32) -> Vec<bool> {
+        let rad: Vec<f32> = h.iter().map(|&v| (spacing * (0.12f32 * v + 1.0f32) / px).max(1.5)).collect();
+        let mut order: Vec<usize> = (0..h.len()).collect();
+        order.sort_by(|&a, &b| h[b].partial_cmp(&h[a]).unwrap().then(jj[a].cmp(&jj[b])).then(ii[a].cmp(&ii[b])));
+        let mut keep = vec![false; h.len()];
+        for &k in &order {
+            keep[k] = !(0..h.len()).any(|m| {
+                let rr = rad[k].max(rad[m]);
+                let d2 = (jj[m] - jj[k]).pow(2) + (ii[m] - ii[k]).pow(2);
+                keep[m] && (d2 as f64) < (rr * rr) as f64
+            });
         }
         keep
-    });
-    keep.into_pyarray(py)
+    }
+
+    #[test]
+    fn grid_is_the_plain_rule() {
+        let mut x: u64 = 9;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n) as i64
+        };
+        // (crowded, negative, and spread wide enough for larger cells; whole metre heights: many ties)
+        for (span, off, spacing) in [(60, 0, 1.0f32), (200, -90, 0.8), (40, 5, 3.0), (1_500_000_000, -700_000_000, 1.0)] {
+            let jj: Vec<i64> = (0..700).map(|_| next(span) + off).collect();
+            let ii: Vec<i64> = (0..700).map(|_| next(span) + off).collect();
+            let h: Vec<f32> = (0..700).map(|_| next(35) as f32).collect();
+            assert_eq!(thin_keep(&jj, &ii, &h, spacing, 1.19), plain(&jj, &ii, &h, spacing, 1.19));
+        }
+        assert!(thin_keep(&[], &[], &[], 1.0, 1.0).is_empty());
+    }
 }

@@ -31,7 +31,11 @@ M.CLEAR_M = 6.0
 M.TREE_GROUPS = { deciduous = true, conifer = true, shrub = true, pine_west = true, oak_west = true, palm = true,
   juniper = true, tropical = true, desert_shrub = true, mediterranean = true,
   nz_broadleaf = true, nz_evergreen = true, nz_pine = true, nz_palm = true, nz_shrub_north = true,
-  nz_shrub_south = true }
+  nz_shrub_south = true, eucalyptus = true, poplar = true, birch = true, oak = true, beech = true, pine_eu = true,
+  spruce = true, snag_broad = true, snag_conifer = true, palm_dry = true, redwood = true, savanna = true, laurel = true,
+  pine_maritime = true, oak_veteran = true, deciduous_open = true, oak_open = true, birch_open = true, beech_open = true,
+  pine_west_open = true, mediterranean_open = true, tropical_open = true, conifer_open = true, spruce_open = true,
+  pine_eu_open = true }
 M.ANCHORS_KEPT = 3     -- the signs of this many latest anchors are kept (an older anchor's tiles are gone)
 
 local faces = {}       -- group -> true: the face groups registered
@@ -93,8 +97,10 @@ function M.register(trees, defs)
   for g, d in pairs(defs) do
     if type(g) == 'string' and type(d) == 'table' and type(d.shape) == 'string' and type(d.material) == 'string' then
       if not faces[g] then
-        trees.CATALOG[g] = { { M.shapeOf(d.shape), M.HEIGHT_M } }
-        trees.GROUP_MAX_M[g] = M.MAX_M
+        local shapes = { { M.shapeOf(d.shape), M.HEIGHT_M } }
+        -- (under an add-on's shapes for the group, trees.register, not over them)
+        if trees.ownShapes then trees.ownShapes(g, shapes); trees.ownCap(g, M.MAX_M)
+        else trees.CATALOG[g], trees.GROUP_MAX_M[g] = shapes, M.MAX_M end
         faces[g] = true
       end
       makeMaterial(d.material, d.texture)

@@ -47,6 +47,11 @@ jsonDecode = function(s)
   return d
 end
 local trees = require('beamngEarth/trees')
+-- (the passes' counts and goldens below were recorded with these groups' shapes of before the young temperate trees
+-- and low bushes, which have their own test, test_shapes_temperate.lua: run on that catalogue)
+for g, n in pairs({ deciduous = 14, conifer = 7, shrub = 7 }) do
+  for i = #trees.CATALOG[g], n + 1, -1 do table.remove(trees.CATALOG[g], i) end
+end
 -- The detail keep-up defaults (2026-11-13: PROP_LEAD_S 4, NEAR_URGENT_MS 8, POOL_SPARE_DRIVE 2, NEW_SHAPES_PER_FRAME 2)
 -- checked once here; the tests below exercise the base behaviour with them off and turn each on where they test it.
 T.check(trees.PROP_LEAD_S == 4 and trees.NEAR_URGENT_MS == 8 and trees.POOL_SPARE_DRIVE == 2
@@ -1044,6 +1049,23 @@ do
   T.check((trees.skipped or 0) == s0 + 2 and count() == 200, 'a new tile: a pass at once')
   trees.update(13, { x = 128 + trees.RECHECK_M + 1, y = 128 })
   T.check((trees.skipped or 0) == s0 + 3, 'then skipped again')
+  -- other vehicles' foci: AI traffic has no trees of its own, so it keeps no pass running; another player's car does
+  local at = { x = 128 + trees.RECHECK_M + 1, y = 128 }
+  local traffic = { x = 400, y = 128, r = 80, trees = false, kind = 'traffic' }
+  trees.setFoci({ traffic })
+  trees.update(13, at)
+  trees.update(13, at)
+  T.check((trees.skipped or 0) == s0 + 5, 'only AI traffic round a standing car: still skipped')
+  trees.setFoci({ traffic, { x = 400, y = 128, r = 320, trees = true, kind = 'player' } })
+  trees.update(13, at)
+  trees.update(13, at)
+  T.check((trees.skipped or 0) == s0 + 5, 'another player\'s car among the traffic: every pass runs')
+  trees.setFoci({ traffic })
+  trees.update(13, at)
+  T.check((trees.skipped or 0) == s0 + 5, 'the other player gone: one more pass (its solid trees)')
+  trees.update(13, at)
+  T.check((trees.skipped or 0) == s0 + 6, '... then skipped again')
+  trees.setFoci({})
 end
 do -- roadside delineators stay traversable, even in the solid near-car pool
   trees.clear()
@@ -1601,5 +1623,123 @@ do -- tq507 (d): a mesh no taller than the cutoff at its own size is a small MAT
   T.check(count() == 3 and solidAt[10] == true and solidAt[14] == true and solidAt[18] == false,
     'update: 3.5 m olives collide, the 3.2 m deciduous does not')
   trees.clear()
+end
+do -- the NZ shrub caps cost other places nothing: registered from the header of the first tile naming one (the server
+  -- names New Zealand's groups only in a tile holding an item of them), no row read; clear takes them away again
+  -- (Codex r1 P2 on #1574; r1 P2-2 on its S2 take)
+  trees.clear()
+  trees.onRows(41, 'p1_0', { { 0, 300, 128, 0, 0, 1, 2.2, 0.0 } }, { 'door' })
+  local legacy = trees.bandCapsNow()
+  local scans, realHas = 0, trees.tileHasGroup
+  trees.tileHasGroup = function(...) scans = scans + 1; return realHas(...) end
+  local hawaii = { 'deciduous', 'conifer', 'shrub', 'rock', 'pine_west', 'palm', 'juniper', 'desert_shrub',
+    'desert_rock', 'oak_west', 'tropical', 'mediterranean', 'conifer_clump', 'deciduous_clump', 'oak_west_clump',
+    'mediterranean_clump', 'vine', 'straw_n', 'straw_s', 'silage_n', 'silage_s', 'eucalyptus', 'eucalyptus_clump',
+    'poplar', 'creosote', 'vine_row' }
+  local rows = {}
+  for i = 1, 1000 do rows[i] = { i % 4, 300 + i % 50, 300 + math.floor(i / 50), 0, 0, 1, 1.0, i / 1000 } end
+  trees.onRows(41, 'p1_1', rows, hawaii)
+  trees.tileHasGroup = realHas
+  T.check(scans == 0, 'a 1000-row tile elsewhere: no row scan for NZ groups (' .. scans .. ')')
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil
+    and #trees.bandCapsNow() == #legacy, 'tiles elsewhere: no NZ cap entries, band caps as before')
+  -- a header naming every group without the marker (a tile from the S2 draft kept by a stale revisit, a JsonRows
+  -- whose groups the server did not know): the name alone registers nothing, the rows decide (Codex r2 P2-2)
+  local full = {}
+  for i, g in ipairs(hawaii) do full[i] = g end
+  for _, g in ipairs({ 'nz_broadleaf', 'nz_evergreen', 'nz_pine', 'nz_palm', 'nz_shrub_north', 'nz_shrub_south',
+    'nz_broadleaf_clump' }) do full[#full + 1] = g end
+  local function veg(key, groups, rowsTxt, nzp)
+    local names = {}
+    for i, g in ipairs(groups) do names[i] = '"' .. g .. '"' end
+    files['/t/' .. key] = '{ groups = { ' .. table.concat(names, ', ') .. ' }, ' .. (nzp and 'nzp = 1, ' or '')
+      .. 'items = { ' .. rowsTxt .. ' } }'
+    trees.onTile({ anchorId = 41, key = key, path = '/t/' .. key, n = 1 }, 41)
+  end
+  veg('h1', full, '{0, 300, 700, 0, 0, 1, 9.0, 0.1}, {0, 310, 700, 0, 0, 1, 9.0, 0.2}')
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
+    'Hawaii, every name and deciduous rows, no marker: no NZ caps')
+  local nz = {}
+  for i, g in ipairs(hawaii) do nz[i] = g end
+  for _ = 1, 4 do nz[#nz + 1] = '' end
+  nz[#nz + 1] = 'nz_shrub_north'
+  scans = 0
+  trees.tileHasGroup = function(...) scans = scans + 1; return realHas(...) end
+  veg('n1', nz, '{30, 300, 600, 0, 0, 1, 1.0, 0.0}', true)
+  trees.tileHasGroup = realHas
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == 250 and trees.GROUP_MAX_M.nz_shrub_south == 250 and scans == 0,
+    'a marked NZ tile naming nz_shrub_north brings both caps (250 m, as shrub), no row scan (' .. scans .. ')')
+  T.check(#trees.bandCapsNow() == #legacy + 2, 'band caps grow only then')
+  trees.clear()
+  T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.GROUP_MAX_M.nz_shrub_south == nil,
+    'clear: the NZ caps gone, the registry as at load')
+  trees.onRows(41, 'p1_3', { { 0, 300, 128, 0, 0, 1, 2.2, 0.0 } }, { 'door' })
+  T.check(#trees.bandCapsNow() == #legacy, 'clear: band caps as before')
+  veg('h2', full, '{31, 300, 700, 0, 0, 1, 1.0, 0.1}')
+  T.check(trees.GROUP_MAX_M.nz_shrub_south == 250, 'no marker, an nz_shrub_south row: the rows register them')
+  trees.clear()
+end
+
+do -- New Zealand's trees are trees: their saplings under TREE_SOLID_MIN_M pass through, as every tree group's (Codex r1
+  -- P2-1 on the S2 take of #1574); grown ones collide; the far clump is no tree item (FAR_ONLY)
+  for _, g in ipairs({ 'nz_broadleaf', 'nz_evergreen', 'nz_pine', 'nz_palm' }) do
+    T.check(trees.TREE_GROUPS[g] == true, g .. ': a tree group')
+    T.check(not trees.itemCollidable(g, 3.5), g .. ': a 3.5 m sapling does not collide')
+    T.check(trees.itemCollidable(g, 12.0), g .. ': a 12 m tree collides')
+  end
+  trees.clear()
+  files['/t/nzsap'] = '{ groups = { "nz_pine", "nz_pine" }, items = { '
+    .. '{0, 10, 10, 0, 0, 1, 3.5, 0.1}, {1, 14, 10, 0, 0, 1, 13.0, 0.2} } }'
+  trees.onTile({ anchorId = 43, key = 'nzsap', path = '/t/nzsap', n = 2 }, 43)
+  trees.update(43, { x = 12, y = 10 })
+  local sap, tall
+  for it in pairs(items) do
+    if it.m.p.x == 10 then sap = it.d end
+    if it.m.p.x == 14 then tall = it.d end
+  end
+  T.check(count() == 2 and sap and tall and sap.fields.collidable == '0' and tall.fields.collidable == '1',
+    'update: the 3.5 m nz_pine in collision range passes through, the 13 m one collides')
+  trees.clear()
+end
+-- the tall firs (Snowy Mountain, game 0.41+): added only when the game has them, only for trees of about 25 m or more
+do
+  local groups = { 'conifer', 'fir', 'pine_west', 'spruce' }
+  local function tallPicks(g, h)
+    local n = 0
+    for i = 0, 99 do
+      if (trees.pick(g, h, i / 100)):find('/levels/snowy_mountain/', 1, true) then n = n + 1 end
+    end
+    return n
+  end
+  local before = {}
+  for _, g in ipairs(groups) do     -- (setup ran above with a stub FS that has every file: without them again)
+    for i = #trees.CATALOG[g], 1, -1 do
+      if trees.CATALOG[g][i][1]:find('/levels/snowy_mountain/', 1, true) then table.remove(trees.CATALOG[g], i) end
+    end
+    before[g] = #trees.CATALOG[g]
+  end
+  T.check(trees.addTall(function() return false end) == 0, 'an older game has none')
+  for _, g in ipairs(groups) do
+    T.check(#trees.CATALOG[g] == before[g] and tallPicks(g, 34) == 0, g .. ': the catalogue as it was')
+  end
+  T.check(trees.addTall(function(p) return p:sub(-4) == '.dae' end) == 2, 'both found by their .dae')
+  trees.addTall(function() return true end)
+  for _, g in ipairs(groups) do
+    T.check(#trees.CATALOG[g] == before[g] + 2, g .. ': each added once')
+    for _, h in ipairs({ 4, 10, 18, 24 }) do T.check(tallPicks(g, h) == 0, g .. ': none for a ' .. h .. ' m tree') end
+    T.check(tallPicks(g, 34) > 0, g .. ': a 34 m tree can be one')
+  end
+  T.check(tallPicks('fir', 34) == 100 and tallPicks('conifer', 34) == 100 and tallPicks('spruce', 34) == 100,
+    'a 34 m fir or spruce is always one')
+  T.check(tallPicks('spruce_open', 34) == 0, 'none by a road or in town')
+  T.check(tallPicks('pine_west', 36) == 100 and tallPicks('redwood', 36) == 0,
+    "the west's giants: the tall firs, the redwoods in their own group (their fog belt's, server species_groups)")
+  for h = 26, 44 do
+    local _, sc = trees.pick('fir', h, 0.4)
+    T.check(sc > 0.79 and sc < 1.26, 'a ' .. h .. ' m fir is near its own size')
+  end
+  for _, g in ipairs(groups) do     -- (as found)
+    for i = #trees.CATALOG[g], before[g] + 1, -1 do table.remove(trees.CATALOG[g], i) end
+  end
 end
 T.done('test_trees')

@@ -10,6 +10,7 @@
     "cy": {"type": "num"},
     "heightmap": {"type": "str"},
     "terrainTicket": {"type": "int", "optional": true, "doc": "ownership of this terrain delivery until the mod releases it"},
+    "cutBanks": {"type": "str", "optional": true, "doc": "2026-12-28: the block's rock on short steep banks (cutbanks.py, a draw-only .cdae): only with the projected cliffs, High and up, and graphics.rimSkirt on"},
     "size": {"type": "int"},
     "squareSize": {"type": "num"},
     "zBase": {"type": "num"},
@@ -145,7 +146,8 @@
     "cy": {"type": "num", "optional": true},
     "px": {"type": "num", "optional": true, "doc": "2026-10-22: the player's spot when not the origin (BeamMP: onto another player's anchor)"},
     "py": {"type": "num", "optional": true},
-    "purpose": {"type": "str", "optional": true, "doc": "2026-10-25: 'teleport' (a declared teleport: provisional first block, boost) or 'rebase'"}
+    "purpose": {"type": "str", "optional": true, "doc": "2026-10-25: 'teleport' (a declared teleport: provisional first block, boost) or 'rebase'"},
+    "prevId": {"type": "int", "optional": true, "doc": "2026-12-27: a rebase asked again: the late request before it, whose answer is still wanted (its anchor kept until one of the two is committed)"}
    }
   },
   "commit_anchor": {
@@ -392,7 +394,8 @@
     "buildingScale": {"type": "num", "optional": true},
     "photoPx": {"type": "num", "optional": true},
     "viewM": {"type": "num", "optional": true},
-    "lodPx": {"type": "num", "optional": true}
+    "lodPx": {"type": "num", "optional": true},
+    "rimSkirt": {"type": "bool", "optional": true, "doc": "2026-12-28: \"Fill terrain gaps\": terrain blocks come with their short banks' rock (cutBanks) only while on"}
    }
   },
   "map_tiles": {
@@ -418,10 +421,28 @@
     "r_km": {"type": "num"}
    }
   },
+  "map_extras": {
+   "doc": "the 2D map's places (what: places), the border of the city at the view's middle (border) and the minimap's street names (streets); mapextras.py",
+   "fields": {
+    "id": {"type": "int"},
+    "what": {"type": "str"},
+    "lat": {"type": "num"},
+    "lon": {"type": "num"},
+    "zoom": {"type": "num"},
+    "r_km": {"type": "num"}
+   }
+  },
   "plant_geo": {
    "doc": "the Power plants setting turned on / off in play (core.setPowerPlants)",
    "fields": {
     "on": {"type": "bool"}
+   }
+  },
+  "bus_lines": {
+   "fields": {
+    "id": {"type": "int"},
+    "lat": {"type": "num"},
+    "lon": {"type": "num", "doc": "the bus lines near the player (busline.lua)"}
    }
   },
   "stations": {
@@ -499,7 +520,8 @@
     "bearing": {"type": "num", "optional": true, "doc": "the GPS (routing.py); bearing: the car's heading, the route starts that way"},
     "download": {"type": "str", "optional": true, "doc": "the \"Download along route\" setting: off / ahead / route (route_download)"},
     "via": {"type": "list", "optional": true, "doc": "[[lat, lon], ...] waypoints on the way (routing.MAX_VIA; GitHub #935)"},
-    "avoid": {"type": "bool", "optional": true, "doc": "the \"GPS: avoid highways\" setting (routing.plan avoid_highways; PR #1263)"}
+    "avoid": {"type": "bool", "optional": true, "doc": "the \"GPS: avoid highways\" setting (routing.plan avoid_highways; PR #1263)"},
+    "profile": {"type": "str", "optional": true, "doc": "\"bus\": a bus line's route through its stops (routing.plan profile; busline.lua)"}
    }
   },
   "where": {
@@ -543,6 +565,21 @@
     "lon": {"type": "num"},
     "radius": {"type": "num", "optional": true},
     "limit": {"type": "num", "optional": true}
+   }
+  },
+  "place_details": {
+   "doc": "the modding API's place details: address, phones, websites, socials, brand, category path of up to 20 places a places answer gave (api.lua placeDetails; placedetails.py)",
+   "fields": {
+    "id": {"type": "int"},
+    "places": {"type": "list", "doc": "[{id, lat, lon}]"}
+   }
+  },
+  "place_photos": {
+   "doc": "the modding API's place photos: a photo of each of up to 8 places, Wikimedia Commons or Mapillary (api.lua placePhotos; placephotos.py)",
+   "fields": {
+    "id": {"type": "int"},
+    "places": {"type": "list", "doc": "[{id, lat, lon, name}]"},
+    "mapillaryToken": {"type": "str", "optional": true, "doc": "the player's own client token, sent to Mapillary in a header only, kept nowhere"}
    }
   },
   "ground": {
@@ -593,8 +630,10 @@
    }
   },
   "update_now": {
-   "doc": "the update notice's \"Update now\" (selfupdate.py)",
-   "fields": {}
+   "doc": "download the version shown in the update notice (selfupdate.py)",
+   "fields": {
+    "version": {"type": "str", "doc": "the version the player chose"}
+   }
   },
   "addons_list": {
    "doc": "the Add-ons page (addons.lua <-> addons.py; additive): the list, one add-on's page, Install / Update (consent: the player agreed to its notice; mp: a BeamMP session, refused), and the mod's answer after the game's mod manager took the file or enabled / disabled / removed the mod",
@@ -612,7 +651,8 @@
    "fields": {
     "id": {"type": "str"},
     "consent": {"type": "bool"},
-    "mp": {"type": "bool", "optional": true}
+    "mp": {"type": "bool", "optional": true},
+    "offer": {"type": "str", "optional": true, "doc": "the card's offer (its file's SHA-256) the player approved: another release by now is refused; absent: an add-on's own call"}
    }
   },
   "addon_applied": {
@@ -749,6 +789,28 @@
     "error": {"type": "str", "optional": true, "doc": "powerplants.py"}
    }
   },
+  "map_extras_result": {
+   "doc": "partial: map data still on its way, ask again; no answer to an ask followed by another of the same what",
+   "fields": {
+    "id": {"type": "int"},
+    "what": {"type": "str"},
+    "partial": {"type": "bool"},
+    "rows": {"type": "list", "optional": true, "doc": "places: [name, lat, lon, min zoom, rank, group]; streets: [name, lat, lon, rank, bearing]"},
+    "name": {"type": "str", "optional": true, "doc": "border: the city's name, empty where there is none"},
+    "kind": {"type": "str", "optional": true, "doc": "border: locality, localadmin or county"},
+    "rings": {"type": "list", "optional": true, "doc": "border: [[lon, lat, lon, lat, ...], ...]"},
+    "error": {"type": "str", "optional": true}
+   }
+  },
+  "bus_lines_result": {
+   "fields": {
+    "id": {"type": "int"},
+    "lines": {"type": "list"},
+    "attribution": {"type": "str"},
+    "error": {"type": "str", "optional": true, "doc": "buslines.py"},
+    "reason": {"type": "str", "optional": true, "doc": "offline, limited, busy or failed (buslines.LookupFailed)"}
+   }
+  },
   "stations_result": {
    "fields": {
     "id": {"type": "int"},
@@ -809,10 +871,12 @@
     "dist": {"type": "num"},
     "dur": {"type": "num"},
     "error": {"type": "str", "optional": true},
+    "retryAt": {"type": "int", "optional": true, "doc": "the daily routing quota resets at this Unix time"},
     "elev": {"type": ["list", "dict"], "optional": true, "doc": "OSRM; elev: the map's profile (routing.resample, dem.sample)"},
     "legs": {"type": "list", "optional": true, "doc": "with via: [[dist_m, dur_s], ...] per leg"},
     "steps": {"type": "list", "optional": true, "doc": "OSRM maneuvers (routing.parse; the API's gpsRoute().steps)"},
-    "avoided": {"type": "bool", "optional": true, "doc": "with avoid: true Valhalla's route without motorways, false it has none (the normal route), absent: not reached"}
+    "avoided": {"type": "bool", "optional": true, "doc": "with avoid: true Valhalla's route without motorways, false it has none (the normal route), absent: not reached"},
+    "slack": {"type": "num", "optional": true, "doc": "m the line may lie off its road (a very long route, drawn coarser: routing.parse); gps.lua counts a car this near as on it"}
    }
   },
   "route_download": {
@@ -834,12 +898,15 @@
     "current": {"type": "str"},
     "latest": {"type": "str"},
     "url": {"type": "str", "doc": "a newer version on GitHub (updates.py)"},
-    "dev": {"type": "bool", "optional": true, "doc": "(a development build's check: whether the newer one is one too)"}
+    "dev": {"type": "bool", "optional": true, "doc": "(a development build's check: whether the newer one is one too)"},
+    "checkedDownload": {"type": "bool", "optional": true, "doc": "the server checks the approved version"}
    }
   },
   "update_status": {
    "fields": {
     "state": {"type": "str"},
+    "offerVersion": {"type": "str", "optional": true, "doc": "approved version, for matching status to the notice"},
+    "reason": {"type": "str", "optional": true, "doc": "offer_changed when the release changed"},
     "text": {"type": "str"},
     "done": {"type": "int", "optional": true},
     "total": {"type": "int", "optional": true},
@@ -939,6 +1006,24 @@
     "error": {"type": "str", "optional": true}
    }
   },
+  "place_details_result": {
+   "doc": "the modding API's place details (placedetails.py rows; missing: the ids with no details to be had)",
+   "fields": {
+    "id": {"type": "int"},
+    "details": {"type": "list"},
+    "missing": {"type": "list"},
+    "error": {"type": "str", "optional": true}
+   }
+  },
+  "place_photos_result": {
+   "doc": "the modding API's place photos (placephotos.py: a JPEG file path and its credit per place; missing: the ids with none)",
+   "fields": {
+    "id": {"type": "int"},
+    "photos": {"type": "list"},
+    "missing": {"type": "list"},
+    "error": {"type": "str", "optional": true}
+   }
+  },
   "globe": {
    "fields": {
     "anchorId": {"type": "int"},
@@ -980,8 +1065,10 @@
   "hello": {
    "fields": {
     "airTrafficTest": {"type": "bool", "optional": true},
+    "apiCaps": {"type": "list", "optional": true, "doc": "the modding API calls this server answers (earthd API_CAPS, from 1.14: placeDetails; 1.16: placePhotos); api.has() is false for them without it. placePhotosToken: the player's street photo key may be sent too (not while BNGE_HOST_RECORD records the connection). Optional: protocol stays 4"},
     "radioTest": {"type": "str", "optional": true, "doc": "BNE_RADIO_TEST on or fixture for this session"},
     "cliffs": {"type": "dict", "optional": true},
+    "boundaries": {"type": "bool", "optional": true, "doc": "true: the mapped fences, walls and hedges are drawn (fences.py, BNE_MAPPED_BOUNDARIES); absent: off"},
     "runtimeProfiler": {"type": "int", "optional": true},
     "waterguard": {"type": "int", "optional": true},
     "protocol": {"type": "int"},
@@ -1027,7 +1114,8 @@
     "prewarm": {"type": "str", "optional": true, "doc": "the shape listing our shapes' materials (prewarm.py; with map data)"},
     "imageryCredits": {"type": "list", "optional": true, "doc": "the world map's credits for its view: [[credit, w, s, e, n] or [credit]] per imagery source, and the rest (weather, elevation); with imagery on only"},
     "otherCredits": {"type": "str", "optional": true},
-    "wetPacks": {"type": "dict", "optional": true, "doc": "the wet look's terrain packs ready per ground photo size: {size: [paved layers] or \"all\"} (terrainprefill; the mod keeps the others dry until they are; absent: no gate)"}
+    "wetPacks": {"type": "dict", "optional": true, "doc": "the wet look's terrain packs ready per ground photo size: {size: [paved layers] or \"all\"} (terrainprefill; the mod keeps the others dry until they are; absent: no gate)"},
+    "snowPacks": {"type": "bool", "optional": true, "doc": "BNE_WINTER only: the snow look's terrain packs are verified on disk (terrainprefill): only then winterlook.lua puts the stock snow on the snow layer (absent: not ready)"}
    }
   },
   "catchup": {
@@ -1202,7 +1290,8 @@
   "wet_packs": {
    "doc": "the wet look's terrain packs now ready (earthd.wet_packs_msg; at a change, or at the next pose when one was missed): terrain.lua setWetReady",
    "fields": {
-    "ready": {"type": "dict", "doc": "{ground photo size: [paved layers] or \"all\"}"}
+    "ready": {"type": "dict", "doc": "{ground photo size: [paved layers] or \"all\"}"},
+    "snow": {"type": "bool", "optional": true, "doc": "BNE_WINTER only: as hello.snowPacks"}
    }
   },
   "gravity": {
@@ -1312,10 +1401,12 @@
    }
   },
   "user_dir_mismatch": {
-   "doc": "the loading line's counts (Connection.send_progress, the mod's loadprogress.lua): [done, wanted] each the server writes where the game does not look (Server.check_user_dir, GitHub #770)",
+   "doc": "the server writes where the game does not look (Server.check_user_dir, GitHub #770)",
    "fields": {
     "game": {"type": "str"},
-    "server": {"type": "str"}
+    "server": {"type": "str"},
+    "kept": {"type": "bool", "optional": true, "doc": "the Python server: whether it saved the game's folder for its next start (earthd check_user_dir). The native server sends saved instead."},
+    "saved": {"type": "bool", "optional": true, "doc": "false when this launcher leaves the saved user folder untouched. Older servers omit it."}
    }
   },
   "load_progress": {

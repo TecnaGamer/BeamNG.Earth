@@ -32,8 +32,10 @@ RELEASE = "2026-11-18.0"
 RELEASE_ENV = "BNGE_OVERTURE_RELEASE"       # the release a supervisor hands to the server (and its workers inherit)
 RELEASE_RE = re.compile(r"20[2-9]\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\.\d{1,2}")
 # the schema versions (a release catalogue's "schema:version") whose columns this build reads (overture.LAYERS,
-# pmtiles): a release of another schema is not taken
-SUPPORTED_SCHEMAS = ("2.0.0",)
+# pmtiles): a release of another schema is not taken. The FIRST entry is the schema of this build's own RELEASE
+# (overture.note_session): new versions go last. 2.1.0 (2026-12-03): no field change in what we read; the bbox struct's
+# physical order is xmin,ymin,xmax,ymax (every read is by name). ONE line below: the data repo reads it as text.
+SUPPORTED_SCHEMAS = ("2.0.0", "2.1.0")
 STAC_ROOT = "https://stac.overturemaps.org"
 # (in the data repo itself, read raw: cdn.SWITCH_URL is this)
 SWITCH_URL = os.environ.get("BNGE_CDN_SWITCH",

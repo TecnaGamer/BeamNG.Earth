@@ -214,6 +214,14 @@ gps.update = function(anchor, player)
   end
   return gpsUpdate(anchor, player)
 end
+-- (and roads: what lies on the tracks is not looked at in such a frame, nor while the 3D map shows another place)
+local roadsUpdate, railsWrong, railsHeld = require('beamngEarth/roads').update, 0, 0
+require('beamngEarth/roads').update = function(...)
+  local held = require('beamngEarth/roads').railsHeld
+  if held ~= (core._state().lagProbe ~= nil or core._state().viewFrame ~= nil) then railsWrong = railsWrong + 1 end
+  if held then railsHeld = railsHeld + 1 end
+  return roadsUpdate(...)
+end
 local function gpsConsistent(from, label)
   local checked, bad = 0, 0
   for i = from + 1, #gpsFrames do
@@ -279,8 +287,15 @@ local function warned(pat)
   return false
 end
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's1', farFormat = 'cdae',
-  material = 'bngEarthFar_v3', nearVisual = 'terrain', attribution = 'Imagery: test credits; Elevation: test' })
+  material = 'bngEarthFar_v3', nearVisual = 'terrain', attribution = 'Imagery: test credits; Elevation: test',
+  apiCaps = { 'placeDetails', 7, string.rep('x', 40) } })
 T.check(pumpUntil(function() return #received('prepare_anchor') == 1 end), 'auto-teleport requested in our level')
+do -- the hello's apiCaps reach api.has (Codex r1 P1 on #1566: the scalar-only hello snapshot dropped the list)
+  local caps = core.apiCaps()
+  T.check(caps and #caps == 1 and caps[1] == 'placeDetails', 'hello: apiCaps kept (strings only, bounded), not just scalars')
+  caps[1] = 'x'
+  T.check(core.apiCaps()[1] == 'placeDetails', 'hello: apiCaps() hands out a copy')
+end
 do -- the level start's teleport is the first recent place (places.lua; no file API here: memory only)
   local r = require('beamngEarth/places').recentList()[1]
   T.check(r and r.kind == 'start' and r.lat == 36.596718 and r.lon == -118.169991,
@@ -333,14 +348,61 @@ do  -- the update notice's status line (catalog or server text) never reaches an
   for _, k in ipairs({ 'WindowFlags_AlwaysAutoResize', 'WindowFlags_NoCollapse', 'WindowFlags_NoSavedSettings',
     'WindowFlags_NoTitleBar' }) do rawset(ui_imgui, k, 0) end   -- (the stub's flags are functions: no sum)
   local line = 'Fehler: 100% %s %n %d'
-  serverSend({ type = 'update', latest = '9.9.9', current = '1.0.0', url = '' })
-  serverSend({ type = 'update_status', state = 'error', text = line })
+  serverSend({ type = 'update', latest = '9.9.9', current = '1.0.0', url = '', checkedDownload = true })
+  serverSend({ type = 'update_status', state = 'error', text = line, offerVersion = '9.9.9' })
   T.check(pumpUntil(function() return uiShows('100%% %%s') end, 200), 'update notice: the status line is drawn')
   local fmtSink = false
   for _, f in ipairs(formats) do if f:find(line, 1, true) then fmtSink = true end end
   T.check(not fmtSink and wrapPushed > 0, 'update notice: the status line is drawn unformatted and still wrapped')
   rawset(ui_imgui, 'TextWrapped', origWrapped); rawset(ui_imgui, 'PushTextWrapPos', origPush)
   require('beamngEarth/settings').set('updateDismissed', '9.9.9')   -- (later window checks see no notice)
+  frames(1)
+end
+
+do  -- "Update now" downloads only the version the notice shows (PR #1484 slice c; Codex r1 P2-7)
+  local labels, press = {}, nil
+  local origButton = rawget(ui_imgui, 'Button')
+  rawset(ui_imgui, 'Button', function(label)
+    labels[#labels + 1] = tostring(label)
+    if press and tostring(label):find(press, 1, true) then press = nil; return true end
+    return false
+  end)
+  local function drawn() labels = {}; frames(1) end
+  local function button(id) for _, l in ipairs(labels) do if l:find(id, 1, true) then return true end end return false end
+  local function shows(text) for _, t in ipairs(uiText) do if tostring(t):find(text, 1, true) then return true end end end
+  local before = #received('update_now')
+  -- an older server (no checkedDownload) does not check the version: the releases page only
+  serverSend({ type = 'update', latest = '10.0.0', current = '1.0.0', url = '' })
+  frames(3); drawn()
+  T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
+    'update notice: no Update now when the server does not pin the version')
+  serverSend({ type = 'update', latest = '10.0.0', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'update notice: Update now when the server pins the version')
+  press = '###bngeUpdateNow'
+  frames(3)
+  local asked = received('update_now')
+  T.check(#asked == before + 1 and asked[#asked].version == '10.0.0', 'update_now carries the version the notice shows')
+  -- a status for another version, or one without a version, is not this notice's
+  serverSend({ type = 'update_status', state = 'error', text = 'status-of-another-version', offerVersion = '9.0.0' })
+  serverSend({ type = 'update_status', state = 'error', text = 'status-without-a-version' })
+  frames(3); drawn()
+  T.check(not shows('status-of-another-version') and not shows('status-without-a-version'),
+    'update notice: statuses of other versions are not shown')
+  -- the release changed: the server says so and offers the new one; the notice keeps saying why it changed
+  serverSend({ type = 'update_status', state = 'error', text = 'The available BeamNG.Earth version changed. Review the current update and try again.', offerVersion = '10.0.0',
+    reason = 'offer_changed' })
+  serverSend({ type = 'update', latest = '10.0.1', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(shows('10.0.1') and shows('The available BeamNG.Earth version changed'),
+    'update notice: the new version is shown with the reason it changed')
+  T.check(button('###bngeUpdateNow'), 'update notice: the new version can be chosen')
+  press = '###bngeUpdateNow'
+  frames(3)
+  asked = received('update_now')
+  T.check(asked[#asked].version == '10.0.1', 'update_now carries the newly shown version')
+  rawset(ui_imgui, 'Button', origButton)
+  require('beamngEarth/settings').set('updateDismissed', '10.0.1')
   frames(1)
 end
 
@@ -619,7 +681,21 @@ farBefore = {}
 for _, o in ipairs(S.liveOf('TSStatic')) do farBefore[o.id] = o:getPosition() end
 local orbitOld = { orbit.camLastPos2.x, orbit.camLastPos2.y, orbit.camLastPos2.z }
 local camOld = { camData.pos.x, camData.pos.y, camData.pos.z }
+-- the traffic module in the rebase's frame: told of the move first, then updated with the new anchor and block box while
+-- the vehicles still read at their old places (its guard must not judge them by the new box: test_navgraph 'vanish')
+local navmod, navSeen = require('beamngEarth/navgraph'), {}
+local navTransform, navUpdate = navmod.transform, navmod.update
+navmod.transform = function(xf, aid, stay) navSeen.stay, navSeen.told = stay, true return navTransform(xf, aid, stay) end
+navmod.update = function(aid, b, gov)
+  if navSeen.told and not navSeen.aid then
+    navSeen.aid, navSeen.inside = aid, b ~= nil and navmod.inside(b, veh.pos.x, veh.pos.y, 0)
+  end
+  return navUpdate(aid, b, gov)
+end
 frame()
+navmod.transform, navmod.update = navTransform, navUpdate
+T.check(navSeen.aid == 2 and navSeen.inside == false and not navSeen.stay,
+  'the rebase frame updates traffic with the new block while the car still reads at its old place, off it')
 local fN = frameNo
 T.check(calls.setClusterPosRelRot > clusterMoves, 'rebase: vehicles moved')
 local a2 = geodesy.newAnchor(req2.lat, req2.lon)
@@ -727,6 +803,7 @@ frame()
 T.check(type(core.status()) == 'string', 'status works')
 local function lagOf() local v = core._rebaseLag(); return v end
 T.check(lagOf() == 1, 'measured lag = 1 frame')
+T.check(railsHeld > 0 and railsWrong == 0, 'the rails wait for the frame that shows the vehicles moved')
 gpsConsistent(gpsRebaseStart, 'first delayed rebase')
 
 moves = calls.setClusterPosRelRot
@@ -1001,7 +1078,11 @@ local refused = false
 for _, w in ipairs(statusLog) do if w:match('Unexpected terrain_ready %(size 1024%)') then refused = true end end
 T.check(refused and #received('prepare_terrain') > 0, 'a 1024² terrain in a 512 session is refused')
 -- a level change in a 512 session: the flat start block is the 512² one
+local rumbleResets, rumbleReset = 0, core._rumble.reset
+core._rumble.reset = function() rumbleResets = rumbleResets + 1; rumbleReset() end
 core.onClientEndMission()
+T.check(rumbleResets == 1, 'the level ends: the rumble strip sounds, which loop, are stopped')
+core._rumble.reset = rumbleReset
 local impFlat = calls.importMaps
 core.onClientStartMission()
 T.check(calls.importMaps == impFlat + 1 and tb.lastImport.path:match('beamngEarth_flat_512%.png$') ~= nil,
@@ -1280,6 +1361,85 @@ do
   T.check(not core._netq.urgent._connected and not core._netq.urgent._disconnected,
     'ownership snapshots remain ordered after incoming tile messages')
 end
+do  -- "Update now" belongs to the connection that checked the offer (Codex r1 P1 on #1484 slice c): a new mod that
+    -- reconnects to an older app (no checkedDownload, no offer) must not keep the earlier app's checked offer, and an
+    -- 'update' decoded on the replaced transport must not bring it back (the old app downloads its own latest)
+  local labels, origButton, origHandle, captured, oldDisconnect, press = {}, rawget(ui_imgui, 'Button'),
+    core._netHandle, nil, nil, nil
+  rawset(ui_imgui, 'Button', function(label)
+    labels[#labels + 1] = tostring(label)
+    if press and tostring(label):find(press, 1, true) then press = nil; return true end
+    return false
+  end)
+  core._netHandle = function(msg)
+    if msg.type == 'update' and msg.checkedDownload then captured = msg end
+    return origHandle(msg)
+  end
+  local function drawn() labels = {}; frames(1) end
+  local function button(id) for _, l in ipairs(labels) do if l:find(id, 1, true) then return true end end return false end
+  serverSend({ type = 'update', latest = '11.0.0', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(captured ~= nil and button('###bngeUpdateNow'), 'reconnect: Update now for the checked offer before')
+  core.reconnect()
+  local n = #received('hello')
+  T.check(pumpUntil(function() return #received('hello') > n end, 10), 'reconnect: a new hello')
+  -- (the server's answer: the handshake complete, so this connection's requests go out; Codex r2 P3 on #1484)
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64,
+    sessionId = 'traffic-reload', streamLease = 1, leaseId = 'game-owner', farFormat = 'cdae', material = 'bngEarthFar_v3',
+    nearVisual = 'mesh' })
+  frames(3); drawn()
+  T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
+    'reconnect: the earlier connection\'s checked offer is gone (an older app sends none)')
+  core._netHandle = origHandle
+  if captured then core._netHandle(captured) end   -- (an 'update' decoded on the replaced transport, handled late)
+  frames(3); drawn()
+  T.check(not button('###bngeUpdateNow'), 'reconnect: a stale update message does not bring Update now back')
+  serverSend({ type = 'update', latest = '11.0.1', current = '1.0.0', url = '' })   -- (an older app's offer)
+  frames(3); drawn()
+  T.check(button('###bngeReleasePage') and not button('###bngeUpdateNow'),
+    'reconnect: an older app\'s update (no checkedDownload) offers the releases page only')
+  serverSend({ type = 'update', latest = '11.0.1', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'reconnect: this connection\'s checked offer brings Update now back')
+  -- with the handshake complete, clicking sends the version this connection checked (Codex r2 P3 on #1484)
+  local before = #received('update_now')
+  press = '###bngeUpdateNow'
+  frames(3)
+  local asked = received('update_now')
+  T.check(#asked == before + 1 and asked[#asked].version == '11.0.1',
+    'reconnect: Update now sends the version this connection checked (11.0.1)')
+  -- the connection drops (a reset: its disconnect is queued with what came before it), the game reconnects and the
+  -- new app offers 11.0.2; the earlier connection's disconnect is handled late (it waited behind tiles while the
+  -- game reconnected in the menu, and the level drained that queue later): it is not this connection's, so this
+  -- connection's checked offer stays (Codex r2 P3 on #1484)
+  core._netHandle = function(msg)
+    if msg.type == '_disconnected' then oldDisconnect = msg end
+    return origHandle(msg)
+  end
+  n = #received('hello')
+  server.failErr = 'connection reset by peer'
+  T.check(pumpUntil(function() return #received('hello') > n end, 100), 'reconnect: a new hello after a reset')
+  core._netHandle = origHandle
+  T.check(oldDisconnect ~= nil, 'reconnect: the earlier connection\'s disconnect was seen')
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64,
+    sessionId = 'traffic-reload', streamLease = 1, leaseId = 'game-owner', farFormat = 'cdae', material = 'bngEarthFar_v3',
+    nearVisual = 'mesh' })
+  serverSend({ type = 'update', latest = '11.0.2', current = '1.0.0', url = '', checkedDownload = true })
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'reconnect: the new connection\'s checked offer')
+  if oldDisconnect then core._netHandle(oldDisconnect) end
+  frames(3); drawn()
+  T.check(button('###bngeUpdateNow'), 'reconnect: a late disconnect of the earlier connection keeps this one\'s offer')
+  before = #received('update_now')
+  press = '###bngeUpdateNow'
+  frames(3)
+  asked = received('update_now')
+  T.check(#asked == before + 1 and asked[#asked].version == '11.0.2',
+    'reconnect: after the late disconnect Update now still sends this connection\'s version (11.0.2)')
+  rawset(ui_imgui, 'Button', origButton)
+  require('beamngEarth/settings').set('updateDismissed', '11.0.2')
+  frames(1)
+end
 beamngEarth_settings = nil
 
 core.onExtensionUnloaded()
@@ -1423,6 +1583,38 @@ do -- a computer with too little memory (the server's emergency tier): one warni
   T.check(#toasts == 1, 'the lean tier: no toast (the app window says it)')
   guihooks = oldGh
 end
+do -- the clearance helpers (PR #1281): the car whose map arrived gets the ones that are on, in our level only
+  local st, S = core._state(), require('beamngEarth/settings')
+  local wasWorld, oldGet, oldAck, oldS = st.inOurLevel, getObjectByID, gps.onVehicleMapmgrUpdate, S.get
+  local acknowledged, commands, on = {}, {}, {}
+  S.get = function(k) if k == 'narrowRoadAvoidance' or k == 'reversingYield' then return on[k] == true end return oldS(k) end
+  gps.onVehicleMapmgrUpdate = function(id) acknowledged[#acknowledged + 1] = id end
+  getObjectByID = function(id) return { queueLuaCommand = function(_, code) commands[#commands + 1] = { id = id, code = code } end } end
+  st.inOurLevel = true; core.onVehicleMapmgrUpdate(7)
+  T.check(#commands == 0 and acknowledged[1] == 7, 'both off: nothing queued to the car, the GPS still told')
+  on.reversingYield = true
+  st.inOurLevel = false; core.onVehicleMapmgrUpdate(8)
+  T.check(#commands == 0 and acknowledged[2] == 8, 'another level: nothing')
+  st.inOurLevel = true; core.onVehicleMapmgrUpdate(9)
+  T.check(#commands == 1 and commands[1].id == 9 and acknowledged[3] == 9, 'on: the car whose map arrived')
+  local oldExt, oldAi, loads = extensions, ai, {}
+  extensions = { load = function(name) loads[#loads + 1] = name end }
+  ai = { mode = 'disabled' }; assert(loadstring(commands[1].code))()
+  T.check(#loads == 0, 'a car the player drives loads none')
+  ai.mode = 'traffic'; assert(loadstring(commands[1].code))()
+  T.check(#loads == 1 and loads[1] == 'beamngEarth_maneuverClearance', 'a traffic car loads the one that is on')
+  extensions, ai = oldExt, oldAi
+  st.inOurLevel, getObjectByID, gps.onVehicleMapmgrUpdate, S.get = wasWorld, oldGet, oldAck, oldS
+end
+do -- paused between a rebase's two phases: the rumble loop is told to stop, not left sounding for the whole pause
+  local st, old, calls = core._state(), core._rumble, {}
+  core._rumble = { update = function(_, _, running) calls[#calls + 1] = running end, reset = function() end }
+  local was, paused = st.rebasing, st.paused
+  st.rebasing = { wait = 2, waited = 0 }
+  core.onUpdate(0.05, 0)
+  T.check(#calls == 1 and calls[1] == false and st.rebasing.wait == 2, 'paused in a rebase: the rumble sound fades')
+  core._rumble, st.rebasing, st.paused = old, was, paused
+end
 -- the settings page's "Restart world server": the hello comes at the main menu, a level starts (and ends) after it;
 -- the server's start-time settings and its restart capability outlive both (the user, 2026-11-15: no button)
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's99r',
@@ -1450,6 +1642,32 @@ T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM
   'restart: a user-folder mismatch hides the button and says relaunch')
 local okM, whyM = core.restartServer()
 T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click is refused')
+do -- (the server did not keep the game's folder: a new start alone does not help, so no text says it does)
+  local said, oldGh = {}, rawget(_G, 'guihooks')
+  guihooks = { trigger = function(name, data)
+    if name == 'Message' and type(data) == 'table' and data.category == 'bngEarthUserDir' then said[#said + 1] = data.msg end
+    if oldGh and oldGh.trigger then return oldGh.trigger(name, data) end
+  end }
+  for _, kept in ipairs({ false, true }) do
+    serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b/profile/current', kept = kept })
+    for _ = 1, 40 do
+      core.onUpdate(0.05, 0.05)
+      if core._state().userDirMismatch.kept == kept then break end
+    end
+    local text = core.restartState(rMine, rOrder).relaunch
+    if kept then
+      T.check(text == core.RELAUNCH_TEXT and said[#said]:find('start BeamNG.Earth again', 1, true) ~= nil,
+        'user folder kept: a new start uses it')
+    else
+      T.check(text:find('--user-dir "/b/profile/current"', 1, true) ~= nil and text ~= core.RELAUNCH_TEXT
+        and said[#said]:find('--user-dir "/b/profile/current"', 1, true) ~= nil
+        and said[#said]:find('it will use', 1, true) == nil, 'user folder not kept: the option that names it')
+      local _, why = core.restartServer()
+      T.check(why == text, 'user folder not kept: the refused click says so too')
+    end
+  end
+  guihooks = oldGh
+end
 -- (Codex r279-round2 P2) a level start on the same socket keeps the mismatch (as it keeps the restart capability)
 core._resetKeepingConnection()
 T.check(core._state().userDirMismatch ~= nil and core.restartState(rMine, rOrder).restartable == false,
@@ -1478,5 +1696,25 @@ do
   T.check(math.abs(dx - nx) < 1e-9 and math.abs(dy - ny) < 1e-9, 'heading 0: along true north at the car')
   T.check(core.headingDir(nil, x, y) == nil and core.headingDir(0 / 0, x, y) == nil, 'no heading: nothing to turn to')
   stH.anchor, veh.getDirectionVector = savedA, savedDir
+end
+
+-- the place's name shows once: the City HUD app is empty while the status bar is on, and says it while the bar is off
+do
+  local bar, hud, stH = require('beamngEarth/statusbar'), require('beamngEarth/hudapps'), core._state()
+  local oldGh, oldOn, oldLoc, oldLevel, oldActive = rawget(_G, 'guihooks'), bar.enabled, bar.location, stH.inOurLevel, stH.active
+  local got
+  guihooks = { trigger = function(name, d) if name == 'BeamNGEarthHud' then got = d end end }
+  bar.location = function() return { street = '', place = 'Baltimore', region = 'Maryland', country = 'United States' } end
+  stH.inOurLevel, stH.active = true, true
+  core.hudApp('status', true); core.hudApp('place', true)      -- (the status app on screen: nothing drawn by imgui)
+  local function placeWith(on)
+    bar.enabled, got = on, nil
+    for _ = 1, 160 do core.onUpdate(0.05, 0.05) if got then break end end
+    return got and got.place
+  end
+  T.check(placeWith(false) == 'Baltimore, Maryland', 'the status bar off: the City app says the place')
+  T.check(placeWith(true) == '', 'the status bar on: the City app stays empty')
+  core.hudApp('status', false); core.hudApp('place', false)
+  guihooks, bar.enabled, bar.location, stH.inOurLevel, stH.active = oldGh, oldOn, oldLoc, oldLevel, oldActive
 end
 T.done('test_core_stubbed')

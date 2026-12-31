@@ -114,7 +114,8 @@ def veg_key():
     """The vegetation cells' folder suffix: "" while every switch the cells see is off (their files as before)."""
     if not VEG_ON:
         return ""
-    flags = "".join(c for c, on in (("t", TREES), ("l", LEAF), ("w", SEASON), ("g", GROUND), ("c", CLIFFS)) if on)
+    # (t2: the mapped palms outside the tropics' climates are fan and date palms, vegetation._palm_kind)
+    flags = "".join(c for c, on in (("t2", TREES), ("l", LEAF), ("w", SEASON), ("g", GROUND), ("c", CLIFFS)) if on)
     return f"-nat{VERSION}{flags}"
 
 
@@ -306,7 +307,8 @@ def allow_table(mats, bare, beach=False):
     for m in ("rock", "loose", "sand"):
         t[mats[m], mats["mud"]] = 1
     t[mats["snow"], :] = 1
-    t[mats["snow"], mats["forest"]] = 0
+    for f in mats.get("forest_all", (mats["forest"],)):     # (a block's forest cells, whichever tree-cover material)
+        t[mats["snow"], f] = 0
     if beach:
         t[mats["sand"], mats["grass"]] = 1
     return t

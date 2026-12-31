@@ -215,6 +215,26 @@ class PlaceTest(unittest.TestCase):
         conn.settle()
         self.assertAlmostEqual(tr.retry_at - self.now[0], 100.0, delta=1.0)
 
+    def test_the_clock_set_back_ends_a_wait(self):
+        """A failed state is tried again by a clock set back by days at once, not days later; a state had is replaced by
+        the hour's come back to, once."""
+        fetch = ByCell({PIKES: "minneapolis"}, fail={PIKES: 1})
+        svc, server, conn, tr, cover = self.session(fetch)
+        self.now[0] += 86400
+        pose(tr, conn, PIKES)
+        conn.settle()
+        pose(tr, conn, PIKES)
+        self.assertEqual((tr.fails, conn.tasks), (1, []))
+        self.now[0] -= 86400
+        for _ in range(2):
+            pose(tr, conn, PIKES)
+            self.assertEqual(len(conn.tasks), 1)
+            conn.settle()
+            self.assertEqual(tr.last[3], self.now[0] // 3600)
+            pose(tr, conn, PIKES)
+            self.assertEqual(conn.tasks, [])
+            self.now[0] -= 7200
+
     def test_change_is_logged(self):
         """Which part of the table changed (the plan's unexplained 14:53:44 re-texture): bands, roads, lake, grass."""
         fetch = ByCell({VALDEZ: "davos"})

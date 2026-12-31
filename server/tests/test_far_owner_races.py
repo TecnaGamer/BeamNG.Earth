@@ -22,7 +22,9 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from _plainkernel import PlainKernel  # noqa: E402
 import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
 import fast  # noqa: E402
@@ -411,6 +413,40 @@ class FarOwnerRaces(unittest.TestCase):
                 self.h = Harness(self)
                 self.schedule_restore_vs_build(random.Random(seed))
 
+    # --- the snow changes while a bulk restore runs (Codex, tq712) ---------------------------------------------
+    def test_snow_changed_during_a_restore(self):
+        """A restore found a slot's texture by the snow of then and the snow changes before it publishes: the slot is in
+        no list snow_changed walks, so its publication sees it, as a render's, and asks for ONE new render; none when
+        the change leaves the look as it was."""
+        import snowcover
+        white = snowcover.Field(0.1, uniform=snowcover.Table(((0, 8, 3, 0),), (8,) * 15, 0))
+        for fields, renders in (((None, white), 1), ((white, white), 0)):
+            h, s = self.h, self.h.s
+            tile = ff.Tile(1, 0, renders)
+            ck = s.far_ck(1, tile.key)
+            conn = h.connect(shown=[ck], queue=[tile])
+            h.go("post")
+
+            async def run():
+                s.loop = asyncio.get_running_loop()
+                with mock.patch.object(fast._ef, "restore_batches", h.restore_batches):
+                    s.maybe_restore(conn, h.anchor)
+                    w = await h.entered_n("restore", ck, 1)
+                    self.assertEqual(s.snow_changed(fields=fields), 0, "not cached yet: nothing to mark")
+                    h.open(w)
+                    await h.until(lambda: ck in s.tiles, "the restore published")
+                    self.assertEqual(s.tiles[ck].stale, bool(renders))
+                    h.open_all()
+                    await h.until(lambda: not s.far_owner and not s.retex_todo, "the slot idle")
+                    await asyncio.sleep(0.05)
+                self.assertFalse(s.tiles[ck].stale)
+                self.assertEqual([k for k, c, _ in h.entered if c == ck], ["restore"] + ["build"] * renders)
+
+            asyncio.run(run())
+            self.check()
+            self.h.close()
+            self.h = Harness(self)
+
     # --- #3a: an evicted tile's queued delete and a restore that writes the same slot -------------------------
     def evict(self, ck, tile):
         h, s = self.h, self.h.s
@@ -513,6 +549,9 @@ class LeaseTable(unittest.TestCase):
         self.assertIsNone(farowner.admit(s, ck, "restore"))             # O1
         farowner.bind(s, a, "fa")
         self.assertEqual((s.tile_inflight, a.snow_gen), ({ck: "fa"}, 3))
+        for kind in farowner.KINDS:                                      # (every writer: the snow it reads or finds)
+            self.assertEqual(farowner.admit(s, (1, kind), kind).snow_gen, 3, kind)
+            self.assertTrue(farowner.release(s, s.far_owner[(1, kind)]))
         self.assertTrue(farowner.release(s, a))
         b = farowner.admit(s, ck, "renew")
         farowner.bind(s, b, "fb")
@@ -1370,12 +1409,16 @@ class LeaseInterface(unittest.TestCase):
 
     def test_require_far_lease_wants_the_named_interface(self):
         def ef(**kw):
+            kw.setdefault("SPECIES_ABI", 1)     # (species.rs' interface, checked by the same guard: tq1545 slice B)
+            kw = {**{name: (lambda *_a: None) for name in fast.LATE_KERNELS}, **kw}      # (PR #1605)
             return SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2, **kw)
         m = fast.MIN_VERSION    # (698 after the friday merge's renumber: a 696 / 697 module is refused now)
         for module, ok in ((ef(VERSION=m, FAR_LEASE_ABI=1), True), (ef(VERSION=900, FAR_LEASE_ABI=1), True),
                            (ef(VERSION=m), False), (ef(VERSION=900), False),             # (a higher number alone)
                            (ef(VERSION=m, FAR_LEASE_ABI=2), False), (ef(VERSION=m - 1, FAR_LEASE_ABI=1), False),
                            (ef(VERSION=696, FAR_LEASE_ABI=1), m <= 696),
+                           (ef(VERSION=m, FAR_LEASE_ABI=1, SPECIES_ABI=None), False),       # (702 without species)
+                           (ef(VERSION=m, FAR_LEASE_ABI=1, foot_landing=None), False),      # (710 without landings)
                            (None, False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -1678,6 +1721,75 @@ class TerminalCleanup(unittest.TestCase):
             far, errors = self.collect(1, {ck: fut}, desired=desired, sent=sent)
             self.assertEqual((far.failed, errors), (set(), []), (desired, sent))
             self.assertFalse(far.is_inflight(ck))
+
+
+class AnchorCutoffs(unittest.TestCase):
+    def test_prepare_retry_and_held_cutoff(self):
+        s = earthd.Server.__new__(earthd.Server)
+        s._prune_ready = {2, 4, 7, 8, 10, 11}
+        s._prune_timer = None
+        s.prune_recheck = 0.1
+        s.held_anchors = lambda: {4, 9}
+        s.anchors = {6: None, 10: None}
+        s.connections = [SimpleNamespace(anchor_pins={1: 2})]
+        called = []
+
+        def blocked(cutoff):
+            called.append((cutoff, s._prune_ready.copy()))
+            s._prune_again(cutoff)
+
+        s.prune = blocked
+        with mock.patch.object(asyncio, "get_running_loop") as loop:
+            s._prune_pass()
+            self.assertEqual(called, [(4, {7, 8, 10, 11})])
+            self.assertEqual(s._prune_ready, {4, 8, 10, 11})
+            loop.return_value.call_later.assert_called_once_with(0.1, s._prune_pass)
+
+    def _pass(self, ready, held, answers):
+        """One _prune_pass with a stand-in kernel: (the steps in order, the native calls' arguments, _prune_ready)."""
+        s = earthd.Server.__new__(earthd.Server)
+        s._prune_ready, s._prune_timer, s.prune_recheck = set(ready), None, 0.1
+        s.held_anchors = lambda: held
+        s.anchors, s.connections = {6: None, 10: None}, []
+        got = []
+        kernel = PlainKernel(**{name: lambda *a, answer=answer: got.append(a) or answer
+                                for name, answer in answers.items()})
+
+        def prune(cutoff):                  # (lists folders, queues deletes, and asks again for a busy anchor)
+            kernel.idle(f"prune {cutoff}")
+            held.add(99)                    # (what a game holds meanwhile counts at the next pass)
+            s._prune_again(cutoff)
+        s.prune = prune
+        with mock.patch.object(s, "_retirement", return_value=kernel), \
+                mock.patch.object(asyncio, "get_running_loop"):
+            s._prune_pass()
+        return kernel.log, got, s._prune_ready
+
+    def test_prune_runs_between_two_native_calls(self):
+        log, got, ready = self._pass({4, 7, 8}, {4, 9}, {"anchor_cutoff": (4, {7, 8}), "anchor_compact": {4, 8}})
+        self.assertEqual(log, ["anchor_cutoff", "prune 4", "anchor_compact"])
+        self.assertEqual(got, [({4, 7, 8}, {4, 9}), ({4, 7, 8}, {4, 9}, {6, 10})])
+        self.assertEqual(ready, {4, 8})
+
+    def test_a_blocked_cutoff_prunes_nothing(self):
+        log, got, ready = self._pass({7, 8}, {4}, {"anchor_cutoff": (None, {7, 8}), "anchor_compact": {8}})
+        self.assertEqual(log, ["anchor_cutoff", "anchor_compact"])
+        self.assertEqual(got, [({7, 8}, {4}), ({7, 8}, {4}, {6, 10})])
+        self.assertEqual(ready, {8})
+
+    def test_retirement_indexes_only_unowned_entries_in_publication_order(self):
+        s = earthd.Server.__new__(earthd.Server)
+        s.anchors = dict.fromkeys([4, 3, 2, 1, 9])
+        s.far_owner, s.far_deleting, s.far_waiters, s.hm_inflight, s.prov_info = {}, {}, {}, {}, {}
+        s.connections = [SimpleNamespace(active=2, anchor_pins={3: 1, 5: 1})]
+        s.tiles = {(i, "tile"): None for i in (0, 1, 2, 3, 4, 9)}
+        s.lod_errs = {(1, "a"): 1.0, (1, "b"): 2.0}
+        s.tex_rev = {(4, "mesh"): 2}
+        batches, retry = s._retirement().anchor_retire(s, 9)
+        self.assertTrue(retry)
+        self.assertEqual(batches, [(4, [(4, "tile")], [], [(4, "mesh")]),
+                                   (1, [(1, "tile")], [(1, "a"), (1, "b")], [])])
+        self.assertEqual(list(s.anchors), [4, 3, 2, 1, 9])
 
 
 class PruneAnchors(unittest.TestCase):
@@ -2181,7 +2293,8 @@ class RefusalRearm(unittest.TestCase):
             conn = SimpleNamespace(send=lambda m: None, slot_holds={})
             real, s.tile_pool = s.tile_pool, self.refusing()
             try:
-                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.01, create=True), \
+                # (well above the 15.6 ms steps of Python 3.12's clock on Windows, where a timer may fire a step early)
+                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.2, create=True), \
                         self.assertLogs(earthd.log, "WARNING") as logs:
                     t0 = time.monotonic()
                     while key not in far.failed and time.monotonic() - t0 < 2.0 and len(renewals) <= 4 * mx:
@@ -2193,7 +2306,7 @@ class RefusalRearm(unittest.TestCase):
             self.assertEqual(sent, [], "a refused restamp was logged as a sent record")
             self.assertEqual(len(renewals), mx, f"{len(renewals)} renewals: a refused restamp renewed again at once")
             for i in range(1, mx):
-                self.assertGreaterEqual(renewals[i] - renewals[i - 1], 0.01 * 2 ** (i - 1) * 0.9, i)
+                self.assertGreaterEqual(renewals[i] - renewals[i - 1], 0.2 * 2 ** (i - 1) * 0.9, i)
             self.assertIn(key, far.failed)
             errors = [line for line in logs.output if line.startswith("ERROR")]
             self.assertEqual(len(errors), 1, errors)
@@ -2347,7 +2460,7 @@ class AnchorPinLifetime(unittest.TestCase):
         s.grading = False
         s.repaint_retry = {}
         s.warm_place = lambda *a: None
-        s.decisions_prefetch = lambda *a: None
+        s.decisions_prefetch = s.models_prefetch = lambda *a: None
         s.anchors.clear()
         s.connections = set()
         self.gz_fails = False
@@ -2418,6 +2531,144 @@ class AnchorPinLifetime(unittest.TestCase):
             self.other_prunes(cb)
             self.assertEqual(set(self.s.anchors), {v, cb.active})
             self.assertEqual(getattr(ca, "anchor_pins", {}), {})
+        asyncio.run(run())
+
+    def test_a_late_rebase_and_its_resend_are_both_kept_until_one_commits(self):
+        """A rebase asked again (prevId, core.lua _resendLateRebase): the mod commits whichever answer comes. The older
+        one's anchor was let go at its reply, being no longer the newest: its commit was then ignored as unknown."""
+        async def run():
+            for first_errors in (False, True):
+                a = self.anchor()
+                ca, cb = self.conn(a.id), self.conn(None)
+                tasks = {}
+
+                async def ask(req, prev=None):
+                    before = set(self.gates)
+                    msg = dict(self.msg(req, "rebase"), **({} if prev is None else {"prevId": prev}))
+                    tasks[req] = asyncio.ensure_future(ca.prepare_anchor(msg))
+                    await asyncio.sleep(0.01)
+                    (aid,) = set(self.gates) - before
+                    return aid
+                old = await ask(1)
+                new = await ask(2, 1)
+                if first_errors:        # (the re-send fails, the first still builds: asked again, the first kept on)
+                    self.gates[new].set_exception(RuntimeError("no terrain"))
+                    with self.assertLogs(earthd.log, "ERROR"):
+                        await tasks[2]
+                    new = await ask(3, 1)
+                self.gates[old].set_result(True)
+                await tasks[1]
+                self.assertEqual(self.ready(ca, 1), old)
+                self.other_prunes(cb)
+                self.assertIn(old, self.s.anchors, "the late request's anchor was pruned before its commit")
+                ca.commit_anchor(old)
+                self.assertEqual(ca.active, old)
+                self.gates[new].set_result(True)
+                await tasks[3 if first_errors else 2]
+                await ca.prepare_anchor(self.msg(9, "view"))       # (the next request: neither is wanted any more)
+                self.assertEqual(set(ca.anchor_pins), {self.ready(ca, 9)})
+        asyncio.run(run())
+
+    def test_an_older_request_without_a_resend_is_let_go(self):
+        async def run():
+            a = self.anchor()
+            ca = self.conn(a.id)
+            t1 = asyncio.ensure_future(ca.prepare_anchor(self.msg(1, "rebase")))
+            await asyncio.sleep(0.01)
+            (old,) = self.gates
+            await ca.prepare_anchor(self.msg(2, "view"))
+            self.gates[old].set_result(True)
+            await t1
+            self.assertNotIn(old, ca.anchor_pins)
+        asyncio.run(run())
+
+    def test_the_snow_prepared_for_an_anchor_ends_with_its_request(self):
+        """tq717: the snow pack's second place (snowfield.PackField.places) is the player's spot under the anchor asked
+        for; it goes when the request fails, is cancelled, is not delivered or is followed by another, and is the
+        player's at the commit, before any pose."""
+        import snow
+        import snowcover
+        import snowfield
+        self.enterContext(mock.patch.multiple(snow, ON=True, WINTER=True, MODE="real"))
+        self.enterContext(mock.patch.multiple(snowcover, ON=True, MODE="real", _provider=None, _provider_climate=False,
+                                              _packs=None))
+        pack = SimpleNamespace(refs={}, clock=lambda: 0.0, hour=lambda: 0, pin_home=lambda key: None,
+                               shard_of=lambda ci, cj: (ci // 16, cj // 16))
+        self.s.snow = snow.make(None, None, self.enterContext(tempfile.TemporaryDirectory()), pack)
+        field = self.s.snow.field
+        places = lambda: tuple(p and p.cell for p in field.places)
+        B, C = (46.7525, -110.985), (44.8625, -107.985)
+        P, inB, inC = (snowfield.pack_cell_of(*at) for at in ((self.LAT, self.LON), B, C))
+
+        async def run():
+            ca = self.conn(self.anchor().id)
+            ca.loop = asyncio.get_running_loop()
+            field.pin_home(self.LAT, self.LON)
+
+            async def ask(req, at, **more):
+                before = set(self.gates)
+                task = asyncio.ensure_future(ca.prepare_anchor(
+                    {**self.msg(req, "teleport"), "lat": at[0], "lon": at[1], **more}))
+                for _ in range(200):
+                    if set(self.gates) - before:
+                        break
+                    await asyncio.sleep(0.01)
+                (aid,) = set(self.gates) - before
+                return task, aid
+            with self.assertLogs(earthd.log, "ERROR"):
+                task, aid = await ask(1, B)
+                self.assertEqual(places(), (P, inB))
+                self.gates[aid].set_result(False)
+                await task
+            self.assertEqual(places(), (P, None), "failed")
+            task, _ = await ask(2, B)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(places(), (P, None), "cancelled")
+            task, aid = await ask(3, B)
+            send, ca.send = ca.send, lambda m: m.get("type") != "anchor_ready"
+            self.gates[aid].set_result(True)
+            await task
+            ca.send = send
+            self.assertEqual(places(), (P, None), "not delivered")
+            first, one = await ask(4, B)
+            second, two = await ask(5, C)
+            self.assertEqual(places(), (P, inC))
+            self.gates[one].set_result(True)
+            await first
+            self.assertEqual(places(), (P, inC), "the earlier request's end is not the later's")
+            self.gates[two].set_result(True)
+            await second
+            self.assertEqual(places(), (P, inC), "ready, not committed")
+            ca.commit_anchor(two)
+            self.assertEqual(places(), (inC, None), "committed")
+            task, aid = await ask(6, B, px=0.0, py=-1000.0)
+            south = snowfield.pack_cell_of(B[0] - 0.009, B[1])
+            self.assertNotEqual(south, inB)
+            self.assertEqual(places(), (inC, south), "the player's spot, not the anchor's origin")
+            self.gates[aid].set_result(True)
+            await task
+            await ca.prepare_anchor(self.msg(7, "view"))
+            self.assertEqual(places(), (inC, None), "the map's view asked for instead")
+            task, aid = await ask(8, B)
+            self.assertEqual(places(), (inC, inB))
+            await ca.prepare_anchor(self.msg(9, "view"))
+            self.assertEqual(places(), (inC, None), "the map's view asked for while the ground is built")
+            self.assertIn(aid, ca.anchor_pins, "its anchor is kept until its own end")
+            self.gates[aid].set_result(True)
+            await task
+            task, aid = await ask(10, B)
+            self.gates[aid].set_result(True)
+            await task
+            self.assertEqual(places(), (inC, inB))
+            for name in ("roads", "signs", "veg", "bldfar", "bldsky", "brfar", "nav", "distant_traffic",
+                         "distant_traffic_far", "radio"):
+                setattr(ca, name, None)
+            ca.reader = asyncio.StreamReader()
+            ca.reader.feed_eof()
+            await ca.run()
+            self.assertEqual(places(), (inC, None), "disconnected before the commit")
+            self.assertEqual(ca.anchor_pins, {})
         asyncio.run(run())
 
     def test_s4_failed_ground_prepare_unpins(self):

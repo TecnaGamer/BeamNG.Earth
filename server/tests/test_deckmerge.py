@@ -80,6 +80,39 @@ class DeckMergeTest(unittest.TestCase):
             merged += want is not zs
         self.assertGreater(merged, 200)         # (most cases have related pairs)
 
+    def test_envelope_and_smoothing_keep_numpy_bits(self):
+        rng = np.random.default_rng(1913)
+        for n in (0, 1, 2, 25, 511, 512, 513):
+            s = np.cumsum(rng.uniform(0, 5, n))
+            z = rng.normal(size=n)[::-1]
+            for sigma in (0.0, 2.0, 80.0):
+                with self.subTest(n=n, sigma=sigma):
+                    self.assertTrue(same([ref._smooth_pinned(z, 1.3, sigma)], [roads._smooth_pinned(z, 1.3, sigma)]))
+            z[::4] = -np.inf
+            for curve in (0.0, 0.01):
+                with self.subTest(n=n, curve=curve):
+                    self.assertTrue(same([ref._ground_envelope(s, z, 0.08, curve)],
+                                         [roads._ground_envelope(s, z, 0.08, curve)]))
+
+    def test_unrelated_parts_return_the_original_heights(self):
+        x = np.arange(12.0)
+        a = np.c_[x, x * 0.2]
+        zs = [x, x + 2.0]
+        self.assertIs(roads._merge_overlaps([a, a + [0.0, 35.0]], zs, [5.0, 5.0], [1.0, 1.0]), zs, "too far apart")
+        self.assertIs(roads._merge_overlaps([a, a + [0.0, 3.0]], zs, [5.0, 5.0], [1.0, 2.0]), zs, "two levels")
+
+    def test_float32_twin_decks_keep_their_smoothing_step(self):
+        # (10 intervals of 7.2 m: the smoothing's radius rounds to 5 samples in float32, to 6 in float64)
+        x = np.linspace(0.0, 72.0, 11, dtype=np.float32)
+        for y in (np.zeros_like(x), np.sin(x)):
+            a = np.c_[x, y]
+            lines = [a, a + np.float32([0.0, 3.0])]
+            zs = [8.0 + np.sin(x), 10.0 + np.sin(x)]
+            for rounds in (0, 1, 3):
+                args = (lines, zs, [6.0, 6.0], [1.0, 1.0], rounds)
+                with self.subTest(curved=bool(y.any()), rounds=rounds):
+                    self.assertTrue(same(ref._merge_overlaps(*args), roads._merge_overlaps(*args)))
+
     def test_ground_pins_match_numpy(self):
         rng = np.random.default_rng(7)
         found = 0

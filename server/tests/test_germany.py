@@ -222,6 +222,28 @@ class NoBordersTest(unittest.TestCase):
         self.assert_logged(logs, "country_bands.bin: checksum mismatch",
                            "country borders (country_bands.bin) unavailable")
 
+    def test_a_band_file_missing_once(self):
+        """The manifest there and the band file not to be had once: Absent for regionaldata.RETRY_S (the file not asked
+        for meanwhile), then the borders, in the same process with no cache cleared; an index there is kept."""
+        now, real, asked = [1000.0], regionaldata.file, []
+
+        def file(name):
+            asked.append(name)
+            return None if len(asked) == 1 else real(name)
+        with borders(local=borderfixtures.DIR), mock.patch.object(regionaldata, "file", file), \
+                mock.patch.object(countrybounds, "time", mock.Mock(monotonic=lambda: now[0])):
+            with self.assertLogs("countrybounds", "WARNING"):
+                self.assertIsInstance(countrybounds.bundled(), countrybounds.Absent)
+            now[0] += regionaldata.RETRY_S - 1.0
+            self.assertIsInstance(countrybounds.bundled(), countrybounds.Absent)
+            self.assertEqual(len(asked), 1, "not asked again before the delay is over")
+            now[0] += 1.0
+            idx = countrybounds.bundled()
+            self.assertEqual(idx.at(*SCHROBENHAUSEN), "DE")
+            now[0] += 10 * regionaldata.RETRY_S
+            self.assertIs(countrybounds.bundled(), idx)
+            self.assertEqual(len(asked), 2, "the index is kept")
+
     def test_an_index_that_raises(self):
         """bundled() raising (a corrupt band file, a failed write of the download): not Germany, the signature absent,
         and bundled() not asked again for germany.RETRY_S; codes_at raising the same."""
@@ -314,7 +336,9 @@ class EvictedTest(unittest.TestCase):
     def test_fetched_again_after_the_back_off(self):
         import revisit
         pages = Pages(borderfixtures.DIR)
-        with tempfile.TemporaryDirectory() as cache, borders(cache=cache, fetcher=pages):
+        now = [1000.0]
+        with tempfile.TemporaryDirectory() as cache, borders(cache=cache, fetcher=pages), \
+                mock.patch.object(germany, "time", mock.Mock(monotonic=lambda: now[0])):
             self.assertEqual(germany.contains(SCHROBENHAUSEN[1], SCHROBENHAUSEN[0]).tolist(), [True])
             self.assertEqual(pages.asked, ["manifest.json", countrybounds.FILE])
             path = regionaldata.file(countrybounds.FILE)
@@ -327,7 +351,7 @@ class EvictedTest(unittest.TestCase):
             self.assertTrue(germany.signature().endswith(germany.ABSENT), "(its RETRY_S: keys say no borders)")
             self.assertEqual(germany.contains(KONSTANZ[1], KONSTANZ[0]).tolist(), [False])
             self.assertEqual(pages.asked, ["manifest.json", countrybounds.FILE], "(nothing fetched meanwhile)")
-            germany._failed[0] -= germany.RETRY_S        # (RETRY_S over)
+            now[0] += germany.RETRY_S               # (RETRY_S over)
             self.assertEqual(germany.contains(KONSTANZ[1], KONSTANZ[0]).tolist(), [True])
             self.assertEqual(pages.asked, ["manifest.json", countrybounds.FILE, countrybounds.FILE])
             self.assertTrue(os.path.exists(path))

@@ -19,7 +19,7 @@ import roads  # noqa: E402
 
 out, lat, lon, blat, blon, alat, alon = sys.argv[1], *map(float, sys.argv[2:8])
 revisit.ON = False
-bw._s = bw._State(os.environ["BNGE_GEO_WORK_CACHE"], True, True, True, True, True, True, True)
+bw._s = bw._State(os.environ["BNGE_GEO_WORK_CACHE"], True, True, True, True, True, bw.AIRPORTS_POINTER, True)
 os.makedirs(os.path.join(out, "anchor"), exist_ok=True)
 f = geodesy.EnuFrame(alat, alon)
 for la, lo in ((lat, lon), (blat, blon)):

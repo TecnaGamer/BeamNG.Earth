@@ -90,14 +90,8 @@ def child_env(env=os.environ, frozen=None):
     and could load the bundle's libraries before the system's (libasound and its ALSA plugins must be the player's
     own): PyInstaller's saved original back, or none."""
     frozen = getattr(sys, "frozen", False) if frozen is None else frozen
-    out = dict(env)
-    if frozen and os.name != "nt":
-        orig = out.pop("LD_LIBRARY_PATH_ORIG", None)
-        if orig:
-            out["LD_LIBRARY_PATH"] = orig
-        else:
-            out.pop("LD_LIBRARY_PATH", None)
-    return out
+    import childenv
+    return childenv.external(env, "audio", frozen)
 
 
 def clean(msg):

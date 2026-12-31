@@ -49,6 +49,15 @@ D.RAY_UP = 1000          -- m above the last ground height where the fallback gr
 -- 150 mph I-10 Phoenix runs' "vehicle unstable: v = nan" under the arterial overpasses (and the car lifted onto the
 -- Deck Park Tunnel's park), 2026-11-03.
 D.HEAD_M, D.HEAD_GRADE, D.HEAD_MAX_M = 3.0, 0.15, 4.5
+-- tq 562 ("vehicle unstable" at 60 m/s in the PROBE 7a-7d legs, ~/bnge-tests/tq359probe/CRASH-ANALYSIS-tq566.md): the
+-- cause was this harness, not the mod. A straight heading-225 leg drove through the Patapsco river bed and up 10 m
+-- banks, and the placement below can end on a wall or roof top. So the driver counts (poll drive.rayFallbacks, summary
+-- rayFallbacks) the frames that used the RAY_UP fallback, and (drive.climbHits, summary climbHits) the frames whose
+-- ground rose more than the climb cap. CLIMB_CAP_M: m of ground rise per frame, default 0 = off (the count then uses
+-- CLIMB_COUNT_M, nothing is changed); cfg.maxClimb > 0 clamps the rise to it (the car does not leap onto the top).
+-- For legs that must avoid water and walls follow a road: cfg.path (a profile "path" key, or drive.py --path FILE)
+-- is a list of [lat, lon] along it; a straight heading has no such guard.
+D.CLIMB_COUNT_M = 4.5
 D.RAY_LEN = 3000         -- m of ray (a miss: castRayStatic returns >= the length)
 D.MAX_VZ = 30            -- m/s; |vz| clamp of a ground profile (slope changes, rebase frames)
 D.JUMP_M = 500           -- m between the placed and the actual position that is not a rebase: stop
@@ -192,9 +201,13 @@ end
 -- The ground under (x, y) near zRef (the last ground, or the car's height): the first static collision under
 -- zRef + the head room (ds: m moved since zRef was measured), else (the ground rose over the ray's start) under
 -- zRef + RAY_UP; nil: none. D.groundNear for the tests.
+-- 2nd result: true when the RAY_UP fallback found it (the ground rose over the head room: a bank, a wall, a roof top).
 local function groundNear(x, y, zRef, ds)
   local head = min(D.HEAD_MAX_M, D.HEAD_M + D.HEAD_GRADE * (ds or 0))
-  return groundAt(x, y, zRef + head) or groundAt(x, y, zRef + D.RAY_UP)
+  local g = groundAt(x, y, zRef + head)
+  if g then return g, false end
+  g = groundAt(x, y, zRef + D.RAY_UP)
+  return g, g ~= nil
 end
 D.groundNear = groundNear
 
@@ -352,8 +365,14 @@ function D.tick(dtReal, dtSim)
       z = s.base + alt
       vz = vz or (z - s.z) / dtSim
     else
-      local g = groundNear(s.x, s.y, s.ground, ds)
+      local g, viaFallback = groundNear(s.x, s.y, s.ground, ds)
+      if viaFallback then s.rayFallbacks = s.rayFallbacks + 1 end
       if g then
+        local cap = s.maxClimb > 0 and s.maxClimb or D.CLIMB_COUNT_M
+        if g - s.ground > cap then
+          s.climbHits = s.climbHits + 1
+          if s.maxClimb > 0 then g = s.ground + s.maxClimb end
+        end
         s.ground = g
       else
         s.falls = s.falls + 1
@@ -500,7 +519,7 @@ function D.install(cfg)
     prof = prof, km = tonumber(cfg.km), x = sx, y = sy, z = p.z, s = 0, t = 0, path = path,
     ground = g, base = g, clearance = tonumber(cfg.clearance) or max(0.05, min(5, p.z - g)),
     cmd = h0, hOff = 0, frame = 0, lastTick = D.clock(), installMs = D.clock(), lastPoll = D.clock(),
-    falls = 0, resets = 0, rebases = 0, resyncs = 0, jumps = 0, vSum = 0, vProfSum = 0, vN = 0, placed = 0, lastSpeed = 0,
+    falls = 0, rayFallbacks = 0, climbHits = 0, maxClimb = tonumber(cfg.maxClimb) or 0, resets = 0, rebases = 0, resyncs = 0, jumps = 0, vSum = 0, vProfSum = 0, vN = 0, placed = 0, lastSpeed = 0,
     vehId = veh:getID(), done = false, reason = nil, skip = false, rebaseFrame = nil,
   }
   -- from here on uninstall() undoes every step, also when one of them fails
@@ -554,7 +573,7 @@ function D.pollTable()
     wallMs = D.clock and s.installMs and (D.clock() - s.installMs) or 0,
     frames = { ms = f.ms, flags = f.flags, under = f.under, dropped = f.dropped },
     drive = { s = s.s, t = s.t, x = s.x, y = s.y, z = s.z, heading = s.cmd, done = s.done, reason = s.reason,
-      error = s.error, endMs = s.endMs, falls = s.falls, resets = s.resets, rebases = s.rebases, resyncs = s.resyncs, jumps = s.jumps,
+      error = s.error, endMs = s.endMs, falls = s.falls, rayFallbacks = s.rayFallbacks, climbHits = s.climbHits, resets = s.resets, rebases = s.rebases, resyncs = s.resyncs, jumps = s.jumps,
       vSum = s.vSum, vProfSum = s.vProfSum, vN = s.vN },
   }
   -- the terrain under the car (a bridge: the car well above it; a tunnel: well below; tools/bridgefps.py)

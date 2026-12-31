@@ -18,7 +18,9 @@ import fast  # noqa: E402
 class RequireTest(unittest.TestCase):
     def test_shipped_kernel_meets_server_calls(self):
         server = Path(fast.__file__).parent
-        fast.require(fast.MIN_VERSION, "server startup")
+        # (the server's own startup guard: version, far lease and species interfaces; fast.require alone passed a
+        # species-less 702, Codex slice B r1 P2)
+        fast.require_far_lease("server startup")
         for path in sorted(server.glob("*.py")):
             src = path.read_text(encoding="utf-8")
             if "fast" not in src:
@@ -50,6 +52,137 @@ class RequireTest(unittest.TestCase):
             with self.subTest(fields=sorted(fields)), mock.patch.object(fast, "_ef", module), \
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
+
+    def test_startup_wants_745_and_the_species_interface(self):
+        """F2 (Codex on PR #1545): species.rs rode the 702 rebuild (shared with tq334's ledger), and a version number
+        alone cannot tell a binary with the species kernels from one without, so the startup guard also names
+        SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
+        tq557: the decision digests, decisions.SLICE_NATIVE) was the startup minimum of the isolation release, 704 (rail_seg_hits, PR #1718) the next
+        one, 710 (the road train with its drives' and pictures' fixes, 2026-12-27; 708 and 709 were never released) the one after, 711 (that day's reviewed branches together) and 712 (the winter road kernels) never shipped alone, nor did 716 with both, 717 (the lanes of 2026-12-28 with it) came next, 718 (Rust wave 3) never
+        shipped alone, 726 (it with the joined lanes, PRs #2309 and #2310) came next, then 728 (the fourth tunnel batch,
+        PR #2313; 727 was never released), 729 (the bridge landing with PR #2319), 734 (PR #2224), 735 (the lanes
+        through roads, PR #2373, with tq 781), 736 (with the tunnel batch of
+        PR #2389, never shipped), 737 (the Rust waves 6 to 10, PR #2381), 738 (the launcher and
+        add-on ports), 739 (the outside contributors' batch), 740 (the
+        ninth bridge batch, shipped with 742), 742 (the highway signs' ports, PRs #2411 to #2419, and
+        the terrain shadow fit, PR #2422), 743 (STOCK_ASSETS_ABI 2, PROVISIONAL_ABI 1 and SCHED_ABI 1,
+        PRs #2434, #2436 and #2437; FAR_RESTORE_ABI, FAR_DELTA_ABI, FAR_SIGHT_ABI and FAR_PUMP_ABI 1, PRs #2438,
+        #2441, #2442 and #2447; BRIDGE_LANE_ABI, DECK_SPANS_ABI and BRIDGE_STEPS_ABI 1, PRs #2449, #2450 and #2452)
+        744 (WARM_POLICY_ABI, TEXTURE_GUTTER_ABI, SKIRT_UV_ABI and ROCK_MASK_ABI 1, PRs #2482 and #2485 to #2487)
+        and 745 (TUNNEL_SHAPE_ABI 2, the fifth tunnel batch, PR #2389) is it now."""
+        def ef(**kw):
+            kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
+            return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
+                                         FAR_LEASE_ABI=1, **kw)
+        self.assertEqual(fast.MIN_VERSION, 745)
+        self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
+        for module, ok in ((ef(VERSION=745, SPECIES_ABI=1), True), (ef(VERSION=745), False),
+                           (ef(VERSION=745, SPECIES_ABI=2), False), (ef(VERSION=744, SPECIES_ABI=1), False),
+                           (ef(VERSION=700), False)):
+            with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
+                if ok:
+                    fast.require_far_lease("the world server")
+                else:
+                    with self.assertRaisesRegex(fast.NativeMissing, "species interface"):
+                        fast.require_far_lease("the world server")
+
+    def test_startup_wants_the_footbridge_landings(self):
+        """PR #1605's review: the road train's 710 lacks footlanding.rs, and its number passed the startup guard, so the
+        first tile with a drawn walkway bridge failed with an AttributeError. fast.LATE_KERNELS names the two."""
+        import footbridges
+        def kernel(*_a):
+            return None
+        for have, ok in ((dict(foot_landing_points=kernel, foot_landing=kernel), True), ({}, False),
+                         (dict(foot_landing_points=kernel), False)):
+            module = types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
+                                           VERSION=fast.MIN_VERSION, FAR_LEASE_ABI=1, SPECIES_ABI=1, **have)
+            with self.subTest(have=sorted(have)), mock.patch.object(fast, "_ef", module):
+                if ok:
+                    fast.require_far_lease("the world server")
+                    continue
+                with self.assertRaisesRegex(fast.NativeMissing, "lacks .*foot_landing"):
+                    fast.require_far_lease("the world server")
+                with self.assertRaises(fast.NativeMissing):
+                    footbridges._edges(None, None, None, None, 1., (0, 0, 1, 1), (), None)
+
+    def test_shipped_binary_checks_use_the_startup_guard(self):
+        """Codex slice B r1 P2: the checked-in binary's preflight (quality.yml runs test_shipped_kernel_meets_server_calls
+        before rebuilding) and the quality gate checked fast.require only: a species-less 702 passed them, though the
+        server refuses it at start (require_far_lease). Both use the startup guard now."""
+        stale = types.SimpleNamespace(VERSION=fast.MIN_VERSION, FAR_LEASE_ABI=fast.FAR_LEASE_ABI,
+                                      road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2)
+        with mock.patch.object(fast, "_ef", stale), self.assertRaisesRegex(fast.NativeMissing, "species interface"):
+            self.test_shipped_kernel_meets_server_calls()
+        gate = (Path(fast.__file__).parents[1] / "tools" / "quality_gate.py").read_text(encoding="utf-8")
+        self.assertIn('fast.require_far_lease("quality gate")', gate)
+        self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
+
+    def test_lib_rs_names_species_abi_and_745(self):
+        import re
+        src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
+        self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
+                         ["745"])
+        self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
+                         [str(getattr(fast, "SPECIES_ABI", None))])
+
+    def test_an_older_tunnel_kernel_is_refused(self):
+        """An older module has the same tunnel_sections_buried with other floors: refused by TUNNEL_SHAPE_ABI with the
+        rebuild message, before any call (never an AttributeError)."""
+        import re
+        lib = (Path(fast.__file__).parents[1] / "native" / "earthfast" / "src" / "lib.rs").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'm\.add\("TUNNEL_SHAPE_ABI", (\d+)\)', lib), [str(fast.ROAD_ABIS["TUNNEL_SHAPE_ABI"])])
+        for module in (None, types.SimpleNamespace(VERSION=9999), types.SimpleNamespace(VERSION=9999, TUNNEL_SHAPE_ABI=1)):
+            with mock.patch.object(fast, "_ef", module), self.assertRaises(fast.NativeMissing) as got:
+                fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sill")
+            self.assertIn(fast.REBUILD, str(got.exception))
+        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=2)):
+            fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sill")
+
+    def test_road_interfaces_by_name(self):
+        """A module of another branch with the same VERSION is refused at the server's start, not cell by cell."""
+        old = types.SimpleNamespace(VERSION=fast.MIN_VERSION, SNAP_JUNCTIONS_ABI=2)
+        with mock.patch.object(fast, "_ef", old), self.assertRaisesRegex(fast.NativeMissing, "OSM_WAY_LANES_ABI 1.*none"):
+            fast.road_api()
+        old.OSM_WAY_LANES_ABI = 1
+        for name in ("UNDERPASS_ABI", "WIDTH_REJECTED_ABI"):    # (roads through a lowered junction; ramps' widths)
+            with mock.patch.object(fast, "_ef", old), self.assertRaisesRegex(fast.NativeMissing, f"{name} 2.*none"):
+                fast.road_api()
+            setattr(old, name, 1)                               # (a module before the bridges' ends, and ramps alone)
+            with mock.patch.object(fast, "_ef", old), self.assertRaisesRegex(fast.NativeMissing, f"{name} 2.*1"):
+                fast.road_api()
+            setattr(old, name, 2)
+        for lane in (None, 4.0):        # (the Autobahn signs of a module before the 3.7 m lanes, GitHub #1785)
+            if lane:
+                old.AUTOBAHN_LANE_M = lane
+            with mock.patch.object(fast, "_ef", old), \
+                    self.assertRaisesRegex(fast.NativeMissing, f"AUTOBAHN_LANE_M 3.7.*{lane or 'none'}"):
+                fast.road_api()
+        old.AUTOBAHN_LANE_M = 3.7
+        for shape in (None, 0):         # (the tunnel floors of a module before the fourth tunnel batch, GitHub #1059)
+            if shape is not None:
+                old.TUNNEL_SHAPE_ABI = shape
+            with mock.patch.object(fast, "_ef", old), \
+                    self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI {fast.ROAD_ABIS['TUNNEL_SHAPE_ABI']}.*{'none' if shape is None else shape}"):
+                fast.road_api()
+        old.TUNNEL_SHAPE_ABI = 2
+        for name, want in (("BRIDGE_ENDS_ABI", 3), ("RAIL_DECKS_ABI", 1)):  # (a module before the eighth bridge batch)
+            for have in (None, *range(want)):
+                if have is not None:
+                    setattr(old, name, have)
+                with mock.patch.object(fast, "_ef", old), \
+                        self.assertRaisesRegex(fast.NativeMissing, f"{name} {want}.*{'none' if have is None else have}"):
+                    fast.road_api()
+            setattr(old, name, want)
+        with mock.patch.object(fast, "_ef", old), \
+                self.assertRaisesRegex(fast.NativeMissing, "ROADEND_CIRCLES_ABI 1.*none"):
+            fast.road_api()
+        old.ROADEND_CIRCLES_ABI = 1
+        with mock.patch.object(fast, "_ef", old):
+            fast.road_api()
+        with mock.patch.object(fast, "_ef", None), self.assertRaises(fast.NativeMissing):
+            fast.road_api()
+        earthd = (Path(fast.__file__).parent / "earthd.py").read_text(encoding="utf-8")
+        self.assertIn("        fast.road_api()\n", earthd)
 
     def test_require(self):
         saved = fast._ef
@@ -99,6 +232,7 @@ class FastTest(unittest.TestCase):
         js = veg.JsonRows(fast._ef.veg_rows_json(*(np.ascontiguousarray(c, np.int64 if i == 0 else np.float64)
                                                    for i, c in enumerate(cols))))
         js.n = n
+        js.used = veg._sparse_used(cols[0])     # (as _tile_rows: New Zealand's and the natural groups its rows use)
         with tempfile.TemporaryDirectory() as tmp:
             a = veg.write_tile(tmp, "/v", 1, 0, 0, rows)
             with open(os.path.join(tmp, "veg_1_0_0.json")) as fh:
@@ -125,7 +259,7 @@ class FastTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in json.loads(flat_got).items() if k not in ("audio", "biome")},
                          json.loads(flat_want))
         doc = json.loads(flat_got)
-        self.assertEqual((doc["groups"], doc["stride"]), (veg.groups_list(), veg.FLAT_STRIDE))
+        self.assertEqual((doc["groups"], doc["stride"]), (veg.tile_groups(cols[0]), veg.FLAT_STRIDE))
         self.assertEqual(doc["flat"], [v for r in json.loads(got)["items"] for v in r])
 
 

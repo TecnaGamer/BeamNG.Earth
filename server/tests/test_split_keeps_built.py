@@ -14,7 +14,7 @@ import roadlayercache as rc  # noqa: E402
 
 # Carried over by split: each describes the data joined into the layer, which the split's sections inherit unchanged
 # (the builds the sections' tag columns came from; nodes are points from the shards, not the lines).
-KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes")
+KEPT = ("_lanes_built", "_rails_built", "_osm_built", "_rail_nodes", "_sign_nodes")
 # Not carried over:
 DROPPED = {
     # (the slip roads' joints made from the unsplit layer's features and lines while it was split, kept on the source
@@ -24,9 +24,6 @@ DROPPED = {
     # of the same cell, >= 1 after its joins, in the memos keyed by cell and revision: roadsys._Cells.table,
     # paintlist._cell_key)
     "_road_revision",
-    # (marks the OSM road tags' build: mapdata._dec_store keeps a decode only with it, and the neighbour cells a split
-    # reads are not checked for their joins yet)
-    "_osm_built",
 }
 
 
@@ -71,6 +68,49 @@ class SplitKeepsBuilt(unittest.TestCase):
         self.assertTrue("_lane_section_joints" in f.__dict__, "split made the source's joints")
         for k in sorted(DROPPED):
             self.assertFalse(k in g.__dict__, f"{k} carried over")
+
+    def test_a_split_cell_is_kept_but_no_product_of_it(self):
+        """The decode of a split cell goes to roadlayercache, with its neighbours' stamps, and comes back as it was;
+        a product with a read list of its own (roadsurf3's lane graphs) is not made from it: those neighbours are not
+        on its list."""
+        import tempfile
+        from unittest import mock
+        import mapcells
+        import mapdata
+        f = joined()
+        g = lanesections.split(f, FRAME)
+        key, near = mapcells.CellKey(14, 100, 200), "14/101/200"
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md.rail_tags = md.lane_tags = None
+        md.osm_tags_build = lambda: "W1"
+        stamps = {str(key): "1 1", near: "2 2"}
+        md._dec_stamp = lambda layer, cell: stamps.get(cell)
+        md._mirror_note = lambda n: None
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rc, "ASYNC", False):
+            d = os.path.join(tmp, "200.dec")
+            md._dec_dir = lambda key, layer: d
+            md._dec_store(key, "roads", "k", g, [(near, False)], {"osm_tags": "W1"})
+            self.assertFalse(rc.has(d, "k"), "kept on a neighbour not read whole")
+            md._dec_store(key, "roads", "k", g, [(near, True)], {"osm_tags": "W1"}, {near: "1 9"})
+            self.assertFalse(rc.has(d, "k"), "kept though its neighbour's file was written again after it was read")
+            md._dec_store(key, "roads", "k", g, [(near, True)], {"osm_tags": "W2"})
+            self.assertFalse(rc.has(d, "k"), "kept under another build's key")
+            md._dec_store(key, "roads", "k", g, [(near, True)], {"osm_tags": "W1"}, {near: "2 2"})
+            back = md._dec_load(key, "roads", "k")
+            self.assertIsNotNone(back, "a split cell not kept")
+            self.assertEqual(list(back.attrs), list(g.attrs))
+            for name in g.attrs:
+                a, b = g.attrs[name], back.attrs[name]
+                self.assertEqual((a.dtype, repr(a.tolist())), (b.dtype, repr(b.tolist())), name)
+            self.assertEqual((g.lonlat.tobytes(), g.en.tobytes()), (back.lonlat.tobytes(), back.en.tobytes()))
+            self.assertEqual(back.__dict__["_osm_built"], "W1")
+            stamps[near] = "3 3"
+            self.assertIsNone(md._dec_load(key, "roads", "k"), "its neighbour's file changed")
+            md._dec_store(key, "roads", "k", g, [(near, True)], {"osm_tags": "W1"})
+            self.assertIsNotNone(md._dec_load(key, "roads", "k"), "not kept again with the neighbour's new file")
+        for layer in (g, back):
+            self.assertFalse(md.roads_complete(key, layer))
+        self.assertTrue(md.roads_complete(key, f), "an unsplit layer's products are kept as before")
 
     def test_absent_state_stays_absent(self):
         f = merged()

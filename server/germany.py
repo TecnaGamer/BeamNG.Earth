@@ -112,6 +112,24 @@ def contains(lon, lat):
     return out
 
 
+def code_at(lat, lon):
+    """The country code of one point (countrybounds' at; None: no hit, no border data) for output outside Germany that
+    depends on the borders (buildings._in_india), with contains()'s care: a lookup that fails is None, backs off
+    (_fail) and faults the build asking, now and for the back-off after (revisit.fault). Never raises."""
+    idx = _index()
+    if idx is None:
+        import revisit
+        revisit.fault()
+        return None
+    try:
+        code = idx.at(float(lat), float(lon))
+    except Exception as e:
+        _fail(e)
+        return None
+    _failed[1] = 0
+    return code
+
+
 def de_at(frame, x, y):
     """contains() for frame-local metres (geodesy.EnuFrame east, north)."""
     lat, lon, _ = frame.enu_to_geodetic(np.asarray(x, np.float64), np.asarray(y, np.float64), 0.0)
@@ -126,8 +144,8 @@ def effective_country(country, inside):
 def signature():
     """The border data Germany's lookups use, for the cache keys of German output (designs.cache_parts):
     countrybounds.signature() (its algorithm and the regional build's stamp), with ABSENT where the index is
-    countrybounds.Absent or could not be had: countrybounds keeps an Absent for a stamp for the process's life (a
-    manifest that came without its band file), and tiles built then must not be taken for ones built with the borders.
+    countrybounds.Absent or could not be had: countrybounds answers Absent under a stamp while its band file is missing
+    (a manifest that came without it), and tiles built then must not be taken for ones built with the borders.
     Asking it fetches the border data where it is not on disk yet (the key needs the data it names). Never raises."""
     idx = _index()
     try:

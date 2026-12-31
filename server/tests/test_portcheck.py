@@ -404,6 +404,87 @@ pcommon.write_json(os.path.join(fan, whodir + ".json"), rec)
 """
 
 
+class PresaltLidarTest(Base):
+    """tq557 iso-I: a tree with revisit.ISO_TAG reads RoadZ's lidar answers under roadz/v*/<dem>/<ISO_TAG>/; the
+    work copy (never the corpus) gets a pre-salt corpus's answers there, where the tree has none of its own."""
+
+    def put(self, *parts, data=b"x"):
+        p = os.path.join(self.a, *parts)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def test_carried_under_the_tag(self):
+        dem = ("roadz", "v3", "dem2-5-abc")
+        self.put(*dem, "lidar", "14", "1", "2.npz", data=b"npz")
+        self.put(*dem, "lidar", "14", "1", "2.npz.gaps.json", data=b"[]")
+        self.put(*dem, "lidar-nogaps", "14", "1", "2.npz")
+        self.put(*dem, "iso1", "dedecks-k", "14", "1", "2.npz", data=b"own")     # (the tree's own: kept)
+        self.put(*dem, "dedecks-k", "14", "1", "2.npz", data=b"old")
+        self.put(*dem, "iso0", "lidar", "14", "1", "3.npz")                     # (another epoch's: never carried)
+        self.put(*dem, "stray.json")
+        self.put("roadz", "v3", "ept", "NY", "ept-hierarchy", "0.json")           # (no DEM folder: untouched)
+        self.put("roadz", "v3", "ign", "14", "1", "2.npz")
+        got = build.carry_presalt_lidar(self.a, "iso1")
+        self.assertEqual(got, ["roadz/v3/dem2-5-abc/iso1/lidar", "roadz/v3/dem2-5-abc/iso1/lidar-nogaps"])
+        tagged = os.path.join(self.a, *dem, "iso1")
+        with open(os.path.join(tagged, "lidar", "14", "1", "2.npz"), "rb") as f:
+            self.assertEqual(f.read(), b"npz")
+        self.assertTrue(os.path.isfile(os.path.join(tagged, "lidar", "14", "1", "2.npz.gaps.json")))
+        with open(os.path.join(tagged, "dedecks-k", "14", "1", "2.npz"), "rb") as f:
+            self.assertEqual(f.read(), b"own")
+        self.assertFalse(os.path.exists(os.path.join(tagged, "iso0")))
+        self.assertFalse(os.path.exists(os.path.join(tagged, "stray.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.a, *dem, "lidar", "14", "1", "2.npz")))   # (left in place)
+        self.assertEqual(build.carry_presalt_lidar(self.a, "iso1"), [])         # (a second call: nothing more)
+
+    def test_no_tag_or_no_roadz(self):
+        self.put("roadz", "v3", "dem2-5-abc", "lidar", "14", "1", "2.npz")
+        self.assertEqual(build.carry_presalt_lidar(self.a, None), [])
+        self.assertEqual(os.listdir(os.path.join(self.a, "roadz", "v3", "dem2-5-abc")), ["lidar"])
+        self.assertEqual(build.carry_presalt_lidar(self.b, "iso1"), [])
+
+    def test_build_carries_offline_only(self):
+        """build(): offline, into the work copy (with the tree's tag); online (the fill) never."""
+        seen = []
+
+        def carry(work, tag):
+            seen.append((work, tag))
+            return []
+        for online in (False, True):
+            seen.clear()
+            out = os.path.join(self.tmp, f"out{online}")
+            os.makedirs(out)
+            a = mock.Mock(online=online, places=None, cache=self.a, out=out, server_dir="TREE")
+            with tempfile.TemporaryDirectory(prefix=".portcheck-build-", dir=out) as stage, \
+                    mock.patch.object(pcommon, "places", lambda n: []), \
+                    mock.patch.object(pcommon, "work_copy", lambda c, d: os.makedirs(d) or d), \
+                    mock.patch.object(build, "tree_iso_tag", lambda d: "iso1" if d == "TREE" else None), \
+                    mock.patch.object(build, "carry_presalt_lidar", carry):
+                self.assertEqual(build.build(a, stage), 0)
+                self.assertEqual(seen, [] if online else [(os.path.join(stage, "work-cache"), "iso1")])
+
+    def test_tree_iso_tag(self):
+        sys.path.insert(0, str(ROOT / "server"))
+        import revisit
+        self.assertEqual(build.tree_iso_tag(str(ROOT / "server")), getattr(revisit, "ISO_TAG", None))
+        for body, want in (("X = 1\n", None), ("ISO_TAG = 'iso7'\n", "iso7")):
+            d = os.path.join(self.tmp, want or "none")
+            os.makedirs(d)
+            with open(os.path.join(d, "revisit.py"), "w") as f:
+                f.write(body)
+            self.assertEqual(build.tree_iso_tag(d), want)
+        d = os.path.join(self.tmp, "bad")
+        os.makedirs(d)
+        with open(os.path.join(d, "revisit.py"), "w") as f:
+            f.write("ISO_TAG = '../x'\n")
+        with self.assertRaises(SystemExit):
+            build.tree_iso_tag(d)
+        with self.assertRaises(SystemExit):
+            build.tree_iso_tag(os.path.join(self.tmp, "missing"))
+
+
 class FanoutTest(Base):
     """build.py --fanout's schedules (run_schedule, merge_fanout) on a stand-in planner: one fresh process per cell, in
     the stated order, serial ones one after another and parallel ones all at once; an order-dependent planner differs
@@ -1045,6 +1126,7 @@ class GeoTilesTest(Base):
                           revisit="frozen", tiles=tiles, fanout=None, warm=None, script=None)
             with tempfile.TemporaryDirectory(prefix=".portcheck-build-", dir=out) as stage, \
                     mock.patch.object(build.subprocess, "run", child), \
+                    mock.patch.object(build, "tree_iso_tag", lambda d: None), \
                     mock.patch.object(pcommon, "work_copy", lambda c, d: os.makedirs(d) or d), redirect_stdout(io.StringIO()):
                 self.assertEqual(build.build(a, stage), 0)
         run(self.a, 1)
@@ -1327,6 +1409,403 @@ class DepmapTest(Base):
         for kw in ({"helper": "_renamed"}, {"helper": "_renamed", "call": "_renamed"}):
             with self.subTest(kw=kw), self.assertRaisesRegex(ValueError, "stale allowlist"):
                 depmap.report(self._srv(**kw))
+
+
+class FreezeAfterInitTest(Base):
+    """tq572: a build's weekly datasets are decided before its first read (as earthd), else a cold cache's first reads
+    find them undecided: stand-in ring cells (mapdata rule G), short plans. child() run with stand-in server modules
+    up to its first anchor: the order of init, freeze, wait and anchor."""
+
+    class Stop(Exception):
+        pass
+
+    def _run(self, retry=None, md=True):
+        import types
+        events = []
+
+        def waiter():
+            events.append("wait")
+
+        def freeze():
+            events.append("freeze")
+            return waiter
+        s = types.SimpleNamespace(md=None)       # (blockworker._s: its map data made by init)
+
+        def init(*a, late=False):
+            events.append("init_late" if late else "init")
+            s.md = types.SimpleNamespace(freeze_manifests=freeze) if md else None
+
+        def anchor(*a):
+            events.append("anchor")
+            raise self.Stop()
+        s.anchor = anchor
+        bw = types.SimpleNamespace(init=init, init_late=lambda *a: init(*a, late=True), AIRPORTS_POINTER=None, _s=s)
+
+        class PlanCache:
+            def store(self, *a, **k):
+                return True
+
+        class Frame:
+            def __init__(self, lat, lon):
+                pass
+
+            def enu_to_geodetic(self, x, y, z):
+                return np.asarray(x) * 1e-5, np.asarray(y) * 1e-5, z
+        fakes = {
+            "npyguard": types.SimpleNamespace(apply=lambda: None),
+            "blockworker": bw,
+            "earthd": types.SimpleNamespace(raise_open_files=lambda: None),
+            "geodesy": types.SimpleNamespace(EnuFrame=Frame),
+            "mapcells": types.SimpleNamespace(cells_for_bbox=lambda *a: []),
+            "plancache": types.SimpleNamespace(PlanCache=PlanCache, STAGE_ON=False),
+            "revisit": types.SimpleNamespace(fault=lambda *a, **k: None, __file__="revisit.py"),
+            "roads": types.SimpleNamespace(),
+            "mapdata": types.SimpleNamespace(),
+            "netfetch": types.SimpleNamespace(FetchError=IOError, Offline=type("Offline", (IOError,), {})),
+            "dem": types.SimpleNamespace(DemUnavailable=IOError),
+            "rangeread": types.SimpleNamespace(RangeError=IOError),
+            "overture": types.SimpleNamespace(OvertureError=IOError),
+        }
+        place = {"lat": 1.0, "lon": 2.0, "plan_half_m": 100}
+        a = types.SimpleNamespace(server_dir=self.tmp, places="p", stage_share=None, tiles=None, run="r1",
+                                  build_token=None, out=self.a, cell=None, retry=retry, retry_round=1, revisit="off",
+                                  script=None, online=False, cache=self.b)
+        path = list(sys.path)
+        try:
+            with mock.patch.dict(sys.modules, fakes), mock.patch.dict(os.environ), \
+                    mock.patch.object(pcommon, "places", lambda n: [("p", place)]), self.assertRaises(self.Stop):
+                build.child(a)
+        finally:
+            sys.path[:] = path
+        return events
+
+    def test_ordinary_child_freezes_and_waits_before_the_first_anchor(self):
+        self.assertEqual(self._run(), ["init", "freeze", "wait", "anchor"])
+
+    def test_retry_child_freezes_and_waits_before_the_first_anchor(self):
+        self.assertEqual(self._run(retry="14/1/2"), ["init_late", "freeze", "wait", "anchor"])
+
+    def test_no_map_data_skips_the_freeze(self):
+        self.assertEqual(self._run(md=False), ["init", "anchor"])
+        self.assertEqual(self._run(retry="14/1/2", md=False), ["init_late", "anchor"])
+
+
+class ChildClassifies(Base):
+    """An offline place that came out short: INCOMPLETE only for inputs the offline fetcher refused, an error in the
+    tree's code is a failure (guard review 2026-12-29, P2). child() with this tree's netfetch, revisit, dem, overture and
+    rangeread, the rest stand-ins; one map cell, whose read (cell) or plan (prepare) does what the test says."""
+
+    def _run(self, cell=None, prepare=None):
+        """(child's exit code or its RuntimeError's text, what it printed)."""
+        import types
+
+        class Layer(list):
+            pass
+
+        class Cell(str):
+            def bounds(self):
+                return 0.0, 0.0, 1.0, 1.0
+
+        class PlanCache:
+            def store(self, key, plans, keeps, covers, opens, decks=None, persist=False):
+                return True
+
+            def _path(self, key):
+                return plan
+        plan = os.path.join(self.tmp, "plan.npz")
+        open(plan, "w").close()
+
+        def do(what):
+            """miss: an input refused offline; swallowed, bug: the code's own error, caught and faulted or not."""
+            import netfetch
+            import revisit
+            for w in what or ():
+                if w == "miss":
+                    try:
+                        try:
+                            open(os.path.join(self.tmp, "not-cached"))
+                        except FileNotFoundError:       # (as a cache's miss: the refusal inside its handler)
+                            raise netfetch.Offline("offline: https://u:pw@example.org/x")
+                    except netfetch.FetchError:
+                        pass
+                elif w == "swallowed":
+                    try:
+                        {}["planner"]
+                    except KeyError:
+                        revisit.fault()
+                elif w == "bug":
+                    {}["planner"]
+                elif w == "raise miss":
+                    raise netfetch.Offline("offline: https://example.org/x")
+
+        def md_cell(k, **kw):
+            do(cell)
+            return types.SimpleNamespace(layers={"roads": Layer()})
+
+        def g_prepare(la, lo):
+            before = revisit_faults()
+            do(prepare)
+            PlanCache().store((14, 1, 2), None, None, None, None, persist=revisit_faults() == before)
+
+        def revisit_faults():
+            return sys.modules["revisit"].faults()
+        md = types.SimpleNamespace(cell=md_cell, versions=lambda: {}, freeze_manifests=lambda: lambda: None)
+        g = types.SimpleNamespace(prepare=g_prepare)
+        bw = types.SimpleNamespace(init=lambda *a: None, AIRPORTS_POINTER=None,
+                                   _s=types.SimpleNamespace(md=md, anchor=lambda *a: (g, None)))
+        fakes = {
+            "npyguard": types.SimpleNamespace(apply=lambda: None),
+            "blockworker": bw,
+            "earthd": types.SimpleNamespace(raise_open_files=lambda: None),
+            "mapcells": types.SimpleNamespace(cells_for_bbox=lambda *a: [Cell("14/1/2")]),
+            "plancache": types.SimpleNamespace(PlanCache=PlanCache, STAGE_ON=False, plans_format=lambda: 1),
+            "roads": types.SimpleNamespace(FACTS_FORMAT=1),
+            "mapdata": types.SimpleNamespace(),
+        }
+        a = types.SimpleNamespace(server_dir=str(ROOT / "server"), places="p", stage_share=None, tiles=None, run="r1",
+                                  build_token=None, out=self.a, cell=None, retry=None, revisit="off", script=None,
+                                  online=False, cache=self.b, fanout=None, hide=None, served_from=None)
+        place = {"lat": 1.0, "lon": 2.0, "plan_half_m": 100, "plan_cells": ["14/1/2"]}
+        path, buf = list(sys.path), io.StringIO()
+        try:        # (patch.dict: the server's modules imported here are gone again after it, with what Misses put in)
+            with mock.patch.dict(sys.modules, fakes), mock.patch.dict(os.environ), redirect_stdout(buf), \
+                    mock.patch.object(pcommon, "places", lambda n: [("p", place)]):
+                for m in ("netfetch", "revisit", "dem", "overture", "rangeread"):
+                    sys.modules.pop(m, None)
+                try:
+                    return build.child(a), buf.getvalue()
+                except RuntimeError as ex:
+                    return str(ex), buf.getvalue()
+        finally:
+            sys.path[:] = path
+
+    def test_whole(self):
+        self.assertEqual(self._run()[0], 0)
+
+    def test_refused_input_is_incomplete(self):
+        for kw in ({"cell": ["miss"]}, {"prepare": ["miss"]}, {"cell": ["raise miss"]}):
+            with self.subTest(kw=kw):
+                got, said = self._run(**kw)
+                self.assertEqual(got, build.INCOMPLETE)
+                self.assertIn("p: corpus incomplete: ", said)
+                self.assertIn("https://example.org", said)
+                self.assertNotIn("_noted", said)        # (the sites named are the tree's)
+                self.assertNotIn("pw", said)
+
+    def test_error_in_the_code_is_a_failure(self):
+        for kw in ({"cell": ["swallowed"]}, {"prepare": ["swallowed"]}, {"cell": ["bug"]}, {"prepare": ["bug"]},
+                   {"cell": ["miss", "swallowed"]}, {"prepare": ["miss", "swallowed"]}, {"cell": ["miss", "bug"]}):
+            with self.subTest(kw=kw):
+                got, said = self._run(**kw)
+                self.assertIsInstance(got, str, said)
+                self.assertNotIn("corpus incomplete", said)
+        self.assertIn("errors in the code: KeyError at test_portcheck.py:", self._run(cell=["miss", "swallowed"])[0])
+
+
+class OneWeek(unittest.TestCase):
+    """build.py: one week for every place of a fill (keep_pins), and a corpus short of an input told apart from a
+    failure (INCOMPLETE; 2026-12-29)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.cache = os.path.join(self.tmp, "cache")
+        os.makedirs(self.cache)
+
+    def _pin(self, name, week):
+        d = os.path.join(self.cache, "pagesdata", name)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            json.dump({"built": week}, f)
+
+    def _weeks(self):
+        return {p.parent.name: json.loads(b)["built"] for p, (b, _m) in build.read_pins(self.cache).items()}
+
+    def test_a_refreshed_pin_is_put_back_and_a_new_dataset_kept(self):
+        self._pin("osmtags", "w1")
+        pins = build.read_pins(self.cache)
+        self._pin("osmtags", "w2")
+        self._pin("lanes", "w2")
+        pins, back = build.keep_pins(self.cache, pins)
+        self.assertEqual((self._weeks(), back), ({"osmtags": "w1", "lanes": "w2"}, ["osmtags"]))
+        self._pin("lanes", "w3")
+        self.assertEqual(build.keep_pins(self.cache, pins)[1], ["lanes"])
+        self.assertEqual(self._weeks(), {"osmtags": "w1", "lanes": "w2"})
+
+    def _build(self, rcs, online=False, new_week=False):
+        """build() with the place processes' exit codes rcs (an exception: raised there), each refreshing the pin: (exit
+        code, weeks each read)."""
+        import types
+        read = []
+
+        def run(cmd, **k):
+            read.append(self._weeks().get("osmtags"))
+            work = Path(cmd[cmd.index("--cache") + 1], "pagesdata", "osmtags", "manifest.json")
+            self.work_week = json.loads(work.read_text())["built"] if work.exists() else None
+            self._pin("osmtags", f"new{len(read)}")
+            if isinstance(rcs[len(read) - 1], BaseException):
+                raise rcs[len(read) - 1]
+            return types.SimpleNamespace(returncode=rcs[len(read) - 1])
+        a = types.SimpleNamespace(online=online, new_week=new_week, cache=self.cache, out=os.path.join(self.tmp, "o"),
+                                  places="", server_dir=self.tmp, warm=None, fanout=None, stage_share=None,
+                                  revisit="off", tiles=None, script=None)
+        os.makedirs(a.out, exist_ok=True)
+        with mock.patch.object(pcommon, "places", lambda n: [(f"p{i}", {}) for i in range(len(rcs))]), \
+                mock.patch.object(pcommon, "work_copy", lambda s, d: self.cache if online else os.path.join(self.tmp, "w")), \
+                mock.patch.object(pcommon, "publish_place", lambda *x: None), \
+                mock.patch.object(build, "tree_iso_tag", lambda d: None), \
+                mock.patch.object(build.subprocess, "run", run), mock.patch("builtins.print"):
+            return build.build(a, self.tmp), read
+
+    def test_every_place_of_a_fill_reads_one_week(self):
+        self._pin("osmtags", "w1")
+        self.assertEqual(self._build([0, 0, 0], online=True), (0, ["w1"] * 3))
+        self.assertEqual(self._weeks(), {"osmtags": "w1"})
+
+    def test_new_week_drops_the_pins_once(self):
+        self._pin("osmtags", "w1")
+        self.assertEqual(self._build([0, 0, 0], online=True, new_week=True), (0, [None, "new1", "new1"]))
+
+    def test_a_stopped_fill_keeps_the_old_week(self):
+        for new_week in (False, True):
+            with self.subTest(new_week=new_week):
+                self._pin("osmtags", "w1")
+                with self.assertRaises(KeyboardInterrupt):
+                    self._build([0, KeyboardInterrupt()], online=True, new_week=new_week)
+                self.assertEqual(self._weeks(), {"osmtags": "w1"})
+                self.assertEqual(os.listdir(self.cache), ["pagesdata"])
+
+    def test_a_killed_fill_keeps_the_old_week(self):
+        # (killed: no finally runs. The next fill starts from the noted week)
+        for new_week in (False, True):
+            with self.subTest(new_week=new_week):
+                self._pin("osmtags", "w1")
+                with mock.patch.object(build, "restore_pins", lambda c: []), \
+                        mock.patch.object(pcommon, "prune_derived", lambda c: None), \
+                        self.assertRaises(KeyboardInterrupt):
+                    self._build([0, KeyboardInterrupt()], online=True, new_week=new_week)
+                self.assertEqual(self._weeks(), {"osmtags": "new2"})
+                self.assertEqual(self._build([0], online=True), (0, ["w1"]))
+                self.assertEqual(self._weeks(), {"osmtags": "w1"})
+                self.assertEqual(os.listdir(self.cache), ["pagesdata"])
+
+    def test_an_offline_build_after_a_killed_fill_reads_the_old_week(self):
+        self._pin("osmtags", "w1")
+        build.note_pins(self.cache, build.read_pins(self.cache))
+        self._pin("osmtags", "new1")
+        work = os.path.join(self.tmp, "w")
+        shutil.copytree(self.cache, work)
+        self._build([0])
+        self.assertEqual(self._weeks(), {"osmtags": "new1"})        # (the corpus itself is left alone)
+        self.assertTrue(os.path.exists(os.path.join(self.cache, build.PINS_NOTE)))
+        self.assertEqual(self.work_week, "w1")
+
+    def test_exit_codes(self):
+        self.assertEqual(self._build([0, build.INCOMPLETE])[0], build.INCOMPLETE)
+
+    def test_a_failure_beside_a_short_place_is_a_failure(self):
+        self.assertEqual(self._build([1, build.INCOMPLETE])[0], 1)
+
+
+@unittest.skipIf(os.name == "nt", "a bash script")
+class CodekeyGuard(Base):
+    """tools/codekey_guard.sh's exit codes, its host a stand-in: an ssh on PATH that runs the command here, in a home
+    with a space in its name, whose venv python answers build.py as the test says and runs the real comparisons."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp, "a home")
+        self.bin = os.path.join(self.tmp, "bin")
+        venv = os.path.join(self.home, "bnge-gate", "venv", "bin")
+        os.makedirs(self.bin)
+        os.makedirs(venv)
+        self.script(os.path.join(self.bin, "ssh"), f'export HOME="{self.home}"; exec bash -c "${{@: -1}}"')
+        self.script(os.path.join(venv, "python"),
+                    'if [[ $1 != */build.py ]]; then exec "$REAL_PY" -B "$@"; fi\n'
+                    'while [ $# -gt 0 ]; do [ "$1" = --out ] && out=$2; [ "$1" = --cache ] && c=$2; shift; done\n'
+                    '[ -d "$c" ] || exit 1\n'
+                    'mkdir -p "$out"; cp -r "$MADE/." "$out"; echo "p1: corpus incomplete: said by the build"; exit $RC')
+        self.repo = os.path.join(self.tmp, "repo")
+        shutil.copytree(ROOT / "tools" / "portcheck", os.path.join(self.repo, "tools", "portcheck"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(ROOT / "tools" / "codekey_guard.sh", os.path.join(self.repo, "tools"))
+        corpus = Path(self.repo, "tools", "portcheck", Path(pcommon.CORPUS).name)
+        corpus.write_text(json.dumps({"places": {p: {"plan_cells": ["14/1/2"]} for p in ("p0", "p1")}}))
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "t")
+        self.sha = self.git("rev-parse", "HEAD").strip()
+        self.corpus = os.path.join(self.tmp, "the corpus")
+        os.makedirs(self.corpus)
+        self.base = os.path.join(self.tmp, "the baseline")
+        self.made = os.path.join(self.tmp, "made")
+        for p in ("p0", "p1"):
+            self.place(self.base, p)
+
+    def git(self, *a):
+        import subprocess
+        return subprocess.run(["git", "-C", self.repo, *a], check=True, capture_output=True, text=True).stdout
+
+    def script(self, path, body):
+        with open(path, "w") as f:
+            f.write("#!/usr/bin/env bash\n" + body + "\n")
+        os.chmod(path, 0o755)
+
+    def place(self, root, name, value=1.0):
+        for kind in ("plans", "facts"):
+            os.makedirs(os.path.join(root, kind, name))
+        np.savez(os.path.join(root, "plans", name, "14_1_2.npz"), z=np.array([value]))
+        pcommon.write_json(os.path.join(root, "plans", name, "index.json"),
+                           {"cells": ["14/1/2"], "plans": {"14_1_2": {"complete": True}}, "road_features": {"14/1/2": 1}})
+        pcommon.write_json(os.path.join(root, "facts", name, "level_14_1_2_ab.json"), {"data": 1})
+
+    def guard(self, rc):
+        import subprocess
+        os.makedirs(self.made, exist_ok=True)
+        env = {**os.environ, "PATH": self.bin + os.pathsep + os.environ["PATH"], "MADE": self.made, "RC": str(rc),
+               "REAL_PY": sys.executable}
+        r = subprocess.run(["bash", os.path.join(self.repo, "tools", "codekey_guard.sh"), "--force", "--corpus",
+                            self.corpus, "--baseline", self.base, "--expect", "2", "2", self.sha],
+                           env=env, capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_identical(self):
+        self.place(self.made, "p0")
+        self.place(self.made, "p1")
+        code, said = self.guard(0)
+        self.assertEqual(code, 0, said)
+        self.assertIn("PASS: 2 plans / 2 facts", said)
+
+    def test_a_difference(self):
+        self.place(self.made, "p0")
+        self.place(self.made, "p1", 2.0)
+        code, said = self.guard(0)
+        self.assertEqual(code, 1, said)
+        self.assertIn("plans: 1 identical, 1 differ", said)
+
+    def test_a_short_place_the_others_identical(self):
+        self.place(self.made, "p0")
+        code, said = self.guard(build.INCOMPLETE)
+        self.assertEqual(code, 3, said)
+        self.assertIn("plans: 1 identical, 0 differ", said)
+        self.assertIn("p1: corpus incomplete: said by the build", said)
+
+    def test_a_difference_beside_a_short_place(self):
+        self.place(self.made, "p0", 2.0)
+        code, said = self.guard(build.INCOMPLETE)
+        self.assertEqual(code, 1, said)
+        self.assertIn("plans: 0 identical, 1 differ", said)
+        self.assertNotIn("CORPUS INCOMPLETE", said)
+
+    def test_no_place_built(self):
+        self.assertEqual(self.guard(build.INCOMPLETE)[0], 3)
+        self.assertEqual(self.guard(1)[0], 1)
+
+    def test_a_failed_build_the_others_identical(self):
+        self.place(self.made, "p0")
+        code, said = self.guard(1)
+        self.assertEqual(code, 1, said)
+        self.assertIn("plans: 1 identical, 0 differ", said)
 
 
 if __name__ == "__main__":

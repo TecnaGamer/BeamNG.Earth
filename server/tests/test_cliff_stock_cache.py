@@ -11,6 +11,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 import zipfile
+import zlib
 
 import cliffstock
 import install
@@ -51,6 +52,48 @@ class StockCacheTest(unittest.TestCase):
         self.assertIn("contact decoration unavailable", self.messages[0])
         self.native.cliff_contact_maps.assert_not_called()
         self.assertFalse(self.user.exists())
+
+    def unavailable(self, error):
+        """prepare() on an archive whose member read raises error: one line, no folder left ready."""
+        path = self.game / "content/assets/materials/terrain.zip"
+        with zipfile.ZipFile(path) as archive, self.assertRaises(error):
+            archive.read(cliffstock.PREFIX + "_b.color.dds")
+        self.messages.clear()
+        self.assertIsNone(self.prepare())
+        self.assertEqual(len(self.messages), 1)
+        self.assertIn("contact decoration unavailable", self.messages[0])
+
+    def test_a_damaged_compressed_member_is_one_line(self):
+        """The installed game stores these members; a repacked archive compresses them, and a damaged one then raises
+        zlib.error, which is neither an OSError nor a BadZipFile: it ended the start."""
+        self.archive()
+        path = self.game / "content/assets/materials/terrain.zip"
+        name = cliffstock.PREFIX + "_b.color.dds"
+        with zipfile.ZipFile(path) as archive:
+            members = {info.filename: archive.read(info) for info in archive.infolist()}
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for member, data in members.items():
+                archive.writestr(member, data)
+        whole = path.read_bytes()
+        with zipfile.ZipFile(path) as archive:
+            info = archive.getinfo(name)
+        start = info.header_offset + 30 + len(name)
+        damaged = bytearray(whole)
+        damaged[start] = 0x07               # (the reserved block type)
+        path.write_bytes(damaged)
+        self.unavailable(zlib.error)
+        # The same member marked as encrypted (bit 0 of its flags, in the local header and in the directory)
+        locked = bytearray(whole)
+        entry = whole.index(b"PK\x01\x02")
+        while whole[entry + 46:entry + 46 + len(name)] != name.encode():
+            entry = whole.index(b"PK\x01\x02", entry + 4)
+        locked[info.header_offset + 6] |= 1
+        locked[entry + 8] |= 1
+        path.write_bytes(locked)
+        self.unavailable(RuntimeError)
+        path.write_bytes(whole)
+        with patch.object(zipfile.ZipFile, "read", side_effect=EOFError):
+            self.unavailable(EOFError)
 
     def test_only_master_opt_in_prepares_stock_assets(self):
         for natural, cuts in ((False, False), (True, False), (False, True), (True, True)):

@@ -3,7 +3,7 @@ from collections import OrderedDict
 import threading
 
 import numpy as np
-import dnp
+import fast
 
 import mapcells
 import mapgeom
@@ -14,28 +14,30 @@ MAX_CONTEXTS = 12
 MAX_BYTES = 64 * 1024 * 1024
 
 
+def native():
+    fast.require(742, "sign pavement")
+    fast.require_abi("SIGN_PAVEMENT_ABI", 1, "sign pavement")
+    return fast._ef
+
+
+def cells_near(points, margin):
+    lat = points[:, 1]
+    pad, lon_pad = native().sign_padding(lat.tobytes(), margin)
+    return tuple(mapcells.cells_near_points(lat, points[:, 0], pad, lon_pad))
+
+
 def merge(cells):
     """Whole source features and their rules, once by ID, in deterministic cell order."""
-    rows = {}
-    for feats in cells:
-        if feats is not None:
-            for i, fid in enumerate(feats.ids):
-                rows.setdefault(str(fid), (feats, i))
-    ids = sorted(rows)
-    ordered = [rows[fid] for fid in ids]
-    by_source = {}
-    for dst, (feats, src) in enumerate(ordered):
-        _, dsts, srcs = by_source.setdefault(id(feats), (feats, [], []))
-        dsts.append(dst)
-        srcs.append(src)
-    sources = []
-    for feats, dsts, srcs in by_source.values():
-        remap = np.full(len(feats), -1, np.int32)
-        remap[srcs] = dsts
-        sources.append((feats, np.asarray(dsts), np.asarray(srcs), remap))
-
-    out = mapgeom.build('roads', np.array(ids, dtype=str),
-                        [(int(f.kind[i]), f.parts(i)) for f, i in ordered])
+    cells = [f for f in cells if f is not None]
+    names = [f.ids.tolist() if isinstance(f.ids, np.ndarray) and f.ids.dtype.kind == 'U'
+             else list(map(str, f.ids)) for f in cells]
+    geometry = [(np.asarray(f.kind, np.uint8).tobytes(), f.part_off.tolist(), f.ring_off.tolist(),
+                 f.coord_off.tolist(), np.asarray(f.lonlat, float).tobytes()) for f in cells]
+    ids, groups, (kind, parts, rings, coords, xy) = native().sign_features(names, geometry)
+    sources = [(cells[c], np.asarray(dst), np.asarray(src), remap) for c, dst, src, remap in groups]
+    out = mapgeom.Features('roads', np.array(ids, dtype=str), np.frombuffer(kind, np.uint8).copy(),
+                           np.asarray(parts, np.int64), np.asarray(rings, np.int64), np.asarray(coords, np.int64),
+                           np.frombuffer(xy, float).reshape(-1, 2))
     for name in sorted({k for f, _, _, _ in sources for k in f.attrs}):
         cols = [(f.attrs[name], dsts, srcs) for f, dsts, srcs, _ in sources if name in f.attrs]
         dtype = np.result_type(*[col.dtype for col, _, _ in cols])
@@ -45,24 +47,19 @@ def merge(cells):
             merged[dsts] = col[srcs]
         out.attrs[name] = merged
     for name in sorted({k for f, _, _, _ in sources for k in f.rules}):
-        fi, values, starts, ends = [], [], [], []
-        for f, _, _, remap in sources:
-            if (table := f.rules.get(name)) is None:
-                continue
-            rows = np.flatnonzero((table.feature >= 0) & (table.feature < len(remap)))
-            index = remap[table.feature[rows]]
-            keep = index >= 0
-            rows = rows[keep]
-            fi.append(index[keep])
-            values.append(table.value[rows])
-            starts.append(table.start[rows])
-            ends.append(table.end[rows])
-        fi = np.concatenate(fi)
-        order = np.argsort(fi, kind='stable')
-        # Retain each feature's own rule row order when grouping rows by output feature.
-        out.rules[name] = mapgeom.RuleTable(fi[order], np.concatenate(values)[order],
-                                          np.concatenate(starts, dtype=np.float32)[order],
-                                          np.concatenate(ends, dtype=np.float32)[order])
+        tables = [(f.rules[name], remap) for f, _, _, remap in sources if name in f.rules]
+        fi, rows, order = native().sign_rules([(r, t.feature.tolist()) for t, r in tables])
+
+        # Reuse the gather indices across values and both ends of every span.
+        rows = [np.asarray(idx, np.intp) for idx in rows]
+        order = np.asarray(order, np.intp)
+
+        def gather(column, dtype=None):
+            values = [getattr(t, column)[idx] for (t, _), idx in zip(tables, rows)]
+            return np.concatenate(values, dtype=dtype)[order]
+
+        out.rules[name] = mapgeom.RuleTable(np.asarray(fi, np.int32), gather("value"),
+                                           gather("start", np.float32), gather("end", np.float32))
     return out
 
 
@@ -78,9 +75,7 @@ class Context:
         points = np.asarray(points, float)
         if not len(points):
             return mapgeom.empty('roads')
-        pad = MARGIN_M / 110540.
-        lon_pad = pad / max(.01, float(dnp.cos(np.radians(points[:, 1])).min()))
-        keys = tuple(mapcells.cells_near_points(points[:, 1], points[:, 0], pad, lon_pad))
+        keys = cells_near(points, MARGIN_M)
         with self.lock:
             got = self.cache.get(keys)
             if got is None:

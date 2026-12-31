@@ -94,6 +94,36 @@ class Week:
         self.manifest = json.dumps(m).encode()
 
 
+class OwnWaysLanesTest(unittest.TestCase):
+    """A segment of several ways whose main one lies outside the cell takes its lanes from its ways in the cell
+    (osmjoin.rs osm_own_way_lanes; GitHub #1768: three lanes were two in one cell and four in the next)."""
+
+    def lanes(self, cls, ways, tags):
+        """The segment's (osm_lanes, lane_count, lane_source): ways [(way id, start, end)], the first its main one."""
+        import osmtags
+        f = mg.Features("roads", mg.text_column(["s"]), np.array([mg.LINE], np.uint8), np.array([0, 1], np.int64),
+                        np.array([0, 1], np.int64), np.array([0, 2], np.int64), np.array([[8.0, 50.0], [8.01, 50.0]]))
+        f.attrs.update({"class": mg.text_column([cls]), "subtype": mg.text_column(["road"]), "subclass": mg.text_column([""]),
+                        "name": mg.text_column(["Turnpike"]), "src_record": mg.text_column([f"w{ways[0][0]}@1"])})
+        f.rules["src_ways"] = mg.rule_table([(0, f"w{w}@1", (a, b)) for w, a, b in ways])
+        osmtags.join(f, tags)
+        return float(f.attrs["osm_lanes"][0]), float(f.attrs["lane_count"][0]), str(f.attrs["lane_source"][0])
+
+    def test_the_ways_here_give_the_count(self):
+        ways = [(1, 0.3, 1.0), (2, 0.0, 0.05), (3, 0.05, 0.3)]
+        for cls in ("motorway", "primary"):
+            self.assertEqual(self.lanes(cls, ways, {2: {"lanes": 4}, 3: {"lanes": 3}}), (3.0, 3.0, "osm-way"), cls)
+
+    def test_the_main_way_here_keeps_its_own(self):
+        ways = [(1, 0.3, 1.0), (2, 0.0, 0.3)]
+        self.assertEqual(self.lanes("motorway", ways, {1: {"lanes": 2}, 2: {"lanes": 4}})[1], 2.0)
+        self.assertTrue(np.isnan(self.lanes("motorway", ways, {1: {}, 2: {"lanes": 4}})[1]), "no count: the class's")
+
+    def test_a_short_wide_piece_is_not_the_road(self):
+        ways = [(1, 0.3, 1.0), (2, 0.0, 0.05), (3, 0.05, 0.3)]
+        self.assertTrue(np.isnan(self.lanes("primary", ways, {2: {"lanes": 4}, 3: {}})[1]))
+
+
 @unittest.skipIf(ts.duckdb is None, "DuckDB not installed")
 class JoinAtDecodeTest(unittest.TestCase):
     @classmethod
@@ -136,7 +166,7 @@ class JoinAtDecodeTest(unittest.TestCase):
         self.addCleanup(md.close)
         md.rail_tags = md.lane_tags = md.station_tags = None
         md.layer_arrays = lambda key, layer, kind="demand": (copy.copy(self.files_by_cell[mapdata._key(key)]), True)
-        md.osmtags = mock.Mock(cell=mock.Mock(side_effect=OSError("no Layercake here")),
+        md.osmtags = mock.Mock(versioned_cell=mock.Mock(side_effect=OSError("no Layercake here")),
                                highway_geometry=lambda *a, **k: {})
         return md
 
@@ -209,13 +239,21 @@ class JoinAtDecodeTest(unittest.TestCase):
 
     def test_the_layercake_file_stands_in_for_a_down_tile(self):
         md = self.run_on(self.w2, down=True)
-        md.osmtags = mock.Mock(cell=mock.Mock(return_value=({LONG: {"lanes": 9}}, [])),
+        md.osmtags = mock.Mock(versioned_cell=mock.Mock(return_value=(({LONG: {"lanes": 9}}, []), "v1", None)),
+                               known_build=lambda: "layercake:v1",
                                highway_geometry=lambda *a, **k: {})
         f = md.cell(CELL_A, ("roads",)).layers["roads"]
         self.assertEqual(f.__dict__.get("_osm_built"), "layercake")
         self.assertIsNotNone(f.__dict__.get("_bnge_fallback"), "another source than the run's build: a stand-in")
 
     def test_a_run_without_a_build_reads_the_layercake_file_keyed_so(self):
+        """Keyed "layercake" as before; its version is in the key only with standalone paths on (their lamps follow the
+        file's `lit` tags): the switch off changes no key."""
+        for switch, want in (("", "layercake"), ("off", "layercake"), ("on", "layercake:v1")):
+            with self.subTest(switch=switch), mock.patch.dict(os.environ, BNE_STANDALONE_PATHS=switch):
+                self.layercake_run(want)
+
+    def layercake_run(self, want):
         self.end_run()
         pagesdata.start_session(self.cache)
         t = mf.Transport({})                    # (no manifest published: none for the run)
@@ -223,12 +261,52 @@ class JoinAtDecodeTest(unittest.TestCase):
         self.addCleanup(md.close)
         md.rail_tags = md.lane_tags = md.station_tags = None
         md.layer_arrays = lambda key, layer, kind="demand": (copy.copy(self.files_by_cell[mapdata._key(key)]), True)
-        md.osmtags = mock.Mock(cell=mock.Mock(return_value=({LONG: {"lanes": 9}}, [])),
+        md.osmtags = mock.Mock(versioned_cell=mock.Mock(return_value=(({LONG: {"lanes": 9}}, []), "v1", None)),
+                               known_build=lambda: "layercake:v1",
                                highway_geometry=lambda *a, **k: {})
-        self.assertEqual(md.osm_tags_build(), "layercake")
+        self.assertEqual(md.osm_tags_build(), want)
         f = md.cell(CELL_A, ("roads",)).layers["roads"]
         self.assertIsNone(f.__dict__.get("_bnge_fallback"))
-        self.assertEqual(md.versions()["osmtags"], "layercake")
+        self.assertEqual(f.__dict__.get("_osm_built"), want)
+        self.assertEqual(md.versions()["osmtags"], want)
+
+    def test_the_layercake_version_in_use_is_known_past_its_time(self):
+        """A process's own version names the tags until another replaces it: the server not to be asked for a while (the
+        pin kept past its time) made every key of the run lapse to None."""
+        import osmtags
+        import rangeread
+        os.makedirs(os.path.join(self.cache, "raw"), exist_ok=True)
+        src = osmtags.OsmTags(os.path.join(self.cache, "raw"), object())
+        self.assertIsNone(src.known_build())
+        with mock.patch.object(rangeread, "pinned_version", return_value=("e1", 100, 0.0)), \
+                mock.patch.object(rangeread, "RemoteFile"):
+            src.version()
+            self.assertEqual(src.known_build(), "layercake:e1")
+        with mock.patch.object(rangeread, "pinned_version", return_value=("e2", 100, 60.0)), \
+                mock.patch.object(rangeread, "RemoteFile"):
+            src.version()
+        self.assertEqual(src.known_build(), "layercake:e2")
+        src._forget()
+        self.assertIsNone(src.known_build())
+
+    def test_no_decoded_layer_is_kept_before_the_layercake_version_is_known(self):
+        self.end_run()
+        pagesdata.start_session(self.cache)
+        md = mapdata.MapData(self.cache, mf.fetcher(mf.Transport({})), mf.RELEASE)
+        self.addCleanup(md.close)
+        md.rail_tags = md.lane_tags = md.station_tags = None
+        md._dec_stamp = lambda layer, cell: "stamp"
+        for known, kept in ((None, False), ("layercake:v1", True)):
+            md.osmtags = mock.Mock(known_build=lambda: known)
+            with mock.patch.dict(os.environ, BNE_STANDALONE_PATHS="on"), mock.patch.object(mapdata, "MIRROR_MB", 64):
+                self.assertEqual(md._dec_key(CELL_A, "roads", self.files_by_cell[CELL_A])[0] is not None, kept)
+
+    def test_only_a_shard_build_is_immutable(self):
+        """decisions' archive items are never matched on, nor made from, the Layercake file, its version named or not."""
+        import decisions
+        for build, want in ((None, False), ("none", False), ("layercake", False), ('layercake:"e"', False),
+                            ("20261221T0100Z", True)):
+            self.assertIs(decisions.immutable_osm(build), want, build)
 
     def test_decisions_slices_hold_the_tags(self):
         """decisions' slice of a cell: its OSM road tags' digest, the same for two builds whose tags of the cell are

@@ -53,6 +53,16 @@ BeamNG.Earth uses that:
   mod's deck guard waits on never climbs, and a climbed tile it starts waiting on gets its stock deadline back first.
   Unit-tested only (server/tests/test_short_climb408.py); the live A/B gate (tq384 FINAL A6) has not run.
 
+### Server switch: `BNGE_LATE_GROUND` (opt-in, experimental, 2026-12-29)
+- `BNGE_LATE_GROUND=on` in the server's environment (or the launcher's `BNGE_SERVER_ENV`): ground and streets built
+  before a cell's lidar arrived become the session's once its complete plans are there (server/lateground.py), when no
+  game is within about 3.5 to 5.6 km (2.2 to 3.5 miles, by the direction). Under 20 GB it starts a late process of its
+  own while there is something to build.
+- Off by default: `BNGE_LATE`'s builds are made and kept for the next visit, none on a computer under 20 GB; nothing is
+  published, no block waits. Not reliable yet: in a 34-minute drive on the small tier it never started (the road
+  processes were always busy), in another it published 7 of 12 cells.
+- In the terrain blocks' key when set (as `BNGE_LATE`): turning it on builds saved terrain again. To turn it off, unset it.
+
 ## Data credits overlay (user, 2026-10-10)
 Small, unobtrusive text in a screen corner (default bottom-left, semi-transparent, ~11 px, no
 window chrome; corner, size and on/off in the settings page; on by default because CC BY and

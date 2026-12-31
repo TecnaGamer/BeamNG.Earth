@@ -9,6 +9,8 @@ server/earthfast.abi3.so (Linux) or server/earthfast.pyd (Windows). One build wo
     python3 tools/build_native.py --fast       # a development build (cargo profile "fast": no LTO, incremental),
                                                # several times quicker to rebuild; never commit or ship it (a
                                                # release build afterwards clears the FAST_MARK warning file)
+    python3 tools/build_native.py --windows-helpers    # only the small Windows programs (WIN_HELPERS) into
+                                               # build/winhelpers, on Windows or from Linux as with --windows
 """
 import glob
 
@@ -30,6 +32,8 @@ CRATE = os.path.join(ROOT, "native", "earthfast")
 
 WIN_TARGET = "x86_64-pc-windows-gnu"
 FAST_MARK = os.path.join(ROOT, "server", "earthfast.FAST-BUILD-do-not-commit")
+# our small Windows programs, native/<crate>: the program (apppaths.windows_helper finds them, tools/build_app.py packs them)
+WIN_HELPERS = {"consent": "earth-consent.exe", "gamequery": "earth-game-query.exe", "picker": "earth-picker.exe"}
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 LINUX_GLIBC = "2.35"           # the oldest glibc the Linux module runs on (the AppImage's own limit too)
 
@@ -76,6 +80,19 @@ def windows():
     print("built", dst)
 
 
+def windows_helpers():
+    """Build WIN_HELPERS into build/winhelpers. Without them PowerShell does their work."""
+    cross = sys.platform != "win32"
+    target = os.path.join(ROOT, "build", "winhelpers-target")
+    out = os.path.join(ROOT, "build", "winhelpers")
+    os.makedirs(out, exist_ok=True)
+    for crate, exe in WIN_HELPERS.items():
+        subprocess.run(["cargo", "zigbuild" if cross else "build", "--release", "--locked", "--target-dir", target] +
+                       (["--target", WIN_TARGET] if cross else []), cwd=os.path.join(ROOT, "native", crate), check=True)
+        install(os.path.join(target, WIN_TARGET if cross else "", "release", exe), os.path.join(out, exe))
+        print("built", os.path.join(out, exe))
+
+
 def fast_build():
     """The development profile for this platform only (no glibc pin: a local module for tests and A/Bs)."""
     subprocess.run(["cargo", "build", "--profile", "fast"], cwd=CRATE, check=True)
@@ -115,6 +132,9 @@ def _host_glibc():
 
 def main():
     _zig_on_path()
+    if "--windows-helpers" in sys.argv[1:]:
+        windows_helpers()
+        return
     if "--fast" in sys.argv[1:]:
         fast_build()
         return

@@ -6,6 +6,7 @@ Pages serves that build, plans are kept only under the versions they were planne
 versions, and a layer in memory is joined on a copy, never on the object other threads read. No network: stand-ins
 for Pages and the tile host; worker processes are real (multiprocessing spawn, as the server's pools)."""
 import gzip
+import itertools
 import json
 import multiprocessing
 import os
@@ -240,11 +241,31 @@ class MidSessionRefreshTest(SessionCase):
         self.addCleanup(shutil.rmtree, other, True)
         self.assertNotEqual(pagesdata.ensure_session(other), d, "another cache: its own")
 
+    def test_a_repeated_timestamp_starts_a_fresh_session(self):
+        ident = "snowpack|local"
+        with mock.patch.object(time, "time_ns", return_value=123):
+            first = pagesdata.start_session(self.cache)
+            pagesdata.session_put(self.cache, ident, None)
+            second = pagesdata.start_session(self.cache)
+            self.assertNotEqual(first, second)
+            self.assertEqual(pagesdata.session_get(self.cache, ident), (False, None))
+            self.assertEqual(pagesdata.session_put(self.cache, ident, "new"), ("new", True))
+            third = pagesdata.start_session(self.cache)
+            self.assertEqual(len({first, second, third}), 3)
+            self.assertEqual(pagesdata.session_get(self.cache, ident), (False, None))
+            self.assertEqual(os.environ[pagesdata.SESSION_ENV], third)
+            self.assertTrue(pagesdata.session_owner(self.cache))
+        with mock.patch.dict(os.environ, {pagesdata.SESSION_ENV: first}):
+            pagesdata.session_reset()
+            self.assertEqual(pagesdata.session_get(self.cache, ident), (True, None))
+
     def test_old_session_folders_pruned_this_runs_kept(self):
-        old = pagesdata.start_session(self.cache)
-        t = time.time() - pagesdata.SESSION_KEEP_S - 60
-        os.utime(old, (t, t))
-        new = pagesdata.start_session(self.cache)
+        # (Windows' clock steps every 15.6 ms: two calls can get one time stamp, and the pruned folder's name comes back)
+        with mock.patch.object(time, "time_ns", side_effect=itertools.count(1).__next__):
+            old = pagesdata.start_session(self.cache)
+            t = time.time() - pagesdata.SESSION_KEEP_S - 60
+            os.utime(old, (t, t))
+            new = pagesdata.start_session(self.cache)
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.isdir(new))
 
@@ -358,7 +379,9 @@ class PlanVersionsTest(unittest.TestCase):
         a2 = self.grader(self.md({"lanes": "A"})).shared
         self.assertNotEqual(a.dir, b.dir)
         self.assertEqual(a.dir, a2.dir)
-        self.assertEqual(os.path.dirname(a.dir), os.path.join(self.dir, "plans", "test", "r10"))
+        import revisit
+        self.assertEqual(os.path.dirname(a.dir), os.path.join(self.dir, "plans", "test", "r10", revisit.ISO_TAG))
+        self.assertEqual(revisit.ISO_TAG, "iso1")   # (the isolation epoch's folder: plancache.frames_dir, tq557 iso-F)
         self.assertTrue(os.path.basename(a.dir).startswith("w0s0.v"))
 
     def test_a_version_change_while_planning_is_not_kept(self):

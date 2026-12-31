@@ -464,5 +464,224 @@ class BandTest(unittest.TestCase):
             self.assertTrue(set(want.tolist()) <= set(c.tolist()), (qlat, qlon, r))
             self.assertTrue((np.diff(c) > 0).all())
 
+
+def bounds_world():
+    """A real-sized runway (KTST 101, 3 km), Edwards' 11.9 km lakebed row (KEDW 801) and a hostile surveyed row from
+    (0, 0) to (6, 6) without length_ft (BAD 901, ~940 km: Codex r1 #10 on #1588)."""
+    A = af.airport(1, "KTST", 45.0, 7.0, 330)
+    E = af.airport(8, "KEDW", 34.9, -117.9, 2300)
+    B = af.airport(9, "BAD", 3.0, 3.0, 0, type="small_airport")
+    rows = [af.runway(101, A, 45.0, 6.99, 90.0, 3000.0),
+            af.runway(801, E, 34.86, -117.95, 45.0, 11900.0),
+            af.runway(901, B, 0.0, 0.0, 45.0, 1000.0, length_ft="")]
+    rows[2]["he_latitude_deg"], rows[2]["he_longitude_deg"] = "6.0", "6.0"
+    return af.to_csv([A, E, B], af.AIRPORT_COLS), af.to_csv(rows, af.RUNWAY_COLS)
+
+
+class BoundsTest(unittest.TestCase):
+    """Codex r1 #10 / review F1 and F8 on #1588 unit G: a row longer than MAX_LENGTH_M is neither graded nor smoothed
+    nor counted in the searches' radius (_half_max); the parsed snapshot an earlier version kept (unpickling runs no
+    __init__) gets the same derived state and empty memos."""
+
+    def setUp(self):
+        self.db = airports.AirportDB.from_csv(*bounds_world())
+
+    def test_max_length_is_edwards(self):
+        self.assertEqual(airports.MAX_LENGTH_M, 12000.0)
+
+    def test_hostile_row_is_not_selected(self):
+        bad = next(r for r in self.db.runways if r.id == 901)
+        self.assertGreater(bad.length_m, 900e3, "(the row is parsed: a surveyed row ~940 km long)")
+        self.assertLessEqual(self.db._half_max, airports.MAX_LENGTH_M / 2)
+        self.assertEqual([r.id for _d, r in self.db.near(3.0, 3.0, 5000.0)], [])
+        self.assertEqual(self.db.in_cell(mapcells.cell_of(3.0, 3.0)), [])
+        self.assertEqual(self.db.groups_in_cell(mapcells.cell_of(3.0, 3.0)), [])
+
+    def test_edwards_stays(self):
+        edw = next(r for r in self.db.runways if r.id == 801)
+        lat, lon = edw.center
+        self.assertEqual([[r.id for r in g] for g in self.db.groups_in_cell(mapcells.cell_of(lat, lon))], [[801]])
+
+    def test_parsed_pickle_from_before_gets_the_derived_state(self):
+        import pickle
+        old = airports.AirportDB.__new__(airports.AirportDB)
+        old.__dict__.update({k: v for k, v in self.db.__dict__.items() if k not in ("_ok", "_group_of")})
+        old._half_max = float(self.db._half.max())          # an earlier version's: over every row
+        old._cells = {}
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, f"parsed.v{airports.Store.PARSED_V}.pickle"), "wb") as f:
+                pickle.dump(old, f, protocol=pickle.HIGHEST_PROTOCOL)   # (as Store._keep_parsed wrote it)
+            db = airports.Store(cache_dir=d)._parsed(d)
+        self.assertIsInstance(db, airports.AirportDB)
+        self.assertLessEqual(db._half_max, airports.MAX_LENGTH_M / 2, "the length bound holds on a kept copy")
+        rw = next(r for r in db.runways if r.id == 101)
+        self.assertEqual([r.id for r in db.group(rw)], [101])
+        lat, lon = rw.center
+        self.assertEqual([[r.id for r in g] for g in db.groups_in_cell(mapcells.cell_of(lat, lon))], [[101]])
+        self.assertEqual(db.groups_in_cell(mapcells.cell_of(3.0, 3.0)), [])
+        lean = db.lean()
+        self.assertEqual((lean._cells, lean._group_of), ({}, {}), "lean(): empty memos of its own")
+        self.assertIsNot(lean._group_of, db._group_of)
+        self.assertEqual([r.id for r in lean.group(rw)], [101])
+        again = pickle.loads(pickle.dumps(db))
+        self.assertEqual((again._cells, again._group_of), ({}, {}), "a loaded copy starts with empty memos")
+
+    def test_select_is_computed_once_per_selection(self):
+        """The selection mask (quality, closed, _ok) is computed once per (quality, closed) per snapshot copy, not on
+        every group() miss (tq1588-g fix read 3: O(N) a search, quadratic on a dense capped cluster). The memo is a
+        read-only array; lean() and a loaded copy start without it (their own, never shared)."""
+        import pickle
+        db, calls = self.db, []
+        real = airports.AirportDB._select_mask
+
+        def counted(s, q, c):
+            calls.append((q, c))
+            return real(s, q, c)
+        with mock.patch.object(airports.AirportDB, "_select_mask", counted):
+            a = db._select("derived", False)
+            for _ in range(3):
+                for rw in db.runways:
+                    db.group(rw)
+                    db.capped(rw)
+                    db.count_near(rw, 20000.0)
+                db.groups_in_box(-80.0, -179.0, 80.0, 179.0)
+                db.near(45.0, 7.0, 5000.0)
+            b = db._select("derived", False)
+            c = db._select("arp", True)
+            db._select("arp", True)
+        self.assertEqual(calls, [("derived", False), ("arp", True)], "once per selection")
+        self.assertIs(a, b)
+        self.assertFalse(a.flags.writeable, "(a shared mask: read only)")
+        np.testing.assert_array_equal(a, real(db, "derived", False))
+        np.testing.assert_array_equal(c, real(db, "arp", True))
+        lean = db.lean()
+        self.assertEqual(lean._sel, {}, "lean(): a memo of its own")
+        self.assertIsNot(lean._sel, db._sel)
+        self.assertEqual(pickle.loads(pickle.dumps(db))._sel, {}, "a loaded copy starts without it")
+        other = airports.AirportDB.from_csv(*bounds_world())
+        self.assertIsNot(other._select("derived", False), a, "(per snapshot: never shared)")
+
+
+
+class MalformedEndsTest(unittest.TestCase):
+    """Codex r2 #8 on #1588 unit G: surveyed ends (0, -0.085) and (0, 179.905) without length_ft measure ~1,113 m in the
+    le end's tangent plane (under MAX_LENGTH_M) but 12,756 km in the midpoint's (runwaygeom.geometry): the profile fit
+    asked ~4.25 M DEM samples and a dense ~5.8 TB matrix. The endpoint chord bounds the selection (also for a loaded
+    pickle: _derive), and runwaygeom.plan refuses a length past MAX_PLAN_LENGTH_M before allocating anything."""
+
+    def db(self):
+        ap = af.airport(1, "KBAD", 0.0, -0.085)
+        row = af.runway(101, ap, 0.0, -0.085, 90.0, 1000.0, headings=False, length_ft="")
+        row["he_latitude_deg"], row["he_longitude_deg"] = "0.00000000", "179.90500000"
+        return airports.AirportDB.from_csv(af.to_csv([ap], af.AIRPORT_COLS), af.to_csv([row], af.RUNWAY_COLS))
+
+    def test_far_ends_never_selected(self):
+        import pickle
+        db = self.db()
+        self.assertEqual(len(db.runways), 1, "(the row parses: its le-plane length passes)")
+        self.assertLess(db.runways[0].length_m, airports.MAX_LENGTH_M)
+        w, s, e, n = mapcells.CellKey(10, 767, 511).bounds()
+        for d in (db, pickle.loads(pickle.dumps(db))):
+            self.assertFalse(d._select("derived", True).any(), "the endpoint chord is 20,000 km")
+            self.assertEqual(d.groups_in_box(s, w, n, e), [], "z10/767/511 holds the midpoint")
+            self.assertEqual(d.group(d.runways[0]), [d.runways[0]], "graded with nothing")
+
+    def test_plan_refuses_before_allocating(self):
+        def boom(la, lo):
+            raise AssertionError(f"the DEM asked for {np.size(la)} samples")
+        rw = self.db().runways[0]
+        with self.assertRaises(runwaygeom.TooLong):
+            runwaygeom.plan(rw, boom)
+        bad = replace(rw, he=replace(rw.he, lat=float("nan")))
+        with self.assertRaises(runwaygeom.TooLong):
+            runwaygeom.plan(bad, boom)
+        self.assertEqual(runwaygeom.plan_group([rw], boom), [], "plan_group leaves it out")
+
+
+
+class RowIdTest(unittest.TestCase):
+    """Codex r2 #9 on #1588 unit G: a runway row whose id is past what an int64 (and a float, exactly) holds made
+    _derive's id index raise OverflowError, which no refresh, load or startup handler caught. Such a row (or one with no
+    id) is left out, logged once per parse; an older parsed pickle holding one is parsed again from its CSV files."""
+
+    def csvs(self, *ids):
+        ap = af.airport(1, "KBOX", 45.0, 7.0)
+        rows = [af.runway(i, ap, 45.0 + 0.05 * k, 7.0, 90.0, 2000.0) for k, i in enumerate(ids)]
+        return af.to_csv([ap], af.AIRPORT_COLS), af.to_csv(rows, af.RUNWAY_COLS)
+
+    def test_oversized_and_missing_ids_left_out(self):
+        with self.assertLogs("earthd.airports", "WARNING") as cm:
+            db = airports.AirportDB.from_csv(*self.csvs(101, 9223372036854775808, "", 2 ** 53 + 1, 102))
+        self.assertEqual([r.id for r in db.runways], [101, 102])
+        self.assertEqual(db.stats["skip_bad_id"], 3)
+        self.assertEqual(len(cm.output), 1, "logged once")
+
+    def test_old_pickle_with_an_oversized_id_parsed_again(self):
+        import pickle
+        db = airports.AirportDB.from_csv(*self.csvs(101))
+        db.runways = [replace(db.runways[0], id=2 ** 63)]
+        with tempfile.TemporaryDirectory() as d:
+            st = airports.Store.__new__(airports.Store)
+            with open(os.path.join(d, f"parsed.v{airports.Store.PARSED_V}.pickle"), "wb") as f:
+                pickle.dump(db, f)
+            self.assertIsNone(st._parsed(d), "refused: the CSV files are parsed again")
+
+
+class DuplicateIdTest(unittest.TestCase):
+    """Codex r2 #10 on #1588 unit G: two runway rows sharing an id (A and B far apart, B beside runway 102) made the
+    id index and the group memo order-dependent: a search from 102 met B and published {101B, 102} under id 101, and a
+    later query for A read B's group. The parse keeps one row per id (the first by id, then the row's every field), so
+    the DB is the same in either file order; an older parsed pickle with a duplicate id is parsed again."""
+
+    def rows(self):
+        a, b = af.airport(1, "KAAA", 45.0, 7.0), af.airport(2, "KBBB", 47.0, 9.0)
+        ra = af.runway(101, a, 45.0, 7.0, 90.0, 2000.0)
+        rb = af.runway(101, b, 47.0, 9.0, 90.0, 2000.0)
+        rc = af.runway(102, b, 47.0005, 9.0, 90.0, 2000.0)          # overlaps B (55 m north, parallel)
+        return [a, b], [ra, rb, rc]
+
+    def db(self, order):
+        aps, rws = self.rows()
+        return airports.AirportDB.from_csv(af.to_csv(aps, af.AIRPORT_COLS),
+                                           af.to_csv([rws[i] for i in order], af.RUNWAY_COLS))
+
+    @staticmethod
+    def sig(groups):
+        return [[(o.id, o.airport_ident, o.le.lat, o.le.lon) for o in g] for g in groups]
+
+    def test_one_row_per_id_in_either_order(self):
+        d1, d2 = self.db((0, 1, 2)), self.db((1, 0, 2))
+        self.assertEqual([r.id for r in d1.runways], [101, 102])
+        self.assertEqual(self.sig([d1.runways]), self.sig([d2.runways]), "the same row kept whichever comes first")
+        self.assertEqual(d1.stats["skip_duplicate_id"], 1)
+        with self.assertLogs("earthd.airports", "WARNING") as cm:
+            self.db((1, 0, 2))
+        self.assertEqual(len(cm.output), 1, "logged once")
+
+    def test_groups_the_same_in_either_order_and_query_order(self):
+        cells = [mapcells.cell_of(47.0, 9.01), mapcells.cell_of(45.0, 7.01)]     # B's (with 102), then A's
+        out = []
+        for order in ((0, 1, 2), (1, 0, 2)):
+            for qs in (cells, cells[::-1]):
+                db = self.db(order)
+                got = [self.sig(db.groups_in_cell(k)) for k in qs]
+                if qs is not cells:
+                    got.reverse()
+                for rw in db.runways:                              # each runway's group holds that runway itself
+                    self.assertIn(rw, db.group(rw))
+                out.append(got)
+        self.assertTrue(all(o == out[0] for o in out), out)
+
+    def test_old_pickle_with_a_duplicate_id_parsed_again(self):
+        import pickle
+        db = self.db((0, 1, 2))
+        db.runways = [db.runways[0], replace(db.runways[1], id=db.runways[0].id)]
+        with tempfile.TemporaryDirectory() as d:
+            st = airports.Store.__new__(airports.Store)
+            with open(os.path.join(d, f"parsed.v{airports.Store.PARSED_V}.pickle"), "wb") as f:
+                pickle.dump(db, f)
+            self.assertIsNone(st._parsed(d), "refused: the CSV files are parsed again")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 
 use crate::countrymap::{map, Map};
+use super::places::maybe_europe;
 use super::pyobj::{CArr1, CArr2};
 
 /// numpy's a[i] on an axis of `len` (a negative i counts from the end): the index, IndexError past either end.
@@ -53,21 +54,13 @@ impl<'py> Borders<'py> {
 /// the eastern end of Russia), else countrybounds' code at the point (BandIndex.at: None where the lookup raised a
 /// ValueError, none was found or two territories overlap) when europeinfra.COUNTRIES has it.
 fn country_for(b: &mut Borders, lon: f64, lat: f64, countries: &BTreeSet<String>) -> PyResult<Option<String>> {
-    if lat < 25.0 || (-168.0 < lon && lon < -33.0) {
+    if !maybe_europe([lon, lat]) {
         return Ok(None);
     }
     let Some(m) = b.get()? else { return Ok(None) };
     // (the band's read and decompression without the GIL, as country_index ran it: Codex on 98e07733)
-    let mm = m.clone();
-    let Ok(k) = b.index.py().detach(move || mm.at(lat, lon)) else { return Ok(None) };
-    if k == 0 {
-        return Ok(None);
-    }
-    // ([None] + codes)[k]: a code past the list is the IndexError BandIndex.codes_at raised (not caught by at)
-    let Some(code) = m.codes.get(k as usize - 1) else {
-        return Err(PyIndexError::new_err("list index out of range"));
-    };
-    Ok(countries.contains(code).then(|| code.clone()))
+    let Ok(Some(code)) = b.index.py().detach(|| m.country([lon, lat])) else { return Ok(None) };
+    Ok(countries.contains(code).then(|| code.to_owned()))
 }
 
 /// europewalks.country_for of each point (lons, lats); index: () -> the border file's path or None (see Borders).

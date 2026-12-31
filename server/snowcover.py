@@ -41,7 +41,7 @@ ON = os.environ.get("BNE_WINTER", "off").strip().lower() in ("on", "1", "yes", "
 MODE = (os.environ.get("BNE_SNOW", "") or ("real" if ON else "none")).strip().lower()
 # The look's own version: in every spec's key part (bump it with any change of PARAMS, the kernel's snow term or how a
 # spec is cut from a field)
-LOOK_VERSION = 2          # (2: W3's road zones)
+LOOK_VERSION = 3          # (2: W3's road zones; 3: road classes on every texture with painted roads)
 GEO_N = 9               # nodes a side of the geodetic grid over a texture (lat, lon, curvature drop, snowline)
 FIELD_PAD_CELLS = 1     # cells past the square a spec holds (the texels near its edge blend with them)
 
@@ -192,8 +192,10 @@ def field_for(south, west, north, east):
 
 # field: (res, ci0, cj0, idx int32 (nj, ni), tables, counts) or None; leaf, wsh: the winter packs' grids round the box
 # (pack_grid: (values uint8, north, west, res, scale, nodata)) or None; credits: the data credits' ids of what it used
-Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short", defaults=(None, None, frozenset(), None, False))
-# (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K)
+Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head",
+                  defaults=(None, None, frozenset(), None, False, b""))
+# (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K;
+# head: what sig hashes before the field, _sig)
 
 # The winter packs (winterpacks.py, the data repo's leaftype / watershare: ESA CCI's evergreen share, JRC's water share),
 # set by the server's main process (set_packs); without them the climate's evergreen share and the photo's water.
@@ -343,12 +345,7 @@ def _window_s1(res, ci0, cj0, idx, tabs):
 
 def road_slots(road):
     """A table's road shares as the 15 (zone, class) slots: 15 values as given, 5 (the lanes') for every zone."""
-    r = [min(max(int(v), 0), 8) for v in tuple(road)]
-    if len(r) == 5:
-        r = r * 3
-    if len(r) != 15:
-        raise ValueError(f"snow table road shares: 5 or 15, got {len(r)}")
-    return r
+    return fast.snow_tables().snow_road_slots(road)
 
 
 def deep_possible():
@@ -373,18 +370,28 @@ def perm_possible(south, west, north, east):
                                             float(east)))
 
 
-def spec_for_box(south, west, north, east):
-    """The snow a texture over the box (deg) is made with, or None (no snow can lie there: no key part)."""
-    if not ON or MODE == "none":
-        return None
-    win = _window(field_for(south, west, north, east), south, west, north, east)
-    perm = climate_snow() and perm_possible(south, west, north, east)
-    if win is None and not perm:
-        return None
-    leaf, wsh, credits, versions, trees, short = _pack_grids(south, west, north, east)
-    # (the packs' versions, and whether each was had for this box: what the texture is made with)
-    h = hashlib.sha1(repr(("snow", LOOK_VERSION, PARAMS.tobytes(), GEO_N, perm, versions, leaf is not None,
-                           wsh is not None)).encode())
+def _without_roads(win):
+    """A field window (_window) as a texture that draws no roads reads it: every road share a far cell's NO_ROAD, the
+    tables that differed in their shares alone one, whichever cells have them (in the raster's order: the same snow, the
+    same bytes; a window without road shares is itself)."""
+    res, ci0, cj0, idx, tables, counts = win
+    counts = counts.copy()
+    counts[:, 1:16] = road_slots(NO_ROAD)
+    first, keep = {}, []
+    at = np.empty(len(counts) + 1, np.int32)
+    at[-1] = -1                 # (idx -1: no table there)
+    for n, (c, t) in enumerate(zip(counts, tables)):
+        k = (c.tobytes(), t.tobytes())
+        if k not in first:
+            first[k] = len(keep)
+            keep.append(n)
+        at[n] = first[k]
+    return (res, ci0, cj0, at[idx], tables[keep], counts[keep])
+
+
+def _sig(head, win):
+    """A spec's signature: head and its field window (_window), or None."""
+    h = hashlib.sha1(head)
     if win is not None:
         res, ci0, cj0, idx, tables, counts = win
         # (an S1 field's tables carry their own shape: the kind is in the key, never one table read as the other)
@@ -393,7 +400,34 @@ def spec_for_box(south, west, north, east):
         h.update(idx.tobytes())
         h.update(tables.tobytes())
         h.update(counts.tobytes())
-    return Spec(("snow", h.hexdigest()[:20]), win, perm, leaf, wsh, credits, trees, short)
+    return "snow", h.hexdigest()[:20]
+
+
+def without_roads(spec):
+    """A spec (spec_for_box's, or None) for a texture of the same box that draws no roads: spec_for_box's with roads
+    False."""
+    if spec is None or spec.field is None:
+        return spec
+    win = _without_roads(spec.field)
+    return spec._replace(sig=_sig(spec.head, win), field=win)
+
+
+def spec_for_box(south, west, north, east, roads=True):
+    """The snow a texture over the box (deg) is made with, or None (no snow can lie there: no key part). roads: whether
+    its render gives the snow a road mask (masks: its texels fine enough, surface.far_snow_roads); without one nothing
+    reads the road shares, and neither its key nor its field has them."""
+    if not ON or MODE == "none":
+        return None
+    win = _window(field_for(south, west, north, east), south, west, north, east)
+    perm = climate_snow() and perm_possible(south, west, north, east)
+    if win is None and not perm:
+        return None
+    leaf, wsh, credits, versions, trees, short = _pack_grids(south, west, north, east)
+    # (the packs' versions, and whether each was had for this box: what the texture is made with)
+    head = repr(("snow", LOOK_VERSION, PARAMS.tobytes(), GEO_N, perm, versions, leaf is not None,
+                 wsh is not None)).encode()
+    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head)
+    return spec if roads else without_roads(spec)
 
 
 def _look_of(win, roads):
@@ -401,11 +435,9 @@ def _look_of(win, roads):
     coarse for the roads' plow classes, no road mask) without its road shares. None: no cover there."""
     if win is None:
         return None
-    res, ci0, cj0, idx, tables, counts = win
-    if not roads:
-        counts = counts.copy()
-        counts[:, 1:16] = 0
-    return (res, ci0, cj0, idx.shape, idx.tobytes(), tables.tobytes(), counts.tobytes())
+    # (without: else a share moving in one cell of the snow field changed every coarse texture round it)
+    res, ci0, cj0, idx, tables, counts = win if roads else _without_roads(win)
+    return (res, ci0, cj0, idx.shape, idx.tobytes(), tables.shape, tables.tobytes(), counts.tobytes())
 
 
 def look_changes(old, new, box, roads):
@@ -439,11 +471,11 @@ def box_of(frame, x0, y0, size):
     return float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max())
 
 
-def spec_for_square(frame, x0, y0, size):
+def spec_for_square(frame, x0, y0, size, roads=True):
     """spec_for_box of a frame's square (None at once while winter is off: no geodesy)."""
     if not ON or MODE == "none":
         return None
-    return spec_for_box(*box_of(frame, x0, y0, size))
+    return spec_for_box(*box_of(frame, x0, y0, size), roads=roads)
 
 
 def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
@@ -609,14 +641,15 @@ def road_classes(frame, x0, y0, size, px, surface, widths=None, pads=None):
     """The road slot per texel (px x px uint8: 0 none, 1 + zone * 5 + class) of a photo over [x0, x0 + size]^2: with
     W3 (snowroad.ON) the carriageways by plow class and zone (snowroad.photo_mask), else PHOTO_ROAD_CLASS's lanes on
     all paved ground (surface.road_mask's carriageways, lots and pads, without the curb corners); None (no surface,
-    texels coarser than surface.ROAD_MASK_MAX_TEXEL, no roads). pads: as masks'."""
+    texels too coarse: surface.snow_texels, no roads). pads: as masks'."""
     if surface is None:
         return None
     import snowroad
     if snowroad.ON:
         return snowroad.photo_mask(frame, x0, y0, size, px, surface, widths, pads)
     import surface as surfacemod
-    m = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=False, pads=pads)
+    m = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=False, pads=pads,
+                             max_texel=surfacemod.PHOTO_ROADS_MAX_TEXEL)
     if m is None:
         return None
     return np.where(np.asarray(m) >= ROAD_MASK_ON, PHOTO_ROAD_CLASS, 0).astype(np.uint8)

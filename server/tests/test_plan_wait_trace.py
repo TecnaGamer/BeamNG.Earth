@@ -215,7 +215,7 @@ class PlanWaitTest(unittest.TestCase):
         self.clock.t = 100.0
         if take is None:
             return xproc.once(lock, ready, 90.0, **PLAN_CLAIM)
-        with mock.patch.object(xproc, "take", side_effect=take):
+        with mock.patch.object(xproc, "_take", side_effect=take):     # (once's polls: the lock already mapped)
             return xproc.once(lock, ready, 90.0, **PLAN_CLAIM)
 
     def test_uncontended_claim_slow_lookup_is_no_wait(self):

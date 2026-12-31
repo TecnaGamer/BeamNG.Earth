@@ -11,6 +11,25 @@ use pyo3::prelude::*;
 const CROSS_COS: f64 = 0.7071067811865476; // 45 deg: a road this far from parallel at the bed crosses it
 const CROSS_M: f64 = 2.0;                  // m of height between the bed and such a road: it crosses on a bridge
 
+/// Does the straight line from p along v meet the polyline xy within reach m? Pure.
+fn meets(p: [f64; 2], v: [f64; 2], reach: f64, xy: &[[f64; 2]]) -> bool {
+    let l = v[0].dhypot(v[1]);
+    if !(l > 1e-9) {
+        return false;
+    }
+    let u = [v[0] / l, v[1] / l];
+    xy.windows(2).any(|w| {
+        let side = |q: [f64; 2]| u[0] * (q[1] - p[1]) - u[1] * (q[0] - p[0]);
+        let along = |q: [f64; 2]| u[0] * (q[0] - p[0]) + u[1] * (q[1] - p[1]);
+        let (a, b) = (side(w[0]), side(w[1]));
+        if (a > 0.0) == (b > 0.0) {
+            return false;
+        }
+        let s = along(w[0]) + (along(w[1]) - along(w[0])) * (a / (a - b));
+        (0.0..=reach).contains(&s)
+    })
+}
+
 /// (lo, hi) per vertex of xy: the heights the bed may have beside the roads (-inf / inf where none is near).
 /// Roads: their points rxy[off[r]..off[r+1]], heights rz, half widths rh (roads under two points are skipped).
 #[allow(clippy::too_many_arguments)]
@@ -18,8 +37,12 @@ const CROSS_M: f64 = 2.0;                  // m of height between the bed and su
 /// the road points' own heights (m,)): the ground's own difference between a road's foot and the bed vertex, past what
 /// the room allows, is taken off the road's height (rz: with a crossing at grade's lowering) for the band; whether the
 /// road is a grade separation is read from its own heights (the third), neither lowered nor eased.
+/// decks: per road 1 where its first end is a bridge's abutment, 2 where its last is (or empty): where the
+/// road's line meets the track within reach past that end, its bridge goes over the track and its last reach m are the
+/// bridge's approach, not a road beside the track (Prague: a street at 45 deg to four tracks raised them 4.5 m).
 pub fn bounds(xy: &[[f64; 2]], z: &[f64], half: f64, rxy: &[[f64; 2]], rz: &[f64], off: &[i64], rh: &[f64],
-              reach: f64, slope: f64, tol: f64, nat: Option<(&[f64], &[f64], &[f64])>) -> (Vec<f64>, Vec<f64>) {
+              reach: f64, slope: f64, tol: f64, nat: Option<(&[f64], &[f64], &[f64])>, decks: &[u8])
+              -> (Vec<f64>, Vec<f64>) {
     let n = xy.len();
     let mut lo = vec![f64::NEG_INFINITY; n];
     let mut hi = vec![f64::INFINITY; n];
@@ -64,6 +87,10 @@ pub fn bounds(xy: &[[f64; 2]], z: &[f64], half: f64, rxy: &[[f64; 2]], rz: &[f64
             continue;
         }
         let m = pts.len() - 1;
+        let over = [0usize, 1].map(|e| decks.get(r).is_some_and(|&f| f & (1 << e) != 0) && {
+            let (p, q) = if e == 0 { (pts[0], pts[1]) } else { (pts[m], pts[m - 1]) };
+            meets(p, [p[0] - q[0], p[1] - q[1]], reach, xy)
+        });
         d.clear();
         d.resize(m, 0.0);
         for (i, p) in xy.iter().enumerate() {
@@ -107,6 +134,16 @@ pub fn bounds(xy: &[[f64; 2]], z: &[f64], half: f64, rxy: &[[f64; 2]], rz: &[f64
                     os[k] + (os[k + 1] - os[k]) * tk
                 }
             };
+            // (within reach, along the road, of its bridge over the track)
+            let on_deck = (0..2).any(|e| over[e] && {
+                let f = [pts[k][0] + tk * (pts[k + 1][0] - pts[k][0]), pts[k][1] + tk * (pts[k + 1][1] - pts[k][1])];
+                let run: Vec<[f64; 2]> = if e == 0 { pts[..=k].iter().rev().copied().collect() } else { pts[k + 1..].to_vec() };
+                let mut at = f;
+                run.iter().fold(0.0, |a, q| { let l = (q[0] - at[0]).dhypot(q[1] - at[1]); at = *q; a + l }) < reach
+            });
+            if (zc - z[i]).abs() > CROSS_M && on_deck {
+                continue;
+            }
             if (zc - z[i]).abs() > CROSS_M && l > 1e-9 {
                 let cross = (td[i][0] * ab[0] / l + td[i][1] * ab[1] / l).abs();
                 if cross < CROSS_COS {
@@ -170,7 +207,7 @@ pub fn rail_seam_couple<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, z:
     if n < 2 {
         return Ok(None);
     }
-    let out = py.detach(|| couple(&pts, &zv, half, &rpts, &rzv, &offv, &rhv, reach, slope, tol, max_move, grade, None));
+    let out = py.detach(|| couple(&pts, &zv, half, &rpts, &rzv, &offv, &rhv, reach, slope, tol, max_move, grade, None, &[]));
     Ok(out.map(|v| v.into_pyarray(py)))
 }
 
@@ -212,17 +249,57 @@ pub fn rail_seam_couple_ground<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f
         return Ok(None);
     }
     let out = py.detach(|| couple(&pts, &zv, half, &rpts, &rzv, &offv, &rhv, reach, slope, tol, max_move, grade,
-                                  Some((&gv, &rdv, &rov))));
+                                  Some((&gv, &rdv, &rov)), &[]));
+    Ok(out.map(|v| v.into_pyarray(py)))
+}
+
+/// rail_seam_couple (natural false) or rail_seam_couple_decks (true) with the roads' ends on bridges known (bounds' decks).
+#[pyfunction]
+#[pyo3(signature = (xy, z, ground, half, rxy, rz, rown, rdem, off, rh, reach, slope, tol, max_move, grade, natural, decks))]
+#[allow(clippy::too_many_arguments)]
+pub fn rail_seam_couple_decks<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, z: PyReadonlyArray1<'py, f64>,
+                                    ground: PyReadonlyArray1<'py, f64>, half: f64, rxy: PyReadonlyArray2<'py, f64>,
+                                    rz: PyReadonlyArray1<'py, f64>, rown: PyReadonlyArray1<'py, f64>,
+                                    rdem: PyReadonlyArray1<'py, f64>,
+                                    off: PyReadonlyArray1<'py, i64>, rh: PyReadonlyArray1<'py, f64>, reach: f64,
+                                    slope: f64, tol: f64, max_move: f64, grade: f64, natural: bool, decks: PyReadonlyArray1<'py, u8>)
+                                    -> PyResult<Option<Bound<'py, PyArray1<f64>>>> {
+    let xyv = xy.as_array();
+    let rxyv = rxy.as_array();
+    if xyv.ncols() < 2 || rxyv.ncols() < 2 {
+        return Err(pyo3::exceptions::PyValueError::new_err("xy and rxy need two columns"));
+    }
+    let pts: Vec<[f64; 2]> = xyv.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+    let rpts: Vec<[f64; 2]> = rxyv.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+    let zv: Vec<f64> = z.as_array().iter().copied().collect();
+    let gv: Vec<f64> = ground.as_array().iter().copied().collect();
+    let rzv: Vec<f64> = rz.as_array().iter().copied().collect();
+    let rdv: Vec<f64> = rdem.as_array().iter().copied().collect();
+    let rov: Vec<f64> = rown.as_array().iter().copied().collect();
+    let offv: Vec<i64> = off.as_array().iter().copied().collect();
+    let rhv: Vec<f64> = rh.as_array().iter().copied().collect();
+    let dkv: Vec<u8> = decks.as_array().iter().copied().collect();
+    let n = zv.len();
+    if pts.len() != n || gv.len() != n || rzv.len() != rpts.len() || rdv.len() != rpts.len() || rov.len() != rpts.len()
+        || offv.len() != rhv.len() + 1 || dkv.len() != rhv.len() || offv.iter().any(|&o| o < 0 || o as usize > rpts.len())
+        || offv.windows(2).any(|w| w[1] < w[0]) {
+        return Err(pyo3::exceptions::PyValueError::new_err("rail_seam_couple_decks: inconsistent lengths"));
+    }
+    if n < 2 {
+        return Ok(None);
+    }
+    let out = py.detach(|| couple(&pts, &zv, half, &rpts, &rzv, &offv, &rhv, reach, slope, tol, max_move, grade,
+                                  natural.then_some((&gv[..], &rdv[..], &rov[..])), &dkv));
     Ok(out.map(|v| v.into_pyarray(py)))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn couple(pts: &[[f64; 2]], zv: &[f64], half: f64, rpts: &[[f64; 2]], rzv: &[f64], offv: &[i64], rhv: &[f64],
-          reach: f64, slope: f64, tol: f64, max_move: f64, grade: f64, nat: Option<(&[f64], &[f64], &[f64])>)
-          -> Option<Vec<f64>> {
+          reach: f64, slope: f64, tol: f64, max_move: f64, grade: f64, nat: Option<(&[f64], &[f64], &[f64])>,
+          decks: &[u8]) -> Option<Vec<f64>> {
     let n = zv.len();
     {
-        let (lo, hi) = bounds(pts, zv, half, rpts, rzv, offv, rhv, reach, slope, tol, nat);
+        let (lo, hi) = bounds(pts, zv, half, rpts, rzv, offv, rhv, reach, slope, tol, nat, decks);
         let both: Vec<bool> = (0..n).map(|i| lo[i].is_finite() && hi[i].is_finite()).collect();
         if !both.iter().any(|&b| b) {
             return None;

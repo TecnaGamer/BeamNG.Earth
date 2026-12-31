@@ -1,5 +1,6 @@
 // Offline check of the Linux patches' target search (bngearth_sigscan.h) against a BeamNG.drive.x64 file:
 //   cc -O2 -o test_sigs test_sigs.c -DPATCH_TERFAST (or -DPATCH_TEXKEEP or -DPATCH_CLOUDCTL) -lm -pthread;   ./test_sigs BeamNG.drive.x64 [mode]
+//   (./test_sigs --synthetic: no game file, the refusal contract alone)
 // The file is laid out as the loader does (each PT_LOAD at base + vaddr, R_X86_64_RELATIVE relocations applied, so
 // the vtables hold real addresses), then the patch's own locate function runs on it exactly as in the game.
 // mode: "ok" (default) prints the targets; "flip" changes one matched byte of the first function and expects a
@@ -66,7 +67,67 @@ static int load(const char *path, struct bnge_main *m) {
     return 1;
 }
 
+#if IS_TERFAST
+#define LOCATE tf_locate
+#define TARGETS tf_targets
+#define PRIMARY &tf_bounds, &tf_mats, &tf_vb
+#elif defined(PATCH_CLOUDCTL)
+#define LOCATE cc_locate
+#define TARGETS cc_targets
+#define PRIMARY &cc_regen, &cc_offset, &cc_ctor, &cc_panel, &cc_id
+#else
+#define LOCATE tk_locate
+#define TARGETS tk_targets
+#define PRIMARY &tk_create, &tk_loader, &tk_destroy_self
+#endif
+
+// --synthetic (no game file): the locate function's refusal contract (bnge_refuse). Each signature the function
+// searches first is laid alone in a fake code segment, so each is found once and a later check (a callee's code, a
+// constant, the globals) refuses: what it returns must be its why buffer, written (r290: tf_locate / tk_locate returned
+// a string literal there and the constructors printed the unwritten buffer).
+static int test_synthetic(void) {
+    size_t size = (size_t)1 << 20;
+    unsigned char *img = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (img == MAP_FAILED) return 2;
+    struct bnge_main m;
+    memset(&m, 0, sizeof m);
+    m.seen = 1;
+    m.base = (uintptr_t)img;
+    m.nseg = 1;
+    m.seg[0].start = m.base;
+    m.seg[0].end = m.seg[0].end_file = m.base + size;
+    m.seg[0].flags = PF_R | PF_X;
+    const struct bnge_sig *prim[] = {PRIMARY};
+    for (size_t i = 0; i < sizeof prim / sizeof *prim; i++) {
+        if (0x1000 + (i + 1) * 0x4000 > size || prim[i]->len > 0x4000) { printf("FAIL: layout\n"); return 1; }
+        memcpy(img + 0x1000 + i * 0x4000, prim[i]->code, prim[i]->len);
+        uintptr_t at;
+        if (bnge_sig_find(&m, prim[i], &at) != 1) { printf("FAIL: %s not laid out once\n", prim[i]->name); return 1; }
+    }
+    struct TARGETS t;
+    char why[160];
+    memset(why, 0xaa, sizeof why);           // (unwritten: no NUL in it)
+    const char *r = LOCATE(&m, &t, why, sizeof why);
+    if (!r) { printf("FAIL: not refused\n"); return 1; }
+    if (r != why) { printf("FAIL: the refusal is not the why buffer (%s)\n", r); return 1; }
+    if (!memchr(why, 0, sizeof why) || !why[0]) { printf("FAIL: why not written\n"); return 1; }
+    if (strstr(why, "matches")) { printf("FAIL: refused by a first search, not a later check: %s\n", why); return 1; }
+    printf("refused: %s\nPASS\n", why);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--synthetic")) return test_synthetic();
+#if IS_TERFAST
+    if (argc == 2 && !strcmp(argv[1], "--status")) {     // terfast's install lines for every hook outcome (tf_status_lines)
+        for (int k = 0; k < 4; k++) {
+            char first[400], found[256];
+            tf_status_lines(first, sizeof first, found, sizeof found, k & 1, (k >> 1) & 1, 0x10, 0x20, 0x30, "ab");
+            printf("mats %d holes %d\tfirst\t%s\tfound\t%s\n", k & 1, (k >> 1) & 1, first, found);
+        }
+        return 0;
+    }
+#endif
 #if defined(PATCH_CLOUDCTL)
     if (argc == 2 && !strcmp(argv[1], "--control")) return test_cloudctl();
 #endif
@@ -108,7 +169,7 @@ int main(int argc, char **argv) {
                    t.mats_tail - m.base, t.get_transform - m.base, t.vb_scan - m.base, t.vb_body - m.base,
                    t.vb_after - m.base);
 #elif defined(PATCH_CLOUDCTL)
-    r = cc_locate(&m, &t, why, sizeof why) ? NULL : why;
+    r = cc_locate(&m, &t, why, sizeof why);
     if (!r) {
         const struct bnge_sig *sigs[] = {&cc_regen, &cc_offset, &cc_ctor, &cc_panel, &cc_id};
         for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) {

@@ -4,6 +4,7 @@ import math
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -25,12 +26,43 @@ class Lines:
                       "is_intermittent": np.zeros(len(rows), bool)}
         self.rows = rows
 
+    def __len__(self):
+        return len(self.rows)
+
     def parts(self, i):
         return [[np.asarray(self.rows[i][3], np.float64)]]
 
 
 def east(m):
     return (LON + m * M_LON, LAT)
+
+
+class SurfaceTest(unittest.TestCase):
+    class Frame:
+        def enu_to_geodetic(self, x, y, z):
+            return y, x, z
+
+        def geodetic_to_enu(self, lat, lon, z):
+            return lon, lat, z
+
+    def test_bank_probe_order_and_carved_clearance(self):
+        p = np.array([[0., 0.], [20., 0.], [40., 0.]])
+        calls = []
+
+        def outline(lat, lon):
+            calls.append(float(lat[0]))
+            return (lat < 6.) & (lat > -2.)
+
+        def level(lat, lon):
+            np.testing.assert_allclose(lat, 2.)
+            return np.array([np.nan, 8., np.nan])
+
+        rv = riverlines._nodes(self.Frame(), ("c",), "river", p, lambda a, b: np.zeros_like(a),
+                               lambda a, b: np.full_like(a, 10.), outline, level, lambda q: np.full(len(q), 3.))
+        self.assertEqual(calls, [0., 2., -2.])
+        np.testing.assert_allclose(rv["centre"][:, 1], 2.)
+        np.testing.assert_array_equal(rv["z"], [10.25, 8.05, 10.25])
+        np.testing.assert_array_equal(rv["width"], [4.] * 3)
 
 
 class ChainTest(unittest.TestCase):
@@ -146,6 +178,68 @@ class PlanTest(unittest.TestCase):
         riverlines._confluences([main, trib])
         self.assertFalse(main["into"].any(), "the main river keeps every node")
         self.assertTrue(trib["into"][-3:].all(), "the tributary ends where it enters the main river")
+
+
+class WidthsTest(unittest.TestCase):
+    def reference(self, frame, kind, pts, outline_at):
+        """_widths' banks with every sample out to 1 km looked at at once."""
+        t = np.gradient(pts, axis=0)
+        t /= np.maximum(riverlines.dnp.hypot(t[:, 0], t[:, 1]), 1e-9)[:, None]
+        nrm = np.stack([-t[:, 1], t[:, 0]], -1)
+        steps = np.arange(riverlines.WIDTH_STEP_M / 2, riverlines.WIDTH_MAX_M / 2, riverlines.WIDTH_STEP_M)
+        here = outline_at(*riverlines._lalo(frame, pts))
+        side = []
+        for sgn in (1.0, -1.0):
+            q = pts[:, None, :] + sgn * nrm[:, None, :] * steps[None, :, None]
+            inside = outline_at(*riverlines._lalo(frame, q.reshape(-1, 2))).reshape(len(pts), -1)
+            s = steps[np.where(inside.all(axis=1), len(steps) - 1, np.argmin(inside, axis=1))]
+            side.append(np.where(here, s, 0.0))
+        measured = side[0] + side[1]
+        w = np.where(here & (measured > 0), np.maximum(measured, riverlines.WIDTH_M[kind] / 2), riverlines.WIDTH_M[kind])
+        centre = pts + nrm * riverlines._smooth(np.where(here, (side[0] - side[1]) / 2, 0.0))[:, None]
+        return np.clip(riverlines._smooth(w), 1.0, riverlines.WIDTH_MAX_M), centre
+
+    def test_looked_for_outward(self):
+        f = geodesy.EnuFrame(LAT, LON)
+        x = np.arange(-1500.0, 1500.0, 20.0)
+        pts = np.stack([x, 60.0 * np.sin(x / 200.0)], -1)
+        # (narrow, 30 m to 800 m wide, wider than looked at, no water at all)
+        for wide in (lambda e: 6.0, lambda e: 15.0 + 400.0 * (e > 0) * np.abs(np.sin(e / 300.0)), lambda e: 1e6,
+                     lambda e: -1.0):
+            def outline(la, lo):
+                e, n, _ = f.geodetic_to_enu(la, lo, np.zeros(len(la)))
+                return np.abs(n - 60.0 * np.sin(np.asarray(e) / 200.0)) <= wide(np.asarray(e))
+            got, want = riverlines._widths(f, "river", pts, outline), self.reference(f, "river", pts, outline)
+            for g, r in zip(got, want):
+                self.assertEqual(np.asarray(g).tobytes(), np.asarray(r).tobytes())
+
+
+class ClearanceGridTest(unittest.TestCase):
+    def test_segments_and_squares(self):
+        rng = np.random.default_rng(5)
+        f = geodesy.EnuFrame(LAT, LON)
+        rows = [(str(i), "road", c, [(LON + a * M_LON, LAT + b / 111320.0) for a, b in
+                                     np.cumsum(rng.normal(0, 90, (int(rng.integers(1, 9)), 2)), axis=0)])
+                for i, c in enumerate(rng.choice(["motorway", "service", "footway", "residential"], 60))]
+        feats = [Lines(rows[:35]), None, Lines(rows[35:])]
+        segs = []
+        with mock.patch("roads.ground_parts", lambda f_, i: [np.asarray(f_.rows[i][3], np.float64)]):
+            rc = riverlines.RoadClearance.from_features(f, feats)
+        for _, _, c, ll in rows:
+            hw, ll = riverlines.ROAD_HALF_M.get(c), np.asarray(ll)
+            if hw is None or len(ll) < 2:
+                continue
+            e, n, _ = f.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
+            segs += [(e[k], n[k], e[k + 1], n[k + 1], hw) for k in range(len(ll) - 1)]
+        self.assertGreater(len(segs), 100)
+        self.assertEqual(rc.segs.tobytes(), np.array(segs, np.float64).tobytes())
+        grid, g = {}, riverlines.CLEAR_GRID_M
+        for k, (x0, y0, x1, y1, hw) in enumerate(segs):
+            for gx in range(math.floor((min(x0, x1) - hw) / g), math.floor((max(x0, x1) + hw) / g) + 1):
+                for gy in range(math.floor((min(y0, y1) - hw) / g), math.floor((max(y0, y1) + hw) / g) + 1):
+                    grid.setdefault((gx, gy), []).append(k)
+        self.assertEqual(rc.grid, grid)
+        self.assertEqual(riverlines.RoadClearance.from_features(f, [None]).grid, {})
 
 
 if __name__ == "__main__":

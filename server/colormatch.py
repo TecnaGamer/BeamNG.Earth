@@ -75,7 +75,6 @@ from collections import OrderedDict
 
 import numpy as np
 
-import mercator
 
 import fast
 import dmath
@@ -85,7 +84,7 @@ import staging
 from PIL import Image
 
 import cache as cachemod
-from deshadow import SRGB2LIN, down, lonlat_of_px, luma, to_srgb
+from deshadow import SRGB2LIN, _regions, down, lonlat_of_px, luma, to_srgb
 
 log = logging.getLogger("earthd.colormatch")
 
@@ -143,10 +142,23 @@ _LUT16 = to_srgb(np.arange(65536) / 65535.0)     # linear (16 bit) -> sRGB
 
 
 # --- filters -----------------------------------------------------------------------------------
+def _colour_jobs():
+    fast.require(742, "colour filters")
+    fast.require_abi("COLOUR_BATCH_ABI", 1, "colour filters")
+    return fast._ef
+
+
+def _run(job):
+    # A pace can sleep. Release all native frames and array borrows first.
+    while job.pending():
+        pacer.pace()
+        job.advance()
+    return job
+
+
 def dt_blur(X, sigma, cut=None, iters=3):
     """Recursive edge-aware blur. Each cut cell blocks propagation through its links."""
-    fast.require(563, "colour_blur")
-    return fast._ef.colour_blur(np.asarray(X, np.float32), sigma, iters, pacer.pace, cut)
+    return _run(_colour_jobs().ColourBlur(np.asarray(X, np.float32), sigma, iters, cut)).finish()
 
 
 def dilate(m, r=1):
@@ -203,8 +215,14 @@ def smooth_ratio(U, S, w0, sigma, cut=None, robust=2, tau=0.25, usgs=False):
     """(Lsm, w): log ratio USGS / S2 of edge-aware weighted blurs, with IRLS outlier rejection
     (residuals against the blur, tau in log units). usgs: also the log of the weighted USGS blur
     alone, (Lsm, w, Lu) (the weight blurred as one more channel: the others are unchanged)."""
-    fast.require(563, "colour_ratio")
-    sm, w, lu = fast._ef.colour_ratio(U, S, w0, sigma, robust, tau, EPS, usgs, pacer.pace, cut)
+    job = _colour_jobs().ColourRatio(U, S, w0, sigma, robust, tau, EPS, usgs, cut)
+    while job.pending():
+        pacer.pace()
+        job.begin(U, S)
+        while job.filtering():
+            pacer.pace()
+            job.advance(w0)
+    sm, w, lu = job.finish()
     return (sm, w, lu) if usgs else (sm, w)
 
 
@@ -324,8 +342,7 @@ def _hysteresis(weak, strong):
 
 def _components(mask):
     """(ys, xs, root per cell) of the 8-connected components of mask (union-find)."""
-    fast.require(563, "seam_components")
-    return fast._ef.seam_components(mask, pacer.pace)
+    return _run(_colour_jobs().SeamComponents(mask)).finish()
 
 
 def _drop_small(mask, min_cells, score, min_score, D, max_incons):
@@ -333,29 +350,22 @@ def _drop_small(mask, min_cells, score, min_score, D, max_incons):
     min_score and a consistent step vector along their length (median |D - median D| / |median D|
     <= max_incons: a flight seam has the same gain ratio everywhere, crop-change field edges do
     not). Returns (mask, [stats of the kept components])."""
-    ys, xs, roots = _components(mask)
+    ys, xs, groups = _run(_colour_jobs().SeamComponents(mask)).groups()
     out = np.zeros_like(mask)
     stats = []
-    if len(ys) == 0:
-        return out, stats
-    u, inv = np.unique(roots, return_inverse=True)
-    keep = np.zeros(len(u), bool)
-    for k in range(len(u)):
+    for start, end, ext in groups:
         pacer.pace()
-        m = inv == k
-        ext = max(ys[m].max() - ys[m].min(), xs[m].max() - xs[m].min()) + 1
         if ext < min_cells:
             continue
-        ms = float(score[ys[m], xs[m]].mean())
-        Dc = D[ys[m], xs[m]]
+        cells = ys[start:end], xs[start:end]
+        ms = float(score[cells].mean())
+        Dc = D[cells]
         md = np.median(Dc, 0)
         inc = float(np.median(dnp.norm(Dc - md, axis=1)) / max(float(dnp.norm(md)), 1e-6))
         if ms >= min_score and inc <= max_incons:
-            keep[k] = True
-            stats.append(dict(cells=int(m.sum()), extent=int(ext), score=round(ms, 3), incons=round(inc, 2),
+            out[cells] = True
+            stats.append(dict(cells=end - start, extent=ext, score=round(ms, 3), incons=round(inc, 2),
                               D=[round(float(v), 3) for v in md]))
-    sel = keep[inv]
-    out[ys[sel], xs[sel]] = True
     return out, stats
 
 
@@ -924,10 +934,7 @@ class ColorMatch:
     def _distance(self, rk):
         if self._center is None:
             return 0.0
-        lat, lon = self._center_of(rk)
-        la0, lo0 = self._center
-        dlon = (lon - lo0 + 180.0) % 360.0 - 180.0
-        return math.hypot((lat - la0) * 111320.0, dlon * 111320.0 * dmath.cos(math.radians(la0)))
+        return _regions.imagery_distance(self._center, rk, self.rz, True)
 
     # --- files ---------------------------------------------------------------------------------
     def _paths(self, rk, kind):
@@ -1031,21 +1038,13 @@ class ColorMatch:
 
     def prepare(self, lat, lon, radius=PREP_M):
         """Anchor set: queue the fields of the regions within radius, nearest first."""
-        n = 2 ** self.rz
         with self._lock:
             self._center = (lat, lon)
             self._queue = sorted((self._distance(rk), s, rk) for _, s, rk in self._queue)
-        if abs(lat) >= mercator.MAX_LAT:        # no Web-Mercator imagery to match (the poles)
-            return
-        x = (lon / 360.0 + 0.5) * n * TILE
-        y = (0.5 - dmath.asinh(dmath.tan(math.radians(lat))) / (2 * math.pi)) * n * TILE
-        rpx = radius / (EARTH_CIRC * dmath.cos(math.radians(lat)) / (TILE * n))
-        for ry in range(max(0, int((y - rpx) // TILE)), min(n - 1, int((y + rpx) // TILE)) + 1):
-            for rx in mercator.columns(x, rpx, TILE, n):
-                rk = (rx % n, ry)
-                if 0 <= ry < n and self._distance(rk) <= radius + 6000 and not self._peek(rk):
-                    with self._lock:
-                        self._enqueue(rk)
+        for rk, _ in _regions.imagery_regions(lat, lon, self.rz, radius, None):
+            if not self._peek(rk):
+                with self._lock:
+                    self._enqueue(rk)
 
     def handles(self, key):
         """The source tile (source, z, x, y) is one this corrects (USGS, region zoom to MAX_Z)."""

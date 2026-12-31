@@ -115,7 +115,12 @@ local function closeSocket(err)
   outQueue, outHead, outTail, outPos, outBytes = {}, 1, 0, 1, 0
   outRetained = 0
   M.lastError = err
-  if wasConnected then events[#events + 1] = { type = '_disconnected', error = err } end
+  if wasConnected then
+    -- (the transport it ends: queued behind tiles, it can be handled after the next connection began, isCurrent)
+    local event = { type = '_disconnected', error = err }
+    receivedOn[event] = generation
+    events[#events + 1] = event
+  end
 end
 
 local function connectedEvent()

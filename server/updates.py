@@ -163,8 +163,8 @@ def open_page(url, popen=None, allow=None):
         if sys.platform == "win32":
             os.startfile(url)       # noqa: S606 (the default browser)
             return True
-        env = {k: v for k, v in os.environ.items()
-               if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH", "APPDIR", "APPIMAGE", "ARGV0")}
+        import childenv
+        env = childenv.external(os.environ, "browser")
         cmd = ["open", url] if sys.platform == "darwin" else ["xdg-open", url]
         popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True

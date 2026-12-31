@@ -3,11 +3,13 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridgetypes as bt  # noqa: E402
+import fast  # noqa: E402
 import geodesy  # noqa: E402
 import roadmesh  # noqa: E402
 
@@ -190,6 +192,35 @@ class TrussTest(unittest.TestCase):
                                     road_lines=road)
         self.assertTrue(all(abs(p[0] - x_end) > bt.ROAD_GAP_M for p in moved))
 
+    @unittest.skipUnless(hasattr(fast._ef, "deck_truss_depths"), "a kernel without deck_truss_depths")
+    def test_deck_truss_over_a_motorway(self):
+        # GitHub #1744: a truss an eighth of its span deep hung into the lanes of the motorway under it
+        info = {"type": bt.NBI_DECK_TRUSS, "span": 100.0}
+        flat = lambda xy: np.zeros(len(xy))                         # noqa: E731
+        road = [(np.array([[7.0, -80.0], [7.0, 80.0]]), 10.0)]      # (its line and half its width)
+
+        def low(beams, inside):
+            z = [p[2] for b in beams for p in b[:2] if inside(abs(p[0] - 7.0))]
+            return min(z) if z else None
+
+        part = [deck(z=17.0)]
+        plain = bt.truss_members(part, info, flat)
+        self.assertLess(low(plain, lambda d: d < 10.0), bt.HEADROOM_M, "the case: into the lanes")
+        beams = bt.truss_members(part, info, flat, road_lines=road)
+        self.assertGreaterEqual(low(beams, lambda d: d < 10.0), bt.HEADROOM_M - 1e-6)
+        self.assertAlmostEqual(low(beams, lambda d: d > 60.0), low(plain, lambda d: d > 60.0), msg="its full depth away")
+        # no room for one over the road: none there, the rest stays
+        part = [deck(z=17.0)]
+        high = [(np.array([[7.0, -80.0], [7.0, 80.0]]), 10.0)]
+        bank = lambda xy: np.where(np.abs(np.asarray(xy)[:, 0] - 7.0) < 12.0, 10.0, 0.0)     # noqa: E731
+        beams = bt.truss_members(part, info, bank, road_lines=high)
+        self.assertIsNone(low(beams, lambda d: d < 10.0))
+        self.assertGreater(len(beams), 10)
+        # a lower deck of the same chain counts too
+        under = (np.array([[7.0, -80.0], [7.0, 80.0]]), np.array([4.0, 4.0]), 12.0)
+        beams = bt.truss_members([deck(z=17.0), under], info, flat)
+        self.assertGreaterEqual(low(beams, lambda d: d < 6.0), 4.0 + bt.HEADROOM_M - 1e-6)
+
     def test_mesh(self):
         info = {"type": bt.NBI_THROUGH_TRUSS, "span": 180.0}
         beams = bt.truss_members([deck()], info, lambda xy: np.zeros(len(xy)))
@@ -272,6 +303,227 @@ class MappedTowersTest(unittest.TestCase):
         self.assertEqual(tops, [120.0, 118.0])
         same, none = bt.mapped_towers(P, arcs, (0, 500.0, 480.0), [(np.array([230.0, 5.0]), 120.0)])
         self.assertEqual((same, none), ((0, 500.0, 480.0), None), "one tower only: as before")
+
+
+def seg_dist(q, xy):
+    a, b = xy[:-1], xy[1:]
+    ab = b - a
+    u = np.clip(((q - a) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0.0, 1.0)
+    return float(np.hypot(*(a + ab * u[:, None] - q).T).min())
+
+
+class SkippedWorkTest(unittest.TestCase):
+    """What lies away from a deck's supports is left out unread: the answers are those of everything read."""
+
+    def lines(self, rng, n):
+        out = []
+        for _ in range(n):
+            k = int(rng.integers(2, 40))
+            at = rng.uniform(-400.0, 400.0, 2)
+            out.append(at + np.cumsum(rng.normal(0.0, 30.0, (k, 2)), axis=0))
+        return out
+
+    def test_clear_of_roads(self):
+        rng = np.random.default_rng(4)
+        seen = set()
+        for _ in range(300):
+            lines = [(ln, float(rng.uniform(2.0, 12.0))) if rng.random() < 0.5 else ln
+                     for ln in self.lines(rng, int(rng.integers(0, 4)))]
+            foot = rng.uniform(-300.0, 300.0, 2) + rng.uniform(-6.0, 6.0, (6, 2))
+            want = all(min(seg_dist(q, ln[0] if isinstance(ln, tuple) else ln) for q in foot)
+                       >= 25.0 + (ln[1] if isinstance(ln, tuple) else 0.0) for ln in lines)
+            self.assertEqual(bt._clear_of_roads(foot, lines, 25.0), want)
+            seen.add(want)
+        self.assertEqual(seen, {True, False})
+
+    def test_clear_of_roads_at_the_gap(self):
+        foot = np.array([[0.0, 0.0], [4.0, 0.0]])
+        for x, clear in ((14.0 - 1e-6, False), (14.0 + 1e-6, True)):
+            road = np.array([[x, -500.0], [x, 500.0]])
+            self.assertIs(bt._clear_of_roads(foot, [road], 10.0), clear)
+            self.assertIs(bt._clear_of_roads(foot, [(road, 3.0)], 7.0), clear)
+
+    def test_near_box(self):
+        # (a piece that only touches the box counts, one a hair past it does not; a point of two pieces once)
+        near = fast._ef.lines_near_box
+        pts = np.array([[-50.0, 10.0], [0.0, 10.0], [50.0, 90.0], [10.0 + 1e-9, 0.0], [90.0, 0.0]])
+        first, line, used = near(pts, [0, 3, 5], (0.0, 0.0), (10.0, 10.0))
+        self.assertEqual((first.tolist(), line.tolist(), used.tolist()), ([0, 1], [0, 0], [0, 1, 2]))
+        rng = np.random.default_rng(5)
+        for _ in range(50):
+            lines = self.lines(rng, int(rng.integers(0, 6)))
+            pts = np.concatenate(lines) if lines else np.zeros((0, 2))
+            off = [0] + np.cumsum([len(ln) for ln in lines]).tolist()
+            lo = rng.uniform(-300.0, 200.0, 2)
+            hi = lo + 120.0
+            want = [(i, k) for k in range(len(lines)) for i in range(off[k], off[k + 1] - 1)
+                    if (np.maximum(pts[i], pts[i + 1]) >= lo).all() and (np.minimum(pts[i], pts[i + 1]) <= hi).all()]
+            first, line, used = near(pts, off, tuple(lo.tolist()), tuple(hi.tolist()))
+            self.assertEqual(list(zip(first.tolist(), line.tolist())), want)
+            self.assertEqual(used.tolist(), sorted({j for i, _k in want for j in (i, i + 1)}))
+
+    def test_a_road_just_near_enough_still_bars_a_pier(self):
+        # every place a road alongside the deck, across it or past its end can take, a pier's foot by a pier's foot: the
+        # sites are those with every road read (what pier_obstacles hands on, against all of the lines' pieces)
+        import roads
+        ef = fast._ef
+        kept, every = ef.pier_obstacles, []
+
+        def all_of(lines, lo, hi, reach):
+            every.append(len(kept(lines, lo, hi, reach)[0]))
+            return kept(lines, lo, hi, 1e9)
+
+        class Everything:
+            pier_obstacles = staticmethod(all_of)
+
+            def __getattr__(self, name):
+                return getattr(ef, name)
+
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        z = np.full(51, 20.0)
+
+        def flat(q):
+            return np.zeros(len(q))
+
+        def sites(line, half):
+            return roads.pier_sites(xy, z, 10.0, flat, [line], road_half=[half])
+
+        cases = [np.array([[-500.0, y], [500.0, y]]) for y in np.arange(-40.0, 40.1, 0.5)]
+        cases += [np.array([[x, 0.4 * d], [x, 60.0]]) for x in np.arange(-20.0, 220.1, 2.5) for d in (-20, 0, 9, 12, 20)]
+        free = roads.pier_sites(xy, z, 10.0, flat)
+        barred = 0
+        for line in cases:
+            got = sites(line, 4.0)
+            with mock.patch.object(fast, "_ef", Everything()):
+                self.assertEqual(got, sites(line, 4.0), line)
+            barred += got != free
+        self.assertGreater(barred, 100)
+        self.assertGreater(every.count(0), 20)          # (... and far ones are left out)
+
+    def test_a_pier_not_at_its_best_place_asks_its_own_ground(self):
+        # the ground under the best places is asked at once: a place on a mound is passed over for the next one, whose
+        # own ground it takes
+        import roads
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        z = np.full(51, 20.0)
+        first = roads.pier_sites(xy, z, 10.0, lambda q: np.zeros(len(q)))[1]
+
+        def mound(q):
+            x = np.asarray(q)[:, 0]
+            return np.where(np.abs(x - first[0]) < 1.0, 19.0, x * 0.01)
+        sites = roads.pier_sites(xy, z, 10.0, mound)
+        self.assertGreaterEqual(min(abs(p[0] - first[0]) for p in sites), 1.0)
+        self.assertGreaterEqual(len(sites), 3)
+        for p in sites:
+            self.assertEqual(p[5], float(mound(np.array([p[:2]]))[0]) - roadmesh.FOOTING_M)
+
+    def test_an_older_module_is_refused(self):
+        class Older:
+            VERSION = fast._ef.VERSION
+        with mock.patch.object(fast, "_ef", Older()):
+            with self.assertRaisesRegex(fast.NativeMissing, f"BRIDGE_SUPPORTS_ABI {bt.SUPPORTS_ABI}"):
+                bt.supports_api("clear_of_lines")
+
+    def test_a_pier_keeps_off_the_widest_its_cells_measured(self):
+        import types
+
+        import roads
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        part = (types.SimpleNamespace(width=10.0), xy, np.full(51, 20.0), None)
+        gk, line = ("a", "g"), np.array([[100.0, -50.0], [100.0, 50.0]])
+        halves, got = {"c1": 5.0, "c2": 9.0}, []
+        for order in (("c1", "c2"), ("c2", "c1")):
+            ground = {("lim", "c1"): [], gk: [line], **{("drawn", c): ({gk: halves[c]}, {}) for c in order}}
+            me = types.SimpleNamespace(_ground=lambda q: np.zeros(len(q)), _wet_at=None, _open_tunnels=lambda q: [],
+                                       _ghw={gk: 30.0})         # (the last cell this process read: another chain's)
+            got.append(roads.BridgeProfiles._precommit(me, "k", part, ground))
+        self.assertEqual(got[0], got[1])
+        gap = min(abs(p[0] - 100.0) for p in got[0])
+        self.assertGreaterEqual(gap, 9.0 + roads.PIER_SIDE_M)
+        self.assertLess(gap, 30.0)
+        # a lane section drawn 12 m beside the map's line: off the road, not the map's line
+        moved = roads.BridgeProfiles._precommit(me, "k", part, {gk: [line], ("drawn", "c1"): (
+            {gk: 9.0}, {gk: [line + [12.0, 0.0]]})})
+        self.assertGreaterEqual(min(abs(p[0] - 112.0) for p in moved), 9.0 + roads.PIER_SIDE_M)
+
+    def test_a_short_read_never_replaces_the_roads_widths_of_a_whole_one(self):
+        """Two threads read one cell: the whole read is kept, the short one, done last, answers its own chain alone."""
+        import types
+
+        import mapgeom
+        import revisit
+        import roads
+        line = np.array([[100.0, -50.0], [100.0, 50.0]])
+        feats = types.SimpleNamespace(ids=["a"], attrs={}, rules={})
+        feats = type("Feats", (), {"__len__": lambda s: 1, **vars(feats)})()
+        store = roads.BridgeProfiles(None, None, None)
+        store.specs_of, store._cell_limits = (lambda f: [None]), (lambda key: [])
+        reads = []
+
+        def cell(key):
+            reads.append(key)
+            if len(reads) > 1:
+                return feats
+            store._load("c1", {}, {})       # (the other thread's, whole, while this one waits)
+            revisit.fault(here=True)
+            return None
+        store.cell_fn = cell
+        with mock.patch.object(roads, "road_specs", lambda f: [types.SimpleNamespace(width=18.0, cls="motorway")]), \
+                mock.patch.object(roads, "ground_parts", lambda f, i: [line]), \
+                mock.patch.object(mapgeom, "enu_rings", lambda f, fr, rings: list(rings)):
+            grounds = []
+            for _ in range(2):
+                grounds.append({})
+                with revisit.scope() as read:
+                    store._load("c1", {}, grounds[-1])
+        self.assertEqual(len(reads), 2)
+        self.assertTrue(read.complete)
+        self.assertEqual(store._roads_under(grounds[0]), [])
+        (_ln, half), = store._roads_under(grounds[1])
+        self.assertEqual(half, 9.0)
+
+    def test_an_older_module_never_draws_a_bridge_without_piers(self):
+        import types
+
+        import roads
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        part = (types.SimpleNamespace(width=10.0), xy, np.full(51, 20.0), None)
+        me = types.SimpleNamespace(_ground=lambda q: np.zeros(len(q)), _wet_at=None)
+        self.assertGreater(len(roads.BridgeProfiles._precommit(me, "k", part)), 3)
+        ef = fast._ef
+
+        class Older:
+            def __getattr__(self, name):
+                if name == "BRIDGE_SUPPORTS_ABI":
+                    raise AttributeError(name)
+                return getattr(ef, name)
+        with mock.patch.object(fast, "_ef", Older()), self.assertRaises(fast.NativeMissing):
+            roads.BridgeProfiles._precommit(me, "k", part)
+
+
+class GroundAskedOnceTest(unittest.TestCase):
+    def test_a_truss_asks_only_for_the_ground_near_it(self):
+        run = [(np.array([x, 5.0]), np.array([x, -5.0]), 10.0, 16.0, 0.0) for x in np.arange(0.0, 101.0, 10.0)]
+        road = np.c_[np.full(201, 50.0), np.linspace(-10000.0, 10000.0, 201)]
+        asked = []
+
+        def ground(q):
+            asked.append(np.asarray(q))
+            return np.zeros(len(q))
+        bt._room_under(run, 8.0, [], ground, [(road, 4.0)])
+        self.assertEqual(len(asked), 1)
+        self.assertLess(float(np.abs(asked[0][:, 1]).max()), 200.0)
+
+    def test_the_ground_asked_is_the_ground_used(self):
+        # a road under a truss at the end of a long line, on ground of its own: the depth is that of the short road
+        run = [(np.array([x, 5.0]), np.array([x, -5.0]), 10.0, 16.0, 0.0) for x in np.arange(0.0, 101.0, 10.0)]
+
+        def ground(q):
+            return np.where(np.abs(np.asarray(q)[:, 1]) < 70.0, 4.0, -500.0)
+        long = np.array([[50.0, -9000.0], [50.0, -60.0], [50.0, 60.0], [50.0, 9000.0]])
+        got = [d for _r, d in bt._room_under(run, 8.0, [], ground, [(long, 4.0)])]
+        self.assertEqual(got, [d for _r, d in bt._room_under(run, 8.0, [], ground, [(long[1:3], 4.0)])])
+        self.assertLess(min(got), min(d for _r, d in bt._room_under(run, 8.0, [], ground, [])))
 
 
 if __name__ == "__main__":

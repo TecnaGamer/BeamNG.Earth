@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import struct
+import sys
 import threading
 import dmath
 
@@ -33,10 +34,25 @@ _packs = {}             # cache dir -> [Pack]
 _seen = {}              # cache dir -> the pack files' (name, size, mtime) when last listed
 
 
+_bp_api = None
+_bp_ctx = None
+
+
+def _bp_native():
+    global _bp_api, _bp_ctx
+    import fast
+    fast.require(742, "baked road packs")
+    fast.require_abi("BAKE_PACK_ABI", 3, "baked road packs")
+    _bp_ctx = sys.modules[__name__]
+    _bp_api = fast._ef
+    return _bp_api
+
+
 class Writer:
     """Items into a pack file (bake_area.py): add(key, bytes), then close(meta)."""
 
     def __init__(self, path):
+        _bp_api or _bp_native()
         self.path = path
         self.tmp = path + ".tmp"
         self.body = open(self.tmp + ".body", "wb")
@@ -44,21 +60,19 @@ class Writer:
         self.off = 0
 
     def add(self, key, data):
+        native = _bp_api or _bp_native()
         if key in self.items:
             return
         self.body.write(data)
-        self.items[key] = [self.off, len(data)]
-        self.off += len(data)
+        self.off = native.bp_record_item(self.items, key, self.off, len(data))
 
     def close(self, meta):
+        native = _bp_api or _bp_native()
         self.body.close()
         index = json.dumps({"meta": meta, "items": self.items}, sort_keys=True).encode("utf-8")
         with open(self.tmp, "wb") as out, open(self.tmp + ".body", "rb") as body:
-            out.write(MAGIC + struct.pack("<Q", len(index)) + index)
-            while True:
-                chunk = body.read(1 << 20)
-                if not chunk:
-                    break
+            out.write(native.bp_prefix(MAGIC, len(index)) + index)
+            while chunk := body.read(native.BP_COPY_CHUNK):
                 out.write(chunk)
         os.remove(self.tmp + ".body")
         os.replace(self.tmp, self.path)
@@ -69,74 +83,79 @@ class Pack:
     """One pack file, read in place (its index in memory)."""
 
     def __init__(self, path):
+        native = _bp_api or _bp_native()
         self.path = path
-        with open(path, "rb") as f:
-            if f.read(len(MAGIC)) != MAGIC:
-                raise ValueError(f"{path}: not a bake pack")
-            n, = struct.unpack("<Q", f.read(8))
-            index = json.loads(f.read(n).decode("utf-8"))
-        self.base = len(MAGIC) + 8 + n
-        self.meta = index.get("meta") or {}
-        self.items = index.get("items") or {}
+        with open(path, "rb") as file:
+            native.bp_check_magic(file.read(len(MAGIC)), MAGIC, path)
+            n = struct.unpack("<Q", file.read(native.BP_LENGTH_BYTES))[0]
+            index = json.loads(file.read(n).decode("utf-8"))
+        self.base = native.bp_payload_start(len(MAGIC), n)
+        self.meta, self.items = native.bp_fields(index)
 
     def get(self, key):
+        native = _bp_api or _bp_native()
         at = self.items.get(key)
         if at is None:
             return None
-        with open(self.path, "rb") as f:
-            f.seek(self.base + at[0])
-            data = f.read(at[1])
-        return data if len(data) == at[1] else None
+        with open(self.path, "rb") as file:
+            file.seek(native.bp_position(self.base, at))
+            data = file.read(at[1])
+        return data if native.bp_complete(len(data), at) else None
 
 
 def packs(cache_dir):
-    """The valid-looking packs of a cache (listed again when the folder changes)."""
-    d = os.path.join(cache_dir, SUBDIR)
+    """Stat outside the lock. Publish only a complete list and its matching directory stamp."""
+    native = _bp_api or _bp_native()
+    folder = os.path.join(cache_dir, SUBDIR)
     try:
-        names = sorted(n for n in os.listdir(d) if n.endswith(SUFFIX))
-        stamp = tuple((n, os.path.getsize(os.path.join(d, n)), os.path.getmtime(os.path.join(d, n))) for n in names)
+        names = native.bp_names(os.listdir(folder), SUFFIX)
+        stamp = tuple((name, os.path.getsize(os.path.join(folder, name)),
+                       os.path.getmtime(os.path.join(folder, name))) for name in names)
     except OSError:
         return []
     with _lock:
         if _seen.get(cache_dir) == stamp:
             return _packs.get(cache_dir, [])
         out = []
-        for n in names:
+        for name in names:
             try:
-                out.append(Pack(os.path.join(d, n)))
-            except (OSError, ValueError) as e:
-                log.warning("bake pack %s: %s", n, e)
-        _packs[cache_dir], _seen[cache_dir] = out, stamp
+                out.append(Pack(os.path.join(folder, name)))
+            except (OSError, ValueError) as error:
+                log.warning("bake pack %s: %s", name, error)
+        _packs[cache_dir] = out
+        _seen[cache_dir] = stamp
         if out:
-            log.info("bake packs: %s", ", ".join(f"{os.path.basename(p.path)} ({len(p.items)} items)" for p in out))
+            labels = [f"{os.path.basename(p.path)} ({len(p.items)} items)" for p in out]
+            log.info("bake packs: %s", ", ".join(labels))
         return out
 
 
 def _matches(pack, expect):
-    m = pack.meta
-    return all(m.get(k) == v for k, v in expect.items())
+    return (_bp_api or _bp_native()).bp_matches(_bp_ctx, pack, expect)
 
 
 def find(cache_dir, key, expect):
     """The bytes of item key from a pack whose meta has every (key, value) of expect, or None (always in an endpoint
     session: the packs are made on the pinned heights, round 2 #16)."""
+    native = _bp_api or _bp_native()
     import revisit
-    if not cache_dir or revisit.endpoint_session():
+    cached = bool(cache_dir)
+    if not native.bp_eligible(cached, cached and bool(revisit.endpoint_session())):
         return None
-    for p in packs(cache_dir):
-        if key in p.items and _matches(p, expect):
-            got = p.get(key)
-            if got is not None:
-                return got
+    for pack in packs(cache_dir):
+        if key in pack.items and _matches(pack, expect):
+            data = pack.get(key)
+            if data is not None:
+                return data
     return None
 
 
 def plans_key(signature, cell):
-    return f"plans/{signature}/{int(cell[0])}_{int(cell[1])}_{int(cell[2])}"
+    return (_bp_api or _bp_native()).bp_plans_key(_bp_ctx, signature, cell)
 
 
 def facts_key(kind, extra, cell):
-    return f"facts/{kind}/{json.dumps(extra)}/{cell}"
+    return (_bp_api or _bp_native()).bp_facts_key(_bp_ctx, kind, extra, cell)
 
 
 # --- the data repo's packs (its "bake" release: index.json and one .bnge per region) ------------------------------
@@ -163,18 +182,7 @@ def switches():
     every expect: a pack made with other switches (the defaults, for a player with an experimental switch on) holds
     other plans and facts. The bridge profile as the roads read it (earthd writes its CLI default into the
     environment, the helper and bake_area do not: the same rule as the decision archives). Once a process."""
-    if not _switches:
-        import hashlib
-        import revisit
-        import roads
-        sw = {k: v for k, v in os.environ.items()       # (revisit.PLAN_NEUTRAL: no plan or fact differs with them)
-              if revisit.keyed_env(k) and k not in CELL_SCOPED and k not in revisit.PLAN_NEUTRAL}
-        sw["BNE_BRIDGE_PROFILE"] = roads.bridge_profile_mode()
-        h = hashlib.sha1()
-        for k in sorted(sw):
-            h.update(revisit.keyed_value(k, sw[k]).encode())
-        _switches.append(h.hexdigest()[:16])
-    return _switches[0]
+    return (_bp_api or _bp_native()).bp_switches(_bp_ctx)
 
 
 def _expect_for(md, signature):
@@ -185,6 +193,7 @@ def _expect_for(md, signature):
             "versions": json.loads(json.dumps(md.versions(), sort_keys=True))}
 
 
+# (sync, _get and _expect_for wait for downloads: plain Python, never under a native call)
 def _get(net, url, path, cap):
     import urllib.request
     import netfetch
@@ -274,26 +283,27 @@ def sync(cache_dir, net, md, lat, lon, signature, now=None):
 
 def _read_index(ip):
     """The release's index.json on disk (a dict), or None (none, unreadable)."""
+    native = _bp_api or _bp_native()
     try:
-        with open(ip, encoding="utf-8") as fh:
-            got = json.load(fh)
-        return got if isinstance(got, dict) else None
+        with open(ip, encoding="utf-8") as file:
+            got = json.load(file)
     except (OSError, ValueError):
         return None
+    return got if native.bp_index_document(got) else None
 
 
 class _Meta:
     def __init__(self, meta):
-        self.meta = meta
+        return (_bp_api or _bp_native()).bp_meta_init(_bp_ctx, self, meta)
 
 
 def index_of(folder):
     """{"packs": [{name, size, bbox, meta}]} of the packs in folder (tools/bake_area.py --index: the release's
     index.json)."""
-    out = []
-    for n in sorted(os.listdir(folder)):
-        if n.endswith(SUFFIX):
-            p = Pack(os.path.join(folder, n))
-            out.append({"name": n, "size": os.path.getsize(os.path.join(folder, n)), "bbox": p.meta.get("bbox"),
-                        "meta": {k: v for k, v in p.meta.items() if k not in ("bbox", "made")}, "items": len(p.items)})
-    return {"packs": out}
+    native = _bp_api or _bp_native()
+    rows = []
+    for name in native.bp_names(os.listdir(folder), SUFFIX):
+        pack = Pack(os.path.join(folder, name))
+        size = os.path.getsize(os.path.join(folder, name))
+        rows.append(native.bp_index_row(name, size, pack.meta, pack.items))
+    return {"packs": rows}

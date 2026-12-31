@@ -39,6 +39,7 @@ local function fixture(path, y, radius, configure)
       for other, e in pairs(n.links) do graph[id][other] = e; graph[other][id] = e end
     end
     env.mapmgr.mapData = { graph = graph }
+    f.vehicleGraph = graph
     G.onVehicleMapmgrUpdate(1)
   end
   f.route = { points = { { 0, 0 }, { 0, 0.01 }, { -0.006, 0.016 }, { -0.006, 0.04 } },
@@ -63,7 +64,11 @@ local function fixture(path, y, radius, configure)
     end,
   } end
   beamngEarth_core = {
-    requestRoute = function() f.answer = f.route; return true end,
+    requestRoute = function()
+      f.routeRequests = (f.routeRequests or 0) + 1
+      f.answer = f.route
+      return true
+    end,
     takeRoute = function() local answer = f.answer; f.answer = nil; return answer end,
     serverHealthy = function() return f.healthy end,
     autodriveReady = function()
@@ -636,6 +641,20 @@ do
     'a late completion notification cannot re-enable disabled Autodrive')
 end
 
+-- PR #1453: the map says that Autodrive is on but has nothing to drive (status().autodriveWaiting)
+do
+  local f = fixture()
+  T.check(f.gps.autodrive() and not f.gps.status().autodriveWaiting, 'driving: not waiting')
+  f.healthy = false; f:step()
+  T.check(f.gps.status().autodriveWaiting == true, 'the world server away: waiting')
+  f.healthy = true; f:step()
+  T.check(not f.gps.status().autodriveWaiting, 'back: driving again')
+  f.gps.onAiRouteDone(1)
+  T.check(f.gps.status().autodriveWaiting == true, 'the end of the loaded road: waiting for more')
+  f.gps.setAutodrive(false)
+  T.check(f.gps.status().autodriveWaiting == nil, 'off: not waiting')
+end
+
 -- Projected road endpoints still count when the final target is below the road on a slope.
 do
   local f = fixture({ 'w', 'j', { pos = { x = 199.8, y = 0, z = 2.994 }, linkCount = 2 },
@@ -928,5 +947,110 @@ do
  spawn,quatFromDir,log=oldSpawn,oldQuat,oldLog
 end
 
+-- A road route is useful for planning even in flight, but falling away from
+-- that route in the air must not keep consuming the shared provider quota.
+do
+  local oldRay = castRayStatic
+  castRayStatic = function(p, _, length) return math.min(p.z, length) end
+  local f = fixture()
+  f.gps.setAutodrive(false)
+  local calls = f.routeRequests
+  f.y, f.z = 300, 3400
+  f:step(f.gps.REROUTE_S + 1)
+  T.check(f.routeRequests == calls and f.gps.route() ~= nil, 'preserve the route without replanning from the air')
+  f.z = 2
+  f:step()
+  T.check(f.routeRequests == calls + 1, 'the same off-route position replans close to the surface')
+  castRayStatic = oldRay
+end
+
+-- Changing a destination must not restart requests against a daily limit;
+-- the first eligible check after the reset should plan the new destination.
+do
+  local oldTime = os.time
+  local wall = 80000
+  os.time = function() return wall end
+  local f = fixture()
+  f.gps.setAutodrive(false)
+  local good = f.route
+  f.route = { points = {}, error = 'daily limit reached', retryAt = 86400 }
+  f.gps.setDestination(0, 0.08, 'first destination')
+  f:step(); f:step()
+  local calls = f.routeRequests
+  f.gps.setDestination(0, 0.09, 'new destination')
+  f:step(f.gps.ROUTE_RETRY_MAX_S + 1)
+  T.check(f.routeRequests == calls + 1, 'a new destination asks once in the quota wait (our server drops the old route)')
+  f:step()
+  T.check(f.gps.status().routeRetryAt == 86400 and f.gps.route() == nil, 'and learns the wait goes on')
+  for _ = 1, 5 do f:step(f.gps.ROUTE_RETRY_MAX_S + 1) end
+  T.check(f.routeRequests == calls + 1 and not f.gps.status().planning, 'no retry before the reset')
+  calls = calls + 1
+  f.route, wall = good, 86400
+  f:step(); f:step()
+  T.check(f.routeRequests == calls + 1 and f.gps.route() ~= nil and f.gps.status().routeRetryAt == nil,
+    'road guidance and normal status resume at the UTC quota reset')
+  -- a reset time already past (the refusing day ended meanwhile): an ordinary failure with its backoff
+  f.route = { points = {}, error = 'daily limit reached', retryAt = 86400 }
+  f.gps.setDestination(0, 0.07, 'third destination')
+  f:step(); f:step()
+  calls = f.routeRequests
+  T.check(f.gps.status().routeRetryAt == nil, 'a past reset time is no wait')
+  f:step()
+  T.check(f.routeRequests == calls, 'and no request every check')
+  os.time = oldTime
+end
+
+-- A first request that gets no answer is a failed one: the height guard and the backoff hold for the next.
+do
+  local oldRay = castRayStatic
+  castRayStatic = function(p, _, length) return math.min(p.z, length) end
+  local f = fixture()
+  f.gps.setAutodrive(false)
+  f.route = nil                               -- (the server never answers)
+  f.z = 3400
+  f.gps.setDestination(0, 0.08, 'from the air')
+  f:step()
+  local calls = f.routeRequests
+  for _ = 1, 10 do f:step(31) end
+  T.check(f.routeRequests == calls and f.gps.status().routeError == 'no answer', 'no answer in the air: not asked again and again')
+  f.z = 2
+  f:step(f.gps.ROUTE_RETRY_MAX_S + 1)
+  T.check(f.routeRequests == calls + 1, 'asked again near the ground')
+  castRayStatic = oldRay
+end
+
+-- A live offset change must reach the vehicle even without a new route or streamed graph.
+do
+  local mph = 0.44704
+  local f = fixture(nil, nil, nil, function(f)
+    f.nodes.j.links.s.speedLimit = 75 * mph
+    f.nodes.s.links.t.speedLimit = 55 * mph
+  end)
+  local count = #f.drives
+  f.gps.setSpeedOffsetMph(5); f:step()
+  T.check(#f.drives == count + 1 and math.abs(f.vehicleGraph.j.s.speedLimit / mph - 80) < 1e-8,
+    'live +5 passes through the GE command and replans an unchanged vehicle route at 80 mph')
+  f.gps.setSpeedOffsetMph(10); f:step()
+  T.check(f.gps.status().speedOffsetMph == 10 and math.abs(f.vehicleGraph.j.s.speedLimit / mph - 85) < 1e-8
+    and math.abs(f.vehicleGraph.s.t.speedLimit / mph - 65) < 1e-8, 'the offset stays relative to changing road limits')
+  f.gps.setSpeedOffsetMph(10 / 1.609344); f:step()
+  T.check(math.abs(f.vehicleGraph.j.s.speedLimit / mph - 75 - 10 / 1.609344) < 1e-3, 'a metric step reaches the car whole (10 km/h)')
+  f.gps.setSpeedOffsetMph(-5); f:step()
+  T.check(math.abs(f.vehicleGraph.j.s.speedLimit / mph - 70) < 1e-8, 'live negative offset reduces cruise speed')
+  f.gps.setAutodrive(false)
+  T.check(math.abs(f.vehicleGraph.j.s.speedLimit / mph - 75) < 1e-8, 'disabling through GE restores vehicle limits')
+end
+-- The 3D map far away with the physics running on (BeamMP takes no pause): the car stands until the map is back.
+do
+  local f = fixture()
+  T.check(#f.drives > 0 and f.modes[#f.modes] ~= 'stop', 'driving')
+  local drives = #f.drives
+  beamngEarth_core.carPlace = function() return { lat = 0, lon = 0 } end
+  for _ = 1, 5 do f:step() end
+  T.check(f.modes[#f.modes] == 'stop' and #f.drives == drives, 'the map far away: held, no new path')
+  beamngEarth_core.carPlace = nil
+  for _ = 1, 3 do f:step() end
+  T.check(#f.drives > drives and f.gps.status().autodrive, 'back at the car: it drives on')
+end
 os.clock, package.loaded['beamngEarth/navgraph'] = savedClock, savedNav
 T.done('test_gps_autodrive')

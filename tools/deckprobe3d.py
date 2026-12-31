@@ -70,7 +70,8 @@ if os.environ.get("DP_CAPS"):          # (debug: which roads cap the approach ra
             print("   plan %d vertices, %.0f m, ends %s %s; binding (cap, vertex, dist, half, road ends): %s" % (len(P), L, np.round(P[0], 0).tolist(), np.round(P[-1], 0).tolist(), bind[:3]))
         return out
     gradingmod.approach_add = _logged
-blockworker.init(args.cache, False, True, True, True, False, multiprocessing.Queue(1), logging.DEBUG if os.environ.get("DP_DEBUG") else logging.ERROR, True, True)
+blockworker.init(args.cache, False, True, True, True, False, multiprocessing.Queue(1), logging.DEBUG if os.environ.get("DP_DEBUG") else logging.ERROR,
+                 blockworker.AIRPORTS_POINTER, True)
 s = blockworker._s
 g, _ = s.anchor(1, lat, lon)
 frame = geodesy.EnuFrame(lat, lon)

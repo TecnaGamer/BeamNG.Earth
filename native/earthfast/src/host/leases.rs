@@ -1,5 +1,6 @@
 //! A lease outlives its socket. A successful hello swaps a complete slot dictionary in
 //! before releasing obsolete holds. The connection and lease must alias that dictionary.
+mod sweep;
 use pyo3::class::gc::{PyTraverseError, PyVisit};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -176,9 +177,7 @@ impl StreamLeases {
         for l in entries.values() {
             if l.getattr("connection")?.is_none()
                 && !l.getattr("terrain_pinned")?.is_truthy()?
-                && l.getattr("detached_at")?
-                    .extract::<Option<f64>>()?
-                    .is_some_and(|t| now - t >= grace)
+                && sweep::past_grace(l.getattr("detached_at")?.extract()?, now, grace)
             {
                 entries.del_item(l.getattr("token")?)?;
                 gone.append(l)?;
@@ -431,6 +430,7 @@ fn held_anchors<'py>(s: &Obj<'py>, global: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    sweep::register(m)?;
     m.add_class::<StreamLeases>()?;
     m.add_function(wrap_pyfunction!(slots_let_go, m)?)?;
     m.add_function(wrap_pyfunction!(held_anchors, m)?)?;

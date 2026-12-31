@@ -8,13 +8,17 @@ which mapdata turns into the source's own path. The block path's rows-to-cells k
 import zlib
 import http.server
 import importlib.util
+import json
 import os
 import shutil
 import sys
 import tempfile
 import threading
+import time
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -225,6 +229,105 @@ class FakeCells:
                          for ly in bnwt.ARCHIVES[archive]["layers"]} for _t, x, y in cells}
 
 
+class Parts(unittest.TestCase):
+    """An opened archive's parts as arrays (bnwt.Archive.part / parts_in): the Part objects made on demand."""
+
+    def archive(self, parts, **more):
+        tmp = tempfile.mkdtemp(prefix="bnwt_parts_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        rd = types.SimpleNamespace(base=os.path.join(tmp, "src"), root=os.path.join(tmp, "raw"),
+                                   release=overture.RELEASE, fetcher=None)
+        arch = bnwt.Archive(rd, "base")
+        self.assertEqual(arch.parts_in(0, 1 << 40), [], "none before it is opened")
+        doc = {"format": "bnwt", "version": bnwt.FORMAT, "content": bnwt.CONTENT["base"], "release": rd.release,
+               "archive": "base", "source": bnwt.ARCHIVES["base"]["source"], "layers": ["water"],
+               "coverage": [[0, 0, 9, 9]], "parts": parts, **more}
+        os.makedirs(os.path.dirname(arch.url))
+        with open(arch.url, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        return arch.open("demand"), doc
+
+    @staticmethod
+    def table(n, seed=5):
+        rng = np.random.default_rng(seed)
+        edges = np.cumsum(rng.integers(1, 40, 2 * n)).tolist()      # (gaps between the parts, some of one tile)
+        return [{"file": f"base.p{i:05d}.pmtiles", "first": edges[2 * i], "last": edges[2 * i + 1] - 1, "tiles": 3}
+                for i in range(n)]
+
+    def test_parts_in_as_the_list_of_parts_gave_them(self):
+        import bisect
+        for n in (0, 1, 2, 300):
+            table = self.table(n)
+            arch, _ = self.archive(table)
+            firsts = [p["first"] for p in table]
+
+            def was(a, b):          # (Archive.parts_in before the arrays: a Part per part, in a list)
+                out = []
+                for i in range(max(0, bisect.bisect_right(firsts, a) - 1), n):
+                    if firsts[i] >= b:
+                        break
+                    if table[i]["last"] >= a:
+                        out.append((i, table[i]["file"]))
+                return out
+            top = table[-1]["last"] + 5 if n else 9
+            rng = np.random.default_rng(n)
+            asks = [(int(a), int(a + w)) for a, w in zip(rng.integers(0, top, 600), rng.integers(1, 400, 600))]
+            asks += [(p["first"], p["last"] + 1) for p in table[:50]] + [(p["last"], p["last"] + 1) for p in table[:50]]
+            asks += [(p["last"] + 1, p["last"] + 2) for p in table[:50]] + [(0, top + 9), (top, top + 1), (0, 1)]
+            for a, b in asks:
+                got = arch.parts_in(a, b)
+                self.assertEqual([(p.i, os.path.basename(p.url)) for p in got], was(a, b), (n, a, b))
+                self.assertTrue(all(arch.part(p.i) is p for p in got))
+
+    def test_a_part_has_its_paths(self):
+        arch, _ = self.archive(self.table(3))
+        p = arch.part(2)
+        self.assertEqual((p.i, p.theme, p.url, p.dir),
+                         (2, "base.p00002.pmtiles", f"{arch.dir_url}/base.p00002.pmtiles",
+                          os.path.join(arch.dir, "parts", "base.p00002")))
+        self.assertIs(p.arch, arch)
+        self.assertEqual(len(arch._made), 1, "the others are not made")
+
+    def test_one_part_for_all_threads(self):
+        """One Part per index whichever thread asks first: its in-flight reads and its lock are shared through it."""
+        arch, _ = self.archive(self.table(40))
+        go, got = threading.Barrier(8), [None] * 8
+        made = bnwt.Part.__init__
+
+        def slow(self, *a):         # (every thread is inside the constructor at once)
+            made(self, *a)
+            time.sleep(0.0005)
+
+        def ask(k):
+            go.wait()
+            got[k] = [arch.part(i) for i in range(40)]
+        with mock.patch.object(bnwt.Part, "__init__", slow):
+            ts = [threading.Thread(target=ask, args=(k,)) for k in range(8)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        for row in got[1:]:
+            self.assertTrue(all(a is b for a, b in zip(row, got[0])))
+
+    def test_info_prints_the_whole_index(self):
+        import contextlib
+        import io
+        arch, doc = self.archive(self.table(4), shards=["base.s0-0001", "base.s0-0002"])
+        self.assertEqual(set(doc) - set(arch.meta), {"parts", "shards"}, "not kept in memory")
+        self.assertEqual({k: doc[k] for k in arch.meta}, arch.meta)
+        self.assertEqual(json.dumps(arch.index()), json.dumps(doc))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bnwt.main(["info", "--url", arch.r.base, "--cache-dir", os.path.join(arch.r.base, "c"),
+                       "--release", arch.r.release])
+        self.assertTrue(out.getvalue().startswith(json.dumps({"archive": "base", "index": doc}, indent=1) + "\n"))
+
+    def test_a_table_it_cannot_read_is_unavailable(self):
+        with self.assertRaises(bnwt.Unavailable):
+            self.archive([{"first": 1, "last": 2}])         # (no file name)
+
+
 @unittest.skipUnless(HAVE, "native module older than bnwt.NATIVE")
 class Archives(unittest.TestCase):
     BBOX = "10.4151,46.5136,10.4809,46.5588"         # (3 x 3 cells round CX, CY)
@@ -267,12 +370,41 @@ class Archives(unittest.TestCase):
         self.build("b")
         self.assertGreater(self.fake.calls, calls)
         self.assertEqual(self.blob(a), self.blob(b))
-        import json
         man = json.loads(Path(b, "base.c1.manifest.json").read_text())
         self.assertEqual(man["release"], overture.RELEASE)
         self.assertEqual(man["licence"]["licence"], "ODbL-1.0")
         self.assertLess(man["contents"], man["tiles"])          # (the two open-sea cells: one tile kept)
         self.assertTrue(Path(b, "ATTRIBUTION-overture-odbl.txt").read_text().startswith("BeamNG.Earth"))
+        self.assertEqual(man["files"], ["ATTRIBUTION-overture-odbl.txt"])
+        self.assertEqual([n for n in build_bnwt.PLACES_TEXTS if Path(b, n).exists()], [])   # (no places in it)
+
+    def test_the_licence_texts_go_with_the_places(self):
+        """An archive of the places has the texts CDLA-Permissive-2.0 and Foursquare's notice ask for beside its
+        attribution, named in the attribution and in the manifest's files (its index names none), also when it is
+        assembled from the shards' records, as the hosted ones are."""
+        _, d = self.build("p", archive="places")
+        self.check_texts(d)
+        for i in range(2):
+            _, d = self.build("s", "--shard", f"{i}/2", "--shard-parts", archive="places")
+        self.assertEqual(list(d.glob("*.txt")), [])         # (the last step writes them)
+        self.build("s", "--assemble", "--from-shards", "2", archive="places")
+        self.check_texts(d)
+
+    def check_texts(self, d):
+        import json
+        att = "ATTRIBUTION-overture-places.txt"
+        for n, says in (("Apache-2.0.txt", "Version 2.0, January 2004"),
+                        ("CDLA-Permissive-2.0.txt", "Community Data License Agreement - Permissive - Version 2.0"),
+                        ("Foursquare-OS-Places-NOTICE.txt", "Foursquare Labs, Inc. All rights reserved.")):
+            self.assertIn(n, build_bnwt.PLACES_TEXTS)
+            got = Path(d, n).read_bytes().decode("utf-8")
+            self.assertIn(says, got)
+            self.assertNotIn("\r", got)
+            self.assertEqual(got, Path(build_bnwt.ROOT, "docs", "licenses", n).read_text(encoding="utf-8"))
+            self.assertIn(n, Path(d, att).read_text(encoding="utf-8"))
+        man, idx = (json.loads(Path(d, f"places.c1.{k}.json").read_text()) for k in ("manifest", "index"))
+        self.assertEqual(man["files"], [att, *build_bnwt.PLACES_TEXTS])
+        self.assertNotIn("files", idx)
 
     def test_shards_and_parts(self):
         _, a = self.build("a")
@@ -291,7 +423,6 @@ class Archives(unittest.TestCase):
     def test_shard_parts_assembled_from_records(self):
         """Each shard (its own --work, as separate CI jobs) writes its parts and a record; the index comes from the
         records alone; the shards are contiguous runs of the units (an empty shard: no parts, still a record)."""
-        import json
         out = os.path.join(self.tmp, "sp")
         common = ["--archive", "base", "--bbox", self.BBOX, "--out", out, "--jobs", "1", "--cache-dir", self.tmp,
                   "--unit-zoom", "13", "--part-mb", "0.003"]
@@ -440,10 +571,18 @@ class ContentGuard(unittest.TestCase):
     # (2026-11-22: Reader.query's connection made at its first statement, _run's simplification of whole division
     # outlines kept by their WKB (_simplified): the same statements and the same pure function; no base layer
     # simplifies; CIP units of Manhattan, the open sea, the Sahara and the Yukon byte for byte the same; base stays at 1)
-    # (2026-11-30, Map-Ahead merge: the cells' rows read a block at a time (_Block, its geometries decoded once) beside
-    # _simplified; the same rows and geometries per cell)
-    FINGERPRINT = {("base", 1): "e816781bd0bd5efb", ("transportation", 1): "3d94e4d2261a7dd0",
-                   ("buildings", 1): "628fa00065e3eecd", ("places", 1): "21b3b00b2b99c951"}
+    # (2026-12-18, tq557: bnwtunit.unit_rows takes a file's STAC box from StacIndex.files' record when the release has no
+    # bundle and raises RuntimeError, never StopIteration, for a file without one; the bundled path's boxes are the same
+    # rows: 6 base units of 2026-11-18.0 (10_306_390, 10_288_384, 10_295_387, 10_298_397, 10_301_399, 10_305_397) built
+    # with the bundle and with it off are byte for byte the old code's bundled parts (test_bnwt_stac RealBundleOffTest,
+    # run on real data); base stays at 1)
+    # (2026-12-22, #1767: pmtiles.Reader.query follows a road cut at the cap past it while its bridges have no place
+    # (pmtiles.FAR). The cells without such a road are the same: 60 of 3,143 stored ones made again, byte for byte; the
+    # ones with it, in an archive built before, are found (pmtiles.unplaced) and read from the tiles.
+    # far is given for the roads alone: buildings and places are read as before. All three stay at 1)
+    # (2026-12-31, Map-Ahead merge: upstream's base rows above read through our _Block / _simplified)
+    FINGERPRINT = {("base", 1): "6d1f8882ba9bbac1", ("transportation", 1): "21681efda0a0265f",
+                   ("buildings", 1): "f9f7f0521e5ea9f1", ("places", 1): "3ea84a3676ab14bf"}
 
     @staticmethod
     def fingerprint(name):

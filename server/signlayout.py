@@ -1,10 +1,16 @@
 """Resolve guide-sign records and panel conflicts before assigning tile ownership."""
 import numpy as np
-import dnp
 
 import exitsigns
 
 MARGIN = 100.                 # contains neighbouring panels, supports and fallback moves
+
+
+def _native():
+    import fast
+    fast.require(742, 'guide sign placement')
+    fast.require_abi('SIGN_LAYOUT_ABI', 1, 'guide sign placement')
+    return fast._ef
 
 
 def label_key(label):
@@ -31,52 +37,36 @@ def groups(frame, objects):
         candidates.append((obj, end[0], end[1], before, end[2]))
     # The longest source approach retains every available advance station.
     candidates.sort(key=lambda row: (-row[4], row[0]['id']))
-    clusters = []
-    def related(a, b):
-        return (dnp.matmul(a[2], b[2]) > .98 and dnp.norm(a[1]-b[1]) < 25. and
-                abs(float(dnp.matmul(a[3]-b[3], np.array([a[2][1], -a[2][0]])))) < 3.)
-    for row in candidates:
-        cluster = next((c for c in clusters if all(related(row, other) for other in c)), None)
-        if cluster is None:
-            clusters.append([row])
-        else:
-            cluster.append(row)
-    out = []
-    for cluster in clusters:
-        seen, unique = set(), []
-        for obj, *_ in cluster:
-            extra = obj['exit']
-            key = label_key(extra['label']), extra['side']
-            if key not in seen:
-                seen.add(key)
-                unique.append(obj)
-        out.append(unique)
-    return out
+    labels, rows = {}, []
+    for obj, end, travel, before, _ in candidates:
+        extra = obj['exit']
+        key = label_key(extra['label']), extra['side']
+        rows.append((tuple(end), tuple(travel), tuple(before), labels.setdefault(key, len(labels))))
+    return [[candidates[i][0] for i in group] for group in _native().sign_groups(rows)]
 
 
 def owns(box, sign):
-    x, y = sign['centre'][:2]
-    return box[0] <= x < box[2] and box[1] <= y < box[3]
+    return _native().sign_owns(box, sign['centre'][:2])
+
+
+def _envelope(native, sign):
+    if 'panels' in sign:
+        width = height = 0.
+        panels = [(p['offset'], p['width'], p['height']) for p in sign['panels']]
+        if not panels:
+            raise ValueError('max() iterable argument is empty')
+    else:
+        panels = None
+        width, height = sign['width'], sign['height']
+    centre = sign['centre']
+    return native.SignEnvelope(centre[:2], centre[2] if len(centre) > 2 else 0., sign['travel'],
+                               sign['bottom'], width, height, panels)
 
 
 def overlap(a, b, clearance=.5):
-    """Panel envelopes, including exit tabs; use both local axes on a bend."""
-    def extent(s):
-        if 'panels' in s:
-            return max(abs(p['offset'])+p['width']/2 for p in s['panels']), max(p['height'] for p in s['panels'])
-        return s['width']/2, s['height']
-    wa, ha = extent(a)
-    wb, hb = extent(b)
-    if a['bottom'] > b['bottom']+hb+.8 or b['bottom'] > a['bottom']+ha+.8:
-        return False
-    da, db = np.asarray(a['travel']), np.asarray(b['travel'])
-    ra, rb = np.array([da[1], -da[0]]), np.array([db[1], -db[0]])
-    delta = np.asarray(a['centre'][:2])-b['centre'][:2]
-    for axis in (da, db, ra, rb):
-        reach = wa*abs(dnp.matmul(ra, axis))+wb*abs(dnp.matmul(rb, axis))+.25*(abs(dnp.matmul(da, axis))+abs(dnp.matmul(db, axis)))+clearance
-        if abs(dnp.matmul(delta, axis)) > reach:
-            return False
-    return True
+    """Panel envelopes, including exit tabs, on both local axes of a bend."""
+    native = _native()
+    return _envelope(native, a).overlaps(_envelope(native, b), clearance)
 
 
 def arrange(frame, roadside, overheads, contexts, objects, elev, chunks):
@@ -90,24 +80,31 @@ def arrange(frame, roadside, overheads, contexts, objects, elev, chunks):
     def board_key(panel, sign):
         return (label_key(panel['label']), panel.get('side', sign.get('side', 1)) if panel['exit'] else 0,
                 panel.get('kind', 'advance'))
+    # Intern record keys locally. The native layout retains only numbers and
+    # accepted envelopes, in gantry order followed by roadside order.
+    native = _native()
+    layout, signatures = native.SignLayout(), {}
+
+    def overhead_key(sign):
+        signature = sign['distance'], tuple(board_key(p, sign) for p in sign['panels'])
+        return signatures.setdefault(signature, len(signatures))
+
     gantries = []
     for sign in overheads:
-        signature = sign['distance'], tuple(board_key(p, sign) for p in sign['panels'])
-        if any(signature == key and dnp.norm(np.asarray(sign['centre'])-other['centre']) < 25.
-               and dnp.dot(sign['travel'], other['travel']) > .98 for key, other in gantries):
+        key = overhead_key(sign)
+        shape = _envelope(native, sign)
+        duplicate, collided = layout.inspect(key, shape)
+        if duplicate:
             continue
-        collided = next((i for i, (_, other) in enumerate(gantries) if overlap(sign, other)), None)
+        replace = None
         if collided is not None:
-            _, other = gantries[collided]
-            travel = np.asarray(other['travel'])
-            lateral = np.array([travel[1], -travel[0]])
-            delta = np.asarray(sign['centre'][:2])-other['centre'][:2]
+            other = gantries[collided]
             panels, keys = [], set()
-            compatible_distance = (sign['distance'] == other['distance'] or
-                not any(p['exit'] for p in sign['panels']) or not any(p['exit'] for p in other['panels']))
-            distance = other['distance'] if any(p['exit'] for p in other['panels']) else sign['distance']
-            if (dnp.dot(sign['travel'], travel) > .98 and abs(dnp.matmul(delta, lateral)) < 3.
-                    and compatible_distance):
+            prefer_other = shape.merge(_envelope(native, other), sign['distance'] == other['distance'],
+                                       any(p['exit'] for p in sign['panels']),
+                                       any(p['exit'] for p in other['panels']))
+            if prefer_other is not None:
+                distance = other['distance'] if prefer_other else sign['distance']
                 for assembly in (other, sign):
                     for p in assembly['panels']:
                         key = board_key(p, assembly)
@@ -117,40 +114,45 @@ def arrange(frame, roadside, overheads, contexts, objects, elev, chunks):
                 panels.sort(key=lambda p: (p['offset'], board_key(p, other)))
             # Try combining compatible boards; otherwise move the assembly along
             # its approach and recheck both support locations and height.
-            result = None
-            for shift in ([0.] if panels else []) + list(np.arange(8., 65., 8.)):
-                base = other if shift == 0 else sign
-                q = np.asarray(base['centre'][:2])-np.asarray(base['travel'])*shift
-                result = throughsigns._assembly(frame, objects[base['id']], contexts[base['id']], q,
+            attempts = [(None, point) for point in shape.retries()]
+            if panels:
+                attempts.insert(0, (collided, other['centre'][:2]))
+            for skip, point in attempts:
+                combining = skip is not None
+                base = other if combining else sign
+                result = throughsigns._assembly(frame, objects[base['id']], contexts[base['id']], np.asarray(point),
                     np.asarray(base['travel']), (0., 0., 0., 0.), elev, chunks, None,
-                    side=base.get('side', 1), distance=distance if shift == 0 else base['distance'], allow_outside=True,
-                    branch_panels=panels if shift == 0 else [dict(p, side=p.get('side', sign.get('side', 1)))
-                                                          for p in sign['panels']])
-                if result and not any(overlap(result, existing) for i, (_, existing) in enumerate(gantries)
-                                      if not (shift == 0 and i == collided)):
-                    if shift == 0:
-                        gantries.pop(collided)
-                    break
-                result = None
-            if result is None:
+                    side=base.get('side', 1), distance=distance if combining else base['distance'], allow_outside=True,
+                    branch_panels=panels if combining else [dict(p, side=p.get('side', sign.get('side', 1)))
+                                                           for p in sign['panels']])
+                if result:
+                    trial = _envelope(native, result)
+                    if not layout.blocked(trial, skip):
+                        sign, shape, replace = result, trial, skip
+                        key = overhead_key(sign)
+                        break
+            else:
                 continue
-            sign = result
-            signature = sign['distance'], tuple(board_key(p, sign) for p in sign['panels'])
-        gantries.append((signature, sign))
-    fixed = [s for _, s in gantries]
+        layout.accept(key, shape, replace)
+        if replace is not None:
+            gantries.pop(replace)
+        gantries.append(sign)
+
     out = []
     for sign in sorted(roadside, key=lambda s: (s['id'], s['kind'], s['advance_m'])):
         # Small gore panels display only EXIT/ref and the arrow, not destination names.
         key = (sign['label']['ref'], sign['side']) if sign['kind'] == 'ramp' else label_key(sign['label'])
-        if any(key == k and sign['kind'] == other['kind'] and sign['distance'] == other['distance']
-               and sign['side'] == other['side'] and dnp.dot(sign['travel'], other['travel']) > .98
-               and dnp.norm(np.asarray(sign['centre'])-other['centre']) < 25. for k, other in out):
+        signature = key, sign['kind'], sign['distance'], sign['side']
+        key = signatures.setdefault(signature, len(signatures))
+        shape = _envelope(native, sign)
+        duplicate, collided = layout.inspect(key, shape)
+        if duplicate:
             continue
         trial = sign
-        if any(overlap(trial, other) for other in fixed):
+        if collided is not None:
             pavements = contexts[sign['id']]
-            for shift in np.arange(8., 65., 8.):
-                centre = np.asarray(sign['centre'][:2])-np.asarray(sign['travel'])*shift
+            for point in shape.retries():
+                centre = np.asarray(point)
                 if (not exitsigns._clear(centre, sign['width']/2.+.5, exitsigns._outlines(pavements))
                         or exitsigns._on_deck(centre, chunks, sign['width']/2.+1.)):
                     continue
@@ -158,10 +160,11 @@ def arrange(frame, roadside, overheads, contexts, objects, elev, chunks):
                     np.asarray(sign['travel']), np.r_[centre, exitsigns._ground_z(frame, elev, centre)],
                     frame, elev, sign['side'], sign['width'], sign['height'],
                     sign['distance'], sign['advance_m'], sign['state'])
-                if not any(overlap(trial, other) for other in fixed):
+                shape = _envelope(native, trial)
+                if not layout.blocked(shape, None):
                     break
             else:
                 continue
-        out.append((key, trial))
-        fixed.append(trial)
-    return [s for _, s in out], [s for _, s in gantries]
+        layout.accept(key, shape, None)
+        out.append(trial)
+    return out, gantries

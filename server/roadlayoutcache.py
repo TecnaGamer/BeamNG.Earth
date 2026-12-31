@@ -1,28 +1,20 @@
 """Bounded reuse of source layouts across tiles; no elevation or tile results cached."""
 from collections import OrderedDict
-import sys
+from functools import cache
 import threading
 import weakref
 
-import numpy as np
+
+@cache
+def _ef():
+    import fast
+    fast.require(738, "road layout cache")
+    fast.require_abi("ROAD_LAYOUT_ABI", 1, "road layout cache")
+    return fast._ef
 
 
 def _size(value, seen=None):
-    """Count shared objects once, including numpy views' backing allocations."""
-    seen = set() if seen is None else seen
-    if id(value) in seen:
-        return 0
-    seen.add(id(value))
-    total = sys.getsizeof(value)
-    if isinstance(value, np.ndarray):
-        return total + (_size(value.base, seen) if value.base is not None else 0)
-    if isinstance(value, dict):
-        return total + sum(_size(k, seen)+_size(v, seen) for k, v in value.items())
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return total + sum(_size(v, seen) for v in value)
-    if hasattr(value, '__dict__'):
-        return total + _size(vars(value), seen)
-    return total
+    return _ef().road_layout_size(value, seen)
 
 
 class LayoutCache:
@@ -41,6 +33,7 @@ class LayoutCache:
         self.lock = threading.Lock()
 
     def get(self, frame, cells, variant, build, size_of=_size):
+        # (no native call round build(): it may wait for the land cover, .agents/skills/port-module/SKILL.md, step 4)
         sources = tuple(f for f in cells if f is not None)
         key = (frame.lat0, frame.lon0, frame.h0, tuple((id(f), getattr(f, "_road_revision", 0)) for f in sources), variant)
         with self.lock:

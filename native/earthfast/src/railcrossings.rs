@@ -370,3 +370,56 @@ pub fn rail_cut_worn<'py>(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    /// The crossings of long parts with their runs of segments passed over, against every segment tried: the same rows
+    /// to the bit, straight and collinear lines (a denominator of rounding alone) and shared points among them.
+    #[test]
+    fn runs_passed_over_change_no_crossing() {
+        let mut seed = 3u64;
+        let mut r = |a: f64, b: f64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            a + (b - a) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
+        };
+        let mut total = 0;
+        for k in 0..60 {
+            let (mut pts, mut starts) = (Vec::<[f64; 2]>::new(), vec![0i64]);
+            for m in [17 + k * 9, 40, 3] {
+                let (mut q, d) = ([r(-9e3, 9e3), r(-9e3, 9e3)], [r(-4.0, 4.0), r(-4.0, 4.0)]);
+                for _ in 0..m {
+                    let w = if k % 3 == 0 { 0.0 } else { 3.0 };
+                    q = [q[0] + d[0] + r(-w, w), q[1] + d[1] + r(-w, w)];
+                    pts.push(q);
+                }
+                starts.push(pts.len() as i64);
+            }
+            let (mut gp, mut gs) = (Vec::<[f64; 2]>::new(), vec![0i64]);
+            for i in 0..80 {
+                let (a, b) = (pts[(i * 13) % pts.len()], pts[(i * 13 + 1 + i % 4) % pts.len()]);
+                match i % 4 {
+                    0 => gp.extend([a, b]), // (along the part itself)
+                    1 => gp.extend([[a[0] - 6.0, a[1] + r(-9.0, 9.0)], a, [a[0] + 6.0, a[1] + 1.0]]), // (at its vertex)
+                    2 => gp.extend([[a[0] + r(-60.0, 60.0), a[1] - 40.0], [b[0] + r(-60.0, 60.0), b[1] + 40.0]]),
+                    _ => gp.extend([a, [2.0 * b[0] - a[0], 2.0 * b[1] - a[1]]]),
+                }
+                gs.push(gp.len() as i64);
+            }
+            let view = |v: &Vec<[f64; 2]>| {
+                numpy::ndarray::Array2::from_shape_vec((v.len(), 2), v.as_flattened().to_vec()).unwrap()
+            };
+            let (p, ps) = (view(&pts), numpy::ndarray::Array1::from_vec(starts));
+            let (g, gs) = (view(&gp), numpy::ndarray::Array1::from_vec(gs));
+            let bits = |v: Vec<(usize, usize, f64, f64, f64)>| -> Vec<_> {
+                v.iter().map(|c| (c.0, c.1, c.2.to_bits(), c.3.to_bits(), c.4.to_bits())).collect()
+            };
+            let all = bits(crate::segment_crossings_scan::<false>(p.view(), ps.view(), g.view(), gs.view()));
+            let got = bits(crate::segment_crossings_scan::<true>(p.view(), ps.view(), g.view(), gs.view()));
+            assert_eq!(got, all, "{k}");
+            total += all.len();
+        }
+        assert!(total > 3000, "{total}");
+    }
+}

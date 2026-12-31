@@ -226,7 +226,7 @@ class CanopyTest(unittest.TestCase):
         self.assertIsNone(gs.find_shop(STATION, [rect("far", 300.0, 300.0, 20.0, 20.0)]))
 
     def test_home_shop_beside_a_canopy(self):
-        # (a player's report, Nagambie, Victoria: United Petroleum's shop mapped as a residential building, its canopy
+        # (Nagambie, Victoria: United Petroleum's shop mapped as a residential building, its canopy
         # a mapped roof beside it; the shop never found, the roof drawn as a solid block, the pumps bare at the pin)
         home = rect("home", 0.0, 45.0, 20.0, 18.0, cls="residential", height=3.0)
         roof = rect("roof", 0.0, 24.0, 15.0, 10.0, cls="roof")
@@ -789,6 +789,28 @@ class RegionTest(unittest.TestCase):
         self.assertEqual(gs.style_of(33.75, -84.39), "us_east")         # Atlanta (us_south)
         self.assertEqual(gs.style_of(34.05, -118.24), "default")        # Los Angeles
         self.assertEqual(gs.style_of(35.68, 139.69), "default")         # Tokyo
+
+    def test_spains_own_styles_are_europe(self):
+        """With BNE_ES_HOUSES on Spain's places have styles of their own (es_*): the mainland's stations stay Italy's
+        set, not the West Coast's; the Canaries', which have the West Coast's with it off (region_style's box of
+        southern Europe ends at 30 N), become Italy's as the rest of Spain. Lisbon and Los Angeles as before. By the
+        provinces' outlines alone: no border data is asked for, and none of the look's decisions is left behind."""
+        from unittest.mock import patch
+        import buildings
+        import spainhouses
+        places = ((40.42, -3.70), (43.26, -2.93), (28.47, -16.25))      # Madrid, Bilbao, Tenerife
+        self.assertEqual([gs.style_of(*p) for p in places], ["europe", "europe", "default"])
+        kept = list(spainhouses._borders)
+        with patch.object(spainhouses, "ON", True), patch.object(spainhouses, "_borders", [spainhouses.NO_BORDERS]):
+            for p in places:
+                self.assertTrue(buildings.region_style(*p).name.startswith("es_"), p)
+                self.assertEqual(gs.style_of(*p), "europe", p)
+            for name in spainhouses.table()["regions"]:
+                with patch.object(buildings, "region_style", lambda la, lo, s=spainhouses._style(name): s):
+                    self.assertEqual(gs.style_of(40., -4.), "europe", name)
+            self.assertEqual(gs.style_of(38.72, -9.14), "europe")
+            self.assertEqual(gs.style_of(34.05, -118.24), "default")
+        self.assertEqual(spainhouses._borders, kept)
 
     def test_europe_canopy_italy_sections(self):
         roof = rect("roof", 0.0, 22.0, 30.0, 13.0, cls="roof")
@@ -1540,8 +1562,11 @@ class SwitchTest(unittest.TestCase):
         s.hm_committed.append(key)
         built = []
 
+        whys = []
+
         async def terrain(anchor, cx, cy, *args, **kw):
             built.append((cx, cy))
+            whys.append(kw.get("why"))
             s.hm[(anchor.id, cx, cy)] = info = {"ter": "new.ter"}
             return info
         s.terrain = terrain
@@ -1569,6 +1594,7 @@ class SwitchTest(unittest.TestCase):
             await asyncio.sleep(0.05)
             return fast, early, list(built), w.msgs
         fast, early, done, msgs = asyncio.run(go())
+        self.assertEqual(whys, ["new pads on it (gas station pad)"])
         self.assertEqual((fast, early), ([], []))
         self.assertEqual(done, [(0.0, 0.0)])
         self.assertEqual([m["type"] for m in msgs if m["type"] == "terrain_refresh"], ["terrain_refresh"])
@@ -1626,7 +1652,7 @@ class RealSpotsTest(unittest.TestCase):
         self.assertTrue(any("s_fuel_structure_06" in p["shape"] for p in rec["props"]))
 
     def test_home_shop(self):
-        # United Petroleum in Nagambie, Victoria (a player's report): its shop mapped as a residential building, its
+        # United Petroleum in Nagambie, Victoria: its shop mapped as a residential building, its
         # canopy a mapped roof beside it (_home_shop); the Astron pin 40 m away is the same station (one per shop)
         rec, skip = self.site(-36.79432, 145.15094)
         self.assertEqual(len(skip), 1, "the OSM roof left out")

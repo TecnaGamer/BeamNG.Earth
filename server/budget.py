@@ -9,96 +9,71 @@ desktop sizes.
 
     budget.apply()          # in each process before its caches are made (earthd main, blockworker.init)
 """
+import functools
 import os
 import sys
 import threading
 import time
 
 SMALL_GB = 20.0             # below this much RAM: the small profile (a Steam Deck shows ~14.5 GB)
-TINY_GB = 13.0              # ... and below this (an 8 or 12 GB PC) its smaller sizes (TINY_*)
-# per process, small profile (desktop size in the module: dem 512 tiles). The sea floors (seacarve.MEM_CELLS) and the
-# imagery tiles (imagery.MEM_TILES, the main process only) keep theirs, the map data cells nearly: smaller,
-# the workers and the server's ground-ahead and imagery threads spent minutes reading them back from disk and
-# decoding them again (sampled on a Steam Deck, 2026-10-20)
-SMALL_DEM_TILES = 192       # decoded 512² float32 DEM tiles (1 MB each)
-SMALL_WALL_CELLS = 12       # cells of building walls for the street widths (roadwidth.WALL_CELLS, 48)
-SMALL_MAPDATA_MB = 384      # decoded map data layers (mapdata.MEM_MB, 256; 160 until 2026-12-10): a road tile's cells fit, and so
-                            # do the layers of the neighbouring ones. At 160 a cold Paris re-decoded 20,000 layers in 15 minutes
-                            # (a Steam Deck's decode_s 1,622 -> 739, settled -38 %; a PC small arm -43 %), at 384 the server's
-                            # peak the same (tq473 knee, 160/256/384/512: 512 only +300 MB for little more). The desktop tier
-                            # never keeps less (apply: max with it). Only a Steam Deck (14.8 GB) is measured: from SMALL_BIG_GB of RAM
-                            # (a machine of 13.0 up to, not including, 14.0 GB, or an unknown RAM, keeps SMALL_LOW_MAPDATA_MB)
-SMALL_BIG_GB = 14.0         # from this much RAM the small tier's SMALL_MAPDATA_MB (below, down to TINY_GB: the old size)
-SMALL_LOW_MAPDATA_MB = 160  # (the small tier's size before 2026-12-10)
-TINY_DEM_TILES = 128
-TINY_MAPDATA_MB = 128       # (a Baltimore road tile's cells: ~124 MB)
-SMALL_ROAD_PROCESSES = 2    # road-tile processes (earthd ROAD_PROCESSES; with one the road tiles never caught up)
-# A desktop's road-tile processes by its threads and memory (each ~1-1.5 GB): driving off right after a teleport into
-# Manhattan at 50 mph, 2 had the road under the car for the first ~15 s and solid ~27 s after, 4 at ~6 s and ~15 s,
-# at the same frame rate (a 16-thread PC, 2026-10-25). Six on a machine with 20+ threads and 32+ GB: a game-less cold
-# 40 mph Midtown drive on the 16-thread PC with 6 (the PC loaded by another game session): the road ahead median
-# 193 -> 361 m, on-route tiles late by 15.2 -> 3.8 s (median), the server's memory +1.9 GB (mean; peak 19.2 -> 21.9 GB),
-# its CPU the same; not on 16 threads, where the game's own frame rate beside them is not measured yet (2026-11-13).
-# The server's RAM limit caps them (earthd machine_profile: budget.desktop_sizes)
-ROAD_PROCESSES_BY_CPU = ((20, 32.0, 6), (12, 24.0, 4), (8, 16.0, 3))     # (threads at least, GB at least, processes)
-SMALL_FAR_K = 0.8           # the far field's refinement factors (farfield.K_TABLE) times this: 204 tiles for 332
-SMALL_FAR_TEX = 256         # px of the far tiles' textures at every level (512 from L2 on a desktop)
-ARENA_MAX = 2               # glibc malloc arenas a process (every profile): one per thread kept freed memory ...
-TRIM_S = 20.0               # ... and every TRIM_S the freed memory is given back (malloc_trim): a worker held ~1 GB
-                            # for ~0.3 GB of Python and numpy objects (traced, a Steam Deck 2026-10-20)
+# Worker cache sizes and CPU thresholds live in membudget/profile.rs.
+# CIP's decoded sections kept per process (cip.DECODED_MB, 96), every small tier. In a road process nearly all were the raw
+# m:roads sections beside the decoded roads (roadlayercache's copy); one is asked again after 59-81 other sections
+# (median), so less than ~64 MB finds hardly any (of 224 repeats in a cold road tile on lean: 209 hits at 96 MB, 112 at
+# 64, 28 at 32, 10 at 16) and a hit saves only a decode, 2-4 ms (at most 10): small, then, not half
+SMALL_CIP_DECODED_MB = 16
+SMALL_CIP_TILES_MB = 8      # cip.TILES_MB (96; the lean tiers' pmtiles.MEM_TILES_MB 32): its cells' files, ~0.3 MB each,
+                            # on disk too. A desktop keeps both sizes: it has the memory, and on Windows a virus scanner
+                            # may look at each file opened again
 SMALL_FAR_WORKERS = 2       # far-tile worker processes (earthd --workers)
 SMALL_SERVER_SHARE = 0.5    # of the physical cores for the server (cpupin.SERVER_SHARE): one of four was too few
 # The imagery's background analyses (de-shadowing, colour seams) off: on a Steam Deck they kept one of the server's
 # threads busy (colour matching ~85 s of CPU in a Baltimore drive) and stream large arrays through the memory the GPU
 # shares (on a desktop such a thread made the game's shadow pass 5-6x slower, pacer.py)
 SMALL_ANALYSES_OFF = True
-# The finished imagery pyramid's memory (imagery.MEM_FINISHED_MB of its JPEGs, MEM_DECODED tiles decoded at 192 KB) in
-# every process that renders textures (the server; on a small machine its far-tile workers too, the analyses off):
-# 160 MB + 384 on a desktop, ~230 MB a process; on a small machine FIN_MB_PER_GB per GB of RAM (at most the desktop's,
-# at least SMALL_FIN_MB) and SMALL_FIN_DECODED (a rebase's textures share their neighbours' tiles: a far texture
-# touches 9-16 of them)
-FIN_MB_PER_GB = 4.0
-SMALL_FIN_MB = 32
-SMALL_FIN_DECODED = 96
 # The lean tiers (tier()): an 8 GB PC (LEAN_GB) and one with 4-6 GB (EMERGENCY_GB). BeamNG.drive itself asks for 16 GB
 # (its minimum since 0.3x; it holds ~6.5-7.5 GB private on Windows), so an 8 GB machine leaves the server ~1-1.5 GB before
 # everything swaps: the small profile's eight processes held ~6 GB + 2 GB of swap after 2 minutes of a cold Baltimore
 # in a 6 GB scope (drive_mem, 2026-11-12), and the players' reports showed 8 GB machines at 1,493 hitches over 100 ms an
 # hour (16 GB 540). Fewest processes (earthd LEAN_PROCS: the server and one road-tile process that also builds the far
-# buildings and the trees, replaced every LEAN_TASKS_PER_CHILD jobs; the blocks and the far tiles in the server's own
-# threads), smaller caches, a coarser far field; the emergency tier's extras off too (earthd EMERGENCY_OFF).
+# buildings and the trees, replaced after LEAN_TASKS_PER_CHILD jobs once grown, tasks_keep_mb; the blocks and the far
+# tiles in the server's own threads), smaller caches, a coarser far field; the emergency tier's extras off too (earthd
+# EMERGENCY_OFF).
 # BNGE_LEAN=off: the small profile's tiny sizes below LEAN_GB as before; BNGE_BUDGET=lean / emergency forces one.
 LEAN_ON = os.environ.get("BNGE_LEAN", "on").lower() not in ("off", "0", "false", "no")
 LEAN_GB = 10.0              # below this much RAM: the lean tier (an 8 GB PC shows ~7.7-8.4 GB)
 EMERGENCY_GB = 6.0          # ... below this the emergency tier (4 GB: below what the game needs to run at all)
-LEAN_DEM_TILES = 64
-LEAN_MAPDATA_MB = 128
-LEAN_WALL_CELLS = 8
-LEAN_FACTS_CELLS = 96
-LEAN_FIN_MB = 24
-LEAN_FIN_DECODED = 64
-LEAN_IMAGERY_TILES = 128    # imagery.MEM_TILES (512: ~100 MB of decoded source tiles a process)
-LEAN_PMTILES_MB = 32        # pmtiles.MEM_TILES_MB (96)
-LEAN_RANGEREAD_MB = 16      # rangeread.MEM_BYTES (64 MB)
-LEAN_SEA_CELLS = 6          # seacarve.MEM_CELLS (24 rasters of ~10 MB)
-LEAN_FAR_K = 0.6            # (instead of SMALL_FAR_K)
-LEAN_FAR_TEX = 256
-EMERGENCY_DEM_TILES = 48
-EMERGENCY_MAPDATA_MB = 96
-EMERGENCY_FAR_K = 0.45
-EMERGENCY_FAR_TEX = 128
 LEAN_ROAD_PROCESSES = 1
 LEAN_FAR_WORKERS = 1
-LEAN_SHED_MB = 700          # a worker's ceiling (SHED_MB) ...
-LEAN_ROTATE_MB = 1000       # ... and its pool's rotation (ROTATE_MB)
-EMERGENCY_SHED_MB = 500
-EMERGENCY_ROTATE_MB = 800
 TIERS = ("desktop", "small", "lean", "emergency")
 # The lean tiers' road-tile process is replaced by a fresh one after this many jobs (pools.tasks_per_child_kw; its
 # queue kept): its caches' sheds gave back ~0.3 of 1-1.6 GB, a rotation never ran with its queue always full (the old
 # process would finish the whole queue beside the new one), and it grew to 1.58 GB in 8 minutes of Baltimore + I-95
 # (drive_mem, 2026-11-12). BNGE_TASKS_PER_CHILD=<n>, 0 off.
 LEAN_TASKS_PER_CHILD = 40
+# ... unless it is still small then (tasks_keep_mb: this part of its ceiling SHED_MB, 1,000 MB on a 16 GB PC): it goes
+# on, looked at after each further job. A road process that had made its 40 tiles held up to ~1 GB, one that had read
+# them from disk ~170 MB (Baltimore, 2026-12-27)
+TASKS_KEEP_FRAC = 5.0 / 7.0
+
+
+@functools.cache
+def _policy():
+    # Importing budget for its OS probes must still work before the kernel is loaded.
+    import fast
+    fast.require(726, "worker memory profiles")
+    if getattr(fast._ef, "RAM_PROFILE_ABI", None) != 1:
+        raise fast.NativeMissing(f"worker memory profiles need RAM_PROFILE_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def __getattr__(name):
+    """Keep the public sizing constants available from the same source as the worker policy."""
+    if name.isupper():
+        defaults = _policy().RAM_PROFILE_DEFAULTS
+        if name in defaults:
+            return defaults[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def tasks_per_child():
@@ -108,6 +83,11 @@ def tasks_per_child():
         return max(0, int(v)) if v != "" else LEAN_TASKS_PER_CHILD
     except ValueError:
         return LEAN_TASKS_PER_CHILD
+
+
+def tasks_keep_mb():
+    """MB under which a road process goes on past tasks_per_child() jobs (TASKS_KEEP_FRAC); 0 without a ceiling."""
+    return TASKS_KEEP_FRAC * SHED_MB if SHED_MB > 0 else 0.0
 
 
 # The player's Max RAM for BeamNG.Earth (the settings page's maxRamGb; cpupin.apply_player_settings or earthd
@@ -218,35 +198,9 @@ def memory_notice(gb=None, tier_=None):
 
 
 def total_gb():
-    """The machine's RAM in GB (None if unknown). BNGE_TOTAL_GB: taken as this much (tests of the smaller tiers on a
-    bigger machine)."""
-    if os.environ.get("BNGE_TOTAL_GB"):
-        try:
-            return float(os.environ["BNGE_TOTAL_GB"])
-        except ValueError:
-            pass
-    try:
-        phys = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
-        lim = cgroup_limit_gb() if CGROUP_MEM else None
-        return min(phys, lim) if lim else phys      # (a container's or a scope's memory limit: CGROUP_MEM)
-    except (ValueError, OSError, AttributeError):
-        pass
-    try:                                    # Windows
-        import ctypes
-
-        class MS(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-        m = MS()
-        m.dwLength = ctypes.sizeof(MS)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-            return m.ullTotalPhys / 1e9
-    except Exception:
-        pass
-    return None
+    """Physical RAM in decimal GB, with the test override and cgroup limit."""
+    import fast
+    return fast.host_memory_api().host_memory_total(CGROUP_MEM, cgroup_limit_gb, os.environ.get("BNGE_TOTAL_GB"))
 
 
 # Linux: a memory limit on the server's control group (a container, systemd's MemoryMax, the low-memory tests' capped
@@ -258,17 +212,10 @@ _cg_dir = None
 
 
 def _cgroup_dir():
-    """This process's cgroup v2 folder (cached), or "" when there is none."""
+    """This process's cached cgroup v2 directory, or an empty string."""
     global _cg_dir
-    if _cg_dir is None:
-        _cg_dir = ""
-        try:
-            with open("/proc/self/cgroup") as f:
-                for line in f:
-                    if line.startswith("0::"):
-                        _cg_dir = CG_ROOT + line[3:].strip()
-        except OSError:
-            pass
+    import fast
+    _cg_dir = fast.host_memory_api().host_memory_dir(_cg_dir)
     return _cg_dir
 
 
@@ -276,83 +223,21 @@ CG_ROOT = "/sys/fs/cgroup"
 
 
 def cgroup_limit_gb(d=None, root=CG_ROOT):
-    """The tightest memory.max of this process's cgroup (folder d under root) and its parents in GB; None when none is
-    limited."""
-    d = _cgroup_dir() if d is None else d
-    best = None
-    while d and d.startswith(root) and len(d) > len(root):
-        try:
-            with open(os.path.join(d, "memory.max")) as f:
-                mx = f.read().strip()
-            if mx != "max":
-                best = int(mx) / 1e9 if best is None else min(best, int(mx) / 1e9)
-        except (OSError, ValueError):
-            pass
-        d = os.path.dirname(d)
-    return best
+    """Tightest hard limit in this cgroup or its parents, in decimal GB."""
+    import fast
+    return fast.host_memory_api().host_memory_scope(_cgroup_dir() if d is None else d, root, False)
 
 
 def cgroup_free_gb(d=None, root=CG_ROOT):
-    """The memory left under the tightest limit of this process's cgroup (folder d under root) and its parents
-    (memory.max less what is charged, the inactive file cache counted free), in GB; None when none is limited (or not
-    Linux)."""
-    d = _cgroup_dir() if d is None else d
-    best = None
-    while d and d.startswith(root) and len(d) > len(root):
-        try:
-            with open(os.path.join(d, "memory.max")) as f:
-                mx = f.read().strip()
-            if mx != "max":
-                with open(os.path.join(d, "memory.current")) as f:
-                    cur = int(f.read())
-                inactive = 0
-                try:
-                    with open(os.path.join(d, "memory.stat")) as f:
-                        for line in f:
-                            if line.startswith("inactive_file "):
-                                inactive = int(line.split()[1])
-                                break
-                except (OSError, ValueError):
-                    pass
-                left = max(0, int(mx) - cur + inactive) / 1e9
-                best = left if best is None else min(best, left)
-        except (OSError, ValueError):
-            pass
-        d = os.path.dirname(d)
-    return best
+    """Tightest remaining room including reclaimable inactive file cache."""
+    import fast
+    return fast.host_memory_api().host_memory_scope(_cgroup_dir() if d is None else d, root, True)
 
 
 def free_gb():
-    """The RAM free for new work now, in GB (Linux MemAvailable, or the room under a cgroup memory limit when smaller:
-    CGROUP_MEM; Windows ullAvailPhys; None if unknown)."""
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    free = int(line.split()[1]) * 1024 / 1e9
-                    if CGROUP_MEM:
-                        cg = cgroup_free_gb()
-                        if cg is not None:
-                            free = min(free, cg)
-                    return free
-    except (OSError, ValueError, IndexError):
-        pass
-    try:                                    # Windows
-        import ctypes
-
-        class MS(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-        m = MS()
-        m.dwLength = ctypes.sizeof(MS)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-            return m.ullAvailPhys / 1e9
-    except Exception:
-        pass
-    return None
+    """Memory available to this server in decimal GB."""
+    import fast
+    return fast.host_memory_api().host_memory_free(CGROUP_MEM, cgroup_free_gb)
 
 
 def small(gb=None, setting=None):
@@ -374,27 +259,22 @@ def small_machine(gb=None):
     return gb is not None and gb < SMALL_GB
 
 
-SMALL_FACTS_CELLS = 192         # roads._FACTS_MEM entries on a small machine (~24 cells; a Steam Deck: ~9 server processes)
+
+
+def _ceilings(is_small, gb, tier_, limit):
+    if not is_small and tier_ not in ("lean", "emergency") and limit is None and gb is not None:
+        limit = limit_mb(gb)
+    return _policy().ram_worker_ceilings(is_small, gb, tier_, limit or 0)
 
 
 def shed_mb(is_small, gb, tier_=None, limit=None):
-    """A worker's memory ceiling (SHED_MB) for the profile and the machine's RAM (GB, None unknown); 0: none.
-    tier_: the lean tiers' own (tier()); a desktop's by the RAM limit (limit MB, None: limit_mb(gb); desktop_sizes)."""
-    if tier_ == "emergency":
-        return EMERGENCY_SHED_MB
-    if tier_ == "lean":
-        return LEAN_SHED_MB
-    if is_small:
-        return TINY_SHED_MB if gb is not None and gb < TINY_GB else SMALL_SHED_MB
-    sizes = desktop_sizes(limit_mb(gb) if limit is None and gb is not None else (limit or 0))
-    return sizes[2] if sizes else 0
+    """Worker cache eviction ceiling in MB, 0 when unknown."""
+    return _ceilings(is_small, gb, tier_, limit)[0]
 
 
 def low_free_gb(gb):
-    """The free memory (GB) under which a worker drops its caches between jobs (LOW_FREE_*), for RAM gb."""
-    if gb is None:
-        return LOW_FREE_MIN_GB
-    return min(LOW_FREE_MAX_GB, max(LOW_FREE_MIN_GB, LOW_FREE_FRAC * gb))
+    """The free memory (GB) under which a worker drops its caches between jobs."""
+    return _policy().ram_low_free_gb(gb)
 
 
 def apply(is_small=None):
@@ -406,7 +286,8 @@ def apply(is_small=None):
     TIER = tier(gb) if is_small else "desktop"
     if TIER == "desktop" and is_small:
         TIER = "small"
-    SHED_MB = shed_mb(is_small, gb, TIER, limit=LIMIT_MB)
+    policy = _policy()
+    SHED_MB, rotate = policy.ram_worker_ceilings(is_small, gb, TIER, LIMIT_MB)
     if os.environ.get("BNGE_SHED_MB"):              # (A/B: the ceiling in MB, 0 off)
         SHED_MB = int(os.environ["BNGE_SHED_MB"])
     LOW_FREE_GB = low_free_gb(gb)
@@ -415,7 +296,7 @@ def apply(is_small=None):
     TREE_MB = tree_mb(gb) if TREE_ON else 0
     if os.environ.get("BNGE_TREE_MB"):              # (A/B: the whole server's budget in MB, 0 off)
         TREE_MB = int(os.environ["BNGE_TREE_MB"])
-    ROTATE_MB = rotate_mb(is_small, gb, TIER, limit=LIMIT_MB)
+    ROTATE_MB = rotate
     if os.environ.get("BNGE_ROTATE_MB"):            # (A/B: the pools' rotation ceiling in MB, 0 off)
         ROTATE_MB = int(os.environ["BNGE_ROTATE_MB"])
     if is_small:
@@ -423,48 +304,29 @@ def apply(is_small=None):
         import farfield
         import mapdata
         import roadwidth
-        tiny = gb is not None and gb < TINY_GB
-        emergency, leanest = TIER == "emergency", TIER in ("lean", "emergency")
-        dem.MEM_TILES = EMERGENCY_DEM_TILES if emergency else LEAN_DEM_TILES if leanest else \
-            TINY_DEM_TILES if tiny else SMALL_DEM_TILES
-        mapdata.MEM_MB = EMERGENCY_MAPDATA_MB if emergency else LEAN_MAPDATA_MB if leanest else \
-            TINY_MAPDATA_MB if tiny else \
-            SMALL_MAPDATA_MB if gb is not None and gb >= SMALL_BIG_GB else SMALL_LOW_MAPDATA_MB
-        roadwidth.WALL_CELLS = LEAN_WALL_CELLS if leanest else SMALL_WALL_CELLS
+        dem.MEM_TILES, mapdata.MEM_MB, roadwidth.WALL_CELLS, facts, lean, far = policy.ram_small_caches(gb, TIER)
+        import cip
+        cip.DECODED_MB = min(cip.DECODED_MB, SMALL_CIP_DECODED_MB)
+        cip.TILES_MB = min(cip.TILES_MB, SMALL_CIP_TILES_MB)
         import roads
-        roads.FACTS_MEM_KEPT = LEAN_FACTS_CELLS if leanest else SMALL_FACTS_CELLS   # (~0.5 MB a city cell's facts)
+        roads.FACTS_MEM_KEPT = facts
         import imagery
-        gb = total_gb() or 16.0
-        imagery.MEM_FINISHED_MB = int(min(imagery.MEM_FINISHED_MB, max(SMALL_FIN_MB, round(FIN_MB_PER_GB * gb))))
-        imagery.MEM_DECODED = min(imagery.MEM_DECODED, SMALL_FIN_DECODED)
-        if leanest:
-            imagery.MEM_FINISHED_MB = min(imagery.MEM_FINISHED_MB, LEAN_FIN_MB)
-            imagery.MEM_DECODED = min(imagery.MEM_DECODED, LEAN_FIN_DECODED)
-            # (the per-process caches the small profile keeps at a desktop's size: a lean block process held 291 MB
-            # of imagery arrays after two minutes of Baltimore, 2026-11-12)
+        imagery.MEM_FINISHED_MB, imagery.MEM_DECODED = policy.ram_imagery(
+            total_gb(), lean, imagery.MEM_FINISHED_MB, imagery.MEM_DECODED)
+        if lean:
             import pmtiles
             import rangeread
             import seacarve
-            imagery.MEM_TILES = min(imagery.MEM_TILES, LEAN_IMAGERY_TILES)
-            pmtiles.MEM_TILES_MB = min(pmtiles.MEM_TILES_MB, LEAN_PMTILES_MB)
-            rangeread.MEM_BYTES = min(rangeread.MEM_BYTES, LEAN_RANGEREAD_MB * 2 ** 20)
-            seacarve.MEM_CELLS = min(seacarve.MEM_CELLS, LEAN_SEA_CELLS)
-        far_k = EMERGENCY_FAR_K if emergency else LEAN_FAR_K if leanest else SMALL_FAR_K
-        far_tex = EMERGENCY_FAR_TEX if emergency else LEAN_FAR_TEX if leanest else SMALL_FAR_TEX
-        for cells, table in farfield.K_TABLE.items():       # (read when the server makes its Layout)
-            farfield.K_TABLE[cells] = {lvl: k * far_k for lvl, k in table.items()}
-        for cells, tex in farfield.TEX_DEFAULT.items():
-            farfield.TEX_DEFAULT[cells] = tuple(min(t, far_tex) for t in tex)
+            (imagery.MEM_TILES, pmtiles.MEM_TILES_MB, rangeread.MEM_BYTES,
+             seacarve.MEM_CELLS) = policy.ram_lean_caches(imagery.MEM_TILES, pmtiles.MEM_TILES_MB,
+                                                         rangeread.MEM_BYTES, seacarve.MEM_CELLS)
+        policy.ram_scale_far(far, farfield.K_TABLE, farfield.TEX_DEFAULT)
     else:
-        sizes = desktop_sizes()
-        if sizes:           # (the desktop tier by the RAM limit: a 32 GB PC: ~315 DEM tiles, the small tier's 384 MB of map data at least)
-            import dem
-            import mapdata
-            dem.MEM_TILES = min(dem.MEM_TILES, sizes[0])
-            mapdata.MEM_MB = max(sizes[1], SMALL_MAPDATA_MB)    # (the limit's: 384 at the 24 GB cap; never below the small tier's)
         import dem
-        if dem.MIRROR_ZSTD:     # (a packed mirror's tiles are each process's own: dem.PACKED_MEM_TILES)
-            dem.MEM_TILES = min(dem.MEM_TILES, dem.PACKED_MEM_TILES)
+        dem.MEM_TILES, mb = policy.ram_desktop_caches(LIMIT_MB, dem.MEM_TILES, dem.MIRROR_ZSTD, dem.PACKED_MEM_TILES)
+        if mb is not None:
+            import mapdata
+            mapdata.MEM_MB = mb
     if os.environ.get("BNGE_DEM_MEM_TILES"):        # (A/B: decoded DEM tiles kept per process)
         import dem
         dem.MEM_TILES = int(os.environ["BNGE_DEM_MEM_TILES"])
@@ -478,20 +340,13 @@ def apply(is_small=None):
             mapdata.MEM_MB = mb
     # every machine: a desktop's server held 13-17 GB in its eleven processes (1-1.5 GB a worker, mostly freed memory
     # its 40-65 threads' arenas kept), next to the game; a 32 GB PC with 4 cores swapped (GitHub #496, 2026-10-30)
-    _malloc_small()
+    _malloc_small(is_small)
     return is_small
 
 
-def _libc():
-    import ctypes
-    import ctypes.util
-    try:
-        return ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
-    except OSError:
-        return None
-
-
+_libc = None  # optional injected allocator provider, otherwise use the native heap
 _trimming = False
+_trim_small = False         # (_malloc_small: a small tier on glibc, where an idle process is not trimmed)
 
 # A worker process over SHED_MB (resident + swapped) after a job drops its caches (each module registers how:
 # register_shed) and gives the memory back: on a Steam Deck two Manhattan drives took a road worker to 1.6 GB and the
@@ -499,8 +354,6 @@ _trimming = False
 # count entries, and the results kept on cached map features are counted nowhere. 0 = off (a desktop: apply()).
 SHED_MB = 0
 TIER = "desktop"         # (apply(): tier() of this process's machine)
-SMALL_SHED_MB = 1400     # (1200 on a Deck in Manhattan: two road workers dropped every ~15 s, 1206 -> 822 MB, their working set)
-TINY_SHED_MB = 1000      # (an 8-12 GB machine: TINY_GB)
 # A desktop's ceiling follows the RAM limit (desktop_sizes: 3000 MB from a 16 GB limit up, a 32 GB PC's Auto).
 # Before 2026-11-11 a desktop had none: a 32 GB PC's server grew to 20 GB after 15 miles of Los Angeles, the system
 # killed it after ~90 miles, other players' games swapped (Discord, GitHub #893 #1026); a road worker's working set in
@@ -511,9 +364,6 @@ SHED_MIN_S = 90.0        # a worker drops its caches at most this often (a dense
 # ceiling by process cannot know the game's and the other programs' share, and a machine that starts swapping makes the
 # game hitch long before the server's own ceilings are reached (RAM is the strongest predictor of hitches in the
 # performance reports, 8 GB 1,435 / 16 GB 540 / 32 GB 308 over 100 ms an hour, 2026-11-11)
-LOW_FREE_FRAC = 0.08     # of the RAM ...
-LOW_FREE_MIN_GB = 1.0    # ... at least ...
-LOW_FREE_MAX_GB = 3.0    # ... at most
 LOW_FREE_GB = 0.0        # (apply(); 0 off)
 SHED_FLOOR_MB = 600
 _shedders = []
@@ -528,139 +378,71 @@ def register_shed(fn):
     _shedders.append(fn)
 
 
+# Memo entries nobody new can hit (keyed by the ids of map layers the map data dropped: MapData.sweep_memos), which a
+# count cap alone kept: let go all the time, whatever the memory, every profile. Run by the server's own mem-table
+# thread (tree_publisher, every 10 s) and a worker's idle-shed thread (_idle_loop, every 30 s; not with
+# BNGE_IDLE_SHED_S=0) while jobs run in the others.
+_sweepers = []
+
+
+def register_sweep(fn):
+    """fn(): let go of memo entries that no new asker can hit (any thread, jobs running); returns whether it let go of any."""
+    _sweepers.append(fn)
+
+
+def sweep():
+    """The registered sweeps; returns whether one of them let go of anything."""
+    dropped = False
+    for fn in list(_sweepers):
+        try:
+            dropped = bool(fn()) or dropped
+        except Exception:
+            pass
+    return dropped
+
+
 SWAP_WEIGHT_S = 10.0         # s a swap weight read is used again (swap_weight)
 _swap_w = [None, -1e9]
 
 
 def swap_weight():
-    """The RAM one MB of swapped pages holds on this machine now (native ram_swap_weight: zram's compression ratio
-    for its share of the swap in use, a disk's pages whole), read every SWAP_WEIGHT_S at most; 1.0 off Linux or
-    when unknown."""
+    """RAM charged per swapped MiB, refreshed every SWAP_WEIGHT_S."""
+    import fast
     import time
-    now = time.monotonic()
-    if _swap_w[0] is not None and now - _swap_w[1] < SWAP_WEIGHT_S:
-        return _swap_w[0]
-    w = 1.0
-    try:
-        used_kb = 0
-        with open("/proc/swaps") as f:
-            for line in f.readlines()[1:]:
-                parts = line.split()
-                if len(parts) >= 4:
-                    used_kb += int(parts[3])
-        orig = ram = 0
-        if used_kb > 0:
-            import glob
-            for path in glob.glob("/sys/block/zram*/mm_stat"):
-                with open(path) as f:
-                    v = f.read().split()
-                if len(v) >= 3:
-                    orig += int(v[0])
-                    ram += int(v[2])
-        import fast
-        w = float(fast._ef.ram_swap_weight(used_kb / 1024.0, orig / 2 ** 20, ram / 2 ** 20))
-    except (OSError, ValueError, AttributeError):
-        w = 1.0
-    _swap_w[0], _swap_w[1] = w, now
-    return w
+    return fast.host_memory_api().host_memory_weight(time.monotonic(), _swap_w, SWAP_WEIGHT_S)
 
 
 def counted_mb(resident_mb, swapped_mb):
-    """MB of a process's memory as the ceilings count it: resident, and swapped at swap_weight (native ram_counted_mb).
-    A module older than earthfast 637 (no ram_counted_mb: the server refuses to start below fast.MIN_VERSION, but a
-    tool or a test may load one): swapped whole, as before."""
-    try:
-        import fast
-        return float(fast._ef.ram_counted_mb(resident_mb, swapped_mb, swap_weight()))
-    except AttributeError:
-        return resident_mb + swapped_mb
+    """Apply the cached swap compression weight to memory charged against the worker limit."""
+    import fast
+    return fast.process_api().ram_counted_mb(resident_mb, swapped_mb, swap_weight())
 
 
 def memory_mb(private=False):
-    """This process's memory in MB (Linux /proc: resident, and swapped at the RAM it holds, swap_weight; Windows:
-    private bytes), or None. private: its own resident pages only (Linux RssAnon: not the shared libraries' pages
-    every process maps; the whole server's table, tree_publish)."""
-    try:
-        rss = swap = 0
-        key = "RssAnon:" if private else "VmRSS:"
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith(key):
-                    rss = int(line.split()[1])
-                elif line.startswith("VmSwap:"):
-                    swap = int(line.split()[1])
-        return counted_mb(rss / 1024.0, swap / 1024.0)
-    except (OSError, ValueError):
-        pass
-    win = _win_memory()
-    return win[1] / 2 ** 20 if win else None
+    """Resident (anonymous only for private) plus weighted swap on Linux, private bytes on Windows, in MB."""
+    import fast
+    return fast.process_api().process_memory(bool(private), swap_weight)
 
 
 def _win_memory():
-    """(working set, private bytes) of this process in bytes (Windows), or None."""
-    if sys.platform != "win32":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class PMC(ctypes.Structure):
-            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
-                (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-                                               "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
-                                               "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
-                                               "PrivateUsage")]
-        c = PMC()
-        c.cb = ctypes.sizeof(c)
-        k32 = ctypes.WinDLL("kernel32")
-        k32.GetCurrentProcess.restype = wintypes.HANDLE
-        # (argtypes: without them ctypes passed the pseudo handle (2**64 - 1 as HANDLE) as a C int, OverflowError,
-        # and memory_mb returned None on every Windows machine: the worker memory ceiling never ran there, 2026-11-11 -
-        # 16 GB test PC: eight workers at 0.9-3.6 GB private each, 33 of 36.8 GB committed after 30 minutes)
-        k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD)
-        k32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
-        if k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
-            return c.WorkingSetSize, c.PrivateUsage
-    except Exception:
-        pass
-    return None
+    """Working set and private bytes for the Windows job trace, or None."""
+    import fast
+    return fast.process_api().process_win_memory() if sys.platform == "win32" else None
 
 
 def resident_mb():
-    """This process's memory in RAM now, in MB (Linux: its resident set; Windows: its working set, the mapped cache
-    files' pages in use included), or None: the memory log's "rss" (BNGE_TRACEMALLOC), which read 0 on Windows (from
-    josh-abrams' PR #1216)."""
-    try:
-        with open("/proc/self/statm") as f:
-            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2 ** 20
-    except (OSError, ValueError, AttributeError):
-        pass
-    win = _win_memory()
-    return win[0] / 2 ** 20 if win else None
+    """The process resident set in MB, including mapped cache pages."""
+    import fast
+    return fast.process_api().process_resident()
 
 
 def process_mb(pid):
-    """Another process's memory in MB as memory_mb counts its own (Linux: resident + swapped; Windows: private bytes),
-    or None."""
+    """Pool accounting uses whole swap on Linux and private memory on Windows."""
+    import fast
     try:
-        rss = swap = 0
-        with open(f"/proc/{int(pid)}/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    rss = int(line.split()[1])
-                elif line.startswith("VmSwap:"):
-                    swap = int(line.split()[1])
-        return (rss + swap) / 1024.0
-    except (OSError, ValueError):
-        pass
-    if sys.platform == "win32":
-        try:
-            import perfstats
-            got = perfstats._win_proc(int(pid))
-            return got[1] if got else None
-        except Exception:
-            pass
-    return None
+        return fast.process_api().process_pool(int(pid))
+    except (ValueError, OverflowError):
+        return None
 
 
 # A pool whose worker is still over ROTATE_MB (pools.RespawningPool's memory watch, every ROTATE_CHECK_S) is replaced
@@ -672,23 +454,14 @@ def process_mb(pid):
 # London and New York with their caches shed (drive_mem, 2026-11-11), the server at 25 GB, and growing with each
 # new city: the same growth as the 16 GB PC's, later.
 ROTATE_MB = 0
-SMALL_ROTATE_MB = 1800
 # (a desktop's: desktop_sizes, by the RAM limit)
 ROTATE_CHECK_S = 30.0
 ROTATE_MIN_S = 300.0
 
 
 def rotate_mb(is_small, gb, tier_=None, limit=None):
-    """The pools' rotation ceiling (ROTATE_MB) for the profile and the machine's RAM (GB, None unknown); 0: none.
-    tier_: the lean tiers' own (tier()); a desktop's by the RAM limit (limit MB, None: limit_mb(gb); desktop_sizes)."""
-    if tier_ == "emergency":
-        return EMERGENCY_ROTATE_MB
-    if tier_ == "lean":
-        return LEAN_ROTATE_MB
-    if is_small:
-        return SMALL_ROTATE_MB
-    sizes = desktop_sizes(limit_mb(gb) if limit is None and gb is not None else (limit or 0))
-    return sizes[3] if sizes else 0
+    """Worker pool rotation ceiling in MB, 0 when unknown."""
+    return _ceilings(is_small, gb, tier_, limit)[1]
 
 
 def maybe_shed(ceiling=True, collect=True):
@@ -847,7 +620,10 @@ def _idle_loop():
     import time
     while True:
         time.sleep(IDLE_CHECK_S)
+        dropped = sweep()
         try:
+            if dropped and _trim_small:     # (an idle process's malloc-trim thread leaves it alone: what the sweep
+                trim()                      # freed would stay in its heap)
             idle_shed_now()
             asked_idle_shed()
             if TREE_MB:
@@ -862,7 +638,6 @@ def _idle_loop():
 # process's caches are capped on their own, but a desktop runs ~20 processes: a 32 GB PC's server held 19.5 GB after
 # eight minutes of a fresh Los Angeles (drive_mem, 2026-11-11; Discord: "20 GB after 15 miles of LA", the system's
 # out-of-memory killer after ~90 miles), each worker under its own caps.
-TREE_FRAC = 0.33            # of the RAM for the whole server (16 GB: 5.3 GB, 32 GB: 10.6 GB, 64 GB: 21 GB)
 # OFF by default (BNGE_TREE=on, or BNGE_TREE_MB=<MB>): measured 2026-11-11 (drive_mem, LA -> London -> NYC, cold) the
 # budget was out of reach: a shed gives back ~0.3-0.6 GB of a worker's 1-2.4 GB, the rest is not in the registered
 # caches and comes straight back, so a 16 GB machine's server stayed at ~13 GB private (budget 5.3) while its workers
@@ -870,7 +645,6 @@ TREE_FRAC = 0.33            # of the RAM for the whole server (16 GB: 5.3 GB, 32
 # median; on the 32 GB profile -13 % peak for +5 % CPU. The free-memory shed (LOW_FREE_GB) covers a machine that is
 # really short; the table stays for when the floors come down.
 TREE_ON = os.environ.get("BNGE_TREE", "off").lower() in ("on", "1", "true")
-TREE_MIN_MB = 2500
 TREE_MB = 0                 # (apply(); 0 off)
 TREE_ENV = "BNGE_MEMTABLE"
 TREE_SLOTS = 64
@@ -884,17 +658,13 @@ _tree_slot = None
 
 def tree_mb(gb):
     """The whole server's memory budget (MB) for RAM gb (None: unknown, no budget)."""
-    if gb is None:
-        return 0
-    return int(max(TREE_MIN_MB, TREE_FRAC * gb * 1000))
+    return int(_policy().ram_tree_mb(gb))
 
 
 def tree_should_shed(mine, total, n, budget_mb):
     """Should a process holding `mine` MB drop its caches, the server at `total` MB in n processes against budget_mb?
     Over the budget, the processes over an equal share of it: the big ones give their memory back first."""
-    if not budget_mb or total <= budget_mb or mine < SHED_FLOOR_MB:
-        return False
-    return mine >= budget_mb / max(1, n)
+    return _policy().ram_tree_should_shed(mine, total, n, budget_mb, SHED_FLOOR_MB)
 
 
 def _tree_struct():
@@ -928,41 +698,13 @@ def shed_on():
     return bool(SHED_MB or LOW_FREE_GB or TREE_MB)
 
 
-def _win_birth(pid, handle=None):
-    """A Windows process's creation time (GetProcessTimes, 100 ns units since 1601), or None. handle: one the caller
-    holds open for it (a multiprocessing Process's sentinel: its pid not reused while open), read through, not closed."""
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.OpenProcess.restype = wintypes.HANDLE      # (64-bit handles)
-    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-    k32.GetProcessTimes.restype = wintypes.BOOL
-    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    own = handle is None
-    h = k32.OpenProcess(0x1000, False, int(pid)) if own else int(handle)     # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return None
-    try:
-        t = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
-        if not k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
-            return None
-        return t[0].dwHighDateTime << 32 | t[0].dwLowDateTime
-    finally:
-        if own:
-            k32.CloseHandle(h)
-
-
 def proc_birth(pid, handle=None):
-    """A process's birth, an int naming it with its pid (another process given the pid later has another), or None:
-    Linux its start time (/proc/<pid>/stat field 22, clock ticks after boot), Windows its creation time (through
-    handle when given: _win_birth)."""
+    """Linux start tick or Windows creation time. The caller keeps ownership of a process sentinel."""
+    import fast
     try:
-        if sys.platform == "win32":
-            return _win_birth(pid, handle)
-        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
-            return int(fh.read().rsplit(b")", 1)[1].split()[19])     # (fields from the 3rd, after the name)
-    except Exception:
+        borrowed = int(handle) if sys.platform == "win32" and handle is not None else None
+        return fast.process_api().process_birth(int(pid) if borrowed is None else 0, borrowed)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -984,194 +726,160 @@ def _retire_at(k):
     return (TREE_SLOTS + 1 + k) * _tree_struct().size
 
 
+@functools.cache
+def _records():
+    import fast
+    fast.require(726, "worker memory records")
+    fast.require_abi("MEM_RECORD_ABI", 1, "worker memory records")
+    if fast._ef.MEM_RECORD_LAYOUT != (TREE_SLOTS, RETIRE_SLOTS, _tree_struct().size):
+        raise fast.NativeMissing("Incompatible worker memory records. " + fast.REBUILD)
+    return fast._ef
+
+
 def shed_retired(procs):
-    """The server's main process: the processes of a replaced executor ((pid, birth) each, read with its sample;
-    a None birth skipped) are asked to drop their caches once, between jobs. False without the block."""
+    """Request one shed per replaced worker with a known birth. Keep completed writes on errors."""
     global _retire_next
     shm = _tree_attach()
     if shm is None:
         return False
     import time
-    st, now = _retire_struct(), time.time()
-    try:
-        for pid, birth in procs:
-            if birth is None:
-                continue
-            st.pack_into(shm.buf, _retire_at(_retire_next % RETIRE_SLOTS), int(pid), int(birth), now)
-            _retire_next += 1
-        return True
-    except Exception:
-        return False
-
-
-def _retired_ask(shm, mb):
-    """A worker: the reason when a record names it (its pid and birth: proc_birth) and no shed has run in it since it
-    met it (pending: _shed answers it) and it holds SHED_FLOOR_MB, else None."""
-    global _retire
-    pid = os.getpid()
-    r = _retire
-    if r is None or r[0] != pid:        # (first look, or forked: the parent's state is not this one's)
-        r = _retire = [pid, proc_birth(pid), False, False]
-    if r[2] or r[1] is None:
-        return None
-    if not r[3]:
-        st = _retire_struct()
-        try:
-            r[3] = any(p == pid and b == r[1]
-                       for p, b, _t in (st.unpack_from(shm.buf, _retire_at(k)) for k in range(RETIRE_SLOTS)))
-        except Exception:
-            return None
-        if not r[3]:
-            return None
-    if mb < SHED_FLOOR_MB:
-        return None                     # (kept: it may hold more after its next job)
-    return "its pool replaced: it finishes its jobs and exits"
+    ok, _retire_next = _records().memory_retire(shm.buf, procs, time.time(), _retire_next)
+    return ok
 
 
 def shed_ask(target_mb):
-    """The server's main process: every worker holding target_mb or more is asked to drop its caches (a new epoch in
-    the header). False without the block."""
+    """Publish a new watchdog epoch to all workers."""
     shm = _tree_attach()
     if shm is None:
         return False
     import time
-    st = _tree_struct()
+    return _records().memory_ask(shm.buf, target_mb, time.time)
+
+
+def _poll_records(shm, mb, worker=None):
+    global _asked_seen
+    native = _records()
     try:
-        epoch = st.unpack_from(shm.buf, TREE_SLOTS * st.size)[0]
-        st.pack_into(shm.buf, TREE_SLOTS * st.size, epoch + 1, float(target_mb), time.time())
-        return True
-    except Exception:
-        return False
+        if worker is None or worker[1] is None or worker[2] or worker[3]:
+            # Without a retirement scan only the epoch header is needed.
+            data = bytes(shm.buf[:_retire_at(0)])
+        else:
+            data = bytes(shm.buf)
+    except (ValueError, TypeError, BufferError):
+        # The table can close during shutdown. A request already seen still applies.
+        data = b""
+    _asked_seen, held, reason = native.memory_asked(
+        data, _asked_seen, mb, SHED_FLOOR_MB, tuple(worker) if worker is not None else None)
+    if held:
+        worker[3] = True
+    return reason
+
+
+def _retired_ask(shm, mb):
+    """Include the worker identity in this poll only when shedding is enabled."""
+    global _retire
+    pid = os.getpid()
+    if _retire is None or _retire[0] != pid:
+        _retire = [pid, proc_birth(pid), False, False]
+    return _poll_records(shm, mb, _retire)
 
 
 def shed_asked(mb):
-    """A worker holding mb: the reason when the watchdog asked for a shed it has not answered and mb is over its
-    target, else None (the epoch is taken as seen either way); or when its executor was replaced (_retired_ask)."""
-    global _asked_seen
+    """Consume a watchdog request and keep a retirement pending until this process sheds."""
     shm = _tree_attach() if os.environ.get(TREE_ENV) else None
     if shm is None:
         return None
-    retired = _retired_ask(shm, mb) if shed_on() else None
-    st = _tree_struct()
-    try:
-        epoch, target, _t = st.unpack_from(shm.buf, TREE_SLOTS * st.size)
-    except Exception:
-        return retired
-    if epoch <= _asked_seen:
-        return retired
-    _asked_seen = epoch
-    if mb < max(SHED_FLOOR_MB, target):
-        return retired
-    return f"the server over its memory limit, this process over {target:.0f} MB"
+    return _retired_ask(shm, mb) if shed_on() else _poll_records(shm, mb)
+
+
+def _memory_blocks():
+    import fast
+    fast.require(738, "worker memory table")
+    fast.require_abi("MEM_BLOCK_ABI", 2, "worker memory table")
+    if fast._ef.MEM_BLOCK_BYTES != (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size:
+        raise fast.NativeMissing("Incompatible worker memory table. " + fast.REBUILD)
+    return fast._ef
 
 
 def tree_init():
-    """The server's process, before its workers start: the shared block made and named for them (the slots and the
-    watchdog's header). Returns its name."""
+    """Create the readings, watchdog header and retirement slots before starting workers."""
     global _tree_shm, _tree_owner
+    import netstate
+    native = _memory_blocks()
+    tree_close()
     try:
-        from multiprocessing import shared_memory
-        size = (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size
-        _tree_shm = shared_memory.SharedMemory(create=True, size=size)
-        _tree_shm.buf[:size] = bytes(size)
+        _tree_shm = netstate.own_block(native.memory_block)
         _tree_owner = True
         os.environ[TREE_ENV] = _tree_shm.name
         return _tree_shm.name
     except Exception:
-        _tree_shm = None
+        tree_close()
         return None
 
 
 def tree_close():
-    global _tree_shm
+    global _tree_shm, _tree_owner, _tree_slot
     if _tree_shm is not None:
+        import netstate
         try:
-            _tree_shm.close()
-            if _tree_owner:
-                _tree_shm.unlink()
-        except Exception:
+            netstate.drop_block(_tree_shm)
+        except OSError:
             pass
-        _tree_shm = None
+        _tree_shm = _tree_slot = None
+        _tree_owner = False
 
 
 def _tree_attach():
     global _tree_shm
     if _tree_shm is None and os.environ.get(TREE_ENV):
+        native = _memory_blocks()
         try:
-            from multiprocessing import shared_memory
-            try:        # (3.13+: not handed to the resource tracker, which would unlink the server's block at our exit)
-                _tree_shm = shared_memory.SharedMemory(name=os.environ[TREE_ENV], track=False)
-            except TypeError:
-                _tree_shm = shared_memory.SharedMemory(name=os.environ[TREE_ENV])
-                try:
-                    from multiprocessing import resource_tracker
-                    resource_tracker.unregister(_tree_shm._name, "shared_memory")
-                except Exception:
-                    pass
-        except Exception:
-            os.environ.pop(TREE_ENV, None)      # (not again)
+            _tree_shm = native.memory_block(os.environ[TREE_ENV])
+        except (OSError, ValueError):
+            os.environ.pop(TREE_ENV, None)
     return _tree_shm
 
 
 def tree_publish(mb, now=None):
-    """This process's memory (MB) into its slot (taken at the first write: its own pid's, else a free or stale one).
-    Best effort: False when there is no block or no slot."""
+    """Write this process's reading. A missing block or a full fresh table returns False."""
     global _tree_slot
     shm = _tree_attach()
     if shm is None or mb is None:
         return False
     import time
     now = time.time() if now is None else now
-    st, pid = _tree_struct(), os.getpid()
+    native = _records()
     try:
-        if _tree_slot is None or st.unpack_from(shm.buf, _tree_slot * st.size)[0] != pid:
-            _tree_slot = None
-            start = pid % TREE_SLOTS
-            for i in range(TREE_SLOTS):
-                k = (start + i) % TREE_SLOTS
-                p, _, t = st.unpack_from(shm.buf, k * st.size)
-                if p in (0, pid) or now - t > TREE_FRESH_S:
-                    st.pack_into(shm.buf, k * st.size, pid, float(mb), now)
-                    if st.unpack_from(shm.buf, k * st.size)[0] == pid:
-                        _tree_slot = k
-                        break
-            if _tree_slot is None:
-                return False
-        st.pack_into(shm.buf, _tree_slot * st.size, pid, float(mb), now)
-        return True
-    except Exception:
+        ok, _tree_slot = native.memory_publish(shm.buf, os.getpid(), mb, now, TREE_FRESH_S, _tree_slot)
+        return ok
+    except (ValueError, TypeError, OverflowError, BufferError):
         return False
 
 
 def tree_total(now=None):
-    """(MB, processes) of the slots written within TREE_FRESH_S; (0.0, 0) without the block."""
+    """Sum fresh process readings in slot order using a private copy of the shared bytes."""
     shm = _tree_attach()
     if shm is None:
         return 0.0, 0
     import time
     now = time.time() if now is None else now
-    st = _tree_struct()
-    total, n = 0.0, 0
+    native = _records()
     try:
-        for k in range(TREE_SLOTS):
-            p, mb, t = st.unpack_from(shm.buf, k * st.size)
-            if p and now - t <= TREE_FRESH_S:
-                total += mb
-                n += 1
-    except Exception:
+        return native.memory_total(bytes(shm.buf), now, TREE_FRESH_S)
+    except (ValueError, TypeError, OverflowError, BufferError):
         return 0.0, 0
-    return total, n
 
 
 def tree_publisher():
     """The server's own process: its memory into the block every TREE_PUBLISH_S / 3 (a thread), and its own registered
     caches (earthd: its DEM tiles and map data cells) dropped as a worker's are, by the whole server's budget or the
-    free memory (not by a worker's ceiling: SHED_MB; no full collection)."""
+    free memory (not by a worker's ceiling: SHED_MB; no full collection); its sweeps run each time (register_sweep)."""
     import threading
     import time
 
     def loop():
         while True:
+            sweep()
             try:
                 if _shedders:
                     maybe_shed(ceiling=False, collect=False)
@@ -1183,61 +891,28 @@ def tree_publisher():
     threading.Thread(target=loop, daemon=True, name="mem-table").start()
 
 
-def _malloc_small():
-    """Linux (glibc): at most ARENA_MAX malloc arenas, and the freed memory given back every TRIM_S (a thread).
-
-    Nothing like it on Windows, measured there (josh-abrams' PR #1216; a 32-thread PC, four teleports round
-    Manhattan, the server's 17 processes two minutes after the last): its heaps keep little freed memory (7.0 GB in
-    use of the 7.8 GB committed, Python's own small-object arenas 1.77 of 1.83 GB), having no arena per thread.
-    HeapOptimizeResources and HeapCompact on every heap every 30 s left the processes' private bytes where they were
-    (12.60 GB for 12.65) and took up to 39 ms a call; ucrt's _heapmin gave nothing back in a test of 48 threads' mixed
-    allocations. (trim()'s HeapCompact runs only at a shed, after its caches are dropped.)"""
-    global _trimming
-    if not sys.platform.startswith("linux") or _trimming:
-        return
-    libc = _libc()
-    if libc is None or not hasattr(libc, "malloc_trim"):
-        return
-    try:
-        libc.mallopt(-8, ARENA_MAX)         # M_ARENA_MAX
-    except Exception:
-        pass
+def _malloc_small(is_small=False):
+    """Install the native allocator policy and own its daemon until interpreter exit."""
+    global _trimming, _trim_small
+    import fast
     import threading
-    import time
-
-    def loop():
-        while True:
-            time.sleep(TRIM_S)
-            try:
-                libc.malloc_trim(0)
-            except Exception:
-                return
-    _trimming = True
-    threading.Thread(target=loop, daemon=True, name="malloc-trim").start()
+    target = fast.allocator_api().worker_allocator(sys.platform, _trimming, bool(is_small), _libc)
+    if target is not None:
+        _trimming, _trim_small = True, bool(is_small)
+        # Sleep outside the native call so the exit guard can finish immediately.
+        def run():
+            import time
+            while True:
+                time.sleep(target.interval)
+                if not target():
+                    return
+        threading.Thread(target=run, daemon=True, name="malloc-trim").start()
 
 
 def trim():
-    """Give the freed memory back now (glibc: malloc_trim; Windows: HeapCompact of the process's heaps, which
-    decommits their large free blocks: the C runtime's malloc is the process heap there; BNGE_WIN_TRIM=0 off)."""
-    libc = _libc() if sys.platform.startswith("linux") else None
-    if libc is not None and hasattr(libc, "malloc_trim"):
-        libc.malloc_trim(0)
-    elif sys.platform == "win32" and os.environ.get("BNGE_WIN_TRIM", "1") != "0":
-        try:
-            import ctypes
-            from ctypes import wintypes
-            k32 = ctypes.WinDLL("kernel32")
-            k32.GetProcessHeaps.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
-            k32.GetProcessHeaps.restype = wintypes.DWORD
-            k32.HeapCompact.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-            k32.HeapCompact.restype = ctypes.c_size_t
-            n = k32.GetProcessHeaps(0, None)
-            heaps = (wintypes.HANDLE * max(1, n))()
-            n = min(k32.GetProcessHeaps(len(heaps), heaps), len(heaps))
-            for i in range(n):
-                k32.HeapCompact(heaps[i], 0)
-        except Exception:
-            pass
+    """Return unused memory at a shed. Windows can opt out of heap compaction."""
+    import fast
+    fast.allocator_api().worker_trim(sys.platform, os.environ.get("BNGE_WIN_TRIM", "1"), _libc)
 
 
 # Windows has no niceness: priority classes. The server's own (earthd --nice, default 10) is "below normal"; its workers
@@ -1375,24 +1050,10 @@ def background(k32, sleep=None, rounds=None, start=None):
 # its thread waited for the interpreter lock like the ~20 busy others of the process: at 200 mph on a first visit (A13,
 # 2 server cores, Windows; 2026-11-04) it lagged 0.5-1 s in the median and up to 15 s (GitHub #725). One step above
 # them it is still inside the process's class, below the game's "normal".
-WIN_THREAD_ABOVE_NORMAL = 1     # THREAD_PRIORITY_ABOVE_NORMAL
-
-
 def raise_thread():
-    """The calling thread one step above the others of its process (Windows; the event loop's, earthd.LOOP_RAISE).
-    Returns the change made, for the log ("thread above normal", None: nothing to do elsewhere)."""
-    if sys.platform != "win32":
-        return None
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    # (64-bit handles, as lower_priority's)
-    k32.GetCurrentThread.restype = wintypes.HANDLE
-    k32.SetThreadPriority.argtypes = (wintypes.HANDLE, ctypes.c_int)
-    k32.SetThreadPriority.restype = wintypes.BOOL
-    if not k32.SetThreadPriority(k32.GetCurrentThread(), WIN_THREAD_ABOVE_NORMAL):
-        raise OSError("SetThreadPriority(above normal) failed")
-    return "thread above normal"
+    """Raise just the Windows event-loop thread within its process class."""
+    import fast
+    return fast.allocator_api().worker_raise(sys.platform)
 
 
 # What the car reaches within moments is built before the rest of the server's work. The road tiles' processes shared
@@ -1404,6 +1065,7 @@ def raise_thread():
 # within RUSH_S (rush) runs one step above the server's other threads, as its event loop's does (raise_thread: inside
 # the server's class, below the game): the same CPU, spent first.
 RUSH_S = 10.0
+WIN_THREAD_ABOVE_NORMAL = 1     # THREAD_PRIORITY_ABOVE_NORMAL
 WIN_THREAD_NORMAL = 0
 _RUSH = threading.local()
 
@@ -1454,7 +1116,4 @@ def road_processes(cpus=None, gb=None):
     """Road-tile processes for a desktop (ROAD_PROCESSES_BY_CPU), 2 below them."""
     cpus = (os.cpu_count() or 1) if cpus is None else cpus
     gb = (total_gb() or 0.0) if gb is None else gb
-    for c, g, n in ROAD_PROCESSES_BY_CPU:
-        if cpus >= c and gb >= g:
-            return n
-    return SMALL_ROAD_PROCESSES
+    return _policy().ram_road_processes(cpus, gb)

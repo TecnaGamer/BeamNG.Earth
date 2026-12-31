@@ -1,7 +1,7 @@
 """British Columbia's lidar-programme orthophotos (LidarBC), 10-15 cm, as an imagery source (imagery.py "bcortho").
 
 Why (Vancouver Island, 2026-10-23): outside the regional services the ground had Sentinel-2's 10 m.
-The Province publishes the orthophotos flown with its lidar (Open Government Licence - British Columbia) as GeoTIFFs
+The Province publishes the orthophotos flown with its lidar (licence not confirmed: OGL-BC covers the lidar) as GeoTIFFs
 in https://nrs.objectstore.gov.bc.ca/gdwuts/<NTS>/<sheet>/<year>/orthophoto/. Only the streamable ones are indexed
 (lidarbc_ortho_index.json.gz, tools/build_lidarbc_index.py --ortho): JPEG-compressed (2016: 10 cm, 2019 / 2020:
 15 cm; the 2020 files tiled with overviews) and the 2020 50 cm mosaics with overviews. The uncompressed 2019 files
@@ -38,7 +38,8 @@ log = logging.getLogger("earthd.bcortho")
 INDEX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lidarbc_ortho_index.json.gz")
 BASE_URL = lidarbc.BASE_URL
 URL = BASE_URL + "#orthophoto"        # imagery's Source.url: the bucket's host (netfetch's policy), never fetched as is
-ATTRIBUTION = "Contains information licensed under the Open Government Licence - British Columbia (LidarBC orthophotos)"
+# (no licence claimed: OGL-BC is LidarBC's lidar licence, and no record found puts these orthophotos under it; 2026-12-14)
+ATTRIBUTION = "LidarBC orthophotos, (c) Province of British Columbia, data changed"
 CHUNK = 256                 # output texels rendered per pass (bounded memory: a 200 m square of 10 cm pixels)
 COGS = 64
 TILE_CACHE_BYTES = 384 * 1024 * 1024

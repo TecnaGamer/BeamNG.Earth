@@ -48,6 +48,7 @@ WHERE_DIR = "where"
 WHERE_KINDS = ("roads", "roadsg", "plans", "bldfar", "bldsky", "brfar", "bldpack", "bldhz", "fargeo", "far")    # (cellfacts: per cell, no place)
 NEAR_KINDS = ("roads", "roadsg", "plans")    # the drivable world (the road geotiles too); the others the distant view
 COMPACTED = threading.Event()           # set once compact() ran in this process (covermap reads the files after it)
+COMPACT_SOON = threading.Event()        # the map's cache view waits for COMPACTED: the start-up prune at normal speed
 _START = int(time.time())
 
 _faults = [0]
@@ -314,14 +315,14 @@ def _min_until(a, b):
     return b if a is None else a if b is None else min(a, b)
 
 
-def expires(until):
+def expires(until, here=False):
     """What the builds whose scope this thread is in read is an answer that holds until `until` (unix s: a remembered
     miss, imagery's "nothing there", buildings.roof_photo_final): they are kept only until then (Build.kept_until,
     store(until=), load: an item past it is not there). In a thread no scope covers: a fault (fault(); nothing could
-    carry the time)."""
+    carry the time), here: of no build but this thread's (fault(here=))."""
     st = getattr(_tl, "stack", None)
     if _uncovered(st):
-        fault()
+        fault(here=here)
         return
     for b in st:
         b.until = _min_until(b.until, float(until))
@@ -493,6 +494,48 @@ def source_id(here):
     return h.hexdigest()
 
 
+SOURCE_ENV = "BNGE_SOURCE_ID"    # "stamp:source_id" the server's main process hands its workers (share_source_id)
+
+
+def _source_stamp(here):
+    """What tells this folder's sources apart without reading them: the name, size and write time of every .py and
+    earthfast* file in it."""
+    rows = []
+    with os.scandir(here) as it:
+        for e in it:
+            if e.name.endswith(".py") or e.name.startswith("earthfast"):
+                st = e.stat()
+                rows.append((e.name, st.st_size, st.st_mtime_ns))
+    return hashlib.sha1(repr((os.path.normcase(here), sorted(rows))).encode()).hexdigest()
+
+
+def known_source_id(here):
+    """source_id(here), taken from SOURCE_ENV when the main process made it from the very same files (their stamp),
+    else made now. Reading and hashing every source and the native module took ~0.5 s of CPU in each worker process."""
+    stamp, _, sid = os.environ.get(SOURCE_ENV, "").partition(":")
+    try:
+        if len(sid) == 40 and stamp == _source_stamp(here):
+            return sid
+    except OSError:
+        pass
+    return source_id(here)
+
+
+def share_source_id():
+    """Make this process's source_id known to the processes it starts from here on (SOURCE_ENV, inherited). Files that
+    changed while they were read are not shared: each worker then makes its own, as before."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        if not any(n.endswith(".py") for n in os.listdir(here)):
+            return
+        stamp = _source_stamp(here)
+        sid = source_id(here)
+        if stamp == _source_stamp(here):
+            os.environ[SOURCE_ENV] = f"{stamp}:{sid}"
+    except OSError:
+        pass
+
+
 def all_source_id(here):
     """A fingerprint of every server source (server/*.py; CRLF read as LF: a Windows checkout is the same code): a
     packaged app's CODE_ID (tools/build_app.py), which blockcache's code id reads where no earthd.py is beside it.
@@ -511,9 +554,15 @@ def all_source_id(here):
 # switch itself; the lidar's wait (a complete item is the same however long it waited). None may keep two computers'
 # keys apart (decisions.py: items built on the project's machine are found under the player's own keys).
 NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
+                "BNE_3DMR_LOD",      # only the road tile keys include the optional model LOD policy
                 "BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
+                "BNE_START_PRELOAD",        # (the level start's place loaded ahead or not, preload.py: caches only)
+                "BNE_LANGUAGE",             # (PR #1484: the launcher's interface language, forwarded to the server; no world output)
+                "BNE_NVDB_MARKINGS",        # road tile content keys include it only in Norway
+                "BNE_NVDB_SIGNS",           # keyed only for Norwegian sign tiles
+                "BNE_NVDB_WIDTHS_PERIOD",   # (the server's to its workers: in MapData.versions()' "nvdb_widths")
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
                 "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
                                             # nothing reads it, a leftover value keys as unset: the default's items)
@@ -524,6 +573,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_FIRST_FANOUT", "BNE_STAGE_SHARE",
                 # (an older version shown while this one is built: what is kept is this version's either way)
                 "BNE_STALE_REVISIT", "BNE_STALE_DAYS",
+                "BNE_ROAD_APPEARANCE",  # Explicitly keyed by the photo and textured far-tile builders.
                 # (where the home cells' lane graphs and the decoded roads layers are kept and when they are written:
                 # the same graphs and layers either way, roadsurf3.LANES_DISK, roadlayercache.ASYNC)
                 "BNE_LANES_DISK", "BNE_ROADS_DEC_ASYNC",
@@ -542,6 +592,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_WINTER", "BNE_SNOW", "BNE_WET_ROADS",
                 # (the trees' leaf cycle, leafcycle.py: a field of the anchor's message only, the mod's trees by it)
                 "BNE_LEAF_CYCLE",
+                "BNE_SR16",                 # (in the trees' own key while on, Vegetation._ident: no other output has it)
                 # (the live air traffic's test switch, airtraffic.TEST_ON: a hello flag for the mod, nothing built)
                 "BNE_AIRTRAFFIC_TEST",
                 # (local weather, snowfield.py and the later parts: live weather only; S1's snow photos are keyed by
@@ -549,7 +600,15 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_LOCAL_WEATHER", "BNGE_SNOWPACK",
                 # (the local road state L1, roadstate.py, and its dev-only synthetic fields: a skin's winter part is
                 # in its own key, every level it read, snowroad.skin_key; nothing else reads them)
-                "BNE_ROAD_STATE", "BNE_RS_FIELD")
+                "BNE_ROAD_STATE", "BNE_RS_FIELD",
+                # (the launcher's notes for the updater, selfupdate.py: the AppImage's path and file, and that an update
+                # restarted this copy. The server inherits them: keyed, the Linux app's first session after an update
+                # kept its roads under keys no later one asked for, its road plans were lost each time its file was
+                # replaced, and it shared none with other players' apps)
+                "BNE_APP_PATH", "BNE_APP_ID", "BNE_UPDATER_RESTARTED",
+                # (first ground first, firstground.py: when the near and far jobs start, in the server process alone;
+                # what each makes, its inputs and its keys are the same)
+                "BNE_FIRST_GROUND")
 
 
 # BNGE_* settings that change what is built (the road revamp's R1 audit, 2026-11-16): keyed like the build switches
@@ -575,7 +634,7 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_MT_ENDPOINT",)
+ON_ONLY = ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS", "BNE_NVDB_WIDTHS", "BNE_NORWAY_ROCK_PORTALS")
 # The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
 # project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
 # invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete
@@ -605,10 +664,12 @@ def new_endpoint_session_value():
 def mint_endpoint_token():
     """An explicit plain on ENDPOINT_ENV (BNE_MT_ENDPOINT=on) made this start's own token, as an auto-detected session's
     (new_endpoint_session_value): its keys session-local too, never another start's namespace (tq187 review round 2
-    #4). A token value (a worker's, inherited) and off are kept. The server's start, before any key is made. Returns
-    whether it changed."""
+    #4). A token value is replaced too (tq334 D2): a token the server's start finds came from elsewhere (a parent
+    shell, an earlier start), and a new token keeps every item kept under an old one from ever meeting this start's
+    answer ledger (demledger). Off is kept. The server's start only, before any key is made and before any worker
+    starts (workers inherit the new token and never call this). Returns whether it changed."""
     v = os.environ.get(ENDPOINT_ENV, "").strip().lower()
-    if _ENDPOINT_TOKEN.fullmatch(v) or v not in ON_VALUES:
+    if not (_ENDPOINT_TOKEN.fullmatch(v) or v in ON_VALUES):
         return False
     os.environ[ENDPOINT_ENV] = new_endpoint_session_value()
     return True
@@ -648,7 +709,11 @@ def switch_on(name, log=None):
 # (genground.py, its OFF_VALUES the same): the generated ground is the default since 2026-11-27, so unset and every
 # other value ("on", "1", "enabled") are the default's keys, and the settings page's Aerial photos one namespace.
 KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
-                  "BNE_DECK_PIECES": ("off", "0", "no", "false")}
+                  "BNE_DECK_PIECES": ("off", "0", "no", "false"),
+                  # (on by default: a rail bridge's piers kept off a motorway's verge, railways.PIER_SHOULDER_ON)
+                  "BNE_PIER_SHOULDER": ("off", "0", "no", "false"),
+                  # (on by default since 2026-12-28: LINZ's aerial photos in imagery.DEFAULT_CHAIN, which asks keyed_env)
+                  "BNE_NZORTHO": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):
@@ -711,6 +776,13 @@ def keyed_env(k):
 # (deck_trim_coplanar); a branch's surface in its union laid on the through deck's; union decks' rows unsimplified.
 # BNE_ROADSHAPE 10 and BNE_ROADSURF_V3=surface 8 (2026-11-22): the fork records' and the v3 lane graph's segment
 # windows never hold a road both whole and as its lane sections (roadshape.whole_or_sections).
+# BNE_ROADSURF_V3=surface 10 (2026-12-22; 9 is the bridge batch's): a divided road's widths from the carriageway beside
+# it, never the next piece of its own, their room shared by lanes (earthfast roadnet::dualpair), its decks as wide as its
+# ground; a road's copy without a lane count takes the one mapped in its home cell (roads._home_lanes); a street's width
+# runs into the next one's across a change of class (roads.THROUGH_CLASSES); a minor street between houses far apart keeps
+# nearer its class's width (roads.MEASURE_PAST_SHARE).
+# BNE_ROADSURF_V3=surface 14 (2026-12-27): an exit's or entrance's painted gore ends where
+# the mapped branch has turned away (lanes.rs gore_open).
 # BNE_ROADSHAPE 11 (2026-11-25, earthfast 627): the deck ends' skew only as the abutment of a short structure's
 # crossing (roadshape.SKEW_SPAN_MAX_M / SKEW_SET_MAX_M / SKEW_MIN_DEG: the deck-end skew audit), the mapped waterways
 # crossed lines too, the US bridge inventory's skew first where a record matches (nbiskew.py, its build in the map
@@ -821,6 +893,82 @@ def keyed_env(k):
 # BNE_ROADSYS 17 (tq265 friday merge of roads-general-rule's 15 and roads-worse-fix's 16, earthfast 697): both change
 # the heights output; 17 was never keyed by a build of either branch. BNE_ROADSYS_TUNNELS dropped (the record-built
 # tunnels removed in roads-worse-fix round 14: NOT_SWITCHES there). No tunnel plan key.
+# BNE_ROADSYS 18 (QP_FORMAT 12, SQ_FORMAT 8; the bridge batch, 2026-12-22):
+#  - a structure is drawn no deeper than the room between its road and the clearance of what it crosses (native/roadsys
+#    fitdepth.rs; roadsys.chain_heights' depth): the decks' undersides, not the roads' heights;
+#  - a structure measured on the ground of the road it crosses is newer than its survey: not measured, its floor held,
+#    its approaches raised to the profile (RoadsysSquare.fills / fill_at, pins_near, chain_heights); two measured decks a
+#    little closer than their floor keep their distance; a road under a measured deck gives way to its least clearance;
+#  - the ground at the end of a structure solved at its measured height is raised to the profile too, within 30 m: a hole
+#    in the elevation beside an abutment pulled the deck's end down to it;
+#  - a structure mapped to end down a cutting's side meets the road level with the slope's top (native/roadsys banks.rs);
+#  - a fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753);
+#  - a tube too low for its way stays covered under a road crossing over it (roads.low_tube_under; the plans keep the
+#    tunnels' open sections).
+# BNE_ROADSYS 19 (SQ_FORMAT 9; GitHub #514):
+#  - the end of a structure that is not measured counts as one at its measured height where the ground just past it lies
+#    1 m or more under the road and is back at it within 60 m: an embankment smeared to a slope in the elevation. Its
+#    approach is raised to the profile as far as that goes (native/roadsys square.rs on_slope); the decks came down on it;
+#  - the decks of a chain that run side by side take their lifts onto the abutments together (native/roadsys beside.rs);
+#  - ground raised to a road takes its height over the road's whole width, not the slope it was raised from
+#    (profile_pin_field's qflat): it ended 2 to 15 cm under the deck it leads onto.
+# BNE_ROADSYS 20 (GitHub #1785): a bridge the lidar measured at the height of an elevated railway over it is not measured
+# (roadz._rail_topped, earthfast raildeck.rs). GitHub #1700: a road dug out under a bridge no longer takes the ground of
+# the road on top with it past the bridge's ends (pins_near's hold lines, profile_pin_field's qhold).
+# BNE_ROADSYS 21 (SQ_FORMAT 10, QP_FORMAT 13; GitHub #1749), the road network of native/roadsys:
+#  - lanes a one-way's through road gains or loses at a fork besides the branch's are laid (net.rs fork_extra), and the
+#    carriageway no longer shifts by a shoulder's width past an exit on the left;
+#  - a branch still in its trunk's lanes is no road beside it: the lanes there were squeezed and the shoulder left out
+#    (part.rs in_trunk);
+#  - a bridge's stretches placed right where the map's pieces of a road do not meet (net.rs part_gap): a deck had a hole
+#    as long as the step between them;
+#  - a deck's widening to the map's paved width tapers off (deck.rs WIDEN_RATE).
+#  - an edge strip is its own bridge piece's (name, thickness), not its chain's first (deck.rs);
+#  - GitHub #1748: a junction where more roads come in on a bridge than off it is the bridge's (deck.rs zone_struct),
+#    the side road's mouth at the ground there: nobody drew the road across it;
+#  - GitHub #1763: that side road comes up to the bridge (square.rs near_ends);
+#  - GitHub #896 (QP_FORMAT 13): a ramp off a deck is over what its trunk is over, whatever level it is mapped at (net.rs
+#    joint_order).
+# BNE_ROADSYS 22 (SQ_FORMAT 11, QP_FORMAT 14), the heights of native/roadsys:
+#  - GitHub #866: the solve goes on to its end where it stopped with limits that no longer bind (prof.rs Qp::finish): in
+#    a big interchange streets and ramps stayed held to decks metres above them;
+#  - GitHub #1551: a deck that leaves the ground too close to another to be above it is under it, whatever level the map
+#    gives the two (net.rs ground_order), and two roads that pass at a shallow angle keep the upper one's clearance where
+#    the lower one's own bridge begins close by (net.rs crossings);
+#  - GitHub #1785: a ramp solved with the road it joins gives way before that road does (prof.rs add_spans W_RAMP,
+#    RAMP_OVER, NOSE_SHARE);
+#  - GitHub #1762: a ramp's deck ends at its own height at its nose on a road that is on the ground (deck.rs NOSE_LEVEL_M);
+#  - GitHub #1782 (the owner, 2026-12-23): a bridge the map ends over a road goes on past that road (roads.mapped_ranges;
+#    the cell facts of the mapped ranges "mapped4", "mapped5" since roads.END_NODE_M), nothing else about its mapped ends changes;
+#  - GitHub #1744: a deck's hand-over leaves out the ground nodes in a cutting far under it (handover.rs TOP_NEAR_M;
+#  - GitHub #1785: ground raised to a road ends at the edge of a road running beside it, also where that one's own change
+#    has faded out or is none (roadshape/pins.rs kept_beside; the height targets of roads that stay: pins_near's still);
+#  - a deck's end over ground raised part of the way to it comes down to where that ground stands (_filled_ends): from half
+#    way on it counted as met.
+#  - the in-game report on PR 2161 (GitHub #1457, #1744, #1785): a road onto its deck keeps its ground up to that deck's end
+#    and as far under it as the lattice needs, as an abutment does (roadshape/pins.rs abutment; pins_near hands its hold lines
+#    over always); an approach the plans raised well over its road comes down to it (OVER_PLAN_M); a raised road's shoulder
+#    gives way to the lane it lies on (pins.rs GIVE_SHARE); a bridge that ends inside a junction's mouth goes on to its
+#    mapped end over lower ground (deck.rs mouths_on); a ramp's nose row meets its road's own row (part.rs meet_trunk); the
+#    higher of two decks side by side keeps its parapet (deck.rs LEDGE_M); a deck past the edge of raised ground stays
+#    (handover.rs TOP_OVER_EDGE_M); a lower deck is not measured on the one above it (prof.rs drop_tops, in QP_FORMAT 14).
+#  - GitHub #1785: whether a road that keeps its height takes part in the ground beside it is judged at each point, by its
+#    own change up to 20 m along it (pins.rs changing), no longer by whether it changes somewhere in the query: one spot
+#    had two heights, up to 0.7 m apart, in two queries. One that runs along a lowered road keeps its lanes (alongside);
+#    another road's change of metres stops at one that keeps its height, a small one runs out over it (stands);
+#    a street that meets the lowered road runs down to it (meets, GitHub #1127, #511).
+#  - the second in-game report on PR 2161: a bridge end mapped just before the top of the wall it rests on is at its ground,
+#    which is not raised (square.rs before_wall, _before_walls, GitHub #1457); a road's home cell finds its bridges' ends as
+#    far as END_HOME_M from it, and copies of a line a rounding apart are one (_same_line, #1457); at a fork both of whose
+#    ways go nearly straight on, the road goes on where more of its lanes go (net.rs fork_roles, #514).
+# BNE_ROADSYS 23 (SQ_FORMAT 12, QP_FORMAT 15), what the second in-game report on PR 2161 left open:
+#  - GitHub #1127, #511: a side street runs down to the lowered road it meets, also where its own small change or its next
+#    piece had the say, and one between two such roads goes from one to the other (pins.rs led, runs_down, between);
+#  - GitHub #1457: a raised road's width counts where it is that wide (square.rs HALF_STEP_M), it has the say on its own
+#    surface (pins.rs outside, BARELY), and a road past its edge joins it only up to JOIN_HALF_M;
+#  - GitHub #1457: a junction inside tunnels, a tunnel's last metres and the start of a bridge at its mouth are not at the
+#    hill's surface over them (prof.rs bore_node, bore_at, chord); a deck's drop stops at the roads its part crosses
+#    (endmatch.rs across).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -871,13 +1019,58 @@ ROADSYS_STRUCTURES_VERSION = 2
 # 24: the deck seat rounds (15-18 on their branch) merged with the tunnel rounds (dev's 23).
 # 25 (tq335): a legacy deck hidden only for a feature with a surviving clipped top face (not the kernel's whole output);
 # a provisional (_bnge_fallback) layer is a short deck read; ramp-merge paint hidden only where the road system draws it.
-ROADSYS_SURFACE_VERSION = 25
+# 26 (the bridge batch, 2026-12-22): the ground under a deck running along its own approach at one height keeps the
+# approach's pavement (native/roadsys ceil.rs allow, SAME_LEVEL_M); a bridge deck's outer shoulder drawn in where it
+# hangs low over the lanes of a road running along beside it (native/roadsys gorecut.rs, GitHub #1785).
+# 27: dry tunnel bores side by side in one tube at one floor (roads.TunnelProfiles._level_bores; GitHub #1535).
+# 32: the road train, 2026-12-26: 26 and 27 together, with the lane branches (28-31 are PR #1779's).
+# 33 (2026-12-27, the train's drives at Fort Pitt): lanes past two forks and beside a squeeze stay in line, no
+# ridge at a tunnel's mouth (earthfast 709).
+# 34 (2026-12-27, the train's pictures; earthfast 710): a deck end's lift fades out in its own part (endmatch.rs
+# lifts_held; I-895 in Baltimore), an open cut between two lids level to both mouths (tunnelmouth.rs in_width), a mapped
+# bridge that ends at a junction ends there (roads.END_NODE_M; Vienna).
+ROADSYS_SURFACE_VERSION = 34
+# BNE_ROADSHAPE 14 (profile with the v3 surface: 12 / 13), BNE_ROADSURF_V3=surface 9 (the bridge batch, 2026-12-22): a
+# fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753).
+# The road train (2026-12-26): BNE_ROADSYS 24 and BNE_ROADSURF_V3=surface 13, the bridge batch's (23, 9) with the lane
+# branches' (10, below) and the tunnels' (11 and 12 were used on two of their branches): no kept block of a test build
+# of one branch alone is read as this one's. BNE_ROADSYS 25 (2026-12-27): the lanes' rows of earthfast 709, which the
+# plans' pin lines take their widths from (square.rs SqStroke.half). BNE_ROADSYS 26 (2026-12-27): earthfast 710, the
+# mapped bridges' ends the road network is made with, a tunnel's mouth and the deck ends' lifts (34 above).
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
+# BNE_RURAL_BANK 1 (PR #1528): the banked country roads' own version, so a later change to how the road's lean is read
+# (grading.RURAL_*, earthfast ruralbank.rs) keys its plans apart. BNE_ROAD_LIDAR 1: likewise the roads as the
+# lidar shows them (grading.ROAD_LIDAR_ON).
+# BNE_ROADSYS 27 (SQ_FORMAT 14, QP_FORMAT 16), the seventh bridge batch, 2026-12-27:
+#  - GitHub #1125: two raised carriageways side by side share the ground between their lines (pins.rs TWO_LINES_M);
+#  - GitHub #511: where a fast road's bridge that no survey measured is lifted off the ground, its approach takes half of
+#    the climb (square.rs FILL_LIFT_SHARE);
+#  - GitHub #514: a bridge that joins another is drawn at its own height up to the join (part.rs join_at), and a fork's
+#    nose stands where the trunk's bridge has begun (net.rs nose_past).
+# BNE_ROADSYS 28 (QP_FORMAT 17, 2026-12-28): no road dug under the sea for a crossing's floor (prof.rs off_sea, PR 2137).
+# BNE_ROADSYS 30, the fourth tunnel batch, 2026-12-29: tunnel floors side by side come down with their joints, a short open
+# stretch under a street goes below it, and a tunnel's floor goes on under the ground before its mouth.
+# BNE_ROADSYS 34 (SQ_FORMAT 15, QP_FORMAT 18; 32 is the lanes', 33 the tunnels', 31 below), the ninth bridge batch,
+# 2026-12-30: the gap where two decks part is filled only while they lie within 1.5 m of each other and not as a bank
+# from one up to the other; else the hole between them gets a floor as high as the lower deck (#1584).
+# BNE_ROADSYS 31 (SQ_FORMAT 15, QP_FORMAT 18; 29 is another branch's), the eighth bridge batch, 2026-12-29:
+#  - GitHub #511: that approach takes three quarters of the climb, not half (square.rs FILL_LIFT_SHARE);
+#  - a tram or bus road's bridge whose end lies down its embankment's slope begins at the slope's top (banks.rs, prof.rs
+#    level_banks), as the ground it is laid on does (grading.fill_abutment);
+#  - GitHub #896: the gap where two decks part is filled up to their noses (nosefill.rs), no hole in the lanes there.
+# BNE_ROADSYS 32, the lanes batch, 2026-12-30: a ramp's mapped width far over its lanes is not taken and every cell's copy of
+# it has one lane count (roads.width_rejected, _home_lanes: the faces' and lanes' widths), roads through a junction with a
+# lowered one follow it (underpass.rs), and the ground between two higher roads (gradebins.rs, #1681).
+# BNE_ROADSYS 33, the fifth tunnel batch, 2026-12-30: a lid carried on under a road that leaves along the tunnel's mouth
+# (tunnelcover.rs along_past), a joint of two tunnels under a street is no portal (levelrules.rs tunnel_goes_on), floors
+# joined to their shoulders and to the next tile's (roadmesh._reach_floors, meshtrim.rs seam_at).
+# BNE_ROADSYS 35, 2026-12-30: a tunnel cut short in one cell's copy read whole, dry tunnels kept, and at their joints'
+# heights, beside an underwater one (roads.TunnelProfiles._cut_cells, subsea.profiles); 34 is another branch's.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1,
-                   "BNE_ROADSYS_EMBANK": 1}
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 35, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
 def keyed_value(k, v):
@@ -890,7 +1083,7 @@ def keyed_value(k, v):
     if k in KEYED_ONLY_OFF:
         v = "off"                       # (keyed only when off: one spelling, KEYED_ONLY_OFF)
     # The surface generation includes the supporting deck and its parapet outline.
-    n = 8 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
+    n = 14 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
     if k == "BNE_ROADSYS" and v.strip().lower() == "structures":
         n = f"{n}s{ROADSYS_STRUCTURES_VERSION}"     # (heights' meaning and its own: either moves its keys)
     if k == "BNE_ROADSYS" and v.strip().lower() == "surface":
@@ -898,13 +1091,21 @@ def keyed_value(k, v):
     if k in ("BNE_SIDEWALK_V2", "BNE_SURFACE_V2") and v.strip().lower() in ("on", "1", "yes", "true"):
         n = 2
     if (k, v) == ("BNE_ROADSHAPE", "profile") and os.environ.get("BNE_ROADSURF_V3") == "surface":
-        n = 10 if os.environ.get("BNE_PROFILE_ROBUST") == "0" else 11
+        n = 12 if os.environ.get("BNE_PROFILE_ROBUST") == "0" else 13
     return f"{k}={v}" if n is None else f"{k}={v}@v{n}"
+
+
+def _es_tables():
+    """What the Spanish look is built from (spainhouses.signature), "" with it off. Asked before _lock is taken: in a
+    process that decides the look's borders itself it may read or fetch them."""
+    import spainhouses
+    return spainhouses.signature() if spainhouses.ON else ""
 
 
 def code_key():
     """A hash of the code the cached items depend on (source_id; a packaged app's REVISIT_ID, written by its build) and
     the build switches (BNE_*), once per process."""
+    es = _es_tables() if not _code else ""
     with _lock:
         if not _code:
             here = os.path.dirname(os.path.abspath(__file__))
@@ -920,11 +1121,12 @@ def code_key():
                 except OSError:
                     pass
             if got is None or any(n.endswith(".py") for n in os.listdir(here)):
-                got = source_id(here).encode()      # (from the sources beside it: a dev tree, a source install)
+                got = known_source_id(here).encode()      # (from the sources beside it: a dev tree, a source install)
             h.update(got)
             for k in sorted(os.environ):                # (the build switches: BNE_*, OUTPUT_ENV)
                 if keyed_env(k):
                     h.update(keyed_value(k, os.environ[k]).encode())
+            h.update(es.encode())   # (the Spanish look's tables and borders: they change what is built)
             import heightmap        # (the lighter ground's 2 m squares: road tiles drape on its lattice; 1 m keys as before)
             if heightmap.SQUARE != 1.0:
                 h.update(f"square={heightmap.SQUARE:g}".encode())
@@ -934,8 +1136,67 @@ def code_key():
         return _code[0]
 
 
+# ---- one cache namespace per decision-archive state (tq557 D3 S7) -----------------------------------------------------
+# An archive-on run keeps everything under keys of its own, so an archive-off run never reads what it made from (or
+# took from) the archive; a cache that has had the archive on (its decisions/ folder) no longer reads the keys of
+# before either (entries made before D3 under them may hold archive answers). Nothing is deleted: entries age out.
+# A cache that never had the archive on keeps every key of before (the namespace is (), parts + () == parts).
+# 2 since tq557 iso-C (Codex r5 P1-1): epoch 1's archive-on keys (fc0e80793, scope "island") may hold products made
+# from archive answers; the isolation-only build reads none of them (nor epoch 1's decseen keys). Nothing deleted.
+DEC_EPOCH = 2                   # (in no vkey: a new epoch moves every archive-on / archive-seen key)
+# tq557 iso-F (Codex r7 P1-2, the user: "RE-PLAN ONCE"): releases from v1.11.4-beta served the decision archive's
+# plans and facts with its live switch on and kept what they made from them under the ordinary keys ((): no
+# namespace). This one salt moves every store that may hold such a product, whatever the namespace: the revisit keys
+# (_key, format_marker -> format_key), the stale generations (generation()["read"]["iso"], readable), the terrain
+# blocks and place notes (blockcache.Build._keys), the vegetation cells (vegetation._ident), RoadZ's lidar files
+# (roadz._path), the run-local plans (plancache.PlanCache.dir) and the BeamMP sharing code (mpshare.plans_code). Every
+# player re-plans once; nothing is deleted (entries of before age out). A bump is another one-time re-plan.
+ISO_EPOCH = 1
+ISO_TAG = f"iso{ISO_EPOCH}"
+NS_ENV = "BNGE_DEC_NS"          # earthd's decision for the run ("off", "dec:2", "decseen:2"): workers inherit it
+_NS_MEMO = {}
+
+
+def namespace_value(ns):
+    """namespace()'s value as NS_ENV holds it."""
+    return ":".join(str(p) for p in ns) if ns else "off"
+
+
+def _ns_parse(v):
+    v = v.strip()
+    if v == "off":
+        return ()
+    name, _, epoch = v.partition(":")
+    if name in ("dec", "decseen") and epoch.isdigit():
+        return (name, int(epoch))
+    raise ValueError(f"{NS_ENV}={v!r}")
+
+
+def namespace(cache_dir=None):
+    """The revisit keys' namespace for this run: ("dec", DEC_EPOCH) with the decision archive on; ("decseen",
+    DEC_EPOCH) off on a cache whose decisions/ folder exists; else (). NS_ENV (earthd's export) wins; a process
+    without it decides the same way for cache_dir (default CACHE_DIR). Asked once per (cache, switch, export)."""
+    env = os.environ.get(NS_ENV)
+    import decisions
+    on = decisions.enabled()
+    cd = cache_dir if cache_dir is not None else CACHE_DIR
+    mk = (cd, on, env)
+    got = _NS_MEMO.get(mk)
+    if got is None:
+        if env is not None:
+            got = _ns_parse(env)
+        elif on:
+            got = ("dec", DEC_EPOCH)
+        elif cd and os.path.isdir(os.path.join(cd, decisions.SUBDIR)):
+            got = ("decseen", DEC_EPOCH)
+        else:
+            got = ()
+        _NS_MEMO[mk] = got
+    return got
+
+
 def _key(kind, code, parts):
-    return hashlib.sha1(repr((kind, code, parts)).encode()).hexdigest()
+    return hashlib.sha1(repr((kind, code, parts + namespace(), ISO_TAG)).encode()).hexdigest()
 
 
 def key(kind, *parts):
@@ -992,6 +1253,7 @@ def plans_switches_key():
 def _switch_keys():
     """(switches_key, plans_switches_key), made together once a process (tests clear _switches: both again; one value
     put there stands for both)."""
+    es = _es_tables() if not _switches else ""
     with _lock:
         if not _switches:
             full, plans = hashlib.sha1(), hashlib.sha1()
@@ -1000,6 +1262,8 @@ def _switch_keys():
                     full.update(keyed_value(k, os.environ[k]).encode())
                     if k not in PLAN_NEUTRAL:
                         plans.update(keyed_value(k, os.environ[k]).encode())
+            if es:                  # (the Spanish look's tables, as in code_key: an older generation built from other
+                full.update(("es=" + es).encode())  # tables is no stand-in; they change buildings, no plan)
             _switches.extend((full.hexdigest()[:16], plans.hexdigest()[:16]))
         return _switches[0], _switches[-1]
 
@@ -1022,7 +1286,8 @@ PLAN_NEUTRAL = {
     "BNE_CATENARY": "catenary.ENABLED: masts and wires in the road tiles (blockworker), nothing planned",
     "BNE_WEAR_STRIPS": "roadwear.STRIPS_ON: the wear strips drawn on the road tiles' surface",
     "BNE_AI_TUNNELS": "navgraph.AI_TUNNELS: the AI graph through tunnels (navgraph reads the plans, never writes them)",
-    "BNE_RAIL_COLLIDE": "railways.RAIL_COLLIDE: the rails' own collision boxes in the rail tiles (collision_mesh)",
+    "BNE_RAIL_COLLIDE": "railways.RAIL_COLLIDE: the solid rails in the rail tiles (drive.rs, collision_mesh, gate_meshes) and "
+                        "the gaps for flanges in a station's crossing slab (railcrossings): tiles only",
     "BNE_PRIORITY_STOPS": "furniture.PRIORITY_STOPS: stop signs / AI right of way at junctions (props, AI graph)",
     "BNE_CLIFF_WALLS": "roads.CLIFF_WALLS_ON: rock faces for tall rural cuts' walls (road tiles' retaining_walls)",
     "BNE_DROP_RAILS": "droprails.enabled: guard rails on a drop's side of rural roads (road tiles' props)",
@@ -1039,17 +1304,17 @@ PLAN_KINDS = ("plans", "cellfacts")     # the format-keyed kinds whose markers h
 
 
 def format_marker(kind, fmt):
-    """What a format-keyed item's sidecar line holds in place of the code key ("fmt:<kind>:<n>:<switches>"; the road
-    plans' and cell facts' (PLAN_KINDS): their own build switches, plans_switches_key)."""
+    """What a format-keyed item's sidecar line holds in place of the code key ("fmt:<kind>:<n>:<switches>:iso<n>"; the
+    road plans' and cell facts' (PLAN_KINDS): their own build switches, plans_switches_key; ISO_TAG: tq557 iso-F)."""
     sw = plans_switches_key() if kind in PLAN_KINDS else switches_key()
-    m = f"fmt:{kind}:{fmt}:{sw}" + (f":sim{SIM_BUMP}" if SIM_BUMP else "")
+    m = f"fmt:{kind}:{fmt}:{sw}:{ISO_TAG}" + (f":sim{SIM_BUMP}" if SIM_BUMP else "")
     _formats[kind] = m
     return m
 
 
 def format_key(kind, fmt, *parts):
     """key() for an item kept across code changes: its kind, its output format fmt and what it was built from."""
-    return hashlib.sha1(repr((kind, format_marker(kind, fmt), parts)).encode()).hexdigest()
+    return hashlib.sha1(repr((kind, format_marker(kind, fmt), parts + namespace())).encode()).hexdigest()
 
 
 def current_codes():
@@ -1081,8 +1346,10 @@ STALE_GENS = 2              # older generations tried, newest first
 GENS_KEPT = 6               # generations kept in the file
 GENS_FILE = "generations.json"
 # (the kinds read so: a geotile's road content, an anchor's skin of it, a geotile's trees, an anchor's sign tile, a
-# block's photo, a terrain block. Not the far field's: nothing builds those behind a session yet)
-READ_FORMAT = {"roadsg": 2, "rskin": 2, "vegg": 1, "signs": 1, "basephoto": 1, "block": 1}
+# block's photo, a terrain block. Not the far field's: nothing builds those behind a session yet). block 2: a block's
+# material map may hold surface.BUSH (index 20, New Zealand's bush floor, PR #1574), which older code cannot write;
+# 3: surface.WET and LAVENDER (21, 22, PR #2286)
+READ_FORMAT = {"roadsg": 2, "rskin": 2, "vegg": 1, "signs": 1, "basephoto": 1, "block": 3}
 STALE_KINDS = frozenset(READ_FORMAT) - {"block"}
 ALTS_KEPT = 50000
 _alts = {}                  # current key -> [(generation id, that generation's key)] (key() in a stale scope)
@@ -1169,7 +1436,7 @@ def generation():
     import blockcache
     import plancache
     g = {"code": code_key(), "block": blockcache._code_id(), "plans": plancache.plans_format(),
-         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version()),
+         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version(), iso=ISO_EPOCH),
          "names": sorted(k for k in os.environ if keyed_env(k))}
     g["id"] = hashlib.sha1(repr((g["code"], g["block"], g["plans"])).encode()).hexdigest()[:16]
     return g
@@ -1193,10 +1460,12 @@ def retired(gen):
 
 
 def readable(gen, kind):
-    """Can this code (and the mod) read generation gen's items of kind? Never a retired generation's (retired()):
+    """Can this code (and the mod) read generation gen's items of kind? Never a retired generation's (retired()), nor
+    one of before ISO_EPOCH (its "read" without it: tq557 iso-F):
     every older item read goes through here (_alias for each kind, blockcache.Build.stale_hit for a block)."""
     r = gen.get("read") or {}
-    return r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version() and not retired(gen)
+    return (r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version() and r.get("iso") == ISO_EPOCH
+            and not retired(gen))
 
 
 def _gens_path(cache_dir):
@@ -1735,6 +2004,13 @@ def prune(cache_dir, pinned=(), before=None):
     left)."""
     return revisitpack.prune(cache_dir, MAX_MB * 1e6, pinned, before,
                              files_match=lambda n: n.endswith(".zip") or n.endswith(SIDE_SUFFIXES))
+
+
+def live_prune(cache_dir, pinned=None, protect_s=revisitpack.PROTECT_S, now=None, force=False):
+    """Mid-session throttled revisit pack eviction keeping revisit/ under MAX_MB."""
+    return revisitpack.live_prune(cache_dir, MAX_MB * 1e6, pinned=pinned, protect_s=protect_s,
+                                  files_match=lambda n: n.endswith(".zip") or n.endswith(SIDE_SUFFIXES),
+                                  now=now, force=force)
 
 
 def swap(text, tokens):

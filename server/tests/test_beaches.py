@@ -40,6 +40,30 @@ class PointTest(unittest.TestCase):
         self.assertFalse(points(creek, np.array([8.0, 15.0, 30.0])).any())
 
 
+class SamplerTest(unittest.TestCase):
+    def test_probes_keep_point_numbers_and_a_wide_class_is_not_narrowed(self):
+        seen = []
+
+        def sample(indices, dx, dy):
+            seen.append(indices.tolist())
+            if len(seen) <= 2:                              # point 1 alone has water at both depths
+                return np.array([80, 50, 50], np.uint8)
+            if len(seen) <= 4:
+                return np.full(len(indices), 80, np.uint8)
+            return np.array([60 if len(seen) == 5 else 10, 10], np.uint8)       # bare land near point 2 only
+        sand = beaches.sand_points([316, 60, 30, 10, 30], sample)       # (316 as uint8 is 60, bare)
+        np.testing.assert_array_equal(sand, [False, True, True, False, False])
+        self.assertEqual(seen[:4], [[1, 2, 4]] * 2 + [[2, 4]] * 2)
+        self.assertEqual(seen[4:], [[2, 4]] * (2 * beaches.DIRECTIONS))
+
+    def test_the_samplers_error_comes_through(self):
+        def fail(indices, dx, dy):
+            raise LookupError("uncached")
+        self.assertFalse(beaches.sand_points([10, 50, 80], fail).any(), "no point to ask about")
+        with self.assertRaisesRegex(LookupError, "uncached"):
+            beaches.sand_points([60], fail)
+
+
 class GridTest(unittest.TestCase):
     SQUARE = 2.0
 
@@ -56,6 +80,18 @@ class GridTest(unittest.TestCase):
         self.assertFalse(row[x >= 60].any())
         self.assertFalse(row[x < 0].any(), "the sea is not sand")
         self.assertFalse(beaches.sand_grid(self.grid(creek), self.SQUARE).any())
+
+    def test_clipped_strided_coast_and_grassy_quay(self):
+        """A coast at the grid's edge, the same mirrored and transposed (arrays that are no plain rows); grass alone at
+        the water is no beach."""
+        grid = np.array([[80, 80, 80, 60, 30, 30, 30]] * 3, np.uint8)
+        want = np.array([[False, False, False, True, True, False, False]] * 3)
+        for name, g, expected in (("as is", grid, want), ("mirrored", grid[:, ::-1], want[:, ::-1]),
+                                  ("transposed", grid.T, want.T)):
+            with self.subTest(name):
+                np.testing.assert_array_equal(beaches.sand_grid(g, 20.0), expected)
+        grid[grid == 60] = 30
+        self.assertFalse(beaches.sand_grid(grid, 20.0).any())
 
     def test_no_grass_layer_on_the_berm(self):
         g = self.grid(coast)

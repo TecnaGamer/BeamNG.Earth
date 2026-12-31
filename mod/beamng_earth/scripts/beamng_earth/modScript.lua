@@ -28,3 +28,8 @@ setExtensionUnloadMode('beamngEarth_api', 'manual')
 setExtensionUnloadMode('beamngEarth_finder', 'manual')
 -- The live air traffic (airtraffic.lua: off by default; while off it has no per-frame hook at all).
 setExtensionUnloadMode('beamngEarth_airtraffic', 'manual')
+-- Drive a real bus line (busline.lua: the lines near the player from OpenStreetMap, on the city bus's signs).
+setExtensionUnloadMode('beamngEarth_busline', 'manual')
+-- (The traffic's driver styles, trafficstyles.lua, the winter road details, wintergrip.lua, and the hybrid road traffic,
+-- ghosttraffic.lua, are not here: settings.lua loads each only while its setting, trafficStyles, winterGrip or
+-- ghostTraffic, is on.)

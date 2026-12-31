@@ -17,6 +17,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass, field
+from functools import cache
 
 import numpy as np
 import dmath
@@ -54,21 +55,20 @@ _FUEL_NAMES = {v.lower() for v in FUEL_BRANDS.values()}
 _CONV_NAMES = {v.lower() for v in CONV_BRANDS.values()}
 
 
+@cache
+def _place_rules():
+    import fast
+    fast.require(726, "fuel and EV place candidates")
+    if getattr(fast._ef, "PLACE_CANDIDATES_ABI", None) != 1:
+        raise fast.NativeMissing("Place candidates need PLACE_CANDIDATES_ABI 1, rebuild with python3 tools/build_native.py")
+    return fast._ef.PlaceRules(GAS_CATEGORIES, CLOSED, set(FUEL_BRANDS), set(CONV_BRANDS), _FUEL_NAMES, _CONV_NAMES)
+
+
 def classify(category, taxonomy, wikidata, status, brand_name=""):
     """(gas, fuel_brand, conv_brand) of a place, or None when it is no candidate (or closed). Without a brand Wikidata
     id the brand's name, whole, against the lists' names (a Sheetz near Pittsburgh: "Sheetz", no id)."""
-    if status is not None and str(status) in CLOSED:
-        return None
-    gas = str(category or "") in GAS_CATEGORIES or str(taxonomy or "") in GAS_CATEGORIES
-    wd = str(wikidata or "")
-    if wd:
-        fuel, conv = wd in FUEL_BRANDS, wd in CONV_BRANDS
-    else:
-        bn = str(brand_name or "").strip().lower()
-        fuel, conv = bn in _FUEL_NAMES, bn in _CONV_NAMES
-    if not (gas or fuel or conv):
-        return None
-    return gas, fuel, conv
+    return _place_rules().classify(str(category or ""), str(taxonomy or ""), str(wikidata or ""),
+                                   "" if status is None else str(status), str(brand_name or ""))
 
 
 @dataclass(frozen=True)
@@ -110,35 +110,39 @@ def _candidates(f):
     """[(feature index, classify's result, confidence)] of a places layer's fuel-station candidates, made once per layer
     (kept on it): classify over every place of a city cell was ~0.3 s of each of its road tiles (47k places, 2026-11-02).
     Pure given the layer."""
-    got = f.__dict__.get("_fuel_candidates")
+    return _place_candidates(f, "fuel_candidates")
+
+
+def _place_candidates(f, kind, ev_match=None):
+    """One facts entry per scan. Stand-ins never read or publish a real layer's rows."""
+    attr = "_" + kind
+    got = f.__dict__.get(attr)
     if got is not None:
         return got
     import roads
-    cid = roads._fact_cell(f.__dict__)     # (None for a stand-in: its rows are not the real cell's, neither read nor kept)
-    mk = (cid, "fuel_candidates") if cid is not None else None
-    if mk is not None:          # (this process's, for another copy of the layer: the map data reloads them)
+    cid = roads._fact_cell(f.__dict__)
+    mk = (cid, kind) if cid is not None else None
+    if mk is not None:
         with roads._FACTS_LOCK:
             got = roads._FACTS_MEM.get(mk)
         if got is not None:
-            f.__dict__["_fuel_candidates"] = got
+            f.__dict__[attr] = got
             return got
-    a = f.attrs
 
-    def col(k, i):
-        v = a[k][i] if k in a else None
-        return "" if v is None else str(v)
-    out = []
-    for i in range(len(f)):
-        c = classify(col("basic_category", i), col("taxonomy", i), col("brand_wikidata", i),
-                     col("operating_status", i) or None, col("brand_name", i))
-        if c is None:
-            continue
-        try:
-            conf = float(col("confidence", i) or 1.0)
-        except ValueError:
-            conf = 1.0
-        out.append((i, c, conf, col("name", i), col("brand_name", i), col("brand_wikidata", i), col("src_dataset", i)))
-    f.__dict__["_fuel_candidates"] = out
+    import fast
+    rules = _place_rules()
+    # Borrow native-endian fixed-width columns. Keep the original scalars
+    # for sparse output values and nonstandard (e.g. object) columns.
+    keys = ("basic_category", "taxonomy", "operating_status", "brand_name",
+            "name" if ev_match is not None else "brand_wikidata")
+    views = {}
+    for key in keys:
+        a = f.attrs.get(key)
+        if (type(a) is np.ndarray and a.ndim == 1 and a.dtype.kind == "U"
+                and a.dtype.isnative and a.flags.c_contiguous and a.flags.aligned):
+            views[key] = fast.ucs4(a)
+    out = rules.scan(len(f), f.attrs, views, ev_match)
+    f.__dict__[attr] = out
     if mk is not None:
         with roads._FACTS_LOCK:
             roads._FACTS_MEM[mk] = out
@@ -849,6 +853,8 @@ def _walled(c, q, blds):
 # --- stations by region (the user, 2026-10-23: "I want to use them based on region so we should take advantage of the
 # italy assets for europe") ---------------------------------------------------------------------------------------
 EUROPE = {"alpine", "europe_north", "nordic", "mediterranean"}    # buildings.region_style's names
+EUROPE_ZONES = "es_"        # ... and those of Spain's zones, which start so (spainhouses._style, BNE_ES_HOUSES; the
+                            # Canaries' too, whose stations are the "default" set with it off)
 US_EAST = {"us_east", "us_south"}       # East Coast USA's units (the user, 2026-10-23: "check the east coast etc.")
 
 
@@ -857,7 +863,7 @@ def style_of(lat, lon):
     station at (lat, lon)."""
     import buildings
     name = buildings.region_style(lat, lon).name
-    return "europe" if name in EUROPE else "us_east" if name in US_EAST else "default"
+    return "europe" if name in EUROPE or name.startswith(EUROPE_ZONES) else "us_east" if name in US_EAST else "default"
 
 
 _ITA = "/levels/italy/art/shapes/buildings/italy_petrolstation_"
@@ -1641,6 +1647,27 @@ def _outer(f, i, xy):
     return xy[a:b]
 
 
+def _measured_buildings(md, keys):
+    """The measured buildings the map lacks near a tile's stations (buildings.measured_extras, waited for as the tile's
+    buildings do), or ()."""
+    import buildings
+    if getattr(md, "bdtopo", None) is None:
+        return ()
+    buildings.measured_wait(md, keys)
+    return buildings.measured_extras(md, keys)
+
+
+def _on_pad(site, frame, layers):
+    """Ids of the buildings of layers (Features) standing on a laid-out station's forecourt: the real station's own
+    canopy or kiosk, whose place the station's props have taken. (The map's own canopies: the layout's drop_ids.)"""
+    st = site.station
+    pads = [np.asarray(p, np.float64)[:, :2] for p in site.pad]
+    if not pads or not layers:
+        return []
+    return [b.id for b in buildings_touching(frame, layers, st.x, st.y, reach_of(st))
+            if any(_gap(b.ring, p) == 0.0 for p in pads)]
+
+
 def buildings_near(frame, layers, x, y, r):
     """Bld of the buildings (mapgeom.Features, one per map cell; a building in two cells taken once, by id) whose
     outline's centre is within r of (x, y) in frame."""
@@ -1872,8 +1899,10 @@ def tile_sites(frame, tx, ty, md, elev, cuts=None, pads=None, tried=None):
         laid = {site.station.id for site in kept}
         for st in owned:
             tried.append(("fuel",) + _ll_of(frame, st.x, st.y) + (st.id in laid,))
+    measured = _measured_buildings(md, keys) if kept else ()
     for site in kept:
         skip.update(site.drop_ids)
+        skip.update(_on_pad(site, frame, measured))
         if cuts is not None:
             cuts.extend(site.drives)
         st = site.station

@@ -48,6 +48,15 @@ import dnp
 
 import geodesy
 
+# plan's bound on a runway's length (its midpoint-plane length, geometry): over it, or not finite, no plan (TooLong)
+# before any sample or matrix is made (#1588 unit G, Codex r2 #8: malformed ends asked a ~5.8 TB matrix). Past
+# airports.MAX_LENGTH_M, which the file's selection already bounds by the endpoint chord: a guard, not a rule.
+MAX_PLAN_LENGTH_M = 13000.0
+
+
+class TooLong(ValueError):
+    """A runway plan refused: its length is past MAX_PLAN_LENGTH_M or not finite."""
+
 
 @dataclass(frozen=True)
 class Limits:
@@ -187,19 +196,23 @@ def footprint_polygon(rw, frame, margin_m=None):
 
 
 # --- the longitudinal profile -------------------------------------------------------------------
-def _smooth(r, ds, lam):
-    """Whittaker smoother of r with both ends pinned to 0: argmin |x - r|^2 + lam |D2 x|^2 over the
-    interior, D2 the second difference / ds^2 (curvature, 1/m)."""
-    n = len(r)
-    if n < 3:
-        return np.zeros(n)
-    k = n - 2
+def _bending(n, ds):
+    """D2' D2 over the interior of n points (n >= 3), D2 the second difference / ds^2 (curvature, 1/m)."""
     d2 = np.zeros((n - 2, n))
     i = np.arange(n - 2)
     d2[i, i], d2[i, i + 1], d2[i, i + 2] = 1.0, -2.0, 1.0
     d2 /= ds * ds
     di = d2[:, 1:-1]                    # x_0 = x_{n-1} = 0
-    a = np.eye(k) + lam * (dnp.matmul(di.T, di))
+    return dnp.matmul(di.T, di)
+
+
+def _smooth(r, ds, lam, bending=None):
+    """Whittaker smoother of r with both ends pinned to 0: argmin |x - r|^2 + lam |D2 x|^2 over the
+    interior (bending: _bending(len(r), ds) when the caller has it, the same for every lam: nearly all of the time)."""
+    n = len(r)
+    if n < 3:
+        return np.zeros(n)
+    a = np.eye(n - 2) + lam * (_bending(n, ds) if bending is None else bending)
     x = np.zeros(n)
     x[1:-1] = dnp.solve(a, r[1:-1])
     return x
@@ -254,9 +267,14 @@ def plan(rw, elev_fn, order=0, dem_res=None):
     already graded by the runways before it: plan_group). dem_res: the DEM's native pixel size there
     (m; None = fine): above COARSE_DEM_M a steep runway's profile is kept stiffer, since the DEM's
     shape there is mostly resampling steps."""
+    ends = (rw.le.lat, rw.le.lon, rw.he.lat, rw.he.lon)
+    if not all(math.isfinite(v) for v in ends):
+        raise TooLong(f"runway {rw.key}: ends not finite")
     g = geometry(rw)
     lim = g.limits
     L = g.length
+    if not (math.isfinite(L) and 0.0 < L <= MAX_PLAN_LENGTH_M):
+        raise TooLong(f"runway {rw.key}: length {L} m")
     ds = min(15.0, max(3.0, L / 300.0))
     n = int(math.ceil(L / ds)) + 1
     s = np.linspace(0.0, L, n)
@@ -289,10 +307,11 @@ def plan(rw, elev_fn, order=0, dem_res=None):
         r_relaxed = max(r_relaxed, COARSE_RADIUS_PER_M * dem_res)
     line = z_le + (z_he - z_le) * s / L
     r = d - line
+    bending = _bending(n, ds) if n >= 3 else None      # (once a runway, not once a trial of fit's bisection)
 
     def fit(rmin, gmax):
         def ok(i):
-            x = _smooth(r, ds, LAMBDAS[i])
+            x = _smooth(r, ds, LAMBDAS[i], bending)
             z = line + x
             curv = np.abs(np.diff(z, 2)) / (ds * ds) if n >= 3 else np.zeros(1)
             grade = np.abs(np.diff(z)) / ds
@@ -469,11 +488,23 @@ def plan_group(runways, elev_fn, dem_res=None):
     """Plans for runways whose fields may overlap, in grading order: each fitted on the field graded
     by the ones before it."""
     plans = []
-    for i, rw in enumerate(sorted(runways, key=order_key)):
+    i = 0
+    for rw in sorted(runways, key=order_key):
+        if not _plannable(rw):
+            continue
         done = tuple(plans)
         fn = elev_fn if not done else (lambda la, lo, done=done: apply(done, la, lo, elev_fn(la, lo))[0])
         plans.append(plan(rw, fn, order=i, dem_res=dem_res))
+        i += 1
     return plans
+
+
+def _plannable(rw):
+    """Would plan take rw (finite ends, a length within MAX_PLAN_LENGTH_M)? A pure function of the row."""
+    if not all(math.isfinite(v) for v in (rw.le.lat, rw.le.lon, rw.he.lat, rw.he.lon)):
+        return False
+    L = geometry(rw).length
+    return math.isfinite(L) and 0.0 < L <= MAX_PLAN_LENGTH_M
 
 
 def graded_elev_fn(elev_fn, plans):
@@ -487,6 +518,82 @@ def graded_elev_fn(elev_fn, plans):
     return fn
 
 
+# groups' box grid (#1588 Codex r4 #3: every candidate pair was tested, 49,995,000 tests for 10,000 strips reached by
+# AirportDB.group): a box sits in every GROUP_CELL_DEG lat/lon cell its closed extent touches; two boxes that meet share
+# the cell of a common point (floor of x / c is monotone), so only pairs sharing a cell are tested. A box over
+# GROUP_CELLS_MAX cells (a raw longitude span across the antimeridian, -180 .. 180; polar spans) is "wide": it sits in
+# every latitude ROW (GROUP_CELL_DEG of latitude) its closed latitude extent touches, and is tested against the boxes
+# sharing a row with it (two boxes that meet overlap in latitude, so they share a row; Codex r5 #2: these went to the
+# all-pairs list, 49,995,000 tests for 10,000 strips on 180 degrees). Only a box over GROUP_ROWS_MAX rows, non-finite,
+# inverted or past +-1000 degrees is tested against every other box, as before. The overlap test itself is unchanged
+# (closed, raw longitudes); union-find to the smaller root: the components, and so groups, are the pair loop's.
+GROUP_CELL_DEG = 0.05
+GROUP_CELLS_MAX = 64
+GROUP_ROWS_MAX = 400            # rows (20 degrees of latitude): past it a box is tested against every other
+
+
+def _components(boxes, stats=None):
+    """Connected components of closed lat/lon box overlap: each index's component as its smallest member (the same
+    list the all-pairs loop gives). stats (a dict): "boxes" and "tests" (pairs tested) added to."""
+    n = len(boxes)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    c = GROUP_CELL_DEG
+    cells, span = {}, [None] * n        # (row, col) -> the ordinary boxes in it; an ordinary box's cells
+    rows, wrows, rspan = {}, {}, [None] * n     # row -> every box in it / the wide boxes in it; a box's rows
+    every = []                          # boxes tested against every other
+    for i, (la0, lo0, la1, lo1) in enumerate(boxes):
+        if not all(math.isfinite(v) and abs(v) <= 1000.0 for v in (la0, lo0, la1, lo1)) or la1 < la0 or lo1 < lo0:
+            every.append(i)
+            continue
+        y0, y1, x0, x1 = math.floor(la0 / c), math.floor(la1 / c), math.floor(lo0 / c), math.floor(lo1 / c)
+        if y1 - y0 + 1 > GROUP_ROWS_MAX:
+            every.append(i)
+            continue
+        rspan[i] = range(y0, y1 + 1)
+        for y in rspan[i]:
+            rows.setdefault(y, []).append(i)
+        if (y1 - y0 + 1) * (x1 - x0 + 1) > GROUP_CELLS_MAX:
+            for y in rspan[i]:
+                wrows.setdefault(y, []).append(i)
+            continue
+        span[i] = [(y, x) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+        for k in span[i]:
+            cells.setdefault(k, []).append(i)
+    tests = 0
+    for i in range(n):
+        if rspan[i] is None:            # (every)
+            cand = range(i + 1, n)
+        else:
+            near = set(j for j in every if j > i)
+            if span[i] is None:         # wide: every box sharing a row
+                for y in rspan[i]:
+                    near.update(j for j in rows[y] if j > i)
+            else:                       # ordinary: the ordinary boxes sharing a cell, the wide ones sharing a row
+                for k in span[i]:
+                    near.update(j for j in cells[k] if j > i)
+                for y in rspan[i]:
+                    near.update(j for j in wrows.get(y, ()) if j > i)
+            cand = sorted(near)
+        a = boxes[i]
+        for j in cand:
+            tests += 1
+            b = boxes[j]
+            if not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]):
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[max(ri, rj)] = min(ri, rj)
+    if stats is not None:
+        stats["boxes"] = stats.get("boxes", 0) + n
+        stats["tests"] = stats.get("tests", 0) + tests
+    return [find(i) for i in range(n)]
+
+
 def groups(runways):
     """Partition runways into groups whose influence rectangles overlap (connected components),
     each sorted in grading order, the groups by their first runway's id: a pure function of the set."""
@@ -497,21 +604,8 @@ def groups(runways):
         s0, s1, th = g.reach_rect(B_MAX + PROTECT_M)
         lat, lon = g.latlon(np.array([s0, s1, s1, s0]), np.array([-th, -th, th, th]))
         boxes.append((lat.min(), lon.min(), lat.max(), lon.max()))
-    parent = list(range(len(rws)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    for i in range(len(rws)):
-        for j in range(i + 1, len(rws)):
-            a, b = boxes[i], boxes[j]
-            if not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]):
-                ri, rj = find(i), find(j)
-                if ri != rj:
-                    parent[max(ri, rj)] = min(ri, rj)
+    root = _components(boxes)
     out = {}
     for i, r in enumerate(rws):
-        out.setdefault(find(i), []).append(r)
+        out.setdefault(root[i], []).append(r)
     return [sorted(v, key=order_key) for _, v in sorted(out.items(), key=lambda kv: min(r.id for r in kv[1]))]

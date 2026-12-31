@@ -48,8 +48,18 @@ SENTENCE = "no positive seen; coverage not established"
 GOLDEN_WHOLE = "5ed120dc34166c3301ebc2698f47d0f03b0cad14caa049768b5bddf845c3cc6a"
 GOLDEN_BYPASS = "01dd9e01c2243dd79a83c2159906811234de625e3f3a35b33e2d735cdce2c16e"
 GOLDEN_STANDIN = "9ecc3310c85609b4ee666ff2b33e30d3496ad566943d0c0222c44b93eab733c4"
-# The cellfacts key of CID (switches pinned to "s"), as dev computes it: the code_key move does not reach it.
-GOLDEN_FACTS_KEY = "85905a4e8275de15507278fb127b108542c9736d"
+# The cellfacts key of CID (switches pinned to "s"): the code_key move does not reach it. tq557 iso-F's isolation salt
+# (revisit.ISO_TAG in format_marker) moved it from dev's 85905a4e8275de15507278fb127b108542c9736d (e65e78b81, the tree
+# before the salt, computes that; this tree with format_marker's ":iso1" left out computes it too) to
+# 5efb419d7ffc9ffc0f005d6f1d0023a7580ca322; FACTS_FORMAT 36 (GitHub #1321, 2026-12-22) to
+# 955e380968983052de75525d2c823ed0fd724377; FACTS_FORMAT 46 (the road train, 2026-12-26) to
+# 4458d6ea08e52de78bd078b53ec78b8b27b96937; FACTS_FORMAT 47 (one-way street bridges' least width, 2026-12-27) to
+# daa8b1d219a4d002c5001d023c911f84466fdbe6; FACTS_FORMAT 60 (a merged road's own lanes, GitHub #1768) to
+# ea209e9c08b5d026ff843e07df502889829e101b; FACTS_FORMAT 62 (motorway lanes 3.7 m wide, GitHub #1785) to
+# e535bb3a02f8a2441de011ccc3e14b0f9badca73; FACTS_FORMAT 64 (a ramp's mapped width far over its lanes not taken) to
+# 1409fd46c3d15506ebccdcc1018748a1892822c7; FACTS_FORMAT 67 (PRs #1799 and #1595 with it) to
+# 2022cd1d42b3a2d732b6ecded08383300d70de88; FACTS_FORMAT 68 (a tunnel's end where another goes on is no portal) to:
+GOLDEN_FACTS_KEY = "305c46198f5a719f6f800d95494e79de824bb693"
 
 
 def own_layer():
@@ -570,9 +580,9 @@ class Guards(Base):
                 self.assertNotEqual(hashlib.sha256(data).hexdigest(), GOLDEN_STANDIN)
 
     def test_golden_facts_key(self):
-        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 35, the switches), the
+        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 68, the switches), the
         same as dev's whatever the code key; the code key's closure holds admit.py."""
-        self.assertEqual(roads.FACTS_FORMAT, 35)
+        self.assertEqual(roads.FACTS_FORMAT, 68)
         old_sw, old_code = list(revisit._switches), list(revisit._code)
         try:
             revisit._switches[:] = ["s", "s"]

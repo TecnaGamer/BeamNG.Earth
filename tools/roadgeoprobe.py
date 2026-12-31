@@ -103,7 +103,8 @@ def main():
     import revisit
     import roads
     revisit.ON = False
-    bw._s = bw._State(os.path.expanduser("~/.cache/beamng-earth"), args.offline, True, True, True, True, True, True)
+    bw._s = bw._State(os.path.expanduser("~/.cache/beamng-earth"), args.offline, True, True, True, True,
+                       bw.AIRPORTS_POINTER, True)
     out = tempfile.mkdtemp(prefix="roadgeoprobe_")
     try:
         lat, lon = args.lat, args.lon

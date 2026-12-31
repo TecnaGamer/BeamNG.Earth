@@ -29,6 +29,7 @@ import farfield as ff  # noqa: E402
 import genground  # noqa: E402
 import geodesy  # noqa: E402
 import imagery  # noqa: E402
+import imagery_regional  # noqa: E402
 import standins  # noqa: E402
 import netfetch  # noqa: E402
 import polardem  # noqa: E402
@@ -108,7 +109,7 @@ class WordingTest(unittest.TestCase):
         """The overlay names every source with the attribution CREDITS.md lists for it (and the
         settings page's line, earthd.ELEVATION_CREDIT, uses): word for word, so the licences'
         required wording is not paraphrased on screen."""
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         for i in ("img:usgs", "dem:mapterhorn"):
             kind = "Imagery: " if i.startswith("img:") else "Elevation: "
             self.assertIn(f'"{kind}{credits.full_label(i)}"', text, i)
@@ -132,6 +133,93 @@ class WordingTest(unittest.TestCase):
         expected = "; ".join((weather.CREDIT, citation, earthd.ELEVATION_CREDIT))
         self.assertEqual(server.attribution_rest(), expected)
         self.assertEqual(server.attribution(), expected)
+
+    def test_forest_type_credit(self):
+        server = earthd.Server.__new__(earthd.Server)
+        server.weather = server.snow = server.veg = None
+        # (and the ecoregions' and the tree genera's: the maps vegetation's species rules read)
+        ids = ("leaf:lc100", "eco:resolve", "genus:forestpaths")
+        for i in ids:
+            self.assertNotIn(credits.full_label(i), server.attribution_rest())
+        server.veg = object()
+        for i in ids:
+            self.assertIn(credits.full_label(i), server.attribution_rest())
+            self.assertIn(credits.FEATURES[i], credits.label("canopy:meta-wri-chm"), "and in the overlay")
+
+    # Every imagery provider credited before the credit pass (2026-12-14): the pass changes wordings, never the list
+    # (and the ten German states of #1542)
+    PROVIDERS = {"au_nsw", "au_tas", "austria", "bcortho", "bngaer", "bngs2", "ct2023", "czechia", "dc2025",
+                 "de_bayern", "de_bb", "de_berlin", "de_bremen", "de_bw", "de_hamburg", "de_hessen", "de_mv", "de_nds",
+                 "de_nrw", "de_rp", "de_saarland", "de_sh", "de_sn", "de_st", "de_th", "delaware", "eox2016", "estonia",
+                 "flanders", "france", "hongkong", "indiana", "it_bolzano", "it_pcn", "japan", "luxembourg", "ma2025",
+                 "md6in", "naip", "naipusda", "ncarolina", "netherlands", "newjersey", "newyork", "nzortho", "ohio", "ontario",
+                 "penn", "poland", "pt_dgt2018", "pt_dgt2021", "spain", "swiss", "usgs", "vermont", "virginia"}
+    # What each licence asks the credit to carry (~/bnge-aiops/handoffs/tq-provider-terms.md, 2026-12-14): the
+    # modification note (CC BY 4.0 3(a)(1)(B), dl-de/by-2-0 clause 3, Hesse's HVGG section 18, GSI's processed note,
+    # CUZK's description of the changes, Bavaria's "whether changes were made"), the years / dates and the forms
+    REQUIRED = {
+        "dc2025": ["(CC BY 4.0)", "data changed"],
+        "pt_dgt2021": ["2021", "(CC BY 4.0)", "data changed"],
+        "pt_dgt2018": ["2018", "(CC BY 4.0)", "data changed"],
+        "spain": ["Obra derivada de PNOA", "CC-BY 4.0 scne.es", "2026", "data changed"],
+        "netherlands": ["Beeldmateriaal.nl / PDOK", "data changed"],     # (its licence field unread: not required)
+        "austria": ["Datenquelle: basemap.at", "(CC BY 4.0)", "data changed"],
+        "it_bolzano": ["Consorzio dei Comuni", "2024", "CC BY 4.0", "data changed"],
+        # (the changes described true for both uses: the map re-encodes the tiles, the terrain reprojects and grades them)
+        "czechia": ["CUZK, 2026", "CC BY 4.0",
+                    "data changed (re-encoded for the map; reprojected and processed for terrain)"],
+        "estonia": ["Land and Spatial Development Board", "2026", "opendata-licence", "data changed"],
+        "de_bayern": ["Bayerische Vermessungsverwaltung - www.geodaten.bayern.de", "CC BY 4.0", "data changed"],
+        "de_bw": ["LGL-BW (2026) dl-de/by-2-0, www.lgl-bw.de", "data changed"],
+        "de_nds": ["LGLN (2026) CC BY 4.0", "data changed"],
+        "de_hessen": ["HVBG Hessen", "HVGG", "data changed"],
+        # (the ten states of #1542: CC BY 4.0 and dl-de/by-2-0 both ask for the change note; RP's own form for it)
+        "de_hamburg": ["LGV", "DOP 2024", "dl-de/by-2-0", "data changed"],
+        "de_bremen": ["Landesamt GeoInformation Bremen", "CC BY 4.0", "data changed"],
+        "de_sh": ["LVermGeo SH", "CC BY 4.0", "data changed"],
+        "de_mv": ["GeoBasis-DE/M-V 2025", "CC BY 4.0", "data changed"],
+        "de_bb": ["GeoBasis-DE/LGB", "dl-de/by-2-0", "data changed"],
+        "de_st": ["LVermGeo ST", "dl-de/by-2-0", "data changed"],
+        "de_sn": ["GeoSN", "dl-de/by-2-0", "data changed"],
+        "de_th": ["GDI-Th", "CC BY 4.0", "data changed"],
+        "de_saarland": ["LVGL-SL (2026)", "dl-de/by-2-0", "data changed"],
+        "de_rp": ["LVermGeoRP (2026)", "dl-de/by-2-0", "[Daten bearbeitet]"],
+        "japan": ["Made by processing", "Geospatial Information Authority of Japan", "(c) Axelspace"],
+        "hongkong": ["Aerial Photograph from Lands Department"],
+        # (licence not confirmed: the service's own text, quoted, or none claimed; tq-credits-open-licences.md)
+        "au_tas": ["Creative Commons BY-NC-ND 3.0 AU (c) State of Tasmania"],
+        "au_nsw": ["Spatial Services NSW", "Creative Commons Attribution", "data changed"],
+        "it_pcn": ["Geoportale Nazionale", "AGEA", "data changed"],
+        "bcortho": ["LidarBC", "Province of British Columbia", "data changed"],
+        "nzortho": ["Land Information New Zealand", "LINZ", "CC BY 4.0", "data changed"],
+    }
+    # ... and what the credits must not claim (the wrong records, the licences we cannot back)
+    FORBIDDEN = {
+        "de_nds": ["dl-de/by"], "it_bolzano": ["Autonome Provinz"], "au_nsw": ["CC BY 4.0"],
+        "it_pcn": ["CC BY"], "bcortho": ["Open Government Licence", "OGL"], "de_hessen": ["dl-de/zero"],
+    }
+
+    def test_credit_pass_keeps_every_provider(self):
+        self.assertEqual(set(credits.IMAGERY), self.PROVIDERS)
+
+    def test_credits_carry_what_the_licences_ask(self):
+        for name, parts in self.REQUIRED.items():
+            for part in parts:
+                self.assertIn(part, credits.IMAGERY[name], name)
+        for name, parts in self.FORBIDDEN.items():
+            for part in parts:
+                self.assertNotIn(part, credits.IMAGERY[name], name)
+                self.assertNotIn(part, credits.label(f"img:{name}"), name)
+
+    def test_imagery_credits_match_credits_md(self):
+        """Each imagery credit the settings page shows (hello.attribution: the chain's own wordings) is quoted word
+        for word in a CREDITS.md row, which names its --imagery source."""
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
+        for name in [*imagery_regional.REGIONAL, "bcortho", "nzortho"]:
+            if name in imagery.DEFAULT_CHAIN:       # (BNE_BCORTHO=0 leaves bcortho out of the chain, not the docs)
+                self.assertIn(imagery.SOURCES[name].attribution, imagery.ATTRIBUTION, name)
+            self.assertIn(f'"{credits.IMAGERY[name]}"', text, name)
+            self.assertIn(f'source "{name}"', text, name)
 
     def test_ascii_only(self):
         """The game's UI font lacks most non-ASCII glyphs (the settings page found it): the overlay
@@ -625,6 +713,51 @@ class DefaultServerTest(test_server.ServerHarness):
         self.assertIsNone(self.conn().credits.msg)
 
 
+class MapCreditsHelloTest(test_server.ServerHarness):
+    """hello.imageryCredits (the world map's credits by area) come from the map's own chain (earthd.map_imagery), not the
+    ground's: with the generated ground on the ground's chain is Sentinel-2 alone while the map draws the whole chain
+    (Codex r1 finding 6 on #1613: the map showed regional photos and credited only Sentinel-2). hello.attribution (the
+    ground's credit line) is unchanged."""
+    near_visual = "mesh"
+    with_imagery = True
+    cells = 64
+
+    def hello_msg(self):
+        self.c.send({"type": "hello", "protocol": 4, "format": self.MOD_FORMAT, "modVersion": "0.4.0"})
+        m, _ = self.c.until(lambda m: m["type"] == "hello", timeout=10)
+        return m
+
+    def setUp(self):
+        super().setUp()
+        # the generated ground's chain (genground.chain of the default chain: Sentinel-2 alone), as --ground generated
+        # sets it (earthd main)
+        self.server.imagery.close()
+        self.server.imagery = test_server.FakeImagery(os.path.join(self.tmp.name, "cache", "imagery"),
+                                                      chain=genground.chain(imagery.DEFAULT_CHAIN))
+
+    def test_map_chain_credits(self):
+        self.assertNotIn("flanders", [s_.name for s_ in self.server.imagery.chain])
+        ground = self.server.imagery.credits_by_area()
+        line = self.server.attribution()
+        flanders = imagery.SOURCES["flanders"]
+        self.assertNotIn(flanders.attribution, [c[0] for c in ground], "the ground's chain has no regional source")
+        m = self.hello_msg()
+        self.assertEqual(m["imageryCredits"], ground, "no map tiles: the ground's chain")
+        net = netfetch.Fetcher(offline=True)
+        mim = imagery.Imagery(os.path.join(self.tmp.name, "cache", "imagery"), ["flanders", "bngs2", "eox2016"],
+                              fetcher=net)
+        self.addCleanup(mim.close)
+        self.server.map_tiles = types.SimpleNamespace(imagery=mim)
+        m = self.hello_msg()
+        got = {c[0]: c[1:] for c in m["imageryCredits"]}
+        self.assertIn(flanders.attribution, got, "the map's regional source is credited")
+        s_, w_, n_, e_ = flanders.bounds
+        self.assertEqual(got[flanders.attribution], [w_, s_, e_, n_], "with its box")
+        self.assertEqual(m["imageryCredits"], mim.credits_by_area())
+        self.assertEqual(m["attribution"], line, "the ground's credit line unchanged")
+        self.assertNotIn(flanders.attribution, m["attribution"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -656,6 +789,7 @@ class FeatureSourcesTest(unittest.TestCase):
         self.assertTrue({"map:Overture", "map:OpenStreetMap", "map:Microsoft ML Buildings", "land:esa-worldcover",
                          "canopy:meta-wri-chm", "sea:noaa", "grav:egm2008"} <= ids, ids)
         self.assertNotIn("map:TomTom", ids)                 # (no features of it here)
+        self.assertIn("Forest type: Copernicus Land Cover 100 m", credits.line(ids))
         # no road tiles shown yet: no map data credited; no trees shown: no canopy
         conn.roads.sent, conn.veg.sent = set(), set()
         ids = credits.feature_ids(conn)
@@ -687,7 +821,7 @@ class FeatureSourcesTest(unittest.TestCase):
                     self.assertNotIn("model:3dmr", credits.feature_ids(conn))
                 conn.focus = (0.0, -5000.0)
                 self.assertNotIn("model:3dmr", credits.feature_ids(conn))
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         self.assertIn(f'"3D models: {credits.full_label("model:3dmr")}"', text)
 
     def test_position_index_tracks_add_remove_and_incomplete_files(self):
@@ -735,6 +869,38 @@ class FeatureSourcesTest(unittest.TestCase):
                 os.utime(folder, ns=(stamp, stamp))
                 self.assertFalse(threedmr.credited_near(39, -76, 50, root))
                 self.assertTrue(threedmr.credited_near(42, -76, 0, root))
+
+    def test_hong_kong_lamps_near(self):
+        # the Highways Department's lamp records on disk within FEATURE_NEAR_M of the player (an empty cell is none), with
+        # road tiles shown: the department is named, as CREDITS.md words it; never a download
+        import geodesy
+        import hklamps
+        import mapcells
+        import numpy as np
+        from unittest import mock
+
+        lat, lon = 22.3000, 114.1700
+        with tempfile.TemporaryDirectory() as root:
+            key = mapcells.cells_for_bbox(lat, lon, lat, lon)[0]
+            md = types.SimpleNamespace(cache_dir=root, hklamps=hklamps.Source(root, None))
+            s = types.SimpleNamespace(anchors={1: types.SimpleNamespace(frame=geodesy.EnuFrame(lat, lon))},
+                                      mapdata=md, surface=None, veg=None, airports=None)
+            conn = types.SimpleNamespace(s=s, active=1, focus=(0.0, 0.0), roads=types.SimpleNamespace(aid=1, sent={1}),
+                                         veg=None, sea_sent=None, gravity=None)
+            self.assertNotIn("lamps:hk", credits.feature_ids(conn))
+            path = md.hklamps.path(key)
+            os.makedirs(os.path.dirname(path))
+            np.savez_compressed(path, empty=np.zeros(0))
+            self.assertNotIn("lamps:hk", credits.feature_ids(conn))
+            lon_s = lon + np.arange(30) * 1e-4
+            np.savez_compressed(path, lon=lon_s, lat=np.full(30, lat), no=np.array([f"AA{k:04d}" for k in range(30)]))
+            self.assertIn("lamps:hk", credits.feature_ids(conn))
+            self.assertEqual(credits.line({"lamps:hk"}), "Street lamps: HK Gov HyD (DATA.GOV.HK, CSDI)")
+            with mock.patch.object(hklamps, "ON", False):
+                self.assertNotIn("lamps:hk", credits.feature_ids(conn))
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
+        self.assertIn(f'"{credits.line({"lamps:hk"})}"', text)
+        self.assertIn(credits.full_label("lamps:hk"), text)
 
     def test_leaf_off_share_is_no_source(self):
         ids = credits.tile_sources(None, (0, 0, 1, 1), None, None, {"usgs": 5, "leafon": 5})

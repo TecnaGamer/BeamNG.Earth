@@ -54,6 +54,12 @@ class Download(unittest.TestCase):
             p = bmplaunch.download(d, "BeamNG.Earth/test", say=lambda m: None)
             self.assertEqual(p, os.path.join(d, "beammp", bmplaunch.EXE))
             self.assertEqual(Path(p).read_bytes(), blob)
+            bmplaunch.refuse_launcher(d, p)
+            with mock.patch.object(bmplaunch, "candidates", return_value=[p]), \
+                    mock.patch.object(bmplaunch, "IS_WIN", True):       # (its download is Windows' only)
+                self.assertIsNone(bmplaunch.find(d, env={}))
+                bmplaunch.download(d, "BeamNG.Earth/test", say=lambda m: None)
+                self.assertEqual(bmplaunch.find(d, env={}), p, "a new one put there is used again")
 
     def test_checksum_mismatch_keeps_nothing(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(bmplaunch, "_get", self.fake_get(b"x", "0" * 64)):
@@ -189,6 +195,65 @@ class ElsewhereInHome(unittest.TestCase):
                 self.assertEqual(bmplaunch.find(data, env={}), newer, "gone: the others again")
 
 
+    def test_none_from_the_games_user_folder(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:
+            user = os.path.join(home, "BeamNG.drive", "current")
+            there = self.exe(home, "BeamNG.drive", "BeamMP-Launcher")
+            ours = self.exe(data, "beammp")
+            os.utime(ours, (1_000_000, 1_000_000))
+            with mock.patch.object(bmplaunch, "candidates", return_value=[there, ours]):
+                self.assertEqual(bmplaunch.find(data, env={}), there)
+                self.assertEqual(bmplaunch.find(data, env={}, user_dir=user), ours)
+                self.assertEqual(bmplaunch.find(data, env={"BEAMMP_LAUNCHER": there}, user_dir=user), ours)
+
+    def test_a_refused_one_is_not_found_again(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:
+            newer, older = self.exe(home, "a"), self.exe(home, "b")
+            os.utime(older, (1_000_000, 1_000_000))
+            bmplaunch.save_settings(data, launcher=newer)
+            with mock.patch.object(bmplaunch, "candidates", return_value=[newer, older]):
+                self.assertEqual(bmplaunch.find(data, env={}), newer)
+                bmplaunch.refuse_launcher(data, newer)
+                self.assertIsNone(bmplaunch.unconfirmed(data))
+                self.assertEqual(bmplaunch.find(data, env={}), older)
+                self.assertEqual(bmplaunch.find(data, env={"BEAMMP_LAUNCHER": newer}), newer)
+                bmplaunch.refuse_launcher(data, older)
+                self.assertIsNone(bmplaunch.find(data, env={}))
+                self.assertEqual(bmplaunch.remember(data, newer), newer)
+                self.assertEqual(bmplaunch.find(data, env={}), newer, "chosen by the player: used again")
+                bmplaunch.forget_launcher(data)
+                self.assertEqual(bmplaunch.find(data, env={}), newer)
+
+    def test_unconfirmed_path_is_not_used(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:
+            mine = self.exe(home, "somewhere", "odd")
+            bmplaunch.save_settings(data, launcher=mine)            # (as an older version saved it)
+            self.assertIsNone(bmplaunch.remembered(data))
+            self.assertEqual(bmplaunch.unconfirmed(data), mine)
+            self.assertNotIn(mine, bmplaunch.candidates(data, env={}, home=home))
+            bmplaunch.save_settings(data, confirmed=mine + "x")
+            self.assertIsNone(bmplaunch.remembered(data), "another path's confirmation")
+            bmplaunch.keep_launcher(data, mine)
+            self.assertEqual((bmplaunch.remembered(data), bmplaunch.unconfirmed(data)), (mine, None))
+            bmplaunch.forget_launcher(data)
+            self.assertEqual((bmplaunch.remembered(data), bmplaunch.unconfirmed(data)), (None, None))
+            self.assertEqual(bmplaunch.launcher_at(os.path.dirname(mine)), mine)
+            self.assertIsNone(bmplaunch.remembered(data), "launcher_at keeps nothing")
+
+    def test_invalid_stored_filename_does_not_block_fallback(self):
+        """A stored name no file can have (a lone surrogate) is passed over: the launcher in our folder is found."""
+        invalid = "\ud800bad"
+        with tempfile.TemporaryDirectory() as data, mock.patch("os.path.expanduser", return_value=data), \
+                mock.patch.object(bmplaunch.shutil, "which", return_value=None):
+            ours = self.exe(data, "beammp")
+            bmplaunch.save_settings(data, launcher=invalid, confirmed=invalid)
+            self.assertEqual(bmplaunch.remembered(data), invalid)
+            self.assertEqual(bmplaunch.candidates(data, {}, data)[0], invalid)
+            self.assertEqual(bmplaunch.find(data, {}), ours)
+            bmplaunch.save_settings(data, launcher=None, confirmed=None, refused=[invalid])
+            self.assertEqual(bmplaunch.find(data, {}), ours, "refused: no obstacle either")
+
+
 class ChildEnv(unittest.TestCase):
     def test_app_library_path_left_out(self):
         env = {"LD_LIBRARY_PATH": "/tmp/_MEI123", "LD_LIBRARY_PATH_ORIG": "/opt/lib", "APPDIR": "/tmp/.mount", "HOME": "/h"}
@@ -227,6 +292,27 @@ class OnLaunch(unittest.TestCase):
             self.assertEqual(os.listdir(os.path.join(user, "settings")), ["beamngearth.json"], "the same file written")
             self.assertTrue(bmplaunch.on_launch(user))
 
+    def test_explicit_boolean_only_and_legacy_recovery(self):
+        """Only true or false decides (1 leaves the app's older "never ask"); a settings file of the app that cannot be
+        read counts as empty; keys this version does not know stay in it."""
+        with tempfile.TemporaryDirectory() as root:
+            data, user = Path(root, "app"), Path(root, "user")
+            bmplaunch.save_settings(data, declined=True, other={"unknown": 42})
+            path = user / "settings" / "BeamNgEarth.json"
+            path.parent.mkdir(parents=True)
+            path.write_text('{"beammpOnLaunch": 1, "clouds": false}', encoding="utf-8")
+            self.assertFalse(bmplaunch.on_launch(user, data))
+            bmplaunch.set_on_launch(user, True)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"beammpOnLaunch": True, "clouds": False})
+            self.assertTrue(bmplaunch.on_launch(user, data))
+            bmplaunch.save_settings(data, rebuild=True)
+            self.assertEqual(bmplaunch._settings(data)["other"], {"unknown": 42})
+            self.assertTrue(bmplaunch.rebuild_due(data))
+            self.assertTrue(bmplaunch.declined(data))
+            (data / bmplaunch.SETTINGS).write_bytes(b"\xff")
+            self.assertFalse(bmplaunch.declined(data))
+            self.assertFalse(bmplaunch.rebuild_due(data))
+
 
 class Finding(unittest.TestCase):
     def test_env_first_and_declined(self):
@@ -261,6 +347,15 @@ class Finding(unittest.TestCase):
         self.assertEqual(bmplaunch.log_version(log), "2.7.0")
         self.assertTrue(bmplaunch.log_too_old(log))
         self.assertFalse(bmplaunch.log_too_old("[INFO] Game Connected!"))
+
+    def test_first_log_version_and_utf8_tail_boundary(self):
+        """The first line that names a version, past odd white space; a log's last 64 KiB may start inside a letter."""
+        text = "Launcher Version:wrong\nLauncher Version\x1c:\u20072.8.1\nBeamMP Launcher v3"
+        self.assertEqual(bmplaunch.log_version(text), "2.8.1")
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "out.log")
+            path.write_bytes(b"old" + "\u00a3".encode() + b"x" * 65535)
+            self.assertEqual(bmplaunch.read_log(path), "\ufffd" + "x" * 65535)
 
     def test_native_windows_log_is_current_and_bounded(self):
         with tempfile.TemporaryDirectory() as d:

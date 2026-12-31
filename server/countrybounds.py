@@ -8,6 +8,8 @@ without the data (offline before its first download) every lookup is None and th
 """
 from functools import lru_cache
 import logging
+import threading
+import time
 
 import numpy as np
 
@@ -55,20 +57,42 @@ class Absent:
 _ABSENT = Absent()
 
 
+class _Slot:
+    """The border index of one regional build: kept once it is there. A band file that could not be had (a failed
+    download, the manifest already on disk) is Absent for regionaldata.RETRY_S only, then asked for again."""
+
+    def __init__(self):
+        self.index = None
+        self.until = None           # (monotonic s: Absent till then; None: not missed yet)
+        self.lock = threading.Lock()
+
+    def get(self):
+        import regionaldata
+        if self.index is not None:
+            return self.index
+        with self.lock:             # (one thread asks again; the others are not held up by its download)
+            if self.until is not None:
+                if time.monotonic() < self.until:
+                    return self.index or _ABSENT
+                self.until = time.monotonic() + regionaldata.RETRY_S
+        path = regionaldata.file(FILE)
+        if path is not None:
+            self.index = BandIndex(path)
+            return self.index
+        self.until = time.monotonic() + regionaldata.RETRY_S
+        log.warning("country borders (%s) unavailable: the regional scenery keeps the stock models", FILE)
+        return self.index or _ABSENT
+
+
 @lru_cache(maxsize=1)
 def _loaded(sig):
-    import regionaldata
-    path = regionaldata.file(FILE)
-    if path is None:
-        log.warning("country borders (%s) unavailable: the regional scenery keeps the stock models", FILE)
-        return _ABSENT
-    return BandIndex(path)
+    return _Slot()
 
 
 def bundled():
-    """The border index of the regional data build in use (Absent until one is reachable)."""
+    """The border index of the regional data build in use (Absent until one is reachable: _Slot)."""
     import regionaldata
-    return _loaded(regionaldata.signature())
+    return _loaded(regionaldata.signature()).get()
 
 
 def signature():

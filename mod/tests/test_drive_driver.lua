@@ -261,6 +261,8 @@ do
   T.near(D.groundNear(x, D.state.y, ground(x, D.state.y) + 20), deck[3], 1e-6,
     'the deck from above it (the car on the deck)')
   deck = nil
+  local _, viaFb = D.groundNear(x, D.state.y, ground(x, D.state.y) - 10)
+  T.check(viaFb == true, 'groundNear reports the RAY_UP fallback (tq 562 counter)')
   T.near(D.groundNear(x, D.state.y, ground(x, D.state.y) - 10), ground(x, D.state.y), 1e-6,
     'ground risen over the head room: found from RAY_UP')
   D.pollTable()

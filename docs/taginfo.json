@@ -27,7 +27,17 @@
     },
     {
       "key": "amenity",
-      "description": "Identify and name mapped fuel stations and EV charging stations. Identify mapped picnic tables and picnic sites.",
+      "description": "Identify and name mapped fuel stations and EV charging stations. Identify mapped picnic tables and picnic sites. Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "bicycle",
+      "description": "Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "board_type",
+      "description": "Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
@@ -146,6 +156,11 @@
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
+      "key": "description",
+      "description": "Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
       "key": "destination",
       "description": "Exit destinations, road references and lane context used to lay out highway signs.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
@@ -207,7 +222,7 @@
     },
     {
       "key": "direction",
-      "description": "Mapped highway milestones and route/direction references.",
+      "description": "Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards. Mapped highway milestones and route/direction references.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
@@ -223,6 +238,11 @@
     {
       "key": "divider",
       "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "ele",
+      "description": "Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
@@ -296,8 +316,23 @@
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
+      "key": "hiking",
+      "description": "Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "historic",
+      "description": "Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
       "key": "hov:lanes",
       "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "information",
+      "description": "Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
@@ -308,6 +343,26 @@
     {
       "key": "junction:ref",
       "description": "Exit destinations, road references and lane context used to lay out highway signs.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "kerb",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "kerb:both",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "kerb:left",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "kerb:right",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
@@ -342,7 +397,7 @@
     },
     {
       "key": "leisure",
-      "description": "Identify mapped picnic tables and picnic sites.",
+      "description": "Identify mapped picnic tables and picnic sites. Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
@@ -463,6 +518,21 @@
     {
       "key": "sidewalk",
       "description": "Road widths, lanes, surface, sidewalks, lighting and raceways, read from OSM US Layercake.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "sidewalk:both",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "sidewalk:left",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "sidewalk:right",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
