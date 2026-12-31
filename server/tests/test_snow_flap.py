@@ -1174,7 +1174,7 @@ class DrawnFromTest(unittest.TestCase):
     def test_after_a_given_up_swap_a_terrain_message_shows_the_same_photo(self):
         """The shown photo lacks imagery; during a swap, given up later, the mod is sent another photo with all of it, by a
         refresh or as the new block's late one, which takes the mark off the list. The block sent again after that (its
-        rock, asked for again) names its entry's photo: the one shown, or the older one, listed; never that one for good."""
+        rock, asked for again) names its entry's photo: the one shown, not the older one, on no list, for good."""
         late, refresh = (lambda: self.late_photo(key)), (lambda: self.refresh(key))
         for how, when, what in (("refused", "done", refresh), ("same", "done", refresh), ("late", "done", refresh),
                                 ("refused", "staged", refresh), ("refused", "staged", late), ("late", "done", late),
@@ -1191,12 +1191,10 @@ class DrawnFromTest(unittest.TestCase):
                 shown = self.mod[key]
                 self.assertNotEqual(shown, old)
                 self.assertNotIn("naip", srv.base_pending[key])
-                # (a late one, sent while the entry names another: once more)
-                self.assertEqual(self.listed(key), what is late and when != "done")
+                self.assertFalse(self.listed(key))
                 self.send({"type": "terrain_refresh", "anchorId": key[0], **self.terrain_msg(key, srv.hm[key])})
                 self.shows()
-                self.assertTrue(self.mod[key] == shown or self.listed(key), "the photo without its imagery, for good")
-                self.assertEqual(self.mod[key], old if when == "after" else shown)
+                self.assertEqual(self.mod[key], shown, "the photo without its imagery, for good")
 
     def test_a_failed_builds_late_photo_takes_no_mark_away(self):
         """A swap's build fails before its own photo is done: that photo, done later and never sent, takes the block off
