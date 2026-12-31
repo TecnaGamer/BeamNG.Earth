@@ -53,6 +53,55 @@ pub fn hour_index(times: &[i64], now: f64) -> usize {
     times.iter().rposition(|&t| t as f64 <= hour).unwrap_or(0)
 }
 
+pub const INCOMPLETE: &str = "snow: incomplete forcing window for requested UTC hour";
+
+/// Select the rows for the hour captured before the fetch. The provider's
+/// forecast count includes the current hour. The paired view needs one
+/// earlier row to evaluate the previous state.
+pub fn forcing_window(
+    times: &[i64],
+    slot: i64,
+    local: bool,
+    past: usize,
+    ahead: usize,
+    elevation: bool,
+    missing: impl Fn(usize) -> bool,
+) -> Result<(usize, usize), &'static str> {
+    // (one that only starts later says nothing of now)
+    if times.first().is_none_or(|&t| t > slot.saturating_mul(3600)) {
+        return Err("snow: no hourly data for this hour");
+    }
+    let (start, end) = if local {
+        let utc = slot.checked_mul(3600).ok_or(INCOMPLETE)?;
+        let row = hour_index(times, utc as f64);
+        let start = row
+            .checked_sub(past.checked_add(1).ok_or(INCOMPLETE)?)
+            .ok_or(INCOMPLETE)?;
+        let end = row.checked_add(ahead).ok_or(INCOMPLETE)?;
+        let elapsed = utc.checked_sub(times[row]).ok_or(INCOMPLETE)?;
+        if !(0..3600).contains(&elapsed) || end > times.len() {
+            return Err(INCOMPLETE);
+        }
+        // Validate the complete paired window even if this caller
+        // only needs the single-hour view. Both share one cache entry.
+        if times[start..end]
+            .windows(2)
+            .any(|w| w[1].checked_sub(w[0]) != Some(3600))
+            || (start..end).any(missing)
+        {
+            return Err("snow: missing hourly temperature or precipitation");
+        }
+        if !elevation {
+            return Err("snow: missing forcing elevation");
+        }
+        (start, end)
+    } else {
+        (0, times.len())
+    };
+
+    Ok((start, end))
+}
+
 pub struct Parts {
     pub ground: Vec<i64>,
     pub roads: Vec<Vec<i64>>,
