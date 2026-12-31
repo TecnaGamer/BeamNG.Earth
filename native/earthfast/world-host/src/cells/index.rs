@@ -5,10 +5,16 @@
 use crate::pmtiles::archive::checked_tile_id;
 use serde_json::{value::RawValue, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
 
 /// Today's index has 3 MB.
 pub const LIMIT: usize = 16 << 20;
+/// The manifest of the road tags has 2 KB.
+pub const TAGS_LIMIT: usize = 256 << 10;
 /// The zoom of the cells (cip.ZOOM).
 pub const ZOOM: u8 = 14;
 /// How the server turns tiles into elevation (dem.ELEVATION_ID).
@@ -61,12 +67,36 @@ pub struct Part {
     pub file: Box<str>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Index {
+    /// Of its cells.
+    zoom: u8,
     /// Rising, without overlaps.
     parts: Vec<Part>,
     /// West, north, east and south cell of each rectangle, all included.
     coverage: Vec<[u16; 4]>,
+}
+
+/// Of nothing.
+impl Default for Index {
+    fn default() -> Self {
+        Self {
+            zoom: ZOOM,
+            parts: Vec::new(),
+            coverage: Vec::new(),
+        }
+    }
+}
+
+/// The numbers of all cells of a zoom.
+fn cells_of(zoom: u8) -> std::ops::RangeInclusive<u64> {
+    let first = checked_tile_id(zoom, 0, 0).expect("a small zoom");
+    first..=first + (1 << (2 * zoom)) - 1
+}
+
+/// Rising, without overlaps.
+fn in_order(parts: &[Part]) -> bool {
+    parts.iter().all(|p| p.first <= p.last) && parts.is_sorted_by(|a, b| a.last < b.first)
 }
 
 /// The name of a build made from this.
@@ -159,24 +189,112 @@ impl<'a> Doc<'a> {
         let parts = (self.0.get("parts"))
             .and_then(|v| serde_json::from_str::<Vec<&RawValue>>(v.get()).ok())
             .and_then(|parts| {
-                // All cells of the zoom lie between two numbers.
-                let first = checked_tile_id(ZOOM, 0, 0)?;
-                let cells = first..=first + (1 << (2 * ZOOM)) - 1;
+                let cells = cells_of(ZOOM);
                 parts
                     .iter()
                     .map(|p| part(p, &cells, sized))
                     .collect::<Option<Vec<_>>>()
             })
-            .filter(|parts| {
-                let whole = parts.iter().all(|p| p.first <= p.last);
-                whole && parts.is_sorted_by(|a, b| a.last < b.first)
-            })
+            .filter(|parts| in_order(parts))
             .ok_or(Refused::Damaged("parts"))?;
-        Ok(Index { parts, coverage })
+        Ok(Index {
+            zoom: ZOOM,
+            parts,
+            coverage,
+        })
+    }
+}
+
+/// The road tags of OpenStreetMap: the manifest of a week's build, as
+/// osmtagshards.TagShards._usable reads it.
+#[derive(Debug)]
+pub struct Tags {
+    /// Its name, a time.
+    pub built: String,
+    /// Of the files.
+    pub url: String,
+    pub index: Index,
+}
+
+/// The zoom of the road tags' cells. Another one is none that the worker's
+/// questions can name.
+pub const TAGS_ZOOM: u8 = 12;
+
+impl Tags {
+    /// `base`: the folder of the manifest, for files that it names without a host.
+    pub fn read(data: &[u8], base: &str) -> Result<Self, Refused> {
+        use Refused::*;
+        let doc: Option<Value> = (data.len() <= TAGS_LIMIT)
+            .then(|| serde_json::from_slice(data).ok())
+            .flatten();
+        let doc = doc.ok_or(Damaged("no index"))?;
+        if doc["format"] != 1 {
+            return Err(Other("format"));
+        } else if doc["zoom"] != TAGS_ZOOM {
+            return Err(Other("zoom"));
+        }
+        let built = doc["built"]
+            .as_str()
+            .filter(|b| (1..=64).contains(&b.len()) && b.bytes().all(|c| c.is_ascii_graphic()));
+        let built = built.ok_or(Damaged("built"))?.to_owned();
+        let cells = cells_of(TAGS_ZOOM);
+        // All files lie in one folder: there is one way to them.
+        let mut url = None::<String>;
+        let mut one = |v: &Value| {
+            let archive = v["archive"].as_str()?;
+            let (folder, file) = archive.rsplit_once('/').unwrap_or(("", archive));
+            let folder = match folder.contains("://") {
+                true => folder.to_owned(),
+                false => [base, folder.trim_matches('/')].join("/"),
+            };
+            let folder = folder.trim_end_matches('/');
+            let id = |name: &str| v[name].as_u64().filter(|id| cells.contains(id));
+            let bytes = match &v["bytes"] {
+                Value::Null => 0,
+                bytes => bytes.as_u64().filter(|n| PART_BYTES.contains(n))?,
+            };
+            (file_ok(file) && url.get_or_insert_with(|| folder.into()) == folder).then_some(())?;
+            Some(Part {
+                first: id("first")? as u32,
+                last: id("last")? as u32,
+                bytes: bytes as u32,
+                file: file.into(),
+            })
+        };
+        let parts = doc["parts"].as_array();
+        let parts = parts.and_then(|all| all.iter().map(&mut one).collect::<Option<Vec<_>>>());
+        let parts = parts.filter(|parts| in_order(parts)).zip(url);
+        let (parts, url) = parts.ok_or(Damaged("parts"))?;
+        // A cell between the files has no road with a tag.
+        let last = (1 << TAGS_ZOOM) - 1;
+        let index = Index {
+            zoom: TAGS_ZOOM,
+            parts,
+            coverage: vec![[0, 0, last, last]],
+        };
+        Ok(Self { built, url, index })
+    }
+
+    /// Its folder in the cache (TagShards._dir).
+    pub(super) fn folder(&self, cache: &Path) -> PathBuf {
+        let words = self.built.split(|c: char| !c.is_ascii_alphanumeric());
+        let mut name = String::new();
+        // One sign for each run of others, also at the ends.
+        for (i, word) in words.enumerate() {
+            if i > 0 && !name.ends_with('_') {
+                name.push('_');
+            }
+            name.push_str(word);
+        }
+        cache.join("pagesdata/osmtags").join(name)
     }
 }
 
 impl Index {
+    pub fn zoom(&self) -> u8 {
+        self.zoom
+    }
+
     /// The index of a second archive, if it is whole and of this release.
     pub fn second(data: &[u8], want: &Second, overture: &str) -> Result<Self, Refused> {
         let doc = Doc::read(data)?;
@@ -251,7 +369,7 @@ impl Index {
 
     /// Its number in `parts`.
     pub fn place(&self, x: u16, y: u16) -> Option<usize> {
-        let id = checked_tile_id(ZOOM, x.into(), y.into())? as u32;
+        let id = checked_tile_id(self.zoom, x.into(), y.into())? as u32;
         let after = self.parts.partition_point(|p| p.first <= id);
         after.checked_sub(1).filter(|&i| id <= self.parts[i].last)
     }
