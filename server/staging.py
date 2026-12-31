@@ -21,6 +21,7 @@ import fast
 
 _native = fast.native(557, "session file staging")
 STAGING = "beamngEarth_staging"
+REUSE = os.environ.get("BNGE_CIP_REUSE") == "1"
 SWEEP_AGE_S = 3600
 WARM_READ = os.environ.get("BNGE_WARM_READ", "1" if os.name == "nt" else "0") != "0"
 GAME_WAITS = (0.02, 0.05, 0.1, 0.25, 0.5, 1.0)

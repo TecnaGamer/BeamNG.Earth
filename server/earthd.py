@@ -7703,8 +7703,18 @@ class Server:
         neither the mark nor the cooldown (round 2 #7)."""
         pins = self.__dict__.setdefault("hm_repainting", {})
         pins[key] = pins.get(key, 0) + 1
+        # A fresh road repaint takes the current pad footprints too. Never
+        # consume updates for a job already running, or after a late-switch wait.
+        pads = getattr(self, "pads_rebuild", ())
+        combined = (staging.REUSE and marks is not None and marks is self.roads_rebuild
+                    and key in pads and key not in self.hm_inflight and getattr(self, "late_switching", None) is None)
+        if combined:
+            pads.discard(key)
         try:
             info = await self.terrain(anchor, key[1], key[2], lane=LANE_PREFETCH, force=True, why=why)
+            if combined and key not in pads:
+                getattr(self, "pads_why", {}).pop(key, None)
+            combined = False
             getattr(self, "repaint_retry", {}).pop(key, None)
             return info
         except poolsmod.Abandoned:      # (a teleport left it: the old one stays, quietly; asked again later)
@@ -7715,6 +7725,8 @@ class Server:
             Server.repaint_failed(self, key, marks)
             raise
         finally:
+            if combined and key in self.hm:  # failed or cancelled, including a disconnected waiter
+                pads.add(key)
             if pins.get(key, 0) > 1:
                 pins[key] -= 1
             else:

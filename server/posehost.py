@@ -123,6 +123,8 @@ def _roads(c, s, aid, pos, msg, tree, e):
     kw = dict(vel=c.vel, ground_busy=c.terrain_wait > 0, view=c.view_at, foci=c.foci)
     if getattr(tr, "geo", False):
         frame = _frame(s, aid)
+        if msg.get("skinReceipts"):
+            tr.confirm_skins(aid, msg["skinReceipts"])
         tr.deck_first = e.deckspansmod.wait_keys(msg.get("deckWait"))
         tr.on_pose(c, aid, *pos, asyncio.get_running_loop(), s.build_roads_geo, **kw, frame=frame, tree=tree)
         ready = tr.ready_tiles(frame, *pos, e.roadsmod.SEND_M) if frame is not None else set()

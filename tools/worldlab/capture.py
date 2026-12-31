@@ -386,6 +386,7 @@ class Recorder:
             rec["f"] = files
         self.f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
         self.n += 1
+        return bool(files) and all(files.values())
 
     def close(self):
         self.f.close()
@@ -520,6 +521,7 @@ class Player:
         self.x = self.y = self.z = 0.0
         self.block, self.asked = None, None         # the committed block (cx, cy, span); the terrain request out
         self.rebasing, self.slots, self.gone = None, {}, []
+        self.skin_receipts = {}
         self.ready, self.rebase_sent, self.retry_at, self.latency = None, 0.0, 0.0, 1.0     # (rebase.lua LATENCY_S)
         self.held = {}                              # previous anchors kept until their tiles go: aid -> expiry
         self.progress, self.graded, self.far_done = None, None, None
@@ -530,7 +532,10 @@ class Player:
 
     def recv(self, timeout):
         m = self.c.recv(timeout)
-        self.rec.add(m)
+        recorded = self.rec.add(m)
+        # Stand in for successful installation only after recording every file.
+        if m.get("type") == "roads_skin" and m.get("skinReceipt") and recorded and m.get("swap") is None:
+            self.skin_receipts[(m["anchorId"], m["key"])] = m["skinReceipt"]
         return m
 
     def wait(self, types, timeout, what):
@@ -688,7 +693,10 @@ class Player:
         fx, fy = (vx / v, vy / v) if v > 0.1 else (0.0, 1.0)
         now = time.monotonic()
         self.held = {k: e for k, e in self.held.items() if e > now}
-        self.send({"type": "pose", "anchorId": self.aid, "x": self.x, "y": self.y, "z": self.z + 1.0, "vx": vx,
+        receipts = [t for (aid, _), t in self.skin_receipts.items() if aid == self.aid]
+        self.skin_receipts.clear()
+        self.send({"type": "pose", **({"skinReceipts": receipts} if receipts else {}), "anchorId": self.aid,
+                   "x": self.x, "y": self.y, "z": self.z + 1.0, "vx": vx,
                    "vy": vy, "lat": float(lat), "lon": float(lon), "speed": v, "follow": True,
                    "held": sorted(self.held), "sessions": [], "slotsGone": self.gone or None,
                    "cam": {"x": self.x - 6 * fx, "y": self.y - 6 * fy, "z": self.z + 3.0, "fx": 0.995 * fx,

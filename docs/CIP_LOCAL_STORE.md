@@ -1,11 +1,12 @@
 # Local CIP storage and grouped decoding
 
-Four experiments for servers already using compact cells. All default off. Restart the server after changing its environment.
+Five experiments for servers already using compact cells. All default off. Restart the server after changing its environment.
 
 * `BNGE_CIP_BATCH=1` groups up to four requested map layers per native decode. It also reads LiDAR road heights and the corresponding gaps together.
 * `BNGE_CIP_PACKS=1` stores small cells arriving in one range in immutable local packs. Existing loose files remain usable. Reverting to loose-only mode leaves packs on disk and may download their contents again. Use separate cache roots for comparisons.
 * `BNGE_CIP_DIRECT=1` reads LiDAR road heights directly and limits duplicate local files during normal driving. See [the driving experiment](#driving-and-direct-reads) below.
 * `BNGE_CIP_OUTPUT=1` reduces duplicate writes of generated terrain and textures. It can also run independently when the map source falls back. See [generated output](#generated-output).
+* `BNGE_CIP_REUSE=1` reuses staged road files, combines some terrain repaints and skips confirmed duplicate surface deliveries. See [road file reuse](#road-file-reuse).
 
 The regular CIP switch, release, code-input checks, weekly data pins, coverage and fallbacks still apply. No new CDN format, kernel export, terrain key or game setting is needed. The switches are excluded from block cache settings because none changes a generated block. There is no migration or destructive rewrite of an existing cache.
 
@@ -207,3 +208,54 @@ To isolate the terrain and surrounding tiles from objects that arrive at differe
 .venv/bin/python tools/worldlab render build/ny-control --at-time 142 --size 960x540 \
   --only terrain,ground --camera top:400 --camera orbit:400,200,35 --mode look,height,normal
 ```
+
+## Road file reuse
+
+`BNGE_CIP_REUSE=1` targets three sources of repeat work. It can run independently. Restart the server with the variable unset to restore the previous behaviour.
+
+* The worker already reads newly built road files for packaging and game delivery. It compares an existing destination by size and full bytes, leaving an identical file alone, including on a revisit hit. Otherwise it moves the private single-link file into place with the staging replacement operation where possible. Shared models and textures stay in place. A cross-volume or sharing error falls back to the ordinary atomic writer. New generated sets publish the manifest last. Names, bytes and existing game slot lifetimes are preserved.
+* A fresh road repaint can also service an outstanding pad update for the same block. The server keeps new updates that arrive during the job and restores pending work on failure. Jobs already in flight and late switches stay separate.
+* When a road surface is provisional and has a content hash, the server can send an opaque `skinReceipt` with it. The mod returns `skinReceipts` on a pose after the parts have been made. Pending, parked and failed parts cannot confirm installation. Only the latest request for that tile and anchor counts. A matching confirmation allows the server to skip identical recovery deliveries while it continues to retry missing inputs. New content, drops, reskins, anchor changes and swaps invalidate the confirmation. Older clients and missed confirmations retain the normal recovery policy. WorldLab simulates success when it captures the referenced files. This tests the protocol separately from Lua object creation.
+
+### Fixed road files
+
+`tools/benchmark_cip_roads.py` replays recorded road content and surface files through private staging and publication on the same filesystem. Each of five trials per version alternates which version runs first. It checks each source hash and compares every output byte. Values sum the separate content and surface medians, previous → reuse. MB are decimal Linux process write bytes.
+
+| Input | Files | MB | Write calls | CPU ms | Wall ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Manhattan control below | 321 | 91.10 → 45.55 | 642 → 321 | 118.23 → 56.95 | 123.84 → 58.13 |
+| Earlier long Manhattan capture | 459 | 127.89 → 63.94 | 918 → 459 | 156.66 → 72.14 | 175.58 → 80.54 |
+| Kansas control below | 213 | 9.25 → 4.62 | 426 → 213 | 37.38 → 27.39 | 38.31 → 27.78 |
+
+All outputs matched. These figures cover the private write and publication only. They exclude generation, cache storage, game slot aliases, verification and device flushes. The final installed file sizes are unchanged. A repeated build still writes its private inputs.
+
+### WorldLab drives with reuse
+
+Control `6dfa0cb` and candidate both used batch, packs, direct and output. Each started with a clean generated cache and local CIP store, the same offline archive and raw sources, including the 37 coastal depth tiles. The OS file cache could be warm. Both ran on a shared four-CPU Linux host with other tests and rendering active for part of the experiment. Each route ran once per version, control first. Time to first terrain uses `anchor_ready`. Motion measurements use the samples closest to each drive boundary. Gross write bytes include temporary files, even if later cancelled. They do not measure physical SSD wear.
+
+| Route | First terrain s | Graded s | Far s | CPU s | Gross MB | Cancelled MB | Motion MB | Motion CPU s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lower Manhattan | 9.53 → 11.83 | 41.52 → 59.86 | 80.91 → 94.51 | 765.82 → 779.80 | 1155.83 → 975.79 | 208.66 → 115.17 | 125.37 → 121.05 | 88.59 → 105.38 |
+| Kansas | 2.21 → 2.45 | 5.37 → 4.95 | 21.14 → 19.60 | 87.78 → 85.60 | 329.64 → 355.65 | 19.45 → 13.91 | 173.35 → 202.07 | 34.44 → 32.88 |
+
+**Lower Manhattan.** Near the Brooklyn Bridge, both prefetched 16 of 16 LiDAR cells and used zoom 16 terrain. WorldLab saw 46 → 17 surface messages and 184 → 68 slot assignments. Both delivered 17 distinct surface keys. Consecutive identical deliveries for a key fell from 29 to zero with 17 simulated confirmations. All 15 common final surfaces matched by normalized placement and shape hashes. Each side had two other keys. WorldLab found no change in the comparable floor, road or headroom, excluding 78,301 m² for missing tiles. Neither capture settled. At the cutoff 14/39 → 15/39 roads were ready. Both hit missing DEM tile `15/9648/12316` during road planning (2 → 4 errors), 32 terrain edge steps above 0.75 m, and warnings for low and high roads. Both had three terrain refreshes, including two separate late pad updates. These captures show no reduction in repaint count.
+
+At 225 s, six terrain and ground renders matched pixel for pixel. With roads, decks and sidewalks included, 1,120–1,459 pixels out of 518,400 differed by view and mode. Full scenes also differed as objects streamed in. The two shared final blocks matched in all 2,097,152 heights and final base JPEGs. **The material grids did not match.** On the start and next shared blocks respectively, 424,668 and 446,376 samples changed from dirt to lawn, affecting potential grass placement and grip. The candidate sent both revisions with a stand-in photo. The final photos arrived 0.11 and 2.75 seconds later. The previous start-block revision, sent with full photos on both sides, had identical materials. On the provisional start block it was the control that used a stand-in and had more lawn. Applying the same photo classifier to copies of both final grids with the decoded JPEGs reduced the differences to 7,963 and 9,301 samples. The JPEG differs from the original RGB input. This implicates photo timing but does not establish a cause. The game may already use a committed terrain file, so rewriting it in place to catch up is unsafe.
+
+**Kansas.** Both settled and ended with 37/37 roads ready. There were no repeat surface deliveries to eliminate. All 73 surface keys, 28 shared terrain-related payloads, and six pre-drive views of roads and ground matched. WorldLab found no floor, road or headroom change over 900,305 m² in common. Edge warnings went from 18 to 11. The runs streamed different terrain centres, with three → four new blocks delivered after the start. End views differed. This explains why the fixed-file saving cannot be applied to an entire drive.
+
+**Cold starts.** Three additional 12-second stationary Kansas starts per version alternated order by pair, starting with reuse. Median first terrain was 1.857 → 2.122 s and graded terrain 3.48 → 4.27 s. Median sampled CPU was 35.09 → 34.42 s and gross writes 122.88 → 106.56 MB. A fixed window can include different amounts of work. The full drives and short starts do not establish a general improvement in cold loading.
+
+### Repeating the reuse tests
+
+Use the [output test](#repeating-the-output-tests) recipe with the control server at `6dfa0cb`, adding `--env BNGE_CIP_OUTPUT=1` on both sides. Use independent copies of the raw inputs. For the candidate, remove `--server-dir` and add `--env BNGE_CIP_REUSE=1`. The updated WorldLab client works with both.
+
+* In Manhattan replace the movement and timeout arguments with `--drive-at 235 --drive 32 --heading 28 --speed 14 --timeout 285`. Render at 225 s and 285 s.
+* In Kansas use the Kansas archive and coordinates above with `--small` in place of the quick view and custom city settings. Use `--drive 52 --heading 0 --speed 24 --timeout 820` and render at 60 s and at the end. For short starts replace the drive arguments with `--stop-after 12`.
+* Compare both captures with WorldLab. To check visible layers at a fixed time, use `--camera top:450 --camera orbit:400,200,35 --size 960x540 --mode look,height,normal` with `--only terrain,ground,road,sidewalk,deck` and again with `--only terrain,ground`. Compare the material names in the matching .ter blocks separately. A matching photograph cannot establish surface equivalence.
+
+```sh
+.venv/bin/python tools/benchmark_cip_roads.py build/ny-control --runs 5
+```
+
+The targeted regression suite passed with all switches off and again with all five enabled (538 passed and two Fells Point cache-dependent tests skipped per configuration). The two Lua road suites passed 634 checks under LuaJIT. Keep the switch experimental pending tests of in-game installation, grip, cold load and Windows disk behaviour.

@@ -1455,7 +1455,7 @@ class ReportTest(Base):
     def test_sent_again_unchanged(self):
         w = self.sound()
         key, skin = centre_key(), {"road": (sheet(4, material="asphalt"), (0, 0, Z + 0.02))}
-        w.road(key, skin, "roads_skin")
+        w.road(key, skin, "roads_skin", skinReceipt="c0ffeedecaf12345")
         w.road(key, {"road": (sheet(5, material="asphalt"), (0, 0, Z + 0.02))}, "roads_skin")
         r = report.build(w.done())
         self.assertEqual(r["loading"]["road surfaces"]["sent_again"], {"tiles": 1, "messages": 2, "unchanged": 1})
@@ -1911,6 +1911,20 @@ class CaptureTest(Base):
     def player(self, sent, **kw):
         return capture.Player(SimpleNamespace(send=sent.append), SimpleNamespace(add=lambda *a: None, start=lambda: None),
                               SimpleNamespace(**kw), capture.Settings(capture.SERVER))
+
+    def test_skin_receipts_only_after_the_files_were_recorded(self):
+        w = self.world()
+        token = "c0ffeedecaf12345"
+        msg = dict(type="roads_skin", key=centre_key(), anchorId=1, skinReceipt=token,
+                   path=capture.VFS + "missing.json")
+        player = self.player([])
+        player.rec, player.c.recv = w.rec, lambda timeout: msg
+        player.recv(1)
+        self.assertFalse(player.skin_receipts)
+        msg["path"] = w.file(b"{}", "json")
+        player.recv(1)
+        self.assertEqual(player.skin_receipts, {(1, centre_key()): token})
+        w.rec.close()
 
     def test_the_player_answers_a_generation_swap(self):
         sent = []

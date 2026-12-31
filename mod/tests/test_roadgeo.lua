@@ -180,8 +180,16 @@ do
 end
 
 -- its skin for A
-T.check(roads.onSkin(skinOf(1, A), 1), 'skin accepted')
-run(1, A)
+do
+  local msg = skinOf(1, A)
+  msg.skinReceipt = '1234567890abcdef'
+  T.check(roads.onSkin(msg, 1), 'skin accepted')
+  T.check(roads.skinReceipts(1) == nil, 'not confirmed until all parts made')
+  run(1, A)
+  local got = roads.skinReceipts(1)
+  T.check(got and #got == 1 and got[1] == msg.skinReceipt, 'confirmed the installed skin')
+  T.check(roads.skinReceipts(1) == nil, 'confirmation sent once')
+end
 T.check(#objsWith('rs_1_road') == 1 and #objsWith('rs_1_walk.') == 1, 'skin made')
 do  -- the puddles: made hidden while dry, shown and hidden again as the ground gets wet and dries (wetlook.lua)
   local pz = objsWith('rs_1_puddle')

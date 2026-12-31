@@ -2082,6 +2082,30 @@ def _revisit_tile(kind, k, aid, tx, ty, out_dir, vfs_dir, name, build, extra_of,
     return res
 
 
+def _publish_road_file(path, data, source=None):
+    """Publish an already captured road file. Only consume private, generated files.
+    A cache hit has no private source. Published paths can still be held by game slots."""
+    if staging.REUSE:
+        import stat
+        try:
+            old = os.lstat(path)
+            if stat.S_ISREG(old.st_mode) and old.st_size == len(data):
+                with open(path, "rb") as f:
+                    if f.read(len(data) + 1) == data:
+                        return
+        except OSError:
+            pass
+        if source is not None:
+            try:
+                st = os.lstat(source)
+                if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == len(data):
+                    staging.replace(source, path)
+                    return
+            except OSError:
+                pass  # cross-device scratch, Windows sharing violation, etc.
+    _write_bytes(path, data)
+
+
 def _write_bytes(path, data):
     """path written atomically (staging: the game sees only finished files)."""
     tmp = staging.tmp_for(path)
@@ -3129,7 +3153,7 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
             pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else (
                 parts["railcol"]["pivot"] if what in railways.GATES and "railcol" in parts else None)
             info = _shape_info(src, e["pos"], what, shape, pivot)
-            _write_bytes(os.path.join(out_dir, dst), shape)
+            _publish_road_file(os.path.join(out_dir, dst), shape, src)
             e["shape"] = f"{vfs_dir}/{dst}"
             e.update(info)
             parts[what] = dict(info)
@@ -3370,7 +3394,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             data = blobs[name]
             if name.endswith(".json"):
                 data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
-            _write_bytes(os.path.join(out_dir, name), data)
+            _publish_road_file(os.path.join(out_dir, name), data)
         _geo_stats["content_hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), extra.get("info") or {},
                 [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs]) for sid, rs in extra.get("pads", [])])
@@ -3434,10 +3458,11 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                                         for sid, rs in P.fuel_pads]}, where=wh, until=until)
             except Exception as ex:          # (not kept rather than no tile)
                 log.debug("revisit: geotile %s not kept: %s: %s", tile.key, type(ex).__name__, ex)
+        # The manifest was inserted last. Keep shared models and textures in
+        # their original location, even when the tile references them.
         for name, data in blobs.items():
-            if name != names["json"]:
-                _write_bytes(os.path.join(out_dir, name), data)
-        _write_bytes(os.path.join(out_dir, names["json"]), blobs[names["json"]])
+            src = os.path.join(private, name) if name in names.values() else None
+            _publish_road_file(os.path.join(out_dir, name), data, src)
         if pf + ph and f0.n == pf + ph and not f0.lidar and not P.surface_short and info.get("complete") is not False:
             # (short of its picnic cells or its rock's photo alone, tq532 B: not kept (the fault is in f0), but whole for
             # the scheduling: no live rebuild for it, dev's; the late pool builds it again (LATE_TRIES) and keeps only a
@@ -3701,7 +3726,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
                 d = json.loads(revisit.swap(data.decode("utf-8"), back))
                 d["anchorId"] = aid
                 data = json.dumps(d, separators=(",", ":")).encode("utf-8")
-            _write_bytes(os.path.join(out_dir, revisit.swap(g_, back)), data)
+            _publish_road_file(os.path.join(out_dir, revisit.swap(g_, back)), data)
         _geo_stats["skin_hits"] += 1
         return f"{vfs_dir}/{names['json']}", {"lift": float(lift), "h": (extra or {}).get("h")}
     import scratchdir
@@ -3740,7 +3765,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
             res[1]["complete"] = False
         for p in sorted(Path(private).iterdir(), key=lambda p: (p.name == names["json"], p.name)):
             if p.is_file():
-                _write_bytes(os.path.join(out_dir, p.name), p.read_bytes())
+                _publish_road_file(os.path.join(out_dir, p.name), p.read_bytes(), str(p))
     return res
 
 

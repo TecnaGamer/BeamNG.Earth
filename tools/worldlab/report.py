@@ -16,7 +16,7 @@ GROUPS = {"roads_tile": "road tiles", "roads_skin": "road surfaces", "veg_tile":
 MOST_CHANGED = 40           # compare's list of changed objects
 # (how the loading went; far tiles are compared as they are drawn: their files name the session's materials)
 NOT_THE_WORLD = {"hello", "status", "load_progress", "anchor_progress", "far_tile", "far_retex", "far_swap"}
-SESSION_KEYS = {"slots", "slotSerial", "material", "swap", "sid", "id", "requestId", "path"}
+SESSION_KEYS = {"skinReceipt", "slots", "slotSerial", "material", "swap", "sid", "id", "requestId", "path"}
 RINGS_M = (0, 150, 300, 1000)
 
 
