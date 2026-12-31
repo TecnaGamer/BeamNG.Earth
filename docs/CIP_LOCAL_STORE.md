@@ -1,6 +1,6 @@
 # Local CIP storage and grouped decoding
 
-Eight experiments for servers already using compact cells. All default off. Restart the server after changing its environment.
+Nine experiments for servers already using compact cells. All default off. Restart the server after changing its environment.
 
 * `BNGE_CIP_BATCH=1` groups up to four requested map layers per native decode. It also reads LiDAR road heights and the corresponding gaps together.
 * `BNGE_CIP_PACKS=1` stores small cells arriving in one range in immutable local packs. Existing loose files remain usable. Reverting to loose-only mode leaves packs on disk and may download their contents again. Use separate cache roots for comparisons.
@@ -8,8 +8,9 @@ Eight experiments for servers already using compact cells. All default off. Rest
 * `BNGE_CIP_OUTPUT=1` reduces duplicate writes of generated terrain and textures. It can also run independently when the map source falls back. See [generated output](#generated-output).
 * `BNGE_CIP_REUSE=1` reuses staged road files, combines some terrain repaints and skips confirmed duplicate surface deliveries. See [road file reuse](#road-file-reuse).
 * `BNGE_CIP_GROUND=1` corrects late photo materials on graded terrain and speeds up reading neighbouring road cells. See [late photo materials and road grading](#late-photo-materials-and-road-grading).
-* `BNGE_CIP_DEFER_PHOTO=1` delays the first full generated photo on cold starts. Leave this off for normal tests. It can delay grading.
-* `BNGE_CIP_PLANS=1` reads pre-generated road plans from a local file and marks complete plans for export. See [local road plan packs](#local-road-plan-packs).
+* `BNGE_CIP_DEFER_PHOTO=1` delays the first full detailed photo on cold starts (including aerial imagery). Leave this off for normal tests. It can delay grading.
+* `BNGE_CIP_PLANS=1` reads pre-generated road plans from a local file and marks complete plans for export. It also enables late material correction. See [local road plan packs](#local-road-plan-packs).
+* `BNGE_CIP_DRIVE=1` avoids keeping a second copy of distant tiles while moving and spaces out retries for missing elevation. Use this for exploring new routes. Leave it off for frequent repeat visits. See [longer drives](#longer-drives).
 
 The regular CIP switch, release, code-input checks, weekly data pins, coverage and fallbacks still apply. No new CDN format, kernel export, terrain key or game setting is needed. The switches are excluded from block cache settings because the stored inputs and generation rules are unchanged. A late correction can change the delivered materials. There is no migration or destructive rewrite of an existing cache.
 
@@ -265,9 +266,9 @@ The targeted regression suite passed with all switches off and again with all fi
 
 ## Late photo materials and road grading
 
-A detailed photo can arrive after the game starts using a block. The previous server could display the new texture while leaving the old lawn and dirt classification in the terrain. With `BNGE_CIP_GROUND=1`, a graded block that outlasts the photo wait can receive a second terrain message. The correction runs on a worker using the same RGB and classifier as the normal delivery. It writes a private .ter and only masks whose materials changed, reusing the height PNG and other masks. An unchanged grid costs no output writes. The old files stay available through the existing terrain tickets. A failed or superseded job cannot replace the active block.
+A detailed photo can arrive after the game starts using a block. The previous server could display the new texture while leaving the old lawn and dirt classification in the terrain. With `BNGE_CIP_GROUND=1` or `BNGE_CIP_PLANS=1`, a graded block that outlasts the photo wait can receive a second terrain message. The correction runs on a worker using the same RGB and classifier as the normal delivery. It writes a private .ter and only masks whose materials changed, reusing the height PNG and other masks. An unchanged grid costs no output writes. The old files stay available through the existing terrain tickets. A failed or superseded job cannot replace the active block.
 
-This applies to the late result of the block's original photo job. The separate refresh path for skipped photos, provisional terrain and winter snow processing keep their existing policies. An additional terrain refresh may cause an in-game hitch. Check vegetation, grip, release of files and frame time on a Windows client before enabling this by default.
+This also covers the final refresh after a skipped or partial photo, including a revisit hit. A second pass needs the original lawn and snow candidates. Otherwise a partial photo can permanently turn a lawn into dirt. The block retains a bit per sample for each candidate class present, plus the original compressed masks for affected layers, in memory. A later correction can restore material without turning native dirt into lawn or changing samples hidden under holes. The extra refresh path excludes provisional and winter updates. An additional terrain refresh may cause an in-game hitch. Check vegetation, grip, release of files and frame time on a Windows client before enabling this by default.
 
 For grade separation, eight clean resident CIP road layers need one check of the current join versions. The reader preserves caller order and updates the memory cache's eviction order. It routes misses, incomplete data, LiDAR fallback, old joins and instrumented reads through the normal batch loader. In six alternating pairs of 1,000 lookups of eight resident empty road layers, median CPU time fell from 343 to 23 ms, with zero writes in either mode. This measures lookup overhead only. Geometry, downloads and solving the road grades are excluded.
 
@@ -331,7 +332,16 @@ Use `BNGE_CIP_PLANS=1` for a route that will be visited on a fresh cache. The no
 .venv/bin/python tools/build_cip_plans.py build/generation/plans/example --cache build/destination --level 5
 ```
 
-The exporter atomically replaces `bake/cip-plans.cipp` in the destination. Each export covers one run. Use only your own trusted local data. The digest detects corruption and misplaced records. It does not authenticate a publisher. Keep the original input data until you have checked coverage. No user cache is deleted.
+The exporter atomically replaces `bake/cip-plans.cipp` in the destination. Pass additional finished runs with repeated `--include-run` options. Matching identities and identical records are stored once. Conflicting records abort the export. Use separate output paths when preparing separate regions. The optional `--ranges` report lists the cell and absolute byte offset and length for each plan identity. The range includes its 32-byte digest. The report also binds the full file by SHA-256. A distribution service could serve bytes `offset` through `offset + length - 1` from the corresponding immutable object. The current reader uses local files only.
+
+```sh
+.venv/bin/python tools/build_cip_plans.py build/generation/plans/example \
+  --include-run build/second/plans/example --cache build/destination --ranges > build/ranges.json
+```
+
+In a combined test using Kansas twice and Manhattan once, 20 unique plans survived, 12 duplicates were removed and five incomplete plans were skipped. The 5,615,095 bytes of unique NPZ files became 2,677,056 bytes including a 1,766-byte directory in 0.36 s at level 5. We read each range separately, verified its digest and restored its plan. Reversing the input order without the duplicate yielded an identical file. This measures packing after generation. It excludes source acquisition, planning and imagery. Regional packs need to stay within the reader's index limit.
+
+Use only your own trusted local data. The digest detects corruption and misplaced records. It does not authenticate a publisher. Keep the original input data until you have checked coverage. No user cache is deleted.
 
 * **Eligibility.** The normal planner writes the optional identity into the existing completion marker. A short result, changed data versions, missing CIP coverage, an endpoint session, decision-archive mode, Hong Kong and Swiss local-only inputs and photo-derived surface overrides are excluded. Export checks the marker, cell, frame, signature and SHA-256 of the plan. A failed check leaves the previous destination intact.
 * **Storage.** A version 1 local pack uses the existing bake directory format and one native BCIP array section per plan. Export compares every decoded dtype, shape and byte with its source and restores the plans, stages, covers, tunnel openings and decks before publication. The reader caps the index at 8 MiB and individual cells at 32 MiB. These are local trusted files. The map cell archive and the plan and facts formats stay unchanged.
@@ -384,3 +394,38 @@ Both first graded terrain files matched their respective controls byte for byte.
 All six Kansas terrain-only renders, the geometry of 65 shared road surfaces and both shared final material grids matched. The terrain-only comparisons exclude traffic, roads, buildings and vegetation. Full scenes at fixed times are sensitive to which tiles have arrived.
 
 A second fresh Manhattan startup pair ran in reverse order, packed first, with `--stop-after 80` and no driving. Graded terrain arrived in 28.61 s with the pack and 64.42 s with generation. All four Manhattan starts delivered the same first graded terrain bytes. Through grading, server CPU was 66.38 versus 157.64 s and gross writes were 253.53 versus 563.77 MB. By 80 s both had written about 640 MB and the packed run used more CPU (220.99 versus 202.20 s). Earlier grading lets other work start sooner, so the savings at that milestone do not predict the cost of a full session.
+
+
+## Longer drives
+
+### Why Kansas wrote more
+
+In the earlier 40-second drive the packed server delivered seven blocks versus five. WorldLab could request another block just after committing one whose centre was still ahead of the car. At 24 m/s, close to 249 m along the route, the new centre was already at 384 m. The simulator requested 512 m next, then did the same near 1,024 m. This gave the two runs different generation workloads. WorldLab now follows the game's `centreAhead` guard and strict distance thresholds. This corrects the benchmark. The game already had that guard. The exact fraction of the earlier 15.39 MB increase attributable to extra blocks is unknown.
+
+Two more costs showed up on longer routes. First, the game needs a live mesh and texture but may never reuse the persistent copy of a distant tile. With DRIVE enabled, a CIP worker building final anchor tiles above 2 m/s reads existing entries and skips new per-tile and bulk revisit copies. Spawn caching, shared geometry, quick previews, road detail and game output remain available. Second, missing elevation caused immediate repeated attempts to build the same far tiles. DRIVE now delays those attempts for 1, 2, 4, 8 and at most 10 seconds, per connection and anchor, with a bound of 256 keys. The delay applies only to distant builds reporting missing DEM. Nearby terrain can still request the data. No empty tile is committed.
+
+### WorldLab results
+
+Linux offline, one run per configuration, same pinned inputs as above. Each pair used the updated capture driver. For Kansas, compare the earlier server at `97c16cc` with these changes and DRIVE enabled. Both used BATCH, PACKS, DIRECT, OUTPUT, REUSE and PLANS with the same 12-plan pack. GROUND and DEFER_PHOTO stayed off. First run north from 38.85, -98.2 with `--small --drive-at 48 --drive 100 --speed 20 --heading 0 --timeout 183`. Restart each server with its own populated cache and repeat the first kilometre with `--drive-at 40 --drive 100 --speed 10 --heading 0 --timeout 177`, candidate first. Use the [offline setup](#repeating-the-reuse-tests) and omit `--rebuild`. CPU seconds sum the server process tree. Gross decimal MB include cancelled writes. Timestamps are rounded to the nearest available resource sample. Tests overlapped on a shared machine, so avoid interpreting individual wall times as speedups.
+
+| Kansas | 2 km previous | 2 km DRIVE | Return previous | Return DRIVE |
+| --- | ---: | ---: | ---: | ---: |
+| First graded block (s) | 7.15 | 5.69 | 22.63 | 5.63 |
+| Motion CPU (s) | 86.22 | 73.53 | 15.75 | 29.46 |
+| Motion writes (MB) | 309.74 | 228.98 | 110.56 | 107.85 |
+| Motion write calls | 18,135 | 14,605 | 5,717 | 5,350 |
+| Total CPU (s) | 149.36 | 137.70 | 43.13 | 53.37 |
+| Total writes (MB) | 495.09 | 408.49 | 201.64 | 214.81 |
+
+* On the 2 km drive, finished distant tile records fell from 596 to 270 (85.55 to 36.03 MB of payload). The six cached base photos totalled 25.52 MB on both sides. Logged failures for five missing distant tile keys fell from 872 to 37. Both captures reached the edge of the available offline elevation and timed out. Heights matched across all six shared blocks. A refreshed photo corrected 30 of the first block's 1,048,576 materials (17 lawn to dirt and 13 back). The other five grids matched. All 94 shared road surfaces and six arrival terrain renders matched. Full scenes and earlier views differed while tiles loaded.
+* Both return drives settled with all 37 road tiles. All four shared terrain grids, 66 surfaces and 12 isolated terrain renders matched. Both Kansas comparisons found unchanged floor, road and headroom. Both versions flagged eight terrain edge steps over 0.75 m on the first trip and 18 on the return. Rebuilding on a return visit cost more CPU and increased total writes. Keep DRIVE off for routes you often revisit.
+* To isolate retention cost, seven alternating pairs wrote the same 48 already-built test tiles at three levels. Median CPU for writing fell from 211.52 to 159.61 ms and gross writes from 11.38 to 5.30 MB. All 48 game meshes were byte-identical. This excludes generation, streaming and the cost of later reuse.
+
+### Manhattan detail and limits
+
+Use the same switches with the 3 km view and 6 GB city setup at 40.7111, -74.0044, with `--drive-at 95 --drive 50 --speed 11 --heading 28`. All these runs read 16 of 16 LiDAR cells and used z16 terrain. The offline archive lacks DEM tile `15/9648/12316`. Keep incomplete plans out of the pack even when this means a later generation attempt.
+
+* With `--timeout 170`, the previous server generating plans and the updated server with DRIVE and a local 8-plan pack reached graded terrain at 61.77 and 28.86 seconds. The initial preview took 12.15 and 14.08 seconds. CPU through grading fell from 149.28 to 76.30 seconds and gross writes to that point from 564.28 to 241.48 MB. Motion writes fell from 74.80 to 44.04 MB, while motion CPU rose from 78.73 to 84.78 seconds. Total CPU rose from 363.35 to 425.60 seconds and writes fell from 766.08 to 726.06 MB. At cutoff 6 versus 8 of 36 roads were ready. This compares the combined changes, including pre-generation.
+* To isolate photo timing, replay the [late photo test](#replaying-a-late-photo) on the earlier city capture. Five runs using the same decoded image for both paths corrected 441,522 and 455,728 samples on two blocks. The late terrain file and changed masks matched the early ones byte for byte. JPEG decoding changes the input compared with the direct worker RGB. This is why the counts differ from the earlier 446,374-sample observation.
+* With `--timeout 235` and the updated server on **both** sides, generating plans versus reading the pack gave 99.20 versus 37.71 seconds to grading and 8 versus 19 ready road tiles out of 36. Motion CPU rose from 89.32 to 165.84 seconds, gross motion writes from 118.35 to 146.11 MB, total CPU from 401.91 to 772.62 seconds and total writes from 723.33 to 901.64 MB. A separate packed pass competing with the test suite took 208.11 seconds to grading and finished only three road tiles. These are different amounts of work. There is no reliable whole-drive speedup here.
+* The two shared blocks matched at every height sample. The starting terrain file matched at first grading and again after the same photo revision corrected 16,313 samples. The packed run then rebuilt both blocks after gas station pads arrived. The final photos were different. Final material counts differed at 859 and 414 of 1,048,576 samples respectively, including changes to asphalt. Full-scene parity is unproven. Both captures flagged 32 terrain-edge steps over 0.75 m. WorldLab flagged three versus five low road surfaces and two high ones on each side. These checks include sidewalks and missing tiles can affect them. Resolve coverage and check the same fully loaded ground against independent elevations before claiming better absolute accuracy. No geometry was simplified for storage.
