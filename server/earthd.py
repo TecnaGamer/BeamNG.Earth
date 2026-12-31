@@ -6458,8 +6458,11 @@ class Server:
                 self.base_pending[key] = pending
             stale.add(key)
             return
+        # (by its whole record: a change judged before gen may have been taken off the list by a photo that never came to
+        # this entry, base_refresh's done while it was out of hm. What is no longer kept was judged then)
         gen0, drawn = info.get("snowDrawn") or (gen, None)
-        if self.near_visual == "detail" and Server._snow_block_since(self, max(gen0, gen), key, drawn):
+        kept = min(getattr(self, "snow_hist", None) or (gen + 1,)) - 1
+        if self.near_visual == "detail" and Server._snow_block_since(self, max(gen0, min(gen, kept)), key, drawn):
             Server._base_snow_list(self, key, info)
 
     def snow_short_probe(self):
