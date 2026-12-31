@@ -416,6 +416,7 @@ impl Inner {
         } else if board.threads == 0 {
             board.queue.clear();
             board.flights.insert(want, Some((false, now)));
+            return false;
         }
         true
     }

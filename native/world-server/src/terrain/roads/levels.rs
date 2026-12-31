@@ -3,7 +3,7 @@
 #[path = "cut.rs"]
 mod cut;
 #[path = "../../../../earthfast/src/levels/ranges.rs"]
-mod ranges;
+pub(super) mod ranges;
 pub(super) use {cut::endpoint, ranges::np_sum};
 
 use ranges::{BRIDGE, TUNNEL};

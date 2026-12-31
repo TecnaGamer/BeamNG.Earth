@@ -958,53 +958,6 @@ fn segment_crossings_scan<const RAIL_RUNS: bool>(pa: numpy::ndarray::ArrayView2<
     }
 }
 
-/// (line index, arc m along ma, sin of the angle) where each of the polylines ga (gs (L + 1,): where each begins,
-/// the last: its length) crosses polyline ma; per line, per segment of ma, per segment of the line in order:
-/// numpy's float64 arithmetic of the Python it replaced (roads._bridge_reach's crossings, 2026-10-25;
-/// levelrules.rs).
-pub(crate) fn seg_hits_core(ma: &[[f64; 2]], ga: &[[f64; 2]], gs: &[usize]) -> Vec<(usize, f64, f64)> {
-    let nm = ma.len();
-    let ng = gs.len().saturating_sub(1);
-    let mut out = Vec::new();
-    if nm < 2 { return out; }
-    let mut sm = vec![0.0f64; nm];
-    for k in 1..nm {
-        sm[k] = sm[k - 1] + (ma[k][0] - ma[k - 1][0]).dhypot(ma[k][1] - ma[k - 1][1]);
-    }
-    let (mut mx0, mut my0, mut mx1, mut my1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for k in 0..nm {
-        mx0 = mx0.min(ma[k][0]); mx1 = mx1.max(ma[k][0]);
-        my0 = my0.min(ma[k][1]); my1 = my1.max(ma[k][1]);
-    }
-    for g in 0..ng {
-        let (j0, j1) = (gs[g], gs[g + 1]);
-        if j1 < j0 + 2 { continue; }
-        let (mut gx0, mut gy0, mut gx1, mut gy1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for k in j0..j1 {
-            gx0 = gx0.min(ga[k][0]); gx1 = gx1.max(ga[k][0]);
-            gy0 = gy0.min(ga[k][1]); gy1 = gy1.max(ga[k][1]);
-        }
-        if gx1 < mx0 || gx0 > mx1 || gy1 < my0 || gy0 > my1 { continue; }
-        for k in 0..nm - 1 {
-            let (px, py_) = (ma[k][0], ma[k][1]);
-            let (rx, ry) = (ma[k + 1][0] - px, ma[k + 1][1] - py_);
-            for n in j0..j1 - 1 {
-                let (cx, cy) = (ga[n][0], ga[n][1]);
-                let (sx, sy) = (ga[n + 1][0] - cx, ga[n + 1][1] - cy);
-                let den = rx * sy - ry * sx;
-                if !(den.abs() > 1e-12) { continue; }
-                let (wx, wy) = (cx - px, cy - py_);
-                let t = (wx * sy - wy * sx) / den;
-                let u = (wx * ry - wy * rx) / den;
-                if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
-                    let sin = den.abs() / (rx.dhypot(ry) * sx.dhypot(sy)).max(1e-12);
-                    out.push((g, sm[k] + t * (sm[k + 1] - sm[k]), sin));
-                }
-            }
-        }
-    }
-    out
-}
 
 /// roads._under_decks: which points (xy (k, 2), road heights z (k,)) lie under a bridge deck: per deck chunk (its
 /// points pts (n, 3) one chunk after another, starts (C + 1,)), the point's nearest segment (the first of equals, as
@@ -1215,31 +1168,6 @@ fn clip_polyline<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, x0: f64,
     (numpy::ndarray::Array2::from_shape_vec((n, dim), data).unwrap().into_pyarray(py), starts.into_pyarray(py))
 }
 
-/// Which points p lie within (tx, ty) of a target t along both axes (a box test, through a grid of the targets):
-/// roads._skew_decks' pre-check of the features' ends against the bridges' ends (lon / lat; levelrules.rs).
-pub(crate) fn ends_near_core(p: &[[f64; 2]], t: &[[f64; 2]], tx: f64, ty: f64) -> Vec<bool> {
-    let n = p.len();
-    if t.is_empty() || !(tx > 0.0 && ty > 0.0) { return vec![false; n]; }
-    let mut map: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
-    for (j, q) in t.iter().enumerate() {
-        let (x, y) = (q[0], q[1]);
-        if !(x.is_finite() && y.is_finite()) { continue; }
-        map.entry(((x / tx).floor() as i64, (y / ty).floor() as i64)).or_default().push(j);
-    }
-    (0..n).map(|i| {
-        let (x, y) = (p[i][0], p[i][1]);
-        if !(x.is_finite() && y.is_finite()) { return false; }
-        let (kx, ky) = ((x / tx).floor() as i64, (y / ty).floor() as i64);
-        for gx in kx - 1..=kx + 1 {
-            for gy in ky - 1..=ky + 1 {
-                if let Some(v) = map.get(&(gx, gy)) {
-                    if v.iter().any(|&j| (t[j][0] - x).abs() <= tx && (t[j][1] - y).abs() <= ty) { return true; }
-                }
-            }
-        }
-        false
-    }).collect()
-}
 
 /// roads._deck_crossings: (i, j, arc on i, arc on j) where polylines i < j cross away from their end points.
 /// pts (n, 2) all lines one after another, starts (L + 1,) where each begins (the last: n). The pairs whose boxes

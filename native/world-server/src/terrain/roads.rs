@@ -3,6 +3,7 @@
 pub mod attributes;
 pub mod bends;
 mod connectors;
+pub mod decks;
 pub mod dimensions;
 pub mod europe;
 pub mod flow;

@@ -5,31 +5,7 @@
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
-use crate::dm::Dm;
-
-/// Arc positions along polyline a (with arc lengths sa) where it crosses polyline b, and the sine of the angle there.
-fn hits(a: &[[f64; 2]], sa: &[f64], b: &[[f64; 2]]) -> Vec<(f64, f64)> {
-    let mut out = Vec::new();
-    for i in 0..a.len().saturating_sub(1) {
-        let (p, r) = (a[i], [a[i + 1][0] - a[i][0], a[i + 1][1] - a[i][1]]);
-        let rl = (r[0] * r[0] + r[1] * r[1]).sqrt().max(1e-12);
-        for j in 0..b.len().saturating_sub(1) {
-            let (q, t) = (b[j], [b[j + 1][0] - b[j][0], b[j + 1][1] - b[j][1]]);
-            let den = r[0] * t[1] - r[1] * t[0];
-            if den.abs() < 1e-12 {
-                continue;
-            }
-            let u = ((q[0] - p[0]) * t[1] - (q[1] - p[1]) * t[0]) / den;
-            let v = ((q[0] - p[0]) * r[1] - (q[1] - p[1]) * r[0]) / den;
-            if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
-                let tl = (t[0] * t[0] + t[1] * t[1]).sqrt().max(1e-12);
-                let sin = (den / (rl * tl)).abs();
-                out.push((sa[i] + u * (sa[i + 1] - sa[i]), sin));
-            }
-        }
-    }
-    out
-}
+use crate::levelrules::meet::{askew_reach, hits};
 
 /// Per sample of the line xy (arc lengths s) whether one of the roads (lines pts[starts[k]..starts[k + 1]], half
 /// widths halves[k]) crosses over it there: 1 within (half width + clear) / max(sin of the crossing angle, min_sin) of
@@ -129,12 +105,6 @@ pub fn tunnel_cover_roads<'py>(
     Ok(cover_roads_core(&l, None, 0.0, clear, min_sin, reach, min_gap, 0.0, None).into_pyarray(py))
 }
 
-/// How far along a tunnel (half width tube) a road of half width half reaches either side of where their centre lines
-/// cross at an angle of sine sin (at least min_sin).
-fn askew_reach(half: f64, tube: f64, sin: f64, min_sin: f64) -> f64 {
-    let sin = sin.clamp(min_sin, 1.0);
-    (half + tube * (1.0 - sin * sin).sqrt()) / sin
-}
 
 /// tunnel_cover_roads leaving out the roads crossing where the ground over the tunnel's floor (cover, per sample) is
 /// under min_cover: a road there is at the tunnel road's own level (a street the ramp leaves at grade), not over a
@@ -391,112 +361,8 @@ fn cover_roads_core(l: &Lines, cover: Option<&[f64]>, min_cover: f64, clear: f64
     k
 }
 
-/// roads.level_ranges: a road's tunnel ranges (lo, hi m along its line a, arc lengths s) grown at their portals over
-/// the ground roads crossing the road there (lines p[st[k]..st[k + 1]], half widths hw[k]; a crossing within prm[4] m
-/// of the other line's end is a junction, left out): a crossing whose carriageway and prm[0] m past it (along the
-/// road: / max(sin, prm[1])) reaches over a portal, within prm[2] m outside it, moves that portal past it, prm[3] m at
-/// most, never past the line's ends. OSM often ends an underpass's tunnel inside the carriageway over it: the
-/// portal's approach cut ran through the A-7's lanes near Malaga, a 2.7 m dip (GitHub #450). tube: the road's own half width
-/// (askew_reach). Pure (levelrules.rs).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn tunnel_reach_core(a: &[[f64; 2]], s: &[f64], ranges: &[[f64; 2]], p: &[[f64; 2]], st: &[usize],
-                                hw: &[f64], prm: &[f64], tube: f64) -> Vec<[f64; 2]> {
-    let (clear, min_sin, reach, grow, end_m) = (prm[0], prm[1], prm[2], prm[3], prm[4]);
-    let (shrink, min_len) = (prm[5], prm[6]);
-    let total = s.last().copied().unwrap_or(0.0);
-    let mut crossings = Vec::new();         // (arc on the road, half reach along it)
-    for r in 0..hw.len() {
-        let (b0, b1) = (st[r], st[r + 1].min(p.len()));
-        if b1 < b0 + 2 {
-            continue;
-        }
-        let (e0, e1) = (p[b0], p[b1 - 1]);
-        for (sc, sin) in hits(&a, &s, &p[b0..b1]) {
-            // (the crossing point, to tell a junction: the other line ends there)
-            let at = point_at(&a, &s, sc);
-            let d = |e: [f64; 2]| ((e[0] - at[0]).sq() + (e[1] - at[1]).sq()).sqrt();
-            if d(e0) < end_m || d(e1) < end_m {
-                continue;
-            }
-            crossings.push((sc, askew_reach(hw[r] + clear, tube, sin, min_sin)));
-        }
-    }
-    let mut out = vec![[0.0f64; 2]; ranges.len()];
-    for r in 0..ranges.len() {
-        let (lo0, hi0) = (ranges[r][0], ranges[r][1]);
-        let (mut lo, mut hi) = (lo0, hi0);
-        for &(sc, ext) in &crossings {
-            if sc >= lo0 - reach && sc - ext < lo0 {
-                lo = lo.min(sc - ext);
-            }
-            if sc <= hi0 + reach && sc + ext > hi0 {
-                hi = hi.max(sc + ext);
-            }
-        }
-        let (mut lo, mut hi) = (lo.max(lo0 - grow).max(0.0), hi.min(hi0 + grow).min(total));
-        // a portal inside the carriageway of a road running along the tunnel (not across it: the map's ground stretch
-        // of a service tunnel laid in a motorway's lanes, its portal there; the Gotthard road tunnel's service gallery
-        // at Goeschenen stood as an arch and a mound in the A2's lanes): moved into the tunnel until clear, at most
-        // shrink m; less than min_len of tunnel left: none (lo = hi)
-        let (lo_start, hi_start) = (lo, hi);
-        while lo < hi - min_len && lo - lo_start < shrink && alongside(a, s, lo, p, st, hw, clear, min_sin) {
-            lo += 1.0;
-        }
-        while hi > lo + min_len && hi_start - hi < shrink && alongside(a, s, hi, p, st, hw, clear, min_sin) {
-            hi -= 1.0;
-        }
-        if hi - lo <= min_len
-            && (alongside(a, s, lo, p, st, hw, clear, min_sin)
-                || alongside(a, s, hi, p, st, hw, clear, min_sin))
-        {
-            hi = lo;
-        }
-        out[r] = [lo, hi];
-    }
-    out
-}
 
-/// Does the point at arc t of polyline a lie inside the carriageway (half width + clear) of one of the lines p (starts
-/// st, half widths hw) running along a there (the sine of the angle under min_sin)?
-#[allow(clippy::too_many_arguments)]
-fn alongside(a: &[[f64; 2]], s: &[f64], t: f64, p: &[[f64; 2]], st: &[usize], hw: &[f64], clear: f64, min_sin: f64) -> bool {
-    let at = point_at(a, s, t);
-    let (t0, t1) = (point_at(a, s, (t - 1.0).max(0.0)), point_at(a, s, t + 1.0));
-    let (dx, dy) = (t1[0] - t0[0], t1[1] - t0[1]);
-    let dl = (dx * dx + dy * dy).sqrt();
-    if dl < 1e-9 {
-        return false;
-    }
-    let (ux, uy) = (dx / dl, dy / dl);
-    for r in 0..hw.len() {
-        let (b0, b1) = (st[r], st[r + 1].min(p.len()));
-        for j in b0..b1.saturating_sub(1) {
-            let (q, w) = (p[j], p[j + 1]);
-            let (ex, ey) = (w[0] - q[0], w[1] - q[1]);
-            let el2 = ex * ex + ey * ey;
-            if el2 < 1e-12 {
-                continue;
-            }
-            let u = (((at[0] - q[0]) * ex + (at[1] - q[1]) * ey) / el2).clamp(0.0, 1.0);
-            let d = ((q[0] + u * ex - at[0]).sq() + (q[1] + u * ey - at[1]).sq()).sqrt();
-            if d < hw[r] + clear && (ux * ey - uy * ex).abs() / el2.sqrt() < min_sin {
-                return true;
-            }
-        }
-    }
-    false
-}
 
-/// The point at arc length t along polyline a (arc lengths s).
-fn point_at(a: &[[f64; 2]], s: &[f64], t: f64) -> [f64; 2] {
-    for i in 0..a.len().saturating_sub(1) {
-        if t <= s[i + 1] || i + 2 == a.len() {
-            let f = ((t - s[i]) / (s[i + 1] - s[i]).max(1e-12)).clamp(0.0, 1.0);
-            return [a[i][0] + f * (a[i + 1][0] - a[i][0]), a[i][1] + f * (a[i + 1][1] - a[i][1])];
-        }
-    }
-    a.first().copied().unwrap_or([0.0, 0.0])
-}
 
 #[cfg(test)]
 mod street_tests {

@@ -156,12 +156,15 @@ impl<'a> Feature<'a> {
         }
     }
 
-    fn structure(&self, lanes: Option<u8>, divided: Option<Divided>) -> Spec<'a> {
+    fn structure(
+        &self,
+        lanes: Option<u8>,
+        divided: Option<Divided>,
+        room: Option<f64>,
+    ) -> Spec<'a> {
         let rules = passes::rules();
         let base = self.base(lanes, self.surface.surface.kind);
-        // Not yet: the least width of a one-way street's bridge (the layer
-        // does not say what is a bridge and how near a parallel one is).
-        let (mut sp, free) = base.structure(&rules, None);
+        let (mut sp, free) = base.structure(&rules, room);
         self.swedish(&mut sp, true);
         if let Some(d) = divided {
             sp.divided(&rules, free, d.median, d.direction.into(), f64::NAN);
@@ -312,7 +315,59 @@ impl<'s, 'a> Layer<'s, 'a> {
         divided: &[Option<Divided>],
         flow: impl FnOnce() -> Result<T, &'static str>,
     ) -> Result<Vec<Option<Spec<'a>>>, &'static str> {
-        if want.len() != self.features.len() || divided.len() != want.len() {
+        self.structures_with(want, divided, None, flow)
+    }
+
+    /// The bridges among them, each with the room it has beside the next
+    /// one-way bridge (Prepared::deck_rooms): a one-way street's deck has
+    /// a least width, a tunnel has none.
+    pub fn bridges<T: AsRef<[Correction]>>(
+        &self,
+        want: &[bool],
+        divided: &[Option<Divided>],
+        rooms: &[f64],
+        flow: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<Vec<Option<Spec<'a>>>, &'static str> {
+        self.structures_with(want, divided, Some(rooms), flow)
+    }
+
+    /// Every road's width as a structure, whose ranges are not yet known:
+    /// a deck by bridge (Prepared::on_bridge), else as a tunnel's.
+    pub fn deck_widths<T: AsRef<[Correction]>>(
+        &self,
+        bridge: &[bool],
+        rooms: &[f64],
+        flow: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<Vec<Option<f64>>, &'static str> {
+        if bridge.len() != self.features.len() || rooms.len() != bridge.len() {
+            return Err("deck count differs from layer");
+        }
+        let selected: Vec<_> = (self.features.iter().enumerate())
+            .filter_map(|(i, f)| f.attributes.eligible.then_some(i))
+            .collect();
+        let counts = junctions::lane_counts(&self.lanes, &selected, self.segments, flow)?;
+        let rules = passes::rules();
+        let mut out = vec![None; bridge.len()];
+        for (i, lanes) in selected.into_iter().zip(counts) {
+            let f = &self.features[i];
+            let base = f.base(lanes, f.surface.surface.kind);
+            let room = bridge[i].then_some(rooms[i]);
+            out[i] = Some(base.structure(&rules, room).0.width);
+        }
+        Ok(out)
+    }
+
+    fn structures_with<T: AsRef<[Correction]>>(
+        &self,
+        want: &[bool],
+        divided: &[Option<Divided>],
+        rooms: Option<&[f64]>,
+        flow: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<Vec<Option<Spec<'a>>>, &'static str> {
+        if want.len() != self.features.len()
+            || divided.len() != want.len()
+            || rooms.is_some_and(|r| r.len() != want.len())
+        {
             return Err("structure spec count differs from layer");
         }
         let selected: Vec<_> = self
@@ -324,7 +379,7 @@ impl<'s, 'a> Layer<'s, 'a> {
         let counts = junctions::lane_counts(&self.lanes, &selected, self.segments, flow)?;
         let mut out = vec![None; want.len()];
         for (i, lanes) in selected.into_iter().zip(counts) {
-            out[i] = Some(self.features[i].structure(lanes, divided[i]));
+            out[i] = Some(self.features[i].structure(lanes, divided[i], rooms.map(|r| r[i])));
         }
         Ok(out)
     }

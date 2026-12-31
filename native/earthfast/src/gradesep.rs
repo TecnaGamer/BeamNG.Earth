@@ -3,6 +3,7 @@
 //! ground lines with where to read the ground on each side (gradesep_candidates), then, with those heights, the
 //! bridge spans on the upper lines (gradesep_spans). Pure and deterministic for a given input order.
 use crate::dm::Dm;
+pub(crate) use crate::levelrules::meet::np_interp;
 
 use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
@@ -624,46 +625,6 @@ pub fn gradesep_spans<'py>(
     out.into_pyarray(py)
 }
 
-/// numpy's interp for one x over increasing xp (binary search for the last xp[j] <= x; x at xp[j] exactly: fp[j]; the
-/// slope form, tried from the other end when it is NaN; below xp[0]: fp[0], above or at the last: fp[last]).
-pub(crate) fn np_interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
-    let n = xp.len();
-    if n == 0 {
-        return f64::NAN;
-    }
-    if x.is_nan() {
-        return x;
-    }
-    if !(x >= xp[0]) {
-        return fp[0];
-    }
-    if !(x < xp[n - 1]) {
-        return fp[n - 1];
-    }
-    // (the last j with xp[j] <= x, x < xp[n - 1]: j < n - 1)
-    let (mut lo, mut hi) = (0usize, n - 1);
-    while hi - lo > 1 {
-        let mid = (lo + hi) / 2;
-        if xp[mid] <= x {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let j = lo;
-    if x == xp[j] {
-        return fp[j];
-    }
-    let slope = (fp[j + 1] - fp[j]) / (xp[j + 1] - xp[j]);
-    let mut r = slope * (x - xp[j]) + fp[j];
-    if r.is_nan() {
-        r = slope * (x - xp[j + 1]) + fp[j + 1];
-        if r.is_nan() && fp[j] == fp[j + 1] {
-            r = fp[j];
-        }
-    }
-    r
-}
 
 /// gradesep._cut: the part of polyline xy between fractions a < b of its length (xy[:1] when it has none).
 fn cut(xy: &[[f64; 2]], a: f64, b: f64) -> Vec<[f64; 2]> {
