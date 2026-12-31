@@ -40,12 +40,12 @@ pub(super) fn country(p: SnowParams, size: f64, v: Array2<u8>, ice: (i32, i32), 
     }
 }
 
-/// The ground under country()'s square and 240 m past it: heights of (x east, y north) m from its middle, about
+/// The ground under country()'s square, WOOD_LOW_M and more past it: heights of (x east, y north) m from its middle, about
 /// `step` m apart.
 fn ground(size: f64, step: f64, height: impl Fn(f64, f64) -> f64) -> Ground {
     let n = ((size + 480.0) / step).ceil() as usize + 1;
     let at = |k: usize| -0.5 * size - 240.0 + k as f64 * step;
-    Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| height(at(i), at(j))), (at(0), at(0), step), 0.0, |_, _| 0.0)
+    Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| height(at(i), at(j))), at(0), at(0), step)
 }
 
 /// The pack cell (row, column) of a grid of dim cells in which texel (i, j) of a px texture of country() lies.
@@ -313,23 +313,21 @@ mod tests {
         let mut r = Random(3);
         let mut q = || r.next(1001) as f64 / 1000.0;
         for _ in 0..20000 {
-            let (share, near, body, full) = (q(), q(), q(), if q() < 0.5 { 0.0 } else { q() });
+            let (share, near, body) = (q(), q(), q());
             let mut photo = || WaterPhoto { dim: q(), hue: q(), gr: q() * 0.3 - 0.1, gb: q() * 0.3 - 0.1, cvar: q() * 0.3, rel: q() * 1.5 };
-            let (water, lake, still) = pack_water(share, near, body, full, &photo());
-            assert_eq!(still, pack_water(share, near, body, full, &photo()).2, "a lake by its body, whatever the photo shows");
+            let (water, lake, still) = pack_water(share, near, body, &photo());
+            assert_eq!(still, pack_water(share, near, body, &photo()).2, "a lake by its body, whatever the photo shows");
             assert!((0.0..=1.0).contains(&water) && (water..=1.0).contains(&lake) && (0.0..=1.0).contains(&still));
             let frozen = q();
             let (ice, open) = water_split(water, lake, still, frozen);
             assert!(ice >= 0.0 && open >= 0.0 && ice + open <= 1.0 + 1e-12);
             assert!(ice + open >= water - 1e-12, "water that is neither ice nor open");
-            assert!((ice + open - (water + (lake - water) * still)).abs() < 1e-12, "a lake is as far water open as frozen");
-            assert!(water >= full && open <= lake + 1e-12 && (still * frozen < 1.0 || open == 0.0));
-            assert_eq!(water_split(water, water, still, frozen).1, water * (1.0 - still * frozen), "the map's water, to the bit");
+            assert!(open <= water && (still * frozen < 1.0 || open == 0.0));
             assert_eq!(water_split(water, lake, 1.0, 1.0), (lake, 0.0), "a frozen lake has no open water");
             assert_eq!(water_split(water, lake, 0.0, 1.0), (0.0, water), "a river no ice");
-            // a wood in it (Ground::wood takes it off the lake): the less ice and the less open water for it
+            // a wood in it (Ground::wood takes it off the lake): the less ice for it, the open water as it was
             let (less, same) = water_split(water, lake * (1.0 - q()), still, frozen);
-            assert!(less <= ice && (0.0..=open).contains(&same));
+            assert!(less <= ice && same == open);
         }
     }
 
@@ -768,10 +766,9 @@ mod tests {
     }
 
     #[test]
-    fn a_lake_asks_for_woods_and_a_river_for_none() {
+    fn an_open_lake_and_a_river_ask_for_no_wood() {
         let islands = [(-900.0, 400.0, 200.0, 6.0)];
-        // (the wood of an open lake is land too, where the heights tell it)
-        assert_ne!(lake_with(&islands, 200, 0, WOOD, 45.0, None), lake_with(&islands, 200, 0, WOOD, 120.0, None));
+        assert_eq!(lake_with(&islands, 200, 0, WOOD, 45.0, None), lake_with(&islands, 200, 0, WOOD, 120.0, None));
         // a river of 0.4 water through wooded banks 10 m up: no still water, so nothing asks
         let size = 6000.0;
         let v = Array2::from_shape_fn((N, N), |(j, _)| if j == 30 { 100 } else { 0 });
@@ -815,14 +812,13 @@ mod tests {
     fn a_full_cell_is_water_whatever_its_colour() {
         for water in [PALE, TEAL, [99, 128, 113], [235, 236, 238]] {
             let (v, img) = coloured(243, 243, water);
-            let (open, frozen) = (draw(9000.0, &v, 0, &img), draw(9000.0, &v, 8, &img));
+            let open = draw(9000.0, &v, 0, &img);
             let lake = |c: (usize, usize)| (21..39).contains(&c.0) && (21..39).contains(&c.1);
             for ((i, j, ch), &x) in open.indexed_iter() {
                 if lake(cell_of(9000.0, PX, (N, N), i, j)) {
                     assert!(x < water[ch], "{water:?} at {i} {j}: {x}");
                 }
             }
-            assert!(mean(&frozen, 9000.0, lake) > 220.0);
         }
         // where the cells are part land the photo decides: a pale field in them is no water
         let (v, img) = coloured(180, 180, PALE);
@@ -848,28 +844,6 @@ mod tests {
     }
 
     #[test]
-    fn an_island_in_an_open_lake_is_land() {
-        // wooded in cells of any share, bare in full ones: what stands out of the lake takes the land's snow, its lake is dark
-        let islands = [(-900.0, 400.0, 200.0, 6.0), (700.0, -500.0, 350.0, 12.0)];
-        for (share, colour) in [(130, WOOD), (200, WOOD), (243, WOOD), (243, SAND)] {
-            let open = lake_with(&islands, share, 0, colour, 45.0, None);
-            let land = lake_with(&islands, share, 0, colour, 45.0, Some(WATER_LAND));
-            let lake = texel(0.0, 1500.0);
-            assert!(top(&open, lake.0, lake.1) < 52, "{}", top(&open, lake.0, lake.1));
-            for (x, y, _, _) in islands {
-                for (dx, dy) in [(0.0, 0.0), (80.0, 0.0), (0.0, -80.0)] {
-                    let (i, j) = texel(x + dx, y + dy);
-                    assert!((0..3).all(|ch| open[(i, j, ch)].abs_diff(land[(i, j, ch)]) <= 3), "share {share}, {colour:?}, {x} {y}");
-                }
-            }
-        }
-        // (the known limit: bare and no higher than the DEM tells from water, it is the lake's)
-        let low = lake_with(&[(700.0, -500.0, 60.0, 1.5)], 243, 0, SAND, 45.0, None);
-        let (i, j) = texel(700.0, -500.0);
-        assert!(top(&low, i, j) <= SAND[0] as i32);
-    }
-
-    #[test]
     fn a_teal_river_and_a_road_over_the_lake_are_as_the_photo_has_them() {
         // moving water in cells that are part land: green banks are as green, so its own gate stays (G - R)
         let size = 6000.0;
@@ -888,6 +862,24 @@ mod tests {
     }
 
     #[test]
+    fn an_open_lake_s_more_water() {
+        let mut r = Random(4);
+        let mut q = || r.next(1001) as f64 / 1000.0;
+        for _ in 0..20000 {
+            let (a, b, full, still, ice, wood) = (q(), q(), q(), q(), q(), q());
+            let (water, lake) = (a.min(b), a.max(b));
+            let more = open_more(water, lake, full, still, ice);
+            let (white, open) = water_split(water, lake * (1.0 - wood), still, ice);
+            assert!(more >= 0.0 && white + open + more <= 1.0 + 1e-12);
+            assert_eq!(open_more(water, lake, full, 1.0, 1.0), 0.0, "a frozen lake as it was");
+            assert_eq!(open_more(water, lake, 0.0, still, 1.0), 0.0, "under full ice only full cells that are no lake's");
+            assert_eq!(open_more(water, water, 0.0, still, ice), 0.0, "the first rule's water as it was");
+            assert_eq!(open_more(water, lake, 0.0, 0.0, 0.0), 0.0, "a river by the first rule");
+            assert!((water + open_more(water, lake, full, 1.0, 0.0) - lake.max(full)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
     fn a_wood_is_told_by_its_place_and_its_colour() {
         // a point, its colour and the heights round it: nothing of the texture's, not its corner nor its size
         let islands = [(-100.0, 60.0, 260.0, 7.0), (1500.0, 40.0, 180.0, 5.0), (-1400.0, -1500.0, 500.0, 9.0)];
@@ -897,7 +889,7 @@ mod tests {
             // (the same nodes, those round its own quarter alone)
             let all = ground(6000.0, 45.0, h);
             let (at, n) = (all.x0 + 60.0 * all.step, 50);
-            Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| h(at + i as f64 * 45.0, at + j as f64 * 45.0)), (at, at, 45.0), 0.0, |_, _| 0.0)
+            Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| h(at + i as f64 * 45.0, at + j as f64 * 45.0)), at, at, 45.0)
         });
         let (mut r, mut woods) = (Random(8), 0);
         for _ in 0..4000 {
@@ -911,58 +903,7 @@ mod tests {
         }
         assert!(woods > 50, "{woods}");
         assert!(whole.wood(-100.0, 60.0, colour(WOOD)) == 1.0 && whole.wood(700.0, 700.0, colour(WOOD)) == 0.0);
-        assert_eq!(ground(6000.0, 200.0, h).known, 0.0, "heights too far apart to tell");
-    }
-
-    #[test]
-    fn the_ground_is_told_at_the_same_nodes_from_any_grid() {
-        let islands = [(-100.0, 60.0, 260.0, 7.0), (500.0, 340.0, 180.0, 5.0)];
-        let made = |step: f64| {
-            let n = (2048.0 / step) as usize + 1;
-            let at = |k: usize| k as f64 * step - 1024.0;
-            Ground::new(&Array2::from_shape_fn((n, n), |(j, i)| 120.0 + island_height(&islands, at(i), at(j))),
-                        (-1024.0, -1024.0, step), 0.0, |_, _| 0.0)
-        };
-        let all = [made(8.0), made(16.0), made(32.0)];
-        for g in &all {
-            assert_eq!((g.step, g.known, g.rise.dim()), (32.0, 1.0, (65, 65)));
-            assert!(g.rise == all[0].rise && g.rise.iter().any(|&r| r > 4.0));
-        }
-        assert_eq!((made(64.0).step, made(128.0).known, made(256.0).known), (64.0, 1.0, 0.0));
-    }
-
-    #[test]
-    fn a_far_lake_is_level() {
-        // 60 km from the anchor the frame's z of a lake falls by 9 m a km: by its height above the sea nothing of it rises
-        let drop = |x: f64, y: f64| (x * x + y * y) / (2.0 * 6371000.0);
-        let (x0, y0) = (60000.0, 1000.0);
-        let u = Array2::from_shape_fn((65, 65), |(j, i)| 100.0 - drop(x0 + i as f64 * 64.0, y0 + j as f64 * 64.0));
-        let most = |g: Ground| g.rise.iter().fold(0.0, |m: f64, &r| m.max(r));
-        assert_eq!(most(Ground::new(&u, (x0, y0, 64.0), 0.0, drop)), 0.0);
-        assert!(most(Ground::new(&u, (x0, y0, 64.0), 0.0, |_, _| 0.0)) > 0.4);
-    }
-
-    #[test]
-    fn water_by_a_carved_shore_is_no_land() {
-        // the far tiles' mapped lakes are carved into the grid (seacarve: 0.15 a m from the shore, 4 m at most): the strip
-        // by the shore lies above the lake's floor, and is water all the same; the land behind it is land
-        for step in [8.0, 16.0, 32.0] {
-            for shift in [0.0, 5.0, 11.0, 27.0] {
-                let n = (2048.0 / step) as usize + 1;
-                let x0 = -1024.0 - shift;
-                let h = |x: f64| if x < 0.0 { 100.0 - (-x * 0.15).min(4.0) } else { 100.0 + 0.1 * x };
-                let u = Array2::from_shape_fn((n, n), |(_, i)| h(x0 + i as f64 * step));
-                let made = |sunk: f64| Ground::new(&u, (x0, -1024.0, step), sunk, |_, _| 0.0);
-                let (told, not) = (made(4.0), made(0.0));
-                let strip = (1..60).map(|k| -(k as f64));
-                for x in strip.clone() {
-                    assert_eq!(told.out_of_water(x, 3.0), 0.0, "{x} {step} {shift}");
-                    assert_eq!(told.wood(x, 3.0, (WOOD[0] as f64, WOOD[1] as f64, WOOD[2] as f64)), 0.0);
-                }
-                assert!(strip.map(|x| not.out_of_water(x, 3.0)).fold(0.0, f64::max) > 0.3, "{step} {shift}: the strip is there");
-                assert!((60..200).all(|x| told.out_of_water(x as f64, 3.0) > 0.99));
-            }
-        }
+        assert_eq!(ground(6000.0, 120.0, h).known, 0.0, "heights too far apart to tell");
     }
 
     #[test]
@@ -1366,21 +1307,20 @@ mod tests {
 
     #[test]
     fn heights_say_nothing_where_none_are_read() {
-        // a texture whose pack has no lake in it (lakes_in, as snowcover.spec_for_box puts it together): the heights are nothing
-        // to the look, so it never reads them
+        // a texture whose pack has no lake that these tables freeze (lakes_in, as snowcover.spec_for_box puts it together): the
+        // heights are nothing to the look, so it never reads them
         let size = 6000.0;
         let half = 0.5 * size / 111320.0;
         let box_ = (AT.0 - half, AT.1 - half / AT.0.to_radians().dcos(), AT.0 + half, AT.1 + half / AT.0.to_radians().dcos());
         let mut r = Random(31);
         let mut no = 0;
-        for k in 0..120 {
-            // (every other one of rivers and brooks: no cell of it half water)
-            let v = shares(&mut r, 90).mapv(|x| if k % 2 == 0 { x / 4 } else { x });
+        for _ in 0..120 {
+            let v = shares(&mut r, 90);
             let img = photo(&mut r, size, 96, &v).mapv(|x| x.min(60));
             let ice = (8 * r.within(0, 1) as i32, 8 * r.within(0, 1) as i32);
             let mut look = country(params(), size, v, ice, Array2::from_elem((33, 33), 120.0));
             let (.., narrow, broad) = lakes_in(look.wsh.as_ref(), box_, 0.12);
-            if narrow || broad {
+            if (narrow && ice.0 > 0) || (broad && ice.1 > 0) {
                 continue;
             }
             let bare = look.apply_core(img.view(), None);
@@ -1388,7 +1328,7 @@ mod tests {
             assert_eq!(look.apply_core(img.view(), None), bare);
             no += (ice != (0, 0)) as usize;
         }
-        assert!(no > 30, "{no}");
+        assert!(no > 5, "{no}");
     }
 
     #[test]
@@ -1402,7 +1342,7 @@ mod tests {
         assert_eq!(h, GOLDEN, "the lakes' drawing changed (or this platform draws it differently)");
     }
 
-    const LAKES: u64 = 13261394339703739392;
+    const LAKES: u64 = 16349108563132324595;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
     const GOLDEN: u64 = 2435466772393123087;
 }

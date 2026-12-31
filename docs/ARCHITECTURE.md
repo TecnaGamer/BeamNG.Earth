@@ -1816,7 +1816,7 @@ position; vehicles see water they drive into, but not water that appears around 
   be: no texture is without the window its neighbour has. The widest any asks for is 1968 cells, the most 390 x 1508
   (`WATER_WIDE_MAX` is past that; `test_no_texture_is_without_its_window` asks for every level, zoom and latitude). It is
   read and summed a part at a time (`WATER_PART`), its rows cut to the pack's own, 80 north to the equator, before anything is
-  read; a texture past those has no window and reads nothing. So north of 80 N a texture goes
+  read; a texture past those has no window and reads nothing, no heights for its woods either. So north of 80 N a texture goes
   by the photo's own water, where it had "no data, so sea" before: an inland lake there can freeze. The first window of a
   global tile of zoom 4 can read up to 272 shards of the pack (430 ms and 48 MB on a made-up one), only for anchors very far
   north. Where a part cannot be read (no data there, as the sea has) the texture is drawn with all the ice there is and is not
@@ -1846,12 +1846,11 @@ position; vehicles see water they drive into, but not water that appears around 
   **One rule** (`pack_water`, `water_split`): a texel is asked once how far it is water, and its body how far it is still;
   what of the water is frozen is ice, the rest of it open, the rest of the texel land. Two tests, a loose one for open
   water and a strict one for ice, had left all between them dark: rings at the shores, cuts across bays, lines on photo
-  seams. A lake, open or frozen, is also what the photo has as dark as water and little greener than blue (`LAKE_GB`):
-  by the photo's G - R alone, which keeps green banks out of a river, a teal lake (Seneca, 0.094) was land and took the
-  land's patchy snow. And where the pack's cells are practically all water (`PACK_FULL`, 0.90 to 0.96, measured on 2.6
-  million texels of finished photos against the heights) a texel is water whatever its colour, a pale shallow one or a
-  glacial lake, unless the ground there stands out of the lake (`Ground::out_of_water`) or a road crosses it. The photo
-  decides only the cells that are part land. A texel whose cell has next to no
+  seams. Under ice a lake is also what the photo has as dark as water and little greener than blue (`LAKE_GB`), which
+  the snow would take for a wood. Open, such texels are water too (`open_more`; a teal lake such as Seneca had the land's
+  patchy snow), and where the pack's cells are practically all water (`PACK_FULL`, 0.90 to 0.96) every texel is, whatever its
+  colour; not under a road, nor without a snow table. No heights are asked for an open lake: a wood as dark as the lake, in
+  its cells, is drawn as the lake until it freezes. A texel whose cell has next to no
   water itself (`LAKE_SOME`) is no lake's: it is a brook or a wood's shade.
   **Woods in a lake's cells** (`Ground::wood`): an island or a wooded shore in a cell that is part water is as dark
   and as smooth in the summer photo as the lake, but it stands out of it. A texel is wood where the ground lies more
@@ -1864,17 +1863,18 @@ position; vehicles see water they drive into, but not water that appears around 
   which moves by whole ones, and are not blended across the lines 128 m apart on which any such photo can end. So what is
   decided at a texel is the same in every photo that has it, to its last row; the price is that a wood's soft edge is cut straight
   where it runs along such a line, up to half a block (4 texels) from where it was and as long as it runs there. Texels coarser than 10 m go by
-  the crowns' rule's colour, the mean of 5 x 5. Such a texel is
-  land, with the land's snow, whether the lake is frozen or open. A global tile's texels are measured in its own frame,
+  the crowns' rule's colour, the mean of 5 x 5. Once the lake freezes such a texel is
+  land, with the land's snow; as long as it is open nothing changes. A global tile's texels are measured in its own frame,
   so its snow is the same from every anchor and in a worker (`earthd.global_edge`, `Server.tile_where`).
-  The heights are the grid the texture is drawn over, as for its rock and snow, and nothing is read for them: its nodes
-  thinned to 60 m apart or less, as heights above the sea (`Ground::new`). Between 130 and 200 m the rule fades out, so
-  tiles of 4 to 8 km lose some narrow wooded islands and points to the lake, and those of 16 km all of them. Far tiles up
-  to level 2 have the mapped lakes carved in by up to 4 m (`seacarve`) and their textures no water mask: there the ground
-  has to stand that much higher over the lowest beside it (`Spec.sunk`), or the water along the shore were land. Told only
-  for a texture that can have a lake to draw, frozen or open, and no map mask (`Spec.woods`, from the pack's cells a
-  render blends; not the sea); a global tile's signature then names the elevation (`spec_for_square`), as the other
-  textures' keys do. Where the rule cannot tell (nodes too far apart, low ground, no green)
+  The heights are a read of their own (`snowcover.lake_ground`, an array: elevations 30 to 60 m apart, as far past the
+  texture as the 235 m need, `ground_pad`), for a far tile's own nodes are up to 350 m apart and end at its edge. They
+  are on the nodes of the tile's own square, whatever its gutter (a terrain block's: of its photo's square, not of the wider
+  grid its rock and snow are drawn with, `rockface.block_axes`): two tiles of a frame ask the same points, two global
+  tiles, each in its own frame, about the same; the four a zoom finer can read closer points and a finer DEM zoom, so
+  their shores can differ a little from their parent's. A texture wider than 15.4 km has them farther apart; the rule
+  fades out from 60 m on, and one wider than 25.6 km (drawn beyond roughly 20 to 40 km) has none. They are read only for
+  a texture that can have a frozen lake to draw and no map mask (`Spec.woods`, told with the spec from the pack's cells a
+  render blends and the ice in its tables; not the sea). Where the rule cannot tell (no heights, low ground, no green)
   the texel stays ice.
   **Across longitude 180:** `box_of` gives west > east there, and every window is cut from that box: the water share
   pack is read on both sides and joined, the leaf pack's and the snow field's columns wrap, and `look` counts its

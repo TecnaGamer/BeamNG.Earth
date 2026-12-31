@@ -6739,10 +6739,7 @@ class Server:
         water = near if px is None else Server._snow_draws_water(tile, px)
         # (a global tile's level is its zoom: its own size is its latitude's)
         level = snowcovermod.EQUATOR_M / 2 ** tile.z if isinstance(tile, farfield.GTile) else size
-        # (the mapped lakes are carved into a near tile's heights; a render without a water mask knows them by that alone)
-        carved = near and not water and self.sea is not None and tile.level <= seacarvemod.CARVE_MAX_LEVEL
-        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=roads, water=water, level_m=level, dem=not near,
-                                            sunk=seacarvemod.LAKE_DEPTH_CAP if carved else 0.0)
+        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=roads, water=water, level_m=level)
 
     def _base_pad_digest(self, anchor, cx, cy):
         """The gas station / frontage pads a block's photo is painted with (block_fuel_pads' box: surface.pad_digest,
@@ -7611,7 +7608,7 @@ class Server:
                                                      self.surface if roadsmod.ROADS_IN_GROUND else None,
                                                      self.road_widths, self.mapdata)
                 rgb = snowcovermod.apply_kept(snow, rgb, anchor.frame, x0, y0, size, U, xs[0], ys[0], step, road,
-                                              water)
+                                              water, snowcovermod.sampler(self))
             return rgb
 
         fast.require(564, "terrain base rendering")
@@ -9122,10 +9119,11 @@ class Server:
         masks = [] if masks is None else masks
         path = os.path.join(self.out_dir, texture)
         pads = self._pad_rings(pads)
+        heights = snowcovermod.sampler(self)       # (the ground round a frozen lake)
         if isinstance(photo, imagerymod.FarPhoto):
             frame, x0, y0, size = self.tile_where(anchor, tile)
             rock = rockfacemod.tile_inputs(frame, x0, y0, size, px, grid)
-            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow, pads))
+            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow, pads), heights)
             if isinstance(tile, farfield.GTile):
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not surfacemod.far_photo_roads(size, px):
@@ -9159,7 +9157,7 @@ class Server:
             g = None if grid is None else rockfacemod.tile_grid(grid, size, generated)
             rgb = snowcovermod.apply_kept(snow, rgb, frame, *sq, g, x0, y0,
                                           size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0,
-                                          *self.snow_masks(anchor, tile, px, snow, pads))
+                                          *self.snow_masks(anchor, tile, px, snow, pads), heights)
         return genground.write_far_dds(path, rgb, imagerymod.FAR_SRGB)
 
     def rock_faces(self, anchor, tile, px, rgb, grid):

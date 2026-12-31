@@ -44,7 +44,7 @@ MODE = (os.environ.get("BNE_SNOW", "") or ("real" if ON else "none")).strip().lo
 # spec is cut from a field)
 LOOK_VERSION = 5          # (2: W3's road zones; 3: road classes on every texture with painted roads; 5: S1's lake ice by
                           # height, a lake whole or not at all, by the water that joins it, the same in every texture of a
-                          # level; open lakes dark, whatever the photo's colour. 3 and 4 were the lake ice branch's own too)
+                          # level; the map's open lakes dark as the photo's. 3 and 4 were the lake ice branch's own too)
 GEO_N = 9               # nodes a side of the geodetic grid over a texture (lat, lon, curvature drop, snowline)
 FIELD_PAD_CELLS = 1     # cells past the square a spec holds (the texels near its edge blend with them)
 
@@ -238,15 +238,14 @@ def field_for(south, west, north, east):
 
 # field: (res, ci0, cj0, idx int32 (nj, ni), tables, counts) or None; leaf, wsh: the winter packs' grids round the box
 # (pack_grid: (values uint8, north, west, res, scale, nodata)) or None; credits: the data credits' ids of what it used
-Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry west woods lakes sunk",
-                  defaults=(None, None, frozenset(), None, False, b"", False, None, False, (True, True), 0.0))
+Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry west woods lakes",
+                  defaults=(None, None, frozenset(), None, False, b"", False, None, False, (True, True)))
 # (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K,
 # and whoever shows it marks it and draws it again once the read is whole (earthd.Server.snow_short_probe);
 # head: what sig hashes before the field, _sig; dry: without a water mask its lake ice is never read, snow_lakes_in;
 # west: its box's west longitude, which the field's and the packs' windows start from (look: nodes past the date line);
-# woods: it can have a lake of the pack's and a snow table: without a water mask look() tells the woods in it by the
-# texture's own height grid; it follows from the packs and the field, in sig, and so is the elevation's identity where the
-# texture's key has none (spec_for_square); sunk: how deep (m) that grid has the mapped lakes carved in (seacarve), 0: not;
+# woods: a lake can be frozen in it without a water mask, so look() reads the ground its woods are told by; it follows from
+# the packs and the field, both in sig;
 # lakes: (small, wide): which of the field's lake ice it reads, _ice_read's; told from the packs, so not in sig: drawn)
 
 # What a texture was drawn from, as whoever shows it keeps it with that texture (earthd.TileInfo.snow_drawn) and gives it
@@ -551,6 +550,16 @@ def _ice_read(win, small, wide, heights=None):
     return _merged(*win[:3], idx, tables, counts)
 
 
+def _has_ice(win):
+    """Has any table of a field window (_window) frozen (small, wide) lakes?"""
+    if win is None:
+        return False, False
+    tables, counts = win[4], win[5]
+    if tables.shape[2] == S1_COLS:
+        return tuple(bool(tables[:, :, k].any()) for k in (S1_SNOW_COLS, S1_SNOW_COLS + 1))
+    return (bool(counts[:, 16].any()),) * 2
+
+
 def _merged(res, ci0, cj0, idx, tables, counts):
     """A field window with its equal tables one (in the raster's order) and those of no cell of it gone."""
     first, keep, at = {}, [], {}
@@ -650,9 +659,9 @@ def spec_for_box(south, west, north, east, roads=True, water=True, level_m=None)
         small = wide = True
     if win is not None:
         win = _ice_read(win, True, wide, field.lake_heights(*box))
-    # (a lake of the pack's in it, frozen or open: what stands out of it is land. Without a snow table, permanent snow
-    # alone, the photo keeps the look it had: snowlook.rs asks the field too)
-    woods = win is not None and (narrow or broad)
+    # (a small lake, or a wide one's narrow end, with the small lakes' ice; a wide one with its own)
+    ice = _has_ice(win)
+    woods = narrow and ice[0] or broad and ice[1]
     spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, not small, west, woods, (True, wide))
     if not roads:
         spec = without_roads(spec)
@@ -718,33 +727,67 @@ def box_of(frame, x0, y0, size):
     return float(lat.min()), west, float(lat.max()), east
 
 
-# m: a square this wide has height nodes too far apart to tell woods by (snowlook.rs WOOD_NODES: 200 m, 64 cells a side)
-WOOD_SIDE_M = 12800.0
-
-
-def spec_for_square(frame, x0, y0, size, roads=True, water=True, level_m=None, dem=False, sunk=0.0):
-    """spec_for_box of a frame's square (None at once while winter is off: no geodesy); level_m None: its size. dem:
-    its texture's key does not name the elevation itself (a global tile's; the others hold mapdata.versions): the signature
-    does, where woods are told by it. sunk: Spec.sunk."""
+def spec_for_square(frame, x0, y0, size, roads=True, water=True, level_m=None):
+    """spec_for_box of a frame's square (None at once while winter is off: no geodesy); level_m None: its size."""
     if not ON or MODE == "none":
         return None
-    spec = spec_for_box(*box_of(frame, x0, y0, size), roads=roads, water=water, level_m=size if level_m is None else level_m)
-    if spec is None or not spec.woods:
-        return spec
-    if size >= WOOD_SIDE_M:
-        return spec._replace(woods=False)
-    if dem:
-        import mapdata
-        head = spec.head + repr(("dem", mapdata.dem_identity())).encode()
-        spec = spec._replace(sig=_sig(head, spec.field), head=head)
-    return spec._replace(sunk=sunk)
+    return spec_for_box(*box_of(frame, x0, y0, size), roads=roads, water=water, level_m=size if level_m is None else level_m)
 
 
-def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
+# The ground a frozen lake's woods are told by (snowlook.rs Ground: what rises out of the lake and is green in the photo is
+# no ice): heights at most this far apart (m), but no more than WOOD_NODES a side, so a wide texture's are farther (from
+# WOOD_STEP_MAX on: none). Its nodes are those of the tile's own square, its side halved and halved again, whatever gutter
+# the texture has: a tile and its neighbours read the same points, and see the same shore. Those of the four tiles a zoom
+# finer can be others (they may be closer together) and of another DEM zoom. Read apart from the texture's own height grid,
+# whose nodes are 4 to 350 m apart by its level and end at its edge
+WOOD_STEP_M = 60.0
+WOOD_STEP_MAX = 100.0
+WOOD_NODES = 256
+WOOD_LOW_M = 235.0          # snowlook.rs WOOD_LOW_M: how far round a texel the lowest ground is looked for
+WOOD_ZOOM_MAX = 14
+
+
+def sampler(state):
+    """The heights look() and its callers take: the DEM's sampler of a Server or a worker's state (None: it has no DEM)."""
+    return getattr(getattr(state, "dem", None), "sample", None)
+
+
+def ground_pad(gutter, step):
+    """How many heights `step` m apart a texture's ground needs past its tile's square: its gutter's (m), those its outermost
+    texel looks for the lowest ground in, and one more, for the blend of two."""
+    return int(np.ceil((gutter + WOOD_LOW_M) / step)) + 1
+
+
+def lake_ground(frame, square, foot, heights):
+    """(heights m [j north, i east], x0, y0, spacing) of the ground a texture over square (x0, y0, size) of frame looks at, on
+    the nodes of its tile's own square foot (x0, y0, size: the one its height grid is over), or None (a tile too wide).
+    heights: the DEM's sampler (lat, lon, zoom) -> m."""
+    fx, fy, side = foot
+    n = 1
+    while side / n > WOOD_STEP_M and n < WOOD_NODES:
+        n *= 2
+    step = side / n
+    if step >= WOOD_STEP_MAX:
+        return None
+    import dem
+    import heightmap
+    x0, y0, size = square
+    pad = ground_pad(max(fx - x0, fy - y0, x0 + size - fx - side, y0 + size - fy - side, 0.0), step)
+    k = (np.arange(n + 2 * pad + 1) - pad) * step
+    # (the DEM zoom with pixels no farther apart than these heights, or than a 128th of the side for a small tile: the
+    # 64-cell layout's mesh reads that one or a coarser; one for all of the frame. A global tile's side is that many pixels of
+    # some zoom to the last digits: a quarter past it, or two neighbours read two zooms)
+    zoom = dem.zoom_for(frame.lat0, 1.25 * min(step, side / 128), WOOD_ZOOM_MAX)
+    h, _ = heightmap.surface(frame, lambda la, lo: heights(la, lo, zoom), fx + k, fy + k)
+    return np.ascontiguousarray(h, np.float64), float(fx - pad * step), float(fy - pad * step), float(step)
+
+
+def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None, heights=None):
     """The earthfast.SnowLook of a texture over [x0, x0 + size]^2 of frame with height grid U (frame z, [j north from
     uy0, i east from ux0], spacing usp: its tile's own square, without a gutter, or a terrain block's photo and some metres
     round it, rockface.block_axes), or None (no spec / no heights). road: its
-    plow classes per texel (road_classes), or None."""
+    plow classes per texel (road_classes), or None. heights: the DEM's sampler for lake_ground, read only where the texture
+    can have a frozen lake to draw (Spec.woods) and no map mask (None: its woods are drawn as part of the lake)."""
     if spec is None:
         return None
     if getattr(spec, "short", False):   # (made without a pack it should have had: not kept, rule K)
@@ -784,14 +827,25 @@ def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
         field = (float(res), int(ci0), int(cj0), np.ascontiguousarray(idx, np.int32),
                  np.ascontiguousarray(tables, np.int32), np.ascontiguousarray(counts, np.int32))
 
-    # (the woods in its lakes are told by U itself, where the pack alone says where a lake is)
-    woods = float(spec.sunk) if spec.woods and water is None else None
+    ground = None
+    if heights is not None and water is None and getattr(spec, "woods", False):
+        try:
+            # (the tile's own square: the grid's, or the photo's where the grid goes past it. A block's photo moves by whole
+            # steps of its own square's nodes, and by none of its grid's, 8 m wider: the woods of a lake would move with it)
+            side = usp * (U.shape[1] - 1)
+            foot = (ux0, uy0, side) if side <= size else (x0, y0, size)
+            ground = lake_ground(frame, (x0, y0, size), foot, heights)
+        except Exception as e:      # (the woods white with the lake, this once: not kept, rule K)
+            import logging
+            import revisit
+            logging.getLogger("earthd.snowcover").debug("the ground round a lake: %s: %s", type(e).__name__, e)
+            revisit.fault(here=True)
     return fast._ef.SnowLook((float(x0), float(y0), float(size)), (frame.lat0, frame.lon0), U,
                              (float(ux0), float(uy0), float(usp)), geo, field, PARAMS,
                              None if road is None else np.ascontiguousarray(road, np.uint8),
                              None if water is None else np.ascontiguousarray(water, np.uint8),
                              getattr(spec, "leaf", None), getattr(spec, "wsh", None), getattr(spec, "trees", None),
-                             woods)
+                             ground)
 
 
 # Overture water (the map data's "water" layer): moving water stays open (a river, a canal, a stream: their current),
@@ -925,7 +979,7 @@ def road_classes(frame, x0, y0, size, px, surface, widths=None, pads=None):
     return np.where(np.asarray(m) >= ROAD_MASK_ON, PHOTO_ROAD_CLASS, 0).astype(np.uint8)
 
 
-def look_from_rock(spec, frame, rock, road=None, water=None):
+def look_from_rock(spec, frame, rock, road=None, water=None, heights=None):
     """look() from a far texture's rock inputs (rockface.tile_inputs: (U, (x0, y0, size, ux0, uy0, usp, lat, lon))).
     A spec whose look cannot be made (no heights, an error): None, and the texture is not kept (revisit.fault: its
     key says snow)."""
@@ -935,7 +989,7 @@ def look_from_rock(spec, frame, rock, road=None, water=None):
         if rock is None:
             raise ValueError("no height grid")
         U, (x0, y0, size, ux0, uy0, usp, _lat, _lon) = rock
-        sl = look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road, water)
+        sl = look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road, water, heights)
         if sl is None:
             raise ValueError("no look")
         return sl
@@ -947,17 +1001,17 @@ def look_from_rock(spec, frame, rock, road=None, water=None):
         return None
 
 
-def apply(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
+def apply(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None, heights=None):
     """rgb (px, px, 3) over [x0, x0 + size]^2 of frame with its snow, or rgb itself (no snow on it). road: its plow
-    classes (road_classes) or None."""
-    sl = look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road, water)
+    classes (road_classes) or None; heights: as look's."""
+    sl = look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road, water, heights)
     if sl is None:
         return rgb
     out = sl.apply(np.ascontiguousarray(np.asarray(rgb, np.uint8)[..., :3]))
     return rgb if out is None else out
 
 
-def apply_kept(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
+def apply_kept(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None, heights=None):
     """apply() for a texture that is kept under its spec's key: when its snow cannot be made (no heights, an error) it
     is shown without it and not kept (revisit.fault: its key says snow)."""
     if spec is None:
@@ -965,7 +1019,7 @@ def apply_kept(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road=None, wate
     try:
         if U is None:
             raise ValueError("no height grid")
-        return apply(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road, water)
+        return apply(spec, rgb, frame, x0, y0, size, U, ux0, uy0, usp, road, water, heights)
     except Exception as e:          # (the photo without its snow, this once)
         import logging
         import revisit
