@@ -13,6 +13,9 @@ search for the next frame. A sound frame whose job or fields are wrong is answer
 While a job runs, it may ask for files that the host then brings into the cache (Questions), 16 times at once:
   worker: {"n": n, "ask": k, "what": "files", "archive": "cells", "keys": [[14, x, y], ...]}, k counts up by one
   host:   {"n": n, "answer": k, "ok": true} (each has a file now) or {"n": n, "answer": k, "ok": false, "why": "..."}
+The archives: "cells", the build's map cells (cip.py); "base", "transportation", "buildings" and "places", the tiles of
+what the build leaves out (bnwt.py), whole squares of zoom 12 to 14; "worldcover", the ground cover (maprasters.py),
+[16, file, block]: its files counted from the north-west, 120 in a row, and the file's blocks as rangeread.py has them.
 
 Nothing that arrives can run code: a kind is looked up in KINDS, each field is checked (INIT, BUILD, SURVEY), and
 nothing is unpickled. The host names the files and removes them; this side only writes the ones it is told to, in the
@@ -20,6 +23,7 @@ session's folder. Offline only so far: a start with "offline": false is refused.
 """
 import errno
 import json
+import math
 import os
 import queue
 import re
@@ -124,7 +128,7 @@ def _send(f, data):
 
 
 class Lost(Exception):
-    """A map cell that the job needs cannot be had: no block is made without it."""
+    """Map data that the job needs cannot be had: no block is made without it."""
 
 
 class Questions:
@@ -519,27 +523,164 @@ def _ask_for_cells():
         except ValueError as e:
             raise damaged(key, e) from e
 
+    cip.Reader._read_squares, cip.Reader._cell_bytes, cip.Reader.has_section = read, cell_bytes, has_section
+    cip.decode_cell = decode_cell
+    _keep_nothing_short()
+    _ask_for_tiles()
+    _ask_for_cover()
+
+
+def _keep_nothing_short():
+    """What is stored for later blocks, unless something was given up here: it may be short of it. Every argument is
+    passed on. test_store_wrappers looks for assignments and does not see these: test_jobworker has its check."""
+    import blockcache
+    import plancache
+    import pools
+    import revisit
+    import roadlayercache
+
     def kept(store):
-        """Plans for the session's next workers, unless something was given up here: they may be short of it."""
         def guarded(*args, **kw):
             if _questions.lost is not None:
                 raise pools.Abandoned()
             return store(*args, **kw)
         return guarded
-    plancache.PlanCache.store = kept(plancache.PlanCache.store)
-    plancache.PlanCache.stage_store = kept(plancache.PlanCache.stage_store)
-    cip.Reader._read_squares, cip.Reader._cell_bytes, cip.Reader.has_section = read, cell_bytes, has_section
-    cip.decode_cell = decode_cell
+    for owner, name in ((plancache.PlanCache, "store"), (plancache.PlanCache, "stage_store"),
+                        (plancache.PlanCache, "portal_store"), (plancache.PlanCache, "region_store"),
+                        (blockcache.Build, "finish"), (revisit, "store"), (roadlayercache, "store"),
+                        (roadlayercache, "store_later")):
+        setattr(owner, name, kept(getattr(owner, name)))
+
+
+def _ask_for_tiles():
+    """The same for the tiles of what the build leaves out: the cells at a coast or in the wilderness, which have no
+    road, building or place."""
+    import bnwt
+    plain_tile, plain_query = bnwt.Reader._tile, bnwt.Reader.query
+    brought = set()             # (archive, tile) that the host has seen to
+
+    def there(arch, t):
+        try:
+            return os.path.getsize(arch._tile_path(*t)) > 0 or (arch.name, t) in brought
+        except OSError:
+            return False
+
+    def tiles(arch, square):
+        z, x, y = square
+        side = 1 << (bnwt.ZOOM - z)
+        every = [(bnwt.ZOOM, x * side + i, y * side + j) for i in range(side) for j in range(side)]
+        return [t for t in every if arch.covers_xy(t)]
+
+    def read(reader, arch, squares, kind, stats, progress):
+        want = [sq for sq in squares if not all(there(arch, t) for t in tiles(arch, sq))]
+        for i in range(0, len(want), Questions.KEYS):
+            some = want[i:i + Questions.KEYS]
+            _questions.files(arch.name, some)
+            for t in (t for sq in some for t in tiles(arch, sq)):
+                brought.add((arch.name, t))
+                if not there(arch, t):
+                    raise _questions.lose("a map tile is not in the cache")
+        stats["tiles"] += sum(len(tiles(arch, sq)) for sq in squares)
+        stats["fetched"] += sum(len(tiles(arch, sq)) for sq in want)
+        stats["requests"] += bool(want)
+        if progress is not None:
+            progress(stats)
+
+    def tile(reader, arch, k, kind):
+        while not there(arch, k):
+            reader.fetch_squares(arch, [bnwt._block(k)], kind)      # (it may only have waited for another thread's)
+        return plain_tile(reader, arch, k, kind)
+
+    def query(reader, layer, cell, kind="demand", source="parquet"):
+        try:
+            return plain_query(reader, layer, cell, kind, source)
+        except bnwt.Unavailable as e:           # (a damaged tile's file is dropped: the host brings it again)
+            raise _questions.lose("a map tile cannot be read") from e
+    bnwt.Reader._read_squares, bnwt.Reader._tile, bnwt.Reader.query = read, tile, query
+
+
+def _ask_for_cover():
+    """The same for the ground cover: one large file for 3 x 3 degrees, read in blocks. And no block of terrain goes on
+    without it, to be painted again later: no later one comes from this process."""
+    import maprasters
+    import pools
+    import rangeread
+    import surface
+    plain_run, plain_cover = rangeread.RemoteFile._fetch_run, surface.Surface._landcover
+    plain_picture = maprasters.Rasters.worldcover
+    folder = os.path.join("worldcover", maprasters.WORLDCOVER_RELEASE)
+    side = maprasters.WORLDCOVER_FILE_DEG
+
+    def number(remote):
+        """The file's number, None: another source's."""
+        top, name = os.path.split(remote.cache_dir)
+        m = re.fullmatch(r"([NS])(\d\d)([EW])(\d{3})", name)
+        if m is None or not top.endswith(folder) or remote.block != rangeread.BLOCK:
+            return None
+        south, west = int(m[2]) * (1 if m[1] == "N" else -1), int(m[4]) * (1 if m[3] == "E" else -1)
+        return (90 - side - south) // side * (360 // side) + (west + 180) // side
+
+    def fetch_run(remote, i0, i1, kind):
+        n = number(remote)
+        if n is None:
+            return plain_run(remote, i0, i1, kind)
+        sea = os.path.join(remote.cache_dir, "404")
+        for i in range(i0, i1, Questions.KEYS):
+            if not os.path.exists(sea):         # (another cell's thread may have waited for it)
+                _questions.files("worldcover", [(16, n, k) for k in range(i, min(i1, i + Questions.KEYS))])
+        if os.path.exists(sea):
+            raise rangeread.Missing(f"{remote.urls[0]}: not found")
+        if remote.size is None:
+            remote.size = remote._saved_size()
+        out = {}
+        try:
+            for i in range(i0, min(i1, -(-remote.size // remote.block))):
+                with open(remote._path(i), "rb") as f:
+                    out[i] = f.read()
+                if len(out[i]) != remote._block_len(i):
+                    raise ValueError(f"{len(out[i])} bytes")
+                remote._remember(i, out[i])
+        except (OSError, TypeError, ValueError) as e:
+            raise _questions.lose("the ground cover cannot be read") from e
+        return out
+
+    def picture(rasters, cell, kind="demand"):
+        try:
+            return plain_picture(rasters, cell, kind)
+        except pools.Abandoned:
+            raise
+        except Exception as e:          # (its files are dropped, so that the host brings them again)
+            gone = _questions.lose("the ground cover is damaged")
+            west, south, east, north = cell.bounds()
+            for name in {maprasters.worldcover_tile_name(int(lat // side) * side, int(lon // side) * side)
+                         for lat in (south, north) for lon in (west, east)}:
+                rangeread.RemoteFile((), None, os.path.join(rasters.raw_dir, folder, name), None).forget()
+            raise gone from e
+
+    def landcover(ground, key, *, fetch=True):
+        got = plain_cover(ground, key, fetch=False)
+        if fetch and not got[1]:                    # (missing, or a file that cannot be read: made again)
+            ground.md.layer_arrays(key, "landcover", "demand")
+            got = plain_cover(ground, key, fetch=False)
+        return got
+    rangeread.RemoteFile._fetch_run = fetch_run
+    maprasters.Rasters.worldcover = picture
+    surface.Surface._landcover = landcover
 
 
 def _cells_under(lat, lon, cx, cy, half):
-    """The build's cells under a block, whole and here before it is begun. The ground's paint only takes the cells that
-    are there, and leaves a missing or damaged one to a later refresh that no block of this process gets."""
+    """The map cells under a block, whole and here before it is begun. The ground's paint only takes the cells that are
+    there, and leaves a missing or damaged one to a later refresh that no block of this process gets."""
+    import logging
+
+    import blockworker
     import bnwt
     import cip
+    import dmath
     import geodesy
     import mapcells
     import numpy as np
+    import pools
     r = cip.any_reader()
     if r is None:
         return
@@ -552,11 +693,29 @@ def _cells_under(lat, lon, cx, cy, half):
     la, lo, _ = geodesy.EnuFrame(lat, lon).enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
     # (the paint reads the land cover up to 11 m beside its points: surface.WARP_OCTAVES)
     pad = 16.0 / 111_000.0
-    pad_lon = pad / max(0.01, float(np.cos(np.radians(np.abs(la).max()))))
-    keys = [k for k in mapcells.cells_for_points(la, lo, pad, pad_lon) if arch.covers_xy((k.z, k.x, k.y))]
-    r.fetch_squares(arch, [(k.z, k.x, k.y) for k in keys], "demand")
-    for k in keys:
+    pad_lon = pad / max(0.01, dmath.cos(math.radians(float(np.abs(la).max()))))
+    keys = list(mapcells.cells_for_points(la, lo, pad, pad_lon))
+    own = [k for k in keys if arch.covers_xy((k.z, k.x, k.y))]
+    r.fetch_squares(arch, [(k.z, k.x, k.y) for k in own], "demand")
+    for k in own:
         r._cell_bytes(k, "demand")
+    ground = getattr(blockworker._s, "surface", None)
+    if ground is None:
+        return
+    layers = ("landcover", "land_use", "infrastructure", "roads")
+    if not bnwt.ENV_OFF:
+        ground.md.cells(keys, layers=layers, kind="demand")
+        return
+    # Without the second archives nobody brings what the build leaves out, nor what a road there needs of it: the block
+    # goes on without it, as it did before, and is not kept (surfaceComplete, roadsComplete).
+    for k in keys:
+        for layer in layers:
+            try:
+                ground.md.cells([k], layers=(layer,), kind="demand")
+            except pools.Abandoned:
+                raise
+            except Exception as e:
+                logging.getLogger("earthd.jobworker").debug("%s of %s: %s", layer, k, e)
 
 
 def start(a):
