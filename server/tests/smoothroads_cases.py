@@ -559,6 +559,21 @@ far = [[np.hypot(*(ln - p).T) for ln in roads_] for p in some]
 check("the points of the roads near an end are those of all of them looked at one by one", fx._lie_on(some, roads_, 3.0) == [
     (n, m, int(np.argmin(d))) for n, by in enumerate(far) for m, d in enumerate(by) if d.min() <= 3.0]
     and len(fx._lie_on(some, roads_, 3.0)) > 50 and fx._lie_on(some[:0], roads_, 3.0) == fx._lie_on(some, [], 3.0) == [])
+# (on whole metres: points at exactly the reach, several of a line equally near, the same point twice, boxes that only touch)
+roads_ = [rng.integers(-12, 13, (n, 2)) * 1.0 for n in (1, 2, 7, 30, 60, 90)]
+some = rng.integers(-14, 15, (400, 2)) * 1.0
+far = [[np.hypot(*(ln - p).T) for ln in roads_] for p in some]
+check("also where two are equally near and at exactly the reach", any(d.min() == 3.0 for by in far for d in by)
+      and any((d == d.min()).sum() > 1 and d.min() <= 3.0 for by in far for d in by) and fx._lie_on(some, roads_, 3.0) == [
+          (n, m, int(np.argmin(d))) for n, by in enumerate(far) for m, d in enumerate(by) if d.min() <= 3.0])
+check("whether another point is near one", all(fx._meets(some[:n], r).tolist() == [
+    bool((np.hypot(*(some[:n] - p).T) <= r).sum() > 1) for p in some[:n]] for n in (0, 1, 2, 60, 400) for r in (0.0, 1.0, 5.0)))
+check("the lines whose box touches a box", all(fx._by(fx._corners(roads_), p, p + w) == [
+    m for m, ln in enumerate(roads_) if (ln.min(0) <= p + w).all() and (ln.max(0) >= p).all()] for p in some[:60] for w in (0.0, 1.0, 9.0))
+    and fx._by(fx._corners([]), some[0], some[1]) == [])
+a, b = roads_[2], roads_[3]
+keys = [fx._digest(*q) for q in ((a, [b]), ([a], b), ([a, b],), (a, b), (a[:, ::-1], [b]), (a, [b], None), (a, [b], 0), (a, [b], False), (a[:-1], [b]))]
+check("a key tells what it is made of apart, and is the same for a copy", len(set(keys)) == len(keys) and fx._digest(a.copy(), [b[:, :]]) == keys[0])
 
 # an interchange is solved level by level: what lies under a bridge and what goes on from it may be solved after it
 class Bare:
@@ -1657,6 +1672,8 @@ check("and so does a footway", under(line((9, -50), (9, 50)), cars=False) == set
 
 def asked(line_, bridges, ground_lines, z_at, chain=None, rail_lines=(), under_z=None, half=None, classes=None):
     seen_.append((len(ground_lines), len(rail_lines), None if not len(rail_lines) else float(z_at(np.array([[9.0, 0.0]]))[0]), classes))
+    if getattr(fx._who, "higher", None) is not None:
+        fx._who.higher.append(len(rail_lines))
     return []
 
 
@@ -1670,7 +1687,15 @@ check("its height is asked for as over a railway, from the street's own ground",
 seen_.clear()
 g_.bridge_lifts(short, [], [road, line((9, -50), (9, 0), (9, 50))], lambda p: np.full(len(p), 9.0))
 check("nothing changes where there is none", seen_ == [(2, 0, None, None)])
-fx._who.pl = None
+seen_.clear()
+fx._who.higher = []
+for _n in range(2):
+    g_.bridge_lifts(short, [], [road, street], lambda p: np.full(len(p), 9.0), classes=["a", "b"])
+check("asked again for the same roads it is not worked out again, and the motorways raised over them are told again", seen_ == []
+      and fx._who.higher == [1, 1])
+g_.bridge_lifts(short, [], [road, street], lambda p: np.full(len(p), 9.0), classes=["a", "c"])
+check("it is for a road of another class", seen_ == [(2, 1, 1.5, ["a", "c"])] and fx._who.higher == [1, 1, 1])
+fx._who.pl = fx._who.higher = None
 
 
 class Bridges:
