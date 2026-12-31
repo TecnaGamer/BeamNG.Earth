@@ -105,6 +105,11 @@ do
   sea.update(1, far)
   pairs = realPairs
   T.check(scans <= 2 and S.calls.setRenderEnabled == was, 'settled: no scan for the ice: ' .. scans)
+  local step, n = ice.step, 0
+  ice.step = function(...) n = n + 1; return step(...) end
+  run(1)
+  ice.step = step
+  T.check(n == 0, 'settled: the ice is not asked: ' .. n)
 end
 
 -- another colour: the same object
@@ -207,6 +212,26 @@ T.check(1000 - failSheets == ice.MAX_TRIES and drawn('La') and sheets() == 0, 'g
 failSheets = 0
 iceMsg(5, { { 'La', 200, 200, 200 } }); run(5)
 T.check(sheet('La') and not drawn('La'), 'the next message tries again')
+do      -- a sheet that fails while its block is hidden (a new colour), and a block whose hiding fails half way
+  local o2 = sheet('La')
+  o2.updateInstanceRenderData = function() error('injected colour failure') end
+  iceMsg(5, { { 'La', 100, 100, 100 } })
+  sea.update(5, far)
+  T.check(drawn('La') and sheets() == 0, 'a failed colour: open water')
+  run(5)
+  T.check(sheet('La') and not drawn('La'), 'and a new sheet after it')
+  iceMsg(5, {}); run(5)
+  local w = water('La')
+  local set, failed = w.setRenderEnabled, false
+  function w:setRenderEnabled(v)
+    set(self, v)
+    if v == false and not failed then failed = true; error('injected hiding failure') end
+  end
+  iceMsg(5, { { 'La', 200, 200, 200 } }); sea.update(5, far); sea.update(5, far)
+  T.check(failed and drawn('La') and sheets() == 0, 'a failed hiding: open water')
+  run(5)
+  T.check(sheet('La') and not drawn('La'), 'then hidden')
+end
 do      -- a sheet that will not go at first, when its block goes
   local s = sheet('La')
   local del = s.delete

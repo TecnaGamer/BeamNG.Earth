@@ -275,6 +275,11 @@ class MessageTest(unittest.IsolatedAsyncioTestCase):
                 earthd.Connection.sea_tiles(c, 1, 0.0, 0.0)
                 await self.settle()
             self.assertEqual([m["type"] for m in self.out], want)
+            n = len(self.asked)
+            c.s.snow_gen += 1               # (later poses in the same square: no new plan of the water)
+            earthd.Connection.sea_tiles(c, 1, 0.0, 0.0)
+            await self.settle()
+            self.assertEqual(len(self.asked), n + (want == ["sea", "sea_ice"]), "one that failed waits")
 
 
 if __name__ == "__main__":
