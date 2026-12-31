@@ -44,6 +44,7 @@ MODULES = (
     "test_linux_question",
     "test_far_jobs",
     "test_shape_river_port", "test_blockcache",
+    "test_rock_grid",
     "test_barriers", "test_boundary_rendering",
     "test_far_sizes",
     "test_farpvs",

@@ -27,6 +27,7 @@ mod gameinstall;
 mod cliffground;
 mod cliffselect;
 mod clifflod;
+mod rockgrid;
 mod cliffdetail;
 mod cliffstream;
 mod deckfit;
@@ -7477,6 +7478,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_clearance, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_reduce, m)?)?;
     m.add_function(wrap_pyfunction!(cliffdetail::cliff_detail_subdivide, m)?)?;
+    rockgrid::register(m)?;
     m.add_function(wrap_pyfunction!(cliffdetail::cliff_detail_weights, m)?)?;
     m.add_function(wrap_pyfunction!(cliffdetail::cliff_detail_displace, m)?)?;
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_height_sample, m)?)?;
