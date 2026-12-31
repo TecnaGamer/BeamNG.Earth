@@ -1144,6 +1144,62 @@ for _name in [n for n in dir(CellTest) if n.startswith("test_")]:
     setattr(RestTest, _name, None)          # (its cells and helpers alone)
 
 
+class CutTest(RestTest):
+    """A build's cells from before long roads were followed to their end (pmtiles.FOLLOW): a road cut short in each,
+    but not in the block's own cell, which the build leaves out. Overture's own tiles are not to be had."""
+
+    CUT = script("""
+exec(TAGGED)
+plain_start = jobworker.start
+def start(a):
+    done = plain_start(a)
+    import pmtiles
+    pmtiles.follows = lambda: True
+    pmtiles.unplaced = lambda cell, arrays: tuple(cell) in CUT and len(arrays["ids"]) > 0
+    return done
+jobworker.start = start
+def again(a, s):
+    import blockworker, mapcells
+    maps, key = blockworker._s.surface.md, mapcells.CellKey(*sorted(CUT)[0])
+    return {"roads": [len(maps.layer_arrays(key, "roads")[0]["ids"]) for _ in range(3)]}
+def pinned(a, s):
+    import rangeread
+    return {"pin": rangeread.pinned_version(None, "u", a["folder"], "demand", 1.0, 1.0, "t")}
+jobworker.KINDS.update(again=again, pinned=pinned)""", start=True)
+
+    def cut_worker(self, cut):
+        self.place(index={**self.index, "layers": sorted(x.split(".")[0] for x in self.index["layers"])})
+        tagged = self.TAGGED[2].split("import jobworker\n")[1].rsplit("\n", 1)[0]
+        code = self.CUT[2].replace("exec(TAGGED)", tagged).replace("CUT", repr(set(cut)))
+        return self.next_worker(cmd=[*self.CUT[:2], code])
+
+    def test_a_block_with_a_road_cut_short_says_so_and_is_not_kept(self):
+        w = self.cut_worker(())
+        w.ask("build", **job(0))
+        got, _ = self.answered(w)
+        self.assertTrue(got["ok"]["roadsComplete"], got)
+        self.assertTrue(self.kept())
+        w = self.cut_worker(k for k in self.cells if k != self.middle)
+        w.ask("build", **job(0))
+        got, _ = self.answered(w)
+        self.assertIs(got["ok"]["roadsComplete"], False, got)
+        self.assertEqual(self.kept(), [])
+
+    def test_the_same_cell_again_is_no_error(self):
+        w = self.cut_worker(k for k in self.cells if k != self.middle)
+        w.ask("again")
+        got, _ = self.answered(w)
+        self.assertEqual(got.get("ok", {}).get("roads"), [2, 2, 2], got)
+
+    def test_a_pinned_version_stays_in_use(self):
+        w, folder = self.cut_worker(()), Path(self.at[0], "pin")
+        folder.mkdir()
+        self.assertEqual(w.call("pinned", folder=str(folder))["fault"]["type"], "Offline")
+        (folder / "pinned").write_text('"v1"\n4096\n0.0\n', encoding="utf-8")
+        self.assertEqual(w.call("pinned", folder=str(folder))["ok"]["pin"][:2], ['"v1"', 4096])
+        self.assertEqual([p.name for p in folder.iterdir()], ["pinned"])
+
+
 class TagTest(RestTest):
     """OpenStreetMap's road tags from the same host: a race track beside the block's roads, which nothing else has."""
 
@@ -1306,6 +1362,9 @@ jobworker.KINDS["short"] = short""", start=True)
                 self.assertIn("ok", got)
                 self.assertNotIn("osmtags", asked)
                 self.assertEqual(self.kept(), [])
+                # Nothing tells a server that is online not to ask for them, and it is said once.
+                self.assertFalse(self.raw("osmtags", "unreachable").exists())
+                self.assertEqual(w.text().count("OSM road tags of"), 1, w.text())
         with self.subTest("columns that this worker does not know"), \
                 mock.patch.object(self, "manifest", {**self.manifest, "schema": "other"}):
             self.place()
@@ -1318,8 +1377,10 @@ jobworker.KINDS["short"] = short""", start=True)
             self.assertEqual(self.kept(), [])
 
 
-for _name in [n for n in dir(RestTest) if n.startswith("test_") and n not in vars(TagTest)]:
-    setattr(TagTest, _name, None)
+for _name in [n for n in dir(RestTest) if n.startswith("test_")]:
+    for _case in (CutTest, TagTest):
+        if _name not in vars(_case):
+            setattr(_case, _name, None)
 
 
 class LifeTest(Case):

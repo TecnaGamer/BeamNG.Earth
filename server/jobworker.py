@@ -406,6 +406,35 @@ def _cells():
         return {"refused": _clean(e)[-TEXT_MAX:]}
 
 
+def _leave_no_marks():
+    """OpenStreetMap's whole files (osmtags, picnicsource) are not to be had here. The attempt would leave a note in the
+    cache that they are unreachable, and a server that is online would not ask for them for an hour. So a version that is
+    pinned stays in use, and without one the answer is the same without the note. It is said once, not for each cell."""
+    import logging
+
+    import netfetch
+    import rangeread
+
+    def pinned(fetcher, url, folder, kind, ttl_s, retry_s, what):
+        try:
+            with open(os.path.join(folder, "pinned"), encoding="utf-8") as f:
+                etag, size = f.read().split("\n")[:2]
+            if etag:
+                return etag, int(size), retry_s
+        except (OSError, ValueError):
+            pass
+        raise netfetch.Offline(f"offline: {url}")
+    rangeread.pinned_version = pinned
+    said = []
+
+    def once(record):
+        if not str(record.msg).startswith("mapdata: OSM road tags of") or "Offline" not in record.args:
+            return True
+        said.append(1)
+        return len(said) == 1
+    logging.getLogger("earthd.mapdata").addFilter(once)
+
+
 def _ask_for_cells():
     """The host fetches the map cells (BNGEARTH_ASK_CELLS=1). Here a cell that is not on disk is only asked for. One of
     the build's cells that cannot be read ends the job (Questions.lose), it is never taken for land without content."""
@@ -480,10 +509,27 @@ def _ask_for_cells():
 
     cip.Reader._read_squares, cip.Reader._cell_bytes, cip.Reader.has_section = read, cell_bytes, has_section
     cip.decode_cell = decode_cell
+    _note_cut_roads()
     _keep_nothing_short()
     _ask_for_tiles()
     _ask_for_cover()
     _ask_for_tags()
+
+
+def _note_cut_roads():
+    """_cut: the cells whose roads were taken though a long one is cut short there, its bridges in the wrong place
+    (mapdata._placed), because Overture's own tiles are not to be had."""
+    import mapdata
+    plain = mapdata.MapData.layer_arrays
+
+    def layer_arrays(maps, key, layer, kind="demand"):
+        got = plain(maps, key, layer, kind)
+        if layer == "roads":
+            k = mapdata._key(key)
+            whole = got[1] or isinstance(got[0], mapdata.StandIn) or maps._good(k, layer, got[0])
+            (_cut.discard if whole else _cut.add)(str(k))
+        return got
+    mapdata.MapData.layer_arrays = layer_arrays
 
 
 def _keep_nothing_short():
@@ -690,7 +736,7 @@ def _tags(maps):
 def _cells_under(lat, lon, cx, cy, half):
     """The map cells under a block, whole and here before it is begun. The ground's paint only takes the cells that are
     there, and leaves a missing or damaged one to a later refresh that no block of this process gets. Without the second
-    archives, what the build leaves out stays missing."""
+    archives, what the build leaves out stays missing. -> the cells' names."""
     import logging
 
     import blockworker
@@ -703,11 +749,11 @@ def _cells_under(lat, lon, cx, cy, half):
     import pools
     r = cip.any_reader()
     if r is None:
-        return
+        return ()
     try:
         arch = r.archive().open("demand")
     except bnwt.Unavailable:            # (the build is refused, as the hello has said: what is on disk)
-        return
+        return ()
     along = np.linspace(-half, half, 65)
     x, y = np.meshgrid(cx + along, cy + along)
     la, lo, _ = geodesy.EnuFrame(lat, lon).enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
@@ -721,11 +767,11 @@ def _cells_under(lat, lon, cx, cy, half):
         r._cell_bytes(k, "demand")
     ground = getattr(blockworker._s, "surface", None)
     if ground is None:
-        return
+        return ()
     layers = ("landcover", "land_use", "infrastructure", "roads")
     if not bnwt.ENV_OFF:
         ground.md.cells(keys, layers=layers, kind="demand")
-        return
+        return [str(k) for k in keys]
     # Without the second archives nobody brings what the build leaves out, nor what a road there needs of it: the block
     # goes on without it, as it did before, and is not kept (surfaceComplete, roadsComplete).
     for k in keys:
@@ -738,6 +784,7 @@ def _cells_under(lat, lon, cx, cy, half):
                 if _no_memory(e) or _disk_full(e):
                     raise
                 logging.getLogger("earthd.jobworker").debug("%s of %s: %s", layer, k, e)
+    return [str(k) for k in keys]
 
 
 def start(a):
@@ -774,6 +821,7 @@ def start(a):
         os.environ[roadz.PREFETCH_ENV] = "1"
     earthd.raise_open_files()
     import blockworker
+    _leave_no_marks()
     asks = os.environ.get("BNGEARTH_ASK_CELLS") == "1"
     if asks:
         _ask_for_cells()
@@ -833,14 +881,17 @@ def build(args, session):
     import blockworker
     import heightmap
     aid, lat, lon, zoom, q, cx, cy, size, name, ter_name, provisional, ground_at = _request(args, session["places"])
+    under = ()
     if _bring_cells is not None:
         with blockworker._abandon_check(session["out_dir"], aid):
-            _bring_cells(lat, lon, cx, cy, size * heightmap.SQUARE / 2)
+            under = _bring_cells(lat, lon, cx, cy, size * heightmap.SQUARE / 2)
     info = blockworker.build(aid, lat, lon, zoom, q, cx, cy, size, session["out_dir"], name, ter_name,
                              fuel_pads=[], provisional=provisional, ground_at=ground_at)
     # (the deck seat, for a quicker rebuild of the same block: bytes and arrays, which no frame carries; without it the
     # seat is solved again, with the same result)
     info.pop("seatKept", None)
+    if not _cut.isdisjoint(under):
+        info["roadsComplete"] = False       # (the host's log says that map data was missing)
     return info
 
 
@@ -932,6 +983,7 @@ def _job(head, session):
     return done
 
 
+_cut = set()                        # map cells whose roads are cut short (_note_cut_roads)
 _questions = None                   # this process's Questions, from main's start on
 _bring_cells = None                 # (lat, lon, cx, cy, half): the map cells under a block, here before it is begun
 

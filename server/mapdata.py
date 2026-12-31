@@ -1960,7 +1960,16 @@ class MapData:
         short = arrays if arrays is not None and _mode_ok(layer, arrays) else None
         # (the tiles failed less than STAND_IN_S ago: the fallback's outcome again, a stand-in still; the tiles' file,
         # once there, is read above before this)
-        got = self._stand_in_get(path, kind)
+
+        def kept():
+            """_stand_in_get's, and for its kept error the road cut short, as at the first failure (below)."""
+            try:
+                return self._stand_in_get(path, kind)
+            except Exception:
+                if short is None:
+                    raise
+                return short                # (the fault is said there)
+        got = kept()
         if got is not None:
             return got, False
         with self._key_lock(key, layer):
@@ -1970,7 +1979,7 @@ class MapData:
                 self._stand_in_drop(path)
                 return self._mirrored(key, layer, path, arrays), True
             try:
-                got = self._stand_in_get(path, kind)    # (another thread's fallback while this one waited)
+                got = kept()        # (another thread's fallback while this one waited)
                 if got is not None:
                     return got, False
                 _fell.on = False

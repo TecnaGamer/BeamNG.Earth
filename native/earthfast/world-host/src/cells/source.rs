@@ -39,11 +39,14 @@ const SWITCH: Rules = Rules {
     spare: 0.,
     attempts: 1,
     delay: 0.,
+    ..Rules::TILES
 };
-/// The tile host, but given up earlier (netfetch's lane "cip").
+/// The tile host, but given up earlier (netfetch's lane "cip"), and asked again
+/// every 30 s: a player waits for the map, and one request does no harm.
 pub(super) const CELLS: Rules = Rules {
     attempts: 2,
     delay: 0.25,
+    open: 30.,
     ..Rules::TILES
 };
 
