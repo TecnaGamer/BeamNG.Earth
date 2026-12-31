@@ -551,9 +551,9 @@ class ReskinTest(unittest.TestCase):
 class DrawnFromTest(unittest.TestCase):
     """THE INVARIANT (snowcover.look_changes, Server.snow_short_probe): a shown texture is listed to be drawn again
     (stale; a block's photo in base_stale) whenever the spec made for it now differs from the one it was drawn from, and
-    one drawn from a short read of the winter packs stays marked (TileInfo.snow_drawn, Server.base_short) until the
-    look that finds its spec whole lists it. Nothing kept per map box decides it. A far texture is listed for no more: the
-    ice counts that its own record says it reads.
+    one drawn from a short read of the winter packs stays marked (TileInfo.snow_drawn, hm's "snowDrawn") until the
+    look that finds its spec whole lists it. Nothing kept per map box decides it. A texture is listed for no more: the
+    ice counts that its own record says it reads. The record goes with the texture, also through a version swap.
     A model of the server: far tiles (two pieces of one node among them, three coarse ones without a water mask) and block
     photos over a made-up water pack whose halves east and west of Greenwich can fail, a snow field by cell; a render is
     the spec the server makes (far_snow, base_snow) and what _make_tile and _retexture put on the record
@@ -608,12 +608,13 @@ class DrawnFromTest(unittest.TestCase):
                 f.set_result(fn(*a))
                 return f
         srv = self.srv = SimpleNamespace(
-            tiles={}, hm={}, anchors={1: anchor}, base_stale=set(), near_visual="detail", far_owner={},
+            tiles={}, hm={}, anchors={1: anchor}, base_stale=earthd.BaseStale(), base_pending={}, near_visual="detail",
+            far_owner={},
             loop=Loop(), tex_size=lambda level: 1024, map_on=lambda: False, _retex_pump=lambda: None,
             _retex_viewers=lambda ck: True, layout=SimpleNamespace(block=int(round(1024.0 / heightmap.SQUARE))),
             retex_request=lambda ck, pump=True, event=False: self.asked.append(ck))
         srv.tile_where = lambda a, t: self.S.tile_where(srv, a, t)
-        self.anchor, self.drawn, self.n = anchor, {}, 0
+        self.anchor, self.drawn, self.made, self.n = anchor, {}, {}, 0
         self.field = None
 
     # -- the model
@@ -657,19 +658,103 @@ class DrawnFromTest(unittest.TestCase):
 
     def render(self, key):
         """The texture of far tile key (anchor, name) or the photo of block key made now and shown."""
+        if len(key) == 3:
+            self.block(key)
+            self.drawn[key] = self.made[self.srv.hm[key]["base"]]
+            return
         srv, snow = self.srv, self.spec(key)
         self.n += 1
-        if len(key) == 3:
-            name = f"base{self.n}"
-            self.S._base_snow_note(srv, name, getattr(srv, "snow_gen", 0), snow)
-            srv.hm[key] = {"base": name}
-            srv.base_stale.discard(key)
-            self.S._base_snow_recheck(srv, key, srv.hm[key])
-        else:
-            tile, px = self.tile[key]
-            srv.tiles[key] = SimpleNamespace(material="m", texture=f"t{self.n}.dds", stale=False, tile=tile, tex_px=px,
-                                             retex_repeat=0, snow_drawn=self.sc.drawn(snow))
+        tile, px = self.tile[key]
+        srv.tiles[key] = SimpleNamespace(material="m", texture=f"t{self.n}.dds", stale=False, tile=tile, tex_px=px,
+                                         retex_repeat=0, snow_drawn=self.sc.drawn(snow))
         self.drawn[key] = snow
+
+    def block(self, key, photo=None, fails=False):
+        """Block key built: its photo (its thread: _base_photo, _base_kept take the block off the list by key), then its
+        entry (_hm_done), or it fails after the photo. photo: called between the two."""
+        srv, gen0, snow = self.srv, getattr(self.srv, "snow_gen", 0), self.spec(key)
+        self.n += 1
+        name = f"base{self.n}"
+        self.made[name] = snow
+        srv.base_pending[key] = frozenset()
+        srv.base_stale.discard(key)
+        self.S._base_snow_note(srv, name, gen0, self.sc.drawn(snow))
+        if photo is not None:
+            photo()
+        if fails:
+            raise RuntimeError("no block")
+        info = srv.hm[key] = {"base": name, "heightmap": name + ".png", "ter": name + ".ter"}
+        self.S._base_snow_recheck(srv, key, info)
+        return info
+
+    def swap(self, key, how, out=None, photo=None, staged=None, late=None):
+        """The real Connection.stale_swap of block key, shown from the older version. how: "committed", "same" (it came
+        out the same), "refused" (the mod's ok false), "failed" (no block, its photo done), "late" (done after the
+        build's time) or "late failed". Called on the way, each once: out (the shown block's entry out of hm, before the
+        new photo), photo (the new photo done, its entry not in hm yet), staged (the old entry back in hm, the new block
+        sent), late (the swap given up, the build still going)."""
+        import asyncio
+        srv, anchor, S = self.srv, self.anchor, self.S
+        old = srv.hm[key]
+        old["stale"] = "old"
+        anchor.stale, anchor.stale_fresh, anchor.swap_gate = ({"id": "old"},), set(), None
+        loop = asyncio.new_event_loop()
+        hold, tasks = asyncio.Event(), []
+        call = lambda fn: fn() if fn is not None else None
+
+        class Inline:
+            def submit(self, fn, *a):
+                f = Future()
+                f.set_result(fn(*a))
+                return f
+
+        async def terrain(_anchor, cx, cy, lane=None):
+            tasks.append(asyncio.current_task())
+            self.assertNotIn(key, srv.hm)
+            call(out)
+            if how.startswith("late"):
+                await hold.wait()
+            return self.block(key, photo, how.endswith("failed"))
+
+        async def wait_for(aw, timeout):
+            if how.startswith("late") and not hold.is_set():
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                raise asyncio.TimeoutError
+            return await aw
+
+        def send(m):
+            if m["type"] == "terrain_refresh":
+                call(staged)
+            elif m["type"] == "swap_end":
+                loop.call_soon(lambda: conn.swap_done.set_result(how != "refused"))
+        srv.ui_pool, srv.out_dir, srv.terrain = Inline(), "/nowhere", terrain
+        srv.hm_committed, srv.hm_sent = [k for k in srv.hm if k != key] + [key], [key]
+        srv.is_abandoned, srv.remove_off_loop, srv.retire_terrain = (lambda aid: False), list, list
+        conn = SimpleNamespace(s=srv, roads=SimpleNamespace(), active=1, closing=False, send=send, loop=loop,
+                               veg=None, signs=SimpleNamespace(refresh=lambda: None), terrain_msg=lambda k, info: {},
+                               rim_skirt=False, SWAP_BUILD_S=5.0, SWAP_COMMIT_S=5.0,
+                               _block_digest=lambda info: how == "same" or info["base"])
+
+        async def run():
+            ok = await self.earthd.Connection.stale_swap(conn, anchor, {"id": "old"}, 0.0)
+            if how.startswith("late"):
+                self.assertIs(srv.hm[key], old)
+                call(late)
+                hold.set()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                await asyncio.sleep(0)
+            return ok
+        try:
+            with mock.patch.object(asyncio, "wait_for", wait_for), self.assertLogs("earthd", "INFO"):
+                ok = loop.run_until_complete(run())
+        finally:
+            loop.close()
+        self.assertEqual(ok, how in ("committed", "same"))
+        info = srv.hm[key]
+        self.assertEqual(info["base"] == old["base"], how != "committed", "the photo the mod shows")
+        self.drawn[key] = self.made[info["base"]]
+        self.assertEqual(info["snowDrawn"][1], self.sc.drawn(self.drawn[key]), (how, "the shown photo's own record"))
 
     def listed(self, key):
         if len(key) == 3:
@@ -678,7 +763,7 @@ class DrawnFromTest(unittest.TestCase):
 
     def marked(self, key):
         if len(key) == 3:
-            return key in getattr(self.srv, "base_short", ())
+            return self.srv.hm[key]["snowDrawn"][1].short
         return self.srv.tiles[key].snow_drawn.short
 
     def look(self):
@@ -756,12 +841,150 @@ class DrawnFromTest(unittest.TestCase):
             self.render(key)
         self.assertEqual((self.look(), [k for k in keys if self.listed(k) or self.marked(k)]), (set(), []))
 
+    # -- a version swap (Connection.stale_swap)
+    HOW = ("committed", "same", "refused", "failed", "late", "late failed")
+
+    def begin(self, field, down=()):
+        """Everything anew: block BLOCKS[0] shown, drawn under `field` with the parts `down` of the pack away."""
+        srv, key = self.srv, self.BLOCKS[0]
+        srv.hm.clear(), srv.base_stale.clear(), srv.base_stale.marks.clear(), srv.base_pending.clear()
+        self.drawn.clear()
+        self.field, self.down = None, set()
+        self.weather(self.field_of(*field))
+        self.down = set(down)
+        self.render(key)
+        self.assertEqual((self.drawn[key].short, self.listed(key)), (bool(down), False))
+        return key
+
+    def fail(self, *down):
+        self.down = set(down)
+
+    def settled(self, key, listed):
+        """Block key after a swap is listed or not; and all that is still to come: one paint where it is listed or its
+        part is back, then none."""
+        self.assertEqual(self.listed(key), listed)
+        self.check("after the swap")
+        short, self.down = self.drawn[key].short, {"east"}
+        self.assertEqual(self.look(), set(), "the part is away: nothing to draw")
+        self.down = set()
+        self.assertEqual(self.look(), {key} if short and not listed else set())
+        self.check("the part is back", looked=True)
+        if self.listed(key):
+            self.render(key)
+        self.assertEqual((self.look(), self.listed(key), self.marked(key)), (set(), False, False))
+
+    def test_a_swap_keeps_each_photos_own_record(self):
+        """Candidate drawn short over an old photo drawn whole, and the reverse, however the swap ends, the old photo on
+        the list or not: the shown photo keeps its own record and its own place on the list."""
+        for old_short in (False, True):
+            for new_short in (False, True):
+                for why in (None, "pending", "snow"):
+                    for how in self.HOW:
+                        with self.subTest(how, old_short=old_short, new_short=new_short, listed=why):
+                            key = self.begin((0, 0), ("east",) if old_short else ())
+                            if why == "pending":
+                                self.srv.base_pending[key] = frozenset({"naip"})
+                                self.srv.base_stale.add(key)
+                            elif why == "snow":
+                                self.weather(self.field_of(8, 0))
+                                self.assertTrue(self.listed(key))
+                            self.swap(key, how, out=lambda: self.fail(*(("east",) if new_short else ())))
+                            old = how != "committed"
+                            self.assertEqual(self.marked(key), old_short if old else new_short)
+                            if old and why == "pending":
+                                self.assertEqual(self.srv.base_pending[key], {"naip"})
+                            self.settled(key, old and why is not None)
+
+    def test_a_swap_drops_the_other_photos_mark(self):
+        """A mark that is the snow's of the photo not shown: gone with it. The candidate's (the wide lakes' ice came while
+        it was made: drawn short it reads it, the old one does not) after a swap given up; the old one's after a commit
+        (no second paint)."""
+        wide = lambda: self.weather(self.field_of(8, 8))
+        for how in self.HOW:
+            with self.subTest("the candidate's", how=how):
+                key = self.begin((8, 0))
+                self.swap(key, how, out=lambda: self.fail("east"), photo=wide)
+                self.settled(key, how == "committed")
+        for how in ("committed", "same", "refused"):
+            with self.subTest("the old one's, by a change", how=how):
+                key = self.begin((8, 0), ("east",))
+                self.swap(key, how, out=self.fail, staged=wide)
+                if how == "same":       # (nothing staged: the change comes after)
+                    wide()
+                self.settled(key, how != "committed")
+        key = self.begin((8, 0), ("east",))
+        self.swap(key, "committed", out=self.fail, staged=lambda: self.assertEqual(self.look(), {key}))
+        self.settled(key, False)
+
+    def test_a_change_during_a_swap_is_not_missed(self):
+        """The snow changes while the shown block's entry is out of hm (snow_changed walks hm), or while the new one is:
+        the photo shown after the swap is listed when it was drawn before the change."""
+        snow = lambda: self.weather(self.field_of(8, 0))
+        for how in self.HOW:
+            for when in ("out", "photo", "staged", "late"):
+                if when == "staged" and how not in ("committed", "refused") or when == "late" and not how.startswith("late"):
+                    continue
+                with self.subTest(how, when=when):
+                    key = self.begin((0, 0))
+                    self.swap(key, how, **{when: snow})
+                    self.settled(key, how != "committed" or when != "out")
+
+    def test_a_refresh_lost_to_a_swap_is_asked_for_again(self):
+        """The shown photo was listed by a change, and base_refresh's render of it was done (it took the block off the list)
+        when the swap took the entry out of hm: its photo reaches no entry. The old photo is listed again."""
+        for how in self.HOW:
+            with self.subTest(how):
+                key = self.begin((0, 0))
+                self.weather(self.field_of(8, 0))
+                self.srv.base_stale.discard(key)
+                self.swap(key, how)
+                self.settled(key, how != "committed")
+
+    def test_a_swap_lists_no_old_photo_for_its_age(self):
+        """Changes that did not touch the photo, more of them than are kept (SNOW_HIST_MAX), before the swap: not listed."""
+        with mock.patch.object(self.earthd, "SNOW_HIST_MAX", 3):
+            for how in self.HOW:
+                with self.subTest(how):
+                    key = self.begin((8, 0))
+                    for wide in (8, 0) * 4:
+                        self.weather(self.field_of(8, wide))
+                    self.assertFalse(self.listed(key))
+                    self.swap(key, how)
+                    self.settled(key, False)
+
+    def test_a_swap_with_a_photo_of_no_record(self):
+        """A stand-in photo has no record: listed after the swap only when the snow changed since the entry left hm."""
+        for change in (False, True):
+            key = self.begin((0, 0))
+            self.weather(self.field_of(0, 8)), self.srv.base_stale.discard(key)
+            info = self.srv.hm[key]
+            del info["snowDrawn"]
+            was = self.S._base_by_key(self.srv, key, info)
+            if change:
+                self.weather(self.field_of(8, 8)), self.srv.base_stale.discard(key)
+            self.S._base_shown(self.srv, key, info, was)
+            self.assertEqual(self.listed(key), change)
+
+    def test_a_refresh_that_fails_is_asked_for_again(self):
+        """base_refresh takes a block off the list when it fails: its photo keeps its mark, the next look lists it again,
+        and only while the part is there."""
+        key = self.begin((8, 0), ("east",))
+        self.down = set()
+        for _ in range(3):
+            self.assertEqual(self.look(), {key})
+            self.assertEqual(self.look(), set(), "listed once")
+            self.srv.base_stale.discard(key)
+        self.down = {"east"}
+        for _ in range(20):
+            self.assertEqual(self.look(), set())
+
     # -- what is not drawn again
     def test_an_ice_change_draws_only_what_reads_it(self):
         """The ice alone changes (each day at midnight UTC): of the coarse textures without a water mask those with a lake are
         listed, the dry ones are not; one with a mask but no wide lake not for the wide lakes' ice. A render under way is
-        judged the same when it is in (_snow_since)."""
+        judged the same when it is in (_snow_since, _snow_block_since). The blocks' photos (1, 2) are read as a's texture."""
         far = [(1, k) for k, *_ in self.FAR]
+        blocks = dict(zip("12", self.BLOCKS))
         for name, share, small, wide in (("dry", 40, "abc", ""), ("ponds", 180, "abcdef", ""),
                                          ("a wide lake", 250, "abcdef", "abcdef")):
             self.share = lambda la, lo, share=share: np.full(np.broadcast(la, lo).shape, share)
@@ -769,13 +992,17 @@ class DrawnFromTest(unittest.TestCase):
                 with self.subTest(name, ice=ice):
                     self.field = None
                     self.weather(self.field_of(*ice[:2]))
-                    for key in far:
+                    for key in far + list(self.BLOCKS):
                         self.render(key)
                     gen0 = self.srv.snow_gen if hasattr(self.srv, "snow_gen") else 0
                     self.weather(self.field_of(*ice[2:]))
                     self.assertEqual("".join(k for a, k in far if self.listed((a, k))), want)
                     self.assertEqual("".join(k for a, k in far if self.S._snow_since(
                         self.srv, gen0, (a, k), self.srv.tiles[(a, k)])), want)
+                    for k, key in blocks.items():
+                        self.assertEqual(self.listed(key), "a" in want, k)
+                        self.assertEqual(self.S._snow_block_since(self.srv, gen0, key, self.srv.hm[key]["snowDrawn"][1]),
+                                         "a" in want, k)
                     self.check((name, ice))
 
     def test_a_dry_texture_keeps_its_record_without_ice(self):
@@ -864,8 +1091,9 @@ class DrawnFromTest(unittest.TestCase):
     # -- any order
     def test_any_order_of_failures_renders_and_changes(self):
         """Random sequences of pack parts failing and coming back, renders (of siblings, of what is listed, of anything),
-        changes of the lakes' and the snow's shares, and looks: after each step the invariant holds for every shown
-        texture, and a look lists only what can be drawn whole now."""
+        changes of the lakes' and the snow's shares, looks, and version swaps of a block that end in any way, with or
+        without a change on the way: after each step the invariant holds for every shown texture, nothing is listed for
+        less, and a look lists only what can be drawn whole now."""
         import random
         shares = {"ponds that are wide by a missing part": lambda la, lo: np.full(np.broadcast(la, lo).shape, 180),
                   "a wide lake": lambda la, lo: np.full(np.broadcast(la, lo).shape, 250),
@@ -873,14 +1101,20 @@ class DrawnFromTest(unittest.TestCase):
                   "ponds": lambda la, lo: np.where((np.floor(la * 250 + 1e-6) % 8 < 2) & (np.floor(lo * 250 + 1e-6) % 8 < 2), 240, 0),
                   "dry": lambda la, lo: np.full(np.broadcast(la, lo).shape, 40)}
         keys = [(1, k) for k, *_ in self.FAR] + list(self.BLOCKS)
-        far = [k for k in keys if len(k) == 2]
-        steps = {"short": 0, "looked": 0, "listed by a change": 0, "listed by a look": 0, "dry left alone": 0}
-        for seed in range(24):
+        steps = {"short": 0, "looked": 0, "listed by a change": 0, "listed by a look": 0, "dry left alone": 0,
+                 "swapped": 0, "swap given up": 0, "listed by a swap": 0}
+
+        def no_more(why, before):       # (and for no more: what is listed would be another picture)
+            for key in keys:
+                if self.listed(key) and key not in before and not self.drawn[key].short:
+                    self.assertNotEqual(tuple(self.whole(key).sig), tuple(self.drawn[key].sig),
+                                        (*why, key, "listed, but its spec is the one it has"))
+        for seed in range(32):
             rnd = random.Random(7280 + seed)
             name = rnd.choice(sorted(shares))
             self.share, self.down = shares[name], set()
             self.srv.tiles.clear(), self.srv.hm.clear(), self.srv.base_stale.clear(), self.drawn.clear()
-            getattr(self.srv, "base_short", set()).clear()
+            self.srv.base_pending.clear()
             self.field = None
             self.weather(self.cells(rnd))
             for key in keys:
@@ -889,7 +1123,8 @@ class DrawnFromTest(unittest.TestCase):
                 self.render(key)
             self.down = set(rnd.sample(("east", "west"), rnd.randrange(3)))
             for n in range(36):
-                do, looked = rnd.choice(("fail", "back", "render", "serve", "weather", "weather", "ice", "look")), False
+                do, looked = rnd.choice(("fail", "back", "render", "serve", "weather", "weather", "ice", "look",
+                                         "swap", "swap")), False
                 if do == "fail":
                     self.down = self.down | {rnd.choice(("east", "west", "raises"))}
                 elif do == "back":
@@ -904,15 +1139,30 @@ class DrawnFromTest(unittest.TestCase):
                     self.weather(self.ice(rnd, old.cells) if do == "ice" else
                                  self.cells(rnd, old.cells, rnd.choice((0.01, 0.01, 0.1, 1.0))))
                     steps["listed by a change"] += len({k for k in keys if self.listed(k)} - before)
-                    for key in far:
-                        if key in before or self.drawn[key].short:
-                            continue
-                        if self.listed(key):        # (and for no more: what is listed would be another picture)
-                            self.assertNotEqual(tuple(self.whole(key).sig), tuple(self.drawn[key].sig),
-                                                (seed, name, n, do, key, "listed, but its spec is the one it has"))
-                        elif self.drawn[key].lakes == (False, False):
-                            box = self.S._snow_tile_box(self.srv, key, self.tile[key][0])
-                            steps["dry left alone"] += self.sc.look_changes(old, self.field, box, False)
+                    no_more((seed, name, n, do), before)
+                    for key in keys:
+                        if key not in before and not self.listed(key) and self.drawn[key].lakes == (False, False):
+                            box = self.S._snow_tile_box(self.srv, key, self.tile[key][0]) if len(key) == 2 else \
+                                self.S._snow_block_box(self.srv, key)
+                            steps["dry left alone"] += self.sc.look_changes(old, self.field, box, len(key) == 3)
+                elif do == "swap":
+                    key, how = rnd.choice(self.BLOCKS), rnd.choice(self.HOW)
+                    before = {k for k in keys if self.listed(k)}
+                    down = set(rnd.sample(("east", "west"), rnd.choice((0, 0, 1, 2))))
+                    steps_at = {"out": lambda: self.fail(*down)}
+                    when = rnd.choice((None, None, "photo", "staged", "late"))
+                    if when is not None:
+                        steps_at[when] = lambda: self.weather(self.cells(rnd, self.field.cells, rnd.choice((0.1, 1.0))))
+                    self.swap(key, how, **steps_at)
+                    if how == "committed":
+                        before.discard(key)
+                        if when not in ("photo", "staged"):
+                            self.assertFalse(self.listed(key), (seed, name, n, how, when, key, "a second paint"))
+                    else:
+                        self.assertTrue(key not in before or self.listed(key), (seed, name, n, how, when, key, "its place"))
+                    no_more((seed, name, n, how, when), before)
+                    steps["swapped" if how == "committed" else "swap given up"] += 1
+                    steps["listed by a swap"] += self.listed(key) and key not in before
                 else:
                     new, looked = self.look(), True
                     for key in new:
