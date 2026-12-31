@@ -130,6 +130,8 @@ class Library:
 
     def _read(self, name):
         import numpy as np
+        fast = _traffic_fast()
+        fast.require_abi("TRAFFIC_DAE_ABI", 1, "traffic model faces")
         node = self.nodes[name]
         matrix = np.fromstring(node.findtext('{*}matrix'), sep=' ').reshape(4, 4)
         instance = node.find('{*}instance_geometry')
@@ -149,27 +151,22 @@ class Library:
             fields = triangles.findall('{*}input')
             width = max(int(f.get('offset')) for f in fields)+1
             idx = np.fromstring(triangles.findtext('{*}p'), dtype=np.int32, sep=' ').reshape(-1,width)
-            if triangles.tag.endswith('polylist'):
-                # COLLADA interleaves position, normal and UV indices. Fan each
-                # face as complete corners to preserve winding and UV seams.
-                sizes = np.fromstring(triangles.findtext('{*}vcount'), dtype=np.int64, sep=' ')
-                if (len(sizes)!=count or sizes.min()<3 or sizes.max()>64 or sizes.sum()!=len(idx)):
-                    raise ValueError('invalid polygon counts')
-                start = np.repeat(np.cumsum(sizes)-sizes, sizes-2)
-                edge = np.arange(len(start)) - np.repeat(np.cumsum(sizes-2)-(sizes-2), sizes-2)
-                idx = idx[np.column_stack((start, start+edge+1, start+edge+2)).ravel()]
-            elif len(idx)!=count*3:
-                raise ValueError('invalid triangle count')
-            def channel(key, size):
-                f = next((f for f in fields if f.get('semantic')==key and f.get('set','0')=='0'), None)
-                if f is None:
-                    return np.zeros((len(idx),size))
-                array = arrays[f.get('source')]
-                return array[idx[:,int(f.get('offset'))], :size]
-            position = channel('VERTEX',3) @ matrix[:3,:3].T + matrix[:3,3]
-            normal = channel('NORMAL',3) @ matrix[:3,:3].T
+            sizes = (np.fromstring(triangles.findtext('{*}vcount'), dtype=np.int64, sep=' ')
+                     if triangles.tag.endswith('polylist') else None)
+            fields_info = [(f.get('semantic'), f.get('set', '0') == '0') for f in fields]
+            faces, (vertex, normals, uv) = fast._ef.traffic_faces(count, len(idx), fields_info, sizes)
+
+            def channel(slot, size):
+                source = None
+                if slot is not None:
+                    field = fields[slot]
+                    source = (int(field.get('offset')), arrays[field.get('source')])
+                return faces.gather(idx, size, source)
+
+            position = channel(vertex, 3) @ matrix[:3,:3].T + matrix[:3,3]
+            normal = channel(normals, 3) @ matrix[:3,:3].T
             name = bindings[triangles.get('material')]
-            yield name, position, normal, channel('TEXCOORD',2)
+            yield name, position, normal, channel(uv, 2)
 
 
 def collect(z, db, key, libs):
