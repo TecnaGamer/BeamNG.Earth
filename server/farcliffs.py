@@ -339,11 +339,10 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
                                        values.dtype == np.float32)
     colors = colors.astype(np.uint8)
     ground, remap = sheerrock._compact(t[ground_mask].ravel())
-    return dict(positions=np.vstack((p[ground], pos[vtx])),
-                normals=np.vstack((built.normals[ground], normals[vtx])),
-                tris=np.vstack((remap.reshape(-1, 3), rock + len(ground))),
-                uvs=np.vstack((uv[ground], chart)), uvs2=np.vstack((uv2[ground], fade[vtx])),
-                tangent_uvs=np.vstack((built.planar[ground], chart)),
-                colors=np.vstack((np.full((len(ground), 4), 255, np.uint8), colors[vtx])),
-                material=[material, PROJECTED],
-                tri_materials=np.repeat([0, 1], [len(t) - len(idx), len(idx)]))
+    fast.require_abi("CLIFF_JOIN_ABI", 1, "projected cliff assembly")
+    channels = tuple(np.require(a, float, "CA") for a in (uv, uv2, built.planar))
+    points, directions, faces, photo_uv, detail_uv, tangent_uv, rgba, materials = fast._ef.cliff_join(
+        p, np.require(built.normals, requirements="CA"), channels, (ground, remap),
+        (ids, vtx, rock, chart, fade, colors))
+    return dict(positions=points, normals=directions, tris=faces, uvs=photo_uv, uvs2=detail_uv,
+                tangent_uvs=tangent_uv, colors=rgba, material=[material, PROJECTED], tri_materials=materials)
