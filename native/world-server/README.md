@@ -8,15 +8,22 @@ This library supplies the shared server code for the Rust migration in [#1809](h
 | --- | --- | --- |
 | `server_flags`, `startup` | Parse options, resolve paths and settings, produce command help | Process arguments, environment and app defaults |
 | `worker_init` | Validate the offline worker handshake and plan ordered environment updates | Decoded fields, platform path facts and inherited environment flags |
+| `road_levels` | Order road weather requests and decide cache retention | Site keys, prior hits, source availability and active hour |
 | `cpu_detection`, `cpu_split`, `placement`, `membudget` | Plan worker placement, cache budgets and memory pressure responses | Hardware and memory observations |
+| `road_delivery` | Decide teleport priority, tick eligibility and wet patch order | Frame identity, travel distance, timing and tile wetness |
 | `host` | Classify frames, track stream and block ownership, plan queue and retirement work | Socket and worker events, leases, session timers |
 | `job_request` | Validate offline surveys, terrain block names and anchor reuse before dispatch | Decoded BNJ1 fields, active block sizes and height steps, prior anchor coordinates |
 | `geodesy`, `terrain` | Local coordinate frames, elevation levels, relief surveys, lattice axes and chunk keys, height sampling, quantization and terrain bytes | A validated layout, elevation tiles or tile sources, cancellation and output buffers |
 | `late_areas` | Group connected road changes and select affected blocks and tiles before publishing new terrain | Cell keys, links, degree boxes, projected block bounds and geotile extents |
+| `road_display` | Resolve shared road coverage, delayed hourly levels and swap grants | Vehicle and camera patches, held tiles, sampled levels and the last presentation |
+| `tile_search` | Snap nearby tile queries and expand their radius | Anchor, local pose, radius and grid spacing in metres |
 | `staging` | Publish completed files and sweep stale staging files | Trusted application paths and a writer |
 | `late_changes` | Match roads and decks, sample changed stretches and group the affected ground | Source identity keys, numeric station arrays and projected coordinates |
+| `road_sites` | Plan road weather samples and classify cacheable sites | Tile centres, five heights, surface class and read completeness |
 
 A worker can share an `Anchor` across terrain jobs. Only a successful z10 survey is cached, so a cancelled attempt or missing tile can be retried. A completed survey retains the height quantum and releases its working grid. A ground query outside the supported resident coverage returns an error to the provider. The provider decides whether to use another source. Treating a cache miss as zero metres would create false ground.
+
+`tile_ownership` assigns points in a geotile frame. Supply the frame origin, tile key, zoom and edge margin in metres. Only points in the uncertain band need the inverse geographic projection.
 
 ## Dependencies and system calls
 

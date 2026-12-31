@@ -850,45 +850,67 @@ fn along(w: &[[f64; 2]], k: usize, p: [f64; 2], out: f64, back: bool) -> [f64; 2
     at
 }
 
+/// Segments of a deck looked at together, by the box round them (overs).
+const OVER_RUN: usize = 32;
+/// m that box is wider than its points: more than rounding could move a crossing.
+const OVER_NEAR_M: f64 = 1.0;
+
 /// Every crossing of a bridge part with a road (line, half width), by part, then road, then along the part.
+/// By boxes first: 32 of the deck's segments with the road's, then one with one. A window in the middle of Tokyo has 30,000
+/// segments of decks and 4,000 of roads, and each pair of them worked out took 0.4 s a window.
 fn overs(parts: &Parts, kinds: &[u8], roads: &Parts, half: &[f64], margin: f64, out: f64) -> Vec<Over> {
     let boxed = |l: &[[f64; 2]]| l.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
                                                |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    let wide = |b: [f64; 4]| [b[0] - OVER_NEAR_M, b[1] - OVER_NEAR_M, b[2] + OVER_NEAR_M, b[3] + OVER_NEAR_M];
     let meet = |a: &[f64; 4], b: &[f64; 4]| a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
     let boxes: Vec<[f64; 4]> = (0..roads.n()).map(|r| boxed(roads.xy(r))).collect();
     let mut got = Vec::new();
     for p in (0..parts.n()).filter(|&p| kinds[p] == BRIDGE) {
         let xy = parts.xy(p);
         let pb = boxed(xy);
+        let mut arcs = vec![0.0f64];
+        for v in xy.windows(2) {
+            arcs.push(arcs[arcs.len() - 1] + (v[1][0] - v[0][0]).dhypot(v[1][1] - v[0][1]));
+        }
+        // (segment i: from point i - 1 to point i)
+        let runs: Vec<_> = (1..xy.len()).step_by(OVER_RUN).map(|a| {
+            let b = (a + OVER_RUN).min(xy.len());
+            (a..b, wide(boxed(&xy[a - 1..b])))
+        }).collect();
         for r in (0..roads.n()).filter(|&r| meet(&boxes[r], &pb)) {
             let w = roads.xy(r);
-            let near: Vec<usize> = (1..w.len()).filter(|&j| meet(&boxed(&w[j - 1..=j]), &pb)).collect();
-            let mut s = 0.0f64;
-            for i in 1..xy.len() {
-                let (a, b) = (xy[i - 1], xy[i]);
-                let u = [b[0] - a[0], b[1] - a[1]];
-                let lu = u[0].dhypot(u[1]);
-                for &j in &near {
-                    let (c, d) = (w[j - 1], w[j]);
-                    let v = [d[0] - c[0], d[1] - c[1]];
-                    let den = u[0] * v[1] - u[1] * v[0];
-                    let lv = v[0].dhypot(v[1]);
-                    if den == 0.0 || lu == 0.0 || lv == 0.0 {
-                        continue;
-                    }
-                    let e = [c[0] - a[0], c[1] - a[1]];
-                    let (t, q) = ((e[0] * v[1] - e[1] * v[0]) / den, (e[0] * u[1] - e[1] * u[0]) / den);
-                    // (half open, so a crossing at a vertex is one)
-                    if !((0.0..1.0).contains(&t) && (0.0..1.0).contains(&q)) {
-                        continue;
-                    }
-                    let sin = den.abs() / (lu * lv);
-                    let at = [c[0] + v[0] * q, c[1] + v[1] * q];
-                    got.push(Over { part: p, arc: s + lu * t,
-                                    reach: (half[r] + margin) / if sin > OVER_SIN_MIN { sin } else { OVER_SIN_MIN },
-                                    at: [at, along(w, j - 1, at, out, true), along(w, j - 1, at, out, false)] });
+            let near: Vec<(usize, [f64; 4])> = (1..w.len()).map(|j| (j, boxed(&w[j - 1..=j])))
+                .filter(|(_, b)| meet(b, &pb)).collect();
+            for (run, rb) in runs.iter().filter(|(_, b)| meet(&boxes[r], b)) {
+                let close: Vec<&(usize, [f64; 4])> = near.iter().filter(|(_, b)| meet(b, rb)).collect();
+                if close.is_empty() {
+                    continue;
                 }
-                s += lu;
+                for i in run.clone() {
+                    let (a, b) = (xy[i - 1], xy[i]);
+                    let ib = wide(boxed(&xy[i - 1..=i]));
+                    let u = [b[0] - a[0], b[1] - a[1]];
+                    for &&(j, _) in close.iter().filter(|(_, b)| meet(b, &ib)) {
+                        let (c, d) = (w[j - 1], w[j]);
+                        let v = [d[0] - c[0], d[1] - c[1]];
+                        let den = u[0] * v[1] - u[1] * v[0];
+                        let (lu, lv) = (u[0].dhypot(u[1]), v[0].dhypot(v[1]));
+                        if den == 0.0 || lu == 0.0 || lv == 0.0 {
+                            continue;
+                        }
+                        let e = [c[0] - a[0], c[1] - a[1]];
+                        let (t, q) = ((e[0] * v[1] - e[1] * v[0]) / den, (e[0] * u[1] - e[1] * u[0]) / den);
+                        // (half open, so a crossing at a vertex is one)
+                        if !((0.0..1.0).contains(&t) && (0.0..1.0).contains(&q)) {
+                            continue;
+                        }
+                        let sin = den.abs() / (lu * lv);
+                        let at = [c[0] + v[0] * q, c[1] + v[1] * q];
+                        got.push(Over { part: p, arc: arcs[i - 1] + lu * t,
+                                        reach: (half[r] + margin) / if sin > OVER_SIN_MIN { sin } else { OVER_SIN_MIN },
+                                        at: [at, along(w, j - 1, at, out, true), along(w, j - 1, at, out, false)] });
+                    }
+                }
             }
         }
     }
@@ -1332,5 +1354,68 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].part, got[0].arc, got[0].reach), (0, 50.0, 5.0));
         assert_eq!(got[0].at, [[50.0, 0.0], [50.0, -12.0], [50.0, 6.0]]);
+    }
+
+    /// The boxes leave no crossing out and change none, nor their order: the same as every pair of segments worked out.
+    #[test]
+    fn crossings_by_boxes_are_those_of_every_pair() {
+        fn every(parts: &Parts, kinds: &[u8], roads: &Parts, half: &[f64], margin: f64, out: f64) -> Vec<Over> {
+            let mut got = Vec::new();
+            for p in (0..parts.n()).filter(|&p| kinds[p] == BRIDGE) {
+                for r in 0..roads.n() {
+                    let (xy, w, mut s) = (parts.xy(p), roads.xy(r), 0.0f64);
+                    for i in 1..xy.len() {
+                        let (a, u) = (xy[i - 1], [xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]]);
+                        let lu = u[0].dhypot(u[1]);
+                        for j in 1..w.len() {
+                            let (c, v) = (w[j - 1], [w[j][0] - w[j - 1][0], w[j][1] - w[j - 1][1]]);
+                            let (den, lv) = (u[0] * v[1] - u[1] * v[0], v[0].dhypot(v[1]));
+                            if den == 0.0 || lu == 0.0 || lv == 0.0 { continue; }
+                            let e = [c[0] - a[0], c[1] - a[1]];
+                            let (t, q) = ((e[0] * v[1] - e[1] * v[0]) / den, (e[0] * u[1] - e[1] * u[0]) / den);
+                            if !((0.0..1.0).contains(&t) && (0.0..1.0).contains(&q)) { continue; }
+                            let sin = den.abs() / (lu * lv);
+                            let at = [c[0] + v[0] * q, c[1] + v[1] * q];
+                            got.push(Over { part: p, arc: s + lu * t,
+                                            reach: (half[r] + margin) / if sin > OVER_SIN_MIN { sin } else { OVER_SIN_MIN },
+                                            at: [at, along(w, j - 1, at, out, true), along(w, j - 1, at, out, false)] });
+                        }
+                        s += lu;
+                    }
+                }
+            }
+            got
+        }
+        let mut seed = 7u64;
+        let mut next = |m: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64 * m
+        };
+        // (winding decks of 2 m steps, 1 to 300 points, and roads of a few points; some of them along a deck, on its points)
+        let mut lines = |n: usize, most: f64, step: f64, on: &[[f64; 2]]| {
+            let (mut pts, mut off) = (Vec::new(), vec![0]);
+            for k in 0..n {
+                let (mut at, mut way) = ([next(400.0), next(400.0)], next(6.28));
+                if k % 5 == 0 && !on.is_empty() { at = on[next(on.len() as f64) as usize]; }
+                for _ in 0..1 + next(most) as usize {
+                    pts.push(at);
+                    way += next(0.6) - 0.3;
+                    at = [at[0] + step * way.dcos(), at[1] + step * way.dsin()];
+                }
+                off.push(pts.len());
+            }
+            Parts { pts, off }
+        };
+        let mut found = 0;
+        for _ in 0..20 {
+            let decks = lines(12, 300.0, 2.0, &[]);
+            let roads = lines(60, 12.0, 25.0, &decks.pts);
+            let kinds: Vec<u8> = (0..12).map(|k| if k % 4 == 3 { GROUND } else { BRIDGE }).collect();
+            let rows = |v: Vec<Over>| v.iter().map(|o| (o.part, o.arc, o.reach, o.at)).collect::<Vec<_>>();
+            let want = rows(every(&decks, &kinds, &roads, &[4.0; 60], 1.0, 12.0));
+            found += want.len();
+            assert_eq!(rows(overs(&decks, &kinds, &roads, &[4.0; 60], 1.0, 12.0)), want);
+        }
+        assert!(found > 1000, "{found}");
     }
 }
