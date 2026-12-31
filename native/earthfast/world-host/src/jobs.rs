@@ -616,6 +616,11 @@ impl Owner {
             {
                 // What it made without the files must not come into another block.
                 self.leave("map data that a job needed did not come");
+                if control.over() {
+                    // The player has gone on, nothing is wrong with the worker: the pause
+                    // between two replacements is not for the place where they arrive.
+                    self.replaced = None;
+                }
             }
             let fault = match result {
                 Ok(done) => {

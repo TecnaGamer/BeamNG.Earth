@@ -532,6 +532,29 @@ def _ask_for_cells():
     cip.decode_cell = decode_cell
 
 
+def _cells_under(lat, lon, cx, cy, half):
+    """The build's cells under a block, before it is begun. The ground's paint only takes the cells that are there,
+    and leaves a missing one to a later refresh that no block of this process gets."""
+    import bnwt
+    import cip
+    import geodesy
+    import mapcells
+    import numpy as np
+    r = cip.any_reader()
+    if r is None:
+        return
+    try:
+        arch = r.archive().open("demand")
+    except bnwt.Unavailable:            # (the build is refused, as the hello has said: what is on disk)
+        return
+    along = np.linspace(-half, half, 65)            # (64 m at the most: less than a cell anywhere on the map)
+    x, y = np.meshgrid(cx + along, cy + along)
+    la, lo, _ = geodesy.EnuFrame(lat, lon).enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
+    xs, ys = mapcells.owner(lo, la)
+    cells = {(cip.ZOOM, int(x), int(y)) for x, y in zip(xs, ys)}
+    r.fetch_squares(arch, sorted(sq for sq in cells if arch.covers_xy(sq)), "demand")
+
+
 def start(a):
     """What earthd.py does before its workers start, then what each of them does (blockworker.init). -> the hello."""
     t0 = time.perf_counter()
@@ -573,6 +596,9 @@ def start(a):
                      a["log_level"], False, a["sea"], 0, None, a["gas_stations"], a["regional_poles"])
     s = blockworker._s
     maps = next((m for m in (s.md, getattr(s.surface, "md", None), getattr(s.sea, "md", None)) if m is not None), None)
+    global _bring_cells
+    if asks and maps is not None:
+        _bring_cells = _cells_under
     if maps is not None:
         maps.freeze_manifests()()           # (the run's build of each weekly data set: part of the cache keys)
     env = os.environ
@@ -608,6 +634,8 @@ def build(args, session):
         raise Refused("name, ter_name: not this block's")
     if session["places"].setdefault(aid, (lat, lon)) != (lat, lon):     # (frames and graders are kept by the id alone)
         raise Refused(f"aid: {aid} is another place")
+    if _bring_cells is not None:
+        _bring_cells(lat, lon, cx, cy, a["size"] * heightmap.SQUARE / 2)
     info = blockworker.build(aid, lat, lon, a["hm_zoom"], a["q"], cx, cy, a["size"], session["out_dir"], a["name"],
                              a["ter_name"], fuel_pads=[], provisional=a["provisional"], ground_at=a["ground_at"])
     # (the deck seat, for a quicker rebuild of the same block: bytes and arrays, which no frame carries; without it the
@@ -704,6 +732,7 @@ def _job(head, session):
 
 
 _questions = None                   # this process's Questions, from main's start on
+_bring_cells = None                 # (lat, lon, cx, cy, half) -> the map cells under a block are there; None: not asked for
 
 
 def main():

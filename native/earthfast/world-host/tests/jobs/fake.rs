@@ -147,6 +147,8 @@ fn main() {
     match start.as_str() {
         "refuse" => return send(&bytes(&fault(&json!(0), "refused"))),
         "no build" => hello["kinds"] = json!(["survey"]),
+        "ask" => send(&bytes(&json!({"n": 0, "ask": 1, "what": "files",
+            "archive": "cells", "keys": [[14, 1, 1]]}))),
         "other run" => hello["run"] = json!({"V0": "y"}),
         "other cells" => hello["cells"] = json!({"refused": "pipeline differ"}),
         _ => {}
@@ -221,6 +223,18 @@ fn main() {
                 send(&bytes(&ask()));
                 fake.seen(&json!({"heard": next.recv().unwrap()}));
                 answer["ok"] = block(args, &out, 22);
+            }
+            "ask until left" => {
+                send(&bytes(&ask()));
+                next.recv().unwrap();
+                let begun = std::time::Instant::now();
+                let mut left = String::new();
+                while left.is_empty() && begun.elapsed() < Duration::from_secs(1) {
+                    thread::sleep(Duration::from_millis(5));
+                    left = fs::read_to_string(&list).unwrap_or_default();
+                }
+                fake.seen(&json!({"stopped": left}));
+                answer = fault(n, "supply");
             }
             "ask and be deaf" => {
                 send(&bytes(&ask()));

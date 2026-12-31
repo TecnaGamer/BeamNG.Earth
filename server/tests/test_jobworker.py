@@ -616,8 +616,8 @@ class CellTest(Case):
         self.bring(there)
         self.at = cache, user, out
 
-    def next_worker(self, run=None):
-        return self.worker(folders=self.at, run=run, env={
+    def next_worker(self, run=None, **over):
+        return self.worker(folders=self.at, run=run, **over, env={
             "BNE_V2_CIP": "on", "BNE_V2_CIP_BUILD": self.build, "BNGE_OVERTURE_RELEASE": self.RELEASE,
             "BNGEARTH_ASK_CELLS": "1"})
 
@@ -672,6 +672,19 @@ class CellTest(Case):
                 self.same(w, 0)
                 w.ask("build", **job(1, 256.0))         # (the next one finds them)
                 self.assertEqual(set(self.finish(w, self.bringing)[1]) & set(asked), set())
+
+    def test_ground_without_roads_waits_for_its_cells_too(self):
+        """Nothing reads the block's cells before the paint then, which takes only those that are on disk."""
+        only = dict(roads=False, grading=False, road_widths=False)
+        plain = self.worker(**only)
+        self.assertTrue(plain.call("build", **job(0))["ok"]["surfaceComplete"])
+        self.place()
+        w = self.next_worker(**only)
+        w.ask("build", **job(0))
+        got, asked = self.finish(w, self.bringing)
+        self.assertTrue(got["ok"]["surfaceComplete"], got)
+        self.assertIn(sorted(self.cells)[len(self.cells) // 2], asked)
+        self.assertEqual(self.files(w.out, "hm_"), self.files(plain.out, "hm_"))
 
     def given_up(self, w, answer, said):
         """The job ends in a fault with this reason, and the session's next worker builds the block whole."""

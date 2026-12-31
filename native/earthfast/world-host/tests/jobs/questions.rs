@@ -113,6 +113,15 @@ fn a_worker_that_does_not_stop_without_its_files_is_ended() {
 }
 
 #[test]
+fn a_job_without_its_files_is_told_to_stop() {
+    let (mut b, _) = bench(&["ask until left"], Reply::Failed("gone".into()), SOON);
+    assert_eq!(b.bad(), Kind::Supply);
+    let seen = b.seen();
+    let stopped = seen.iter().find_map(|line| line.get("stopped"));
+    assert_eq!(stopped, Some(&json!("[7]")));
+}
+
+#[test]
 fn a_cancelled_job_leaves_its_questions() {
     let (mut b, source) = bench(&["ask and be deaf"], Reply::Waiting, SOON);
     let left = AtomicBool::new(false);
@@ -153,6 +162,28 @@ fn a_worker_whose_job_was_cancelled_while_it_asked_is_replaced() {
 }
 
 #[test]
+fn the_place_after_two_cancelled_jobs_does_not_wait_for_the_pause() {
+    let away = "left without files";
+    let (mut b, _) = bench(&[away, away, "good"], Reply::Ready, SOON);
+    let mut settings = setup::settings(&b.top, Path::new(FAKE));
+    settings.limits.pause = Duration::from_secs(3600);
+    b.owner = Some(Owner::new(Shared::with_supply(settings, None)));
+    for jobs in 1..=2 {
+        let begun = b.top.join("jobs");
+        let count = move || fs::metadata(&begun).map_or(0, |file| file.len());
+        let control = Control {
+            cancelled: &move || count() >= jobs,
+            waiting: &never,
+            stop: &never,
+        };
+        let fault = b.build(&BLOCK, &control).unwrap_err();
+        assert_eq!(fault.kind, Kind::Cancelled);
+    }
+    b.good();
+    assert_eq!(b.counts(), (3, 3));
+}
+
+#[test]
 fn a_worker_that_dies_while_it_waits_is_replaced() {
     let (mut b, source) = bench(&["ask and die", "ask 1"], Reply::Ready, SOON);
     b.good();
@@ -180,6 +211,16 @@ fn a_question_against_the_rules_ends_the_worker() {
     let (mut b, source) = bench(&["ask wrongly"], Reply::Ready, SOON);
     assert_eq!(b.bad(), Kind::Answer);
     assert_eq!(b.owner().pid(), None);
+    assert!(source.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn before_the_hello_nothing_is_asked() {
+    let (mut b, source) = bench(&["good"], Reply::Ready, SOON);
+    let plan = json!({"starts": ["ask"], "jobs": ["good"]});
+    fs::write(b.top.join("plan.json"), plan.to_string()).unwrap();
+    b.good();
+    assert_eq!(b.counts(), (2, 1));
     assert!(source.asked.lock().unwrap().is_empty());
 }
 
