@@ -732,6 +732,42 @@ class FieldTest(FieldFakes, unittest.TestCase):
         self.assertGreater(large, 0, "a texture no cell of the change is within a cell's pad of")
         self.assertGreater(across, 0, "a texture over the date line")
 
+    def test_a_large_texture_asks_for_ground_past_a_cells_pad(self):
+        """A cell gets another ground under an equal table, 0.55 deg off a texture 5.6 deg wide, which asks for the ground
+        0.67 deg round it: drawn again, on each side of it and over the date line; 0.7 deg off it is not even compared."""
+        import snowcover
+        need()
+        sf, f0 = self.field(0.0, 0.0, 0)
+        wrap = int(360 / sf.CELL_DEG)
+        table = snowcover.Table(tuple((z, 8, 4, 8, 4, 0, a, 0) for z, a in ((300, 0), (1200, 4), (2100, 8))),
+                                snowcover.NO_ROAD, 0)
+        for lon in (-87.375, 179.875):
+            at = sf.cell_of(46.375, lon)
+            keys = [((at[0] + i) % wrap, at[1] + j) for i in range(-16, 17) for j in range(-8, 9)]
+            for side, off in ((side, off) for side in ("west", "east", "south", "north") for off in (0.55, 0.7)):
+                f = self.placed(sf, f0, keys)
+                staged = lambda k, z: (table, [], 183, None, 1e9, None, ([], None, self.ground_of(sf, k, z)))
+                f.publish({"tables": {k: staged(k, 300) for k in keys}})
+                old = f.provider(0, 0, 0, 0)
+                step = {"west": (-13, 0), "east": (13, 0), "south": (0, 5), "north": (0, -5)}[side]
+                k = ((at[0] + step[0]) % wrap, at[1] + step[1])
+                w, n = lon - 2.8, 46.375 + 0.75
+                south, north = sf.cell_box(*k)[::2]
+                if side == "west":
+                    w = lon - 13 * 0.25 + 0.125 + off
+                elif side == "east":
+                    w = lon + 13 * 0.25 - 0.125 - off - 5.6
+                else:
+                    n = north + off + 1.5 if side == "south" else south - off
+                box = (n - 1.5, (w + 180) % 360 - 180, n, (w + 5.6 + 180) % 360 - 180)
+                named = f.publish({"tables": {k: staged(k, 2100)}})
+                new = f.provider(0, 0, 0, 0)
+                self.assertEqual(named, [k])
+                self.assertIsNotNone(old.lake_heights(*box))
+                got = self.drawn_again([box], old, new, named)
+                self.assertEqual(snowcover.look_changes(old, new, box, False), off < 0.6, (lon, side, off))
+                self.assertEqual(got, ({0}, {0}, 2) if off < 0.6 else (set(), set(), 0), (lon, side, off))
+
     def test_a_late_bare_cell_beside_a_lake_seen_frozen(self):
         """Mild weather, no model ice anywhere: the near ring has a lake the maps saw frozen, the far ring brings in the
         cells round it, bare and without a lake. Until then nothing is known of a lake there and the ice keeps out
