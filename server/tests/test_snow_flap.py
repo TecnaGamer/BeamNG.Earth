@@ -45,6 +45,7 @@ from test_snow_place import ATLANTA, LONDON, MILD, VALDEZ, ByCell, Conn, Server,
 from test_snow import FakeCover  # noqa: E402
 from test_rule_k import LAT, LON, _ServerCase  # noqa: E402
 import test_rule_k2  # noqa: E402
+import test_server  # noqa: E402
 
 NATIVE = fast._ef is not None and getattr(fast._ef, "VERSION", 0) >= snowroad.NATIVE
 
@@ -1694,6 +1695,7 @@ class DrawnRecordTest(_ServerCase):
         off.start()
         self.addCleanup(off.stop)
         self.s, self.a = self.server()
+        self.s.dem = test_server.FakeDem()          # (no elevation from the network)
         self.now = None
         self.s.far_snow = lambda anchor, tile, px=None: self.now
         finish = self.s.finish_tile_texture         # (the snow itself is not drawn: its record is asked for)
