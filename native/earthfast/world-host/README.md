@@ -155,6 +155,7 @@ The fixtures under `tests/fixtures/road-*.mvt` are synthetic gzip MVT transporta
 - The host names the files. After `build` returns an error none of them is left, except those in `retry`, which something still held open. After a success all of `Built::paths` belong to the host, also names without a file: up to 23 for each block.
 - The worker must own all elevation of a session that uses it: take the height step and zoom from `survey`, and the place from `prepare::parse`.
 - A worker that dies, hangs or runs out of memory is replaced and its job repeated once. `Limits` has the times. A worker ends with its host; on Linux one that is frozen does so when it runs again. On Windows a job object for each worker holds the packaged program's loader and the Python it starts.
-- `jobs::program` reads the worker's command from the text of `BNGEARTH_JOB_WORKER`. Only offline sessions work so far.
+- `jobs::program` reads the worker's command from the text of `BNGEARTH_JOB_WORKER`. The worker itself never uses the network.
+- A running job can ask for files (`jobs::Supply`, up to 16 questions of 64 files at once) and goes on when the host says that they are there. `cells::supply::ForJobs` brings the map cells. If files do not come, the host stops the job and returns `Kind::Supply`, whatever the worker says of it, and does not repeat it.
 
 `tests/jobs` uses a small fake worker. To compare the blocks of a real worker, and whole sessions of the native server, with the Python server's, run `python tools/native_worker_check.py` from the repository root with the server's Python packages installed.

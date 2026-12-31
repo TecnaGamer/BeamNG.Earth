@@ -322,7 +322,7 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
 ```
 
 - The server starts to listen when the worker is ready. A wrong value, a program that is missing or is no worker, a two-metre grid, and the previews `BNGE_SLOPE_ONLY`, `BNGE_WORLDCOVER` and `BNGE_ROAD_RELEASE` end the start with an error. There is no fallback to native blocks.
-- The worker reads map data from the cache and downloads nothing. Fill the cache with the Python server first. Ground queries still read the elevation as described above.
+- The worker reads map data from the cache and downloads nothing. Fill the cache with the Python server first, or let this server download the map cells (see below). Ground queries still read the elevation as described above.
 - There is no provisional block before a finished one and no refresh after it. A block that lacked map data or land cover stays as it is, and the log names it. Unlike the Python server, the replies have no climate class (`koppen`), no `fuelShapes` with `--gas-stations on`, and only one `anchor_progress`. The greeting names no Overture release. With a car position (`px`, `py`) on the block, `groundZ` is the finished block's height there, not the ungraded ground. Sea and lakes are carved, but no water is sent.
 - A worker that dies or hangs is replaced and its block repeated once. After that the game gets the usual error and can ask again. After a block, a worker that holds more memory than `BNGE_ROTATE_MB` is replaced. Its default is the Python server's for its block workers, by the RAM tier: 800 MB (emergency), 1000 MB (lean), 1800 MB (small), and 1800 to 4000 MB (desktop).
 - The worker gets this server's environment, the saved RAM limit, and as `BNGE_NATIVE_THREADS` the server's share of the CPUs. It uses the block cache's default size, or a tenth of `--cache-cap`. The cap saved on the settings page is not read.
@@ -353,7 +353,7 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
 
 ## Downloading the published map cells
 
-`BNGEARTH_FETCH_CELLS=1` is the first step to a server that downloads its map data itself. For developers, and also only with the feature `elevation-http`. Put it in front of the command above: alone it does not make this server run. When the server starts, it finds the build of the map cells that fits it, reads the build's index (3 MB) and names both in the log. For each new block it then downloads the cells that the block touches and one ring around them, in the background. **Nothing in this server uses the cells yet.** They lie in the cache where the Python server looks for them.
+`BNGEARTH_FETCH_CELLS=1` lets the server download the project's map cells itself. For developers, and also only with the feature `elevation-http`. Put it in front of the command above, or of the one for a Python worker: alone it does not make this server run. When the server starts, it finds the build of the map cells that fits it, reads the build's index (3 MB) and names both in the log. For each new block it then downloads the cells that the block touches and one ring around them, in the background. They lie in the cache where the Python server looks for them. Only the blocks of a Python worker use them so far.
 
 - The Overture release is `BNGE_OVERTURE_RELEASE`, else the switch file's, else the one of this version of the app. Unlike the Python server, it does not ask Overture's catalogue whether the release exists. It only uses a release together with an index that names it.
 - `BNE_V2_CIP`, `BNE_V2_CIP_BUILD` and `BNE_V2_CIP_URL` work as in the Python server, but the address must be https or on this computer. Without a build by name, the server asks the tile host for the release's `latest.json`. It keeps its own copy as `cdn/cip_latest_<release>.json`, which the Python server does not read.
@@ -362,7 +362,16 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
 - An answer is only used if it has the asked size and place, the file size from the index and, if it names an ETag, the one of the file's directories. A cell must also start like one. If the ETag changes, the directories are read again; the cells that came before stay. The bodies have no checksum of their own: the index has one for each file, but only parts of a file are read. All that is so in the Python server, too, but for the check of a cell's start.
 - 9 to 36 cells for a block up to 71 degrees north or south, 100 at the most near the poles. In cities they have more than 25 MB. The cache grows without a limit, as this server never deletes anything from it.
 - Each request names the bytes of single cells, so the tile host learns the place of the player to a few kilometres, as with the Python server. The log names neither the file nor the cell of a failed download.
+- A file without content is only believed if the archive has none for that cell either: a power cut can leave one. What the host does not have, or has damaged, is asked for again after 10 seconds, then after 20, 40 and so on up to 640.
 - With `--offline` the option sends no request.
+
+With `BNGEARTH_JOB_WORKER`:
+
+- The session needs no `--offline`, but then `--weather off`. Only the cells are downloaded. The elevation must still be on disk (`BNGE_PINNED_DEM`, and the same tiles in the cache for the worker), and `BNGEARTH_FETCH_ELEVATION` does not go with a worker yet.
+- The worker gets the build, the Overture release and the elevation release that this server has chosen, whatever its environment says. It checks the build once more, now with the versions of all rules. If it does not take it, the log says why, no cell is downloaded ahead, and the blocks have what else is on disk.
+- A block asks for the cells it needs and waits for them. If the host is away, it waits up to a minute; after one such wait in vain, the next block waits 15 seconds. Then, or at once if the host does not have a cell, the game gets an error with the reason. A block without one of its cells is never sent as a finished one, and the next one can work again.
+- **The roads still lack their OpenStreetMap tags, and the trees the canopy heights**: the cells do not hold them, and nothing here downloads them yet. Blocks therefore equal those of a Python server that has the same files on disk, not those of one that is online. A cell without roads, buildings and places is not in the build either: its water and land use are missing.
+- With `--offline` nothing is asked for, and a block has what is on disk.
 
 ## Optional prebuilt textures for offline previews
 
