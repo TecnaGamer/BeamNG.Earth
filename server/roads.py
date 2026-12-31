@@ -1771,13 +1771,17 @@ def _deck_room_made(feats, inp):
         for j in ds.tolist():
             q = _feature_boxes(other)[j]
             near = reach & (b[:, 2] >= q[0]) & (b[:, 0] <= q[2]) & (b[:, 3] >= q[1]) & (b[:, 1] <= q[3])
+            # (then by the box of each of its pieces: a long viaduct's own holds half a city)
+            w = _whole_line(other, j)
+            lo, hi, r = np.minimum(w[:-1], w[1:]), np.maximum(w[:-1], w[1:]), b[near][:, None]
+            near[near] = ((r[..., 2:] >= lo) & (r[..., :2] <= hi)).all(axis=2).any(axis=1)
             for i in ix[near].tolist():
                 if feats.ids[i] == other.ids[j]:
                     continue
                 if own is None:
                     own = _tag_ranges_all(feats)
                 ranges = [(u, v) for u, v, kind in own[i] if kind == "bridge"]
-                got = _deck_distance(_whole_line(feats, i), ranges, _whole_line(other, j), limit)
+                got = _deck_distance(_whole_line(feats, i), ranges, w, limit)
                 if got < limit:
                     room[i] = min(room[i], got)
     return room
