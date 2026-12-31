@@ -21,6 +21,7 @@ mod lifetime;
 mod cliffplacement;
 mod rockmask;
 mod clifffar;
+mod rockuv;
 mod cliffstock;
 mod gameinstall;
 mod cliffground;
@@ -7523,6 +7524,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_sample_surface, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_footprint_queries, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_rough_faces, m)?)?;
+    rockuv::register(m)?;
     m.add_function(wrap_pyfunction!(cliffstock::cliff_contact_maps, m)?)?;
     m.add_function(wrap_pyfunction!(cliffstock::cliff_contact_color_factor, m)?)?;
     m.add_function(wrap_pyfunction!(cliffground::cliff_ground_maps, m)?)?;

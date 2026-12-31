@@ -83,6 +83,9 @@ pub fn params(
     Ok((q, base, q * 65536.))
 }
 
+#[path = "../../earthfast/src/rockuv/core.rs"]
+pub mod rockuv;
+
 /// A row-major, strided or computed field. A contiguous little-endian
 /// height field may supply its encoded bytes to skip a conversion pass.
 pub trait Grid<T> {
