@@ -40,7 +40,7 @@ MODULES = (
     "test_far_collect",
     "test_native_stress", "test_native_road_widths",
     "test_skirt_uv",
-    "test_bridge_level_spans",
+    "test_bridge_level_spans", "test_part_keys", "test_decisions",
     "test_texture_gutter",
     "test_linux_question",
     "test_far_jobs",
