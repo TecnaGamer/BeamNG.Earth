@@ -160,11 +160,15 @@ def _say(e):
 
 # ---- what a job may be asked with: {field: check}, a check returns the value to use
 
-def fields(args, spec):
+def _keys(args, spec):
     if type(args) is not dict:
         raise Refused("args is not an object")
     if set(args) != set(spec):
         raise Refused(f"missing or unknown fields: {', '.join(sorted(set(args) ^ set(spec)))}")
+
+
+def fields(args, spec):
+    _keys(args, spec)
     out = {}
     for name, check in spec.items():
         try:
@@ -209,13 +213,6 @@ def _text(pattern):
     return check
 
 
-def _folder(v):
-    if type(v) is not str or not 0 < len(v) <= 4096 or "\0" in v or not os.path.isabs(v):
-        raise ValueError
-    v.encode("utf-8")
-    return v
-
-
 def _pair(v):
     if type(v) is not list or len(v) != 2:
         raise ValueError
@@ -224,21 +221,10 @@ def _pair(v):
 
 # What earthd.py decides once a run and its workers inherit. The first worker of a session decides (run: null) and
 # answers with the values, null for one that is not set; the host gives them to every later worker of the session.
-_WORD = _text(r"(?!\.\.?$)[0-9A-Za-z_.:+-]{0,200}")
-RUN = {"BNGE_PLAN_RUN": _WORD, "BNGE_ROADSURF_T0": _WORD, "BNGE_ROADZ_SESSION": _WORD, "BNGE_DECISIONS": _WORD,
-       "BNGE_DEC_NS": _WORD, "BNGE_LIDARZ": _WORD, "BNGE_DEM_CDN": _WORD, "BNGE_PAGES_SESSION": _folder,
-       "BNGEARTH_CLIFF_CHOICES": _text(r"[ -~]{0,4096}")}
+RUN = ("BNGE_PLAN_RUN", "BNGE_ROADSURF_T0", "BNGE_ROADZ_SESSION", "BNGE_DECISIONS", "BNGE_DEC_NS",
+       "BNGE_LIDARZ", "BNGE_DEM_CDN", "BNGE_PAGES_SESSION", "BNGEARTH_CLIFF_CHOICES")
 
 
-def _run(v):
-    return None if v is None else fields(v, {k: (lambda x, c=c: None if x is None else c(x)) for k, c in RUN.items()})
-
-
-INIT = {"v": _whole(1, 1), "app": _text(r"[ -~]{1,80}"), "host_pid": _whole(1, 2 ** 32 - 1),
-        "user_dir": _folder, "cache_dir": _folder, "out_dir": _folder,
-        "offline": _flag, "roads": _flag, "grading": _flag, "road_widths": _flag, "surface": _flag, "sea": _flag,
-        "gas_stations": _flag, "regional_poles": _text(r"[a-z-]{1,20}"), "bridge_profile": _text("curve|legacy"),
-        "log_level": _whole(0, 50), "blockcache_mb": _whole(0, 1 << 20), "run": _run}
 # (the longitude as earthd's prepare_anchor wraps it, (lon + 180) % 360 - 180: 36.9 in place of 36.900000000000006 moved
 # one height of a block's four million by a step)
 SURVEY = {"lat": _number(90), "lon": _number(180), "size": _whole(1, 4096)}
@@ -247,21 +233,48 @@ BUILD = {**SURVEY, "aid": _whole(1, 2 ** 53 - 1), "hm_zoom": _whole(10, 16), "q"
          "provisional": _flag, "ground_at": _pair}
 
 
+def _init_native():
+    # Lazy until the channel descriptors have been moved. fast and earthfast
+    # load without NumPy or any of the services configured by _early_environment.
+    import fast
+    fast.require(743, "offline worker startup")
+    fast.require_abi("WORKER_INIT_ABI", 1, "offline worker startup")
+    return fast._ef
+
+
+def _absolute(path):
+    return type(path) is str and os.path.isabs(path)
+
+
 def check_init(args):
-    a = fields(args, INIT)
+    native = _init_native()
+    _keys(args, native.WORKER_INIT_KEYS)
+    a = {k: args[k] for k in native.WORKER_INIT_KEYS}
+    paths = [_absolute(a[k]) for k in ("user_dir", "cache_dir", "out_dir")]
+    bad = native.worker_header(list(a.values()), paths)
+    if bad:
+        raise Refused(f"{bad}: {a[bad]!r:.80} is not allowed")
+    run = a["run"]
+    if run is not None:
+        _keys(run, RUN)
+        a["run"] = run = {k: run[k] for k in RUN}
+        bad = native.worker_run(list(run.items()), _absolute(run["BNGE_PAGES_SESSION"]))
+        if bad:
+            raise Refused(f"{bad}: {run[bad]!r:.80} is not allowed")
+
     top, session = os.path.split(a["out_dir"])
-    if os.path.normcase(top) != os.path.normcase(os.path.join(a["user_dir"], "temp", "beamngEarth")) or \
-            not re.fullmatch(r"[0-9A-Za-z_-]{1,80}", session) or os.path.islink(a["out_dir"]) or \
-            not os.path.isdir(a["out_dir"]):
+    expected = os.path.join(a["user_dir"], "temp", "beamngEarth")
+    if (not native.worker_session(os.path.normcase(top) == os.path.normcase(expected), session)
+            or os.path.islink(a["out_dir"]) or not os.path.isdir(a["out_dir"])):
         raise Refused("out_dir is not a session's folder in user_dir")
-    if not a["offline"]:
-        raise Refused("offline: this worker has no online start yet")
-    if not a["roads"] and (a["grading"] or a["road_widths"] or a["gas_stations"]):
-        raise Refused("grading, road_widths and gas_stations need roads")
-    if a["run"] is not None and a["run"]["BNGE_PAGES_SESSION"] is not None:
-        top, name = os.path.split(a["run"]["BNGE_PAGES_SESSION"])
-        if top != os.path.join(a["cache_dir"], "pagesdata", "session") or not re.fullmatch(r"\d+_\d+", name):
-            raise Refused("run: BNGE_PAGES_SESSION is not a folder of this cache")
+    pages = None
+    if run is not None and run["BNGE_PAGES_SESSION"] is not None:
+        top, name = os.path.split(run["BNGE_PAGES_SESSION"])
+        left, _, right = name.partition("_")
+        pages = (top == os.path.join(a["cache_dir"], "pagesdata", "session"), left.isdecimal(), right.isdecimal())
+    reason = native.worker_refusal(a["offline"], a["roads"], a["grading"], a["road_widths"], a["gas_stations"], pages)
+    if reason:
+        raise Refused(reason)
     return a
 
 
@@ -280,30 +293,31 @@ def identity(host_pid):
         raise RuntimeError("this Python does not take a worker's identity")
 
 
+# The native plan may change only these settings in this process. Keep
+# the names here without importing their owners before startup.
+_STARTUP_KEYS = frozenset((*RUN, "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "DISABLE_GAMESCOPE_WSI",
+                           "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST", "BNGE_GPU_OWNER", "BNGE_USER_DIR",
+                           "BNGE_BLOCKCACHE_MB", "BNE_BRIDGE_PROFILE", "BNGEARTH_UPLOADS", "BNGE_NET_SHARED",
+                           "BNE_STAGE_SHARE"))
+
+
 def _early_environment(a):
-    """Before any module of the server is imported: several read the environment once, at their import."""
+    """Apply the native startup plan before importing the services that read these settings once."""
     env = os.environ
-    env.setdefault("OMP_NUM_THREADS", "1")
-    env.setdefault("OPENBLAS_NUM_THREADS", "1")
-    if sys.platform.startswith("linux"):
-        env.setdefault("DISABLE_GAMESCOPE_WSI", "1")
-    # (left over from another start: earthd.py drops them too)
-    for name in ("BNGE_DEC_NS", "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST"):
-        env.pop(name, None)
-    for name, value in (a["run"] or {}).items():
-        if value is None:
-            env.pop(name, None)
+    inherited = (sys.platform.startswith("linux"), bool(env.get("BNGE_NET_SHARED")),
+                 bool(env.get("BNE_STAGE_SHARE")), env.get("BNE_FIRST_FANOUT") == "on")
+    settings = (a["host_pid"], a["user_dir"], a["blockcache_mb"], a["bridge_profile"],
+                os.path.join(a["cache_dir"], "netgate"))
+    edits = _init_native().worker_environment(settings, list((a["run"] or {}).items()), inherited)
+    if any(key not in _STARTUP_KEYS for _, key, _ in edits):
+        raise RuntimeError("unexpected environment setting from the worker startup plan")
+    for op, key, value in edits:
+        if op == "default":
+            env.setdefault(key, value)
+        elif op == "remove":
+            env.pop(key, None)
         else:
-            env[name] = value
-    env["BNGE_GPU_OWNER"] = str(a["host_pid"])      # (never this process: a worker keeps to the CPU)
-    env["BNGE_USER_DIR"] = a["user_dir"]
-    env["BNGE_BLOCKCACHE_MB"] = str(a["blockcache_mb"])
-    env["BNE_BRIDGE_PROFILE"] = a["bridge_profile"]
-    env["BNGEARTH_UPLOADS"] = "off"
-    if not env.get("BNGE_NET_SHARED"):
-        env["BNGE_NET_SHARED"] = os.path.join(a["cache_dir"], "netgate")
-    if not env.get("BNE_STAGE_SHARE") and env.get("BNE_FIRST_FANOUT") != "on":      # (earthd.sharing_machine)
-        env["BNE_STAGE_SHARE"] = "off"
+            env[key] = value
 
 
 def _decide_run(cache_dir, user_dir, log):

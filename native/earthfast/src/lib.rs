@@ -357,6 +357,7 @@ mod railpiers;
 mod bdtopo;
 mod hedgerows;
 mod linuxchoice;
+mod workerinit;
 mod nycmassing;
 mod rooftop;
 mod bldmesh;
@@ -6884,6 +6885,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(classgrid::class_grid_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(s3_dualstack_url, m)?)?;
     linuxchoice::register(m)?;
+    workerinit::register(m)?;
     m.add_function(wrap_pyfunction!(carriageways::carriageway_profiles, m)?)?;
     m.add_function(wrap_pyfunction!(mdhtml::md_html, m)?)?;
     m.add("PRIVACY_REGION_ABI", 1)?;
