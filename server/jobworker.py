@@ -158,51 +158,13 @@ def _say(e):
         pass
 
 
-# ---- what a job may be asked with: {field: check}, a check returns the value to use
+# ---- what a job may be asked with (the values: job_request.rs and worker_init.rs)
 
 def _keys(args, spec):
     if type(args) is not dict:
         raise Refused("args is not an object")
     if set(args) != set(spec):
         raise Refused(f"missing or unknown fields: {', '.join(sorted(set(args) ^ set(spec)))}")
-
-
-def fields(args, spec):
-    _keys(args, spec)
-    out = {}
-    for name, check in spec.items():
-        try:
-            out[name] = check(args[name])
-        except Refused:
-            raise
-        except (ValueError, OverflowError):
-            raise Refused(f"{name}: {args[name]!r:.80} is not allowed") from None
-    return out
-
-
-def _flag(v):
-    if type(v) is not bool:
-        raise ValueError
-    return v
-
-
-def _whole(low, high):
-    def check(v):
-        if type(v) is not int or not low <= v <= high:
-            raise ValueError
-        return v
-    return check
-
-
-def _text(pattern):
-    rx = re.compile(pattern)
-
-    def check(v):
-        if type(v) is not str or not rx.fullmatch(v):
-            raise ValueError
-        v.encode("utf-8")       # (a lone surrogate names no file)
-        return v
-    return check
 
 
 # What earthd.py decides once a run and its workers inherit. The first worker of a session decides (run: null) and
