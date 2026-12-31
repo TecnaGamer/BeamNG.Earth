@@ -113,6 +113,24 @@ class SheetsOfTilesTest(unittest.TestCase):
                 look.assert_not_called()        # (it would mark this thread's build as not to be kept)
 
 
+class ShapeTest(unittest.TestCase):
+    def test_the_file_is_what_the_tool_writes(self):
+        """The body of a .cdae is packed: its square, normals and material are what cdae.encode is given."""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+        self.addCleanup(sys.path.remove, sys.path[0])
+        import make_weather_assets as tool
+        name = "bne_ice_sheet.cdae"
+        with mock.patch.object(tool, "write_shape") as write:
+            tool.ice_sheet()
+        (path, P, T, UV, material), _ = write.call_args
+        self.assertEqual((Path(path).name, material), (name, "bngEarthIce"))
+        self.assertEqual((P.min(0).tolist(), P.max(0).tolist()), ([-.5, -.5, 0], [.5, .5, 0]))
+        up = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+        self.assertEqual(up.tolist(), [[0, 0, 1]] * 2, "both triangles face up, half the square each")
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), tool.cdae.encode(P, T, uvs=UV, material=material, close=False))
+
+
 class MessageTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.pool = ThreadPoolExecutor(1)
@@ -180,6 +198,24 @@ class MessageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.asked), 1, "no plan in that anchor yet")
         await self.plan("L1", aid=2)
         self.assertEqual([m["anchorId"] for m in self.out], [1, 2])
+
+    async def test_back_in_an_anchor_whose_ice_the_mod_dropped(self):
+        """The 'sea' of anchor 2 made the mod drop anchor 1's rows, though 2's own never went out."""
+        rows = self.rows
+        for meanwhile in ("not known", "superseded"):
+            self.out.clear()
+            await self.plan("L1")
+            if meanwhile == "superseded":
+                self.ice.planned(2, self.frame, [lake("L1")])
+            else:
+                self.rows = None
+                await self.plan("L1", aid=2)
+                self.rows = rows
+            self.ice.planned(1, self.frame, [lake("L1")])
+            while self.tasks:
+                await self.settle()
+            self.assertEqual([m["anchorId"] for m in self.out][-1:], [1], meanwhile)
+            self.assertEqual(len(self.out), 2 if meanwhile == "not known" else 1, meanwhile)
 
     async def test_not_known_or_failed_keeps_the_last_and_asks_again(self):
         await self.plan("L1")

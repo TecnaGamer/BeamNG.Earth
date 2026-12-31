@@ -78,6 +78,8 @@ class Sheets:
         plan = (aid, frame, tuple(t for t in tiles if t.key.startswith("L")))
         if self.plan is None or self.plan[0] != aid or self.plan[2] != plan[2]:
             self.plan = plan
+        if self.sent is not None and self.sent[0] != aid:
+            self.sent = (None, self.sent[1])        # (the mod drops the old frame's rows at the new one's 'sea')
         self.step(time.monotonic())
 
     def on_pose(self, aid):

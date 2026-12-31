@@ -283,7 +283,7 @@ T.check(mj:find('"' .. ice.MATERIAL .. '"', 1, true) and ice.PREFIX ~= ice.MATER
 local shape = io.open(dir .. '/../beamng_earth' .. ice.SHAPE, 'rb')
 T.check(shape ~= nil, 'the shape is in the mod (tools/make_weather_assets.py --ice)')
 if shape then
-  T.check(shape:read('*a'):find(ice.MATERIAL, 1, true) ~= nil, 'and names the material')
+  T.check(shape:read('*a'):find('compression', 1, true) ~= nil, 'and is one')      -- (what is in it: test_seaice.py)
   shape:close()
 end
 
