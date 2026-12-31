@@ -426,7 +426,7 @@ class Round3Test(unittest.TestCase):
         packs = types.SimpleNamespace(leaf_grid=mock.Mock(side_effect=OSError("trees")), water_grid=lambda *a: None,
                                       versions=lambda: {})
         with mock.patch.object(snowcover, "_packs", packs):
-            got = snowcover._pack_grids(40.0, -74.0, 40.1, -73.9)
+            got = snowcover._pack_grids(40.0, -74.0, 40.1, -73.9, 11000.0)
         self.assertTrue(got[5], "a pack read failed")
         spec = snowcover.Spec(("snow", "x"), None, False, short=True)
         with revisit.scope() as b:

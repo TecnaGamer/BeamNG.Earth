@@ -175,6 +175,7 @@ class SnowMasksUseTheSnapshotTest(unittest.TestCase):
     snowcover.masks in blockworker._far_tile_) draws the render's snapshot: pads a road tile publishes mid-render
     (the live Surface.fuel_pads) never change the bytes, and the worker's mask has the pads its photo has."""
     FRAME = (40.0005, -77.0005)
+    DEM = types.SimpleNamespace(sample=lambda *a: None)
 
     def live(self, rings):
         return types.SimpleNamespace(fuel_pads=mock.Mock(return_value=list(rings)), gas_pads=True, bus_pads=True,
@@ -198,7 +199,8 @@ class SnowMasksUseTheSnapshotTest(unittest.TestCase):
         got = []
 
         def apply_kept(spec, rgb, *a):
-            got.append(None if a[-2] is None else np.asarray(a[-2]).tobytes())
+            got.append(None if a[8] is None else np.asarray(a[8]).tobytes())
+            self.assertIs(a[10], self.DEM.sample)       # (the ground round a frozen lake: snowcover.lake_ground)
             return rgb
         with contextlib.ExitStack() as st:
             for p in self.patches(snowroad_on):
@@ -210,7 +212,7 @@ class SnowMasksUseTheSnapshotTest(unittest.TestCase):
 
     def in_process(self, live, snowroad_on):
         import geodesy
-        s = types.SimpleNamespace(out_dir="/nonexistent", surface=live, road_widths=None, mapdata=None,
+        s = types.SimpleNamespace(out_dir="/nonexistent", surface=live, road_widths=None, mapdata=None, dem=self.DEM,
                                   _pad_rings=earthd.Server._pad_rings)
         s.snow_masks = lambda *a, **k: earthd.Server.snow_masks(s, *a, **k)
         frame = geodesy.EnuFrame(*self.FRAME)
@@ -230,7 +232,7 @@ class SnowMasksUseTheSnapshotTest(unittest.TestCase):
                 mock.patch.object(blockworker, "_imagery",
                                   lambda tex: types.SimpleNamespace(quick_all=False, render=None)), \
                 mock.patch.object(blockworker, "_paint_surface", lambda: live), \
-                mock.patch.object(blockworker, "_s", types.SimpleNamespace(widths=None, md=None)), \
+                mock.patch.object(blockworker, "_s", types.SimpleNamespace(widths=None, md=None, dem=self.DEM)), \
                 mock.patch.object(imagery, "render_far", mock.Mock(return_value=(np.zeros((64, 64, 3), np.uint8), ()))), \
                 mock.patch.object(surfacemod, "paint_square", lambda rgb, *a, **k: rgb):
             return self.run_patched(lambda: blockworker._far_tile_(

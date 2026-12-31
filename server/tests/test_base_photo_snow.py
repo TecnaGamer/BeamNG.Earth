@@ -228,20 +228,27 @@ class BasePhotoSnowSnapshotTest(unittest.TestCase):
     def test_refresh_takes_one_snapshot(self):
         """base_refresh: its key (on the loop) and its render (in the executor) one snapshot; a field update between
         them never keeps a snowy photo under the dry key."""
-        import asyncio
         srv, pool = self.srv, Pool(self.srv)
-        srv.anchors, srv.hm, srv.hm_sent, srv.base_skipped = {1: self.anchor}, {KEY: {}}, set(), set()
-        srv.base_stale.add(KEY)
-        srv.hm_pool = concurrent.futures.ThreadPoolExecutor(1)
-        self.addCleanup(srv.hm_pool.shutdown)
-        srv.photo_pool, srv.block_pools, srv.note_base = pool, None, lambda *a: None
-        srv._base_from_revisit = S._base_from_revisit.__get__(srv)
         elsewhere = srv._base_elsewhere
 
         def flip(*a, **k):          # (the field publishes after the refresh's key, before its render)
             self.set(self.white)
             return elsewhere(*a, **k)
         srv._base_elsewhere = flip
+        self.refresh(pool, {})
+        self.assertEqual(len(pool.snows), 1)
+        self.assertEqual(self.check_kept(pool.snows[0]), (True, False))
+
+    def refresh(self, pool, info):
+        """The real base_refresh of block KEY, shown as info, to its end."""
+        import asyncio
+        srv = self.srv
+        srv.anchors, srv.hm, srv.hm_sent, srv.base_skipped = {1: self.anchor}, {KEY: info}, set(), set()
+        srv.base_stale.add(KEY)
+        srv.hm_pool = concurrent.futures.ThreadPoolExecutor(1)
+        self.addCleanup(srv.hm_pool.shutdown)
+        srv.photo_pool, srv.block_pools, srv.note_base = pool, None, lambda *a: None
+        srv._base_from_revisit = S._base_from_revisit.__get__(srv)
         loop = asyncio.new_event_loop()
         self.addCleanup(loop.close)
         tasks = []
@@ -251,8 +258,89 @@ class BasePhotoSnowSnapshotTest(unittest.TestCase):
                 mock.patch.object(earthd.fast._ef, "photo_refresh_key", lambda *a: KEY, create=True):
             earthd.Connection.base_refresh(conn, 1)
             loop.run_until_complete(asyncio.gather(*tasks))
-        self.assertEqual(len(pool.snows), 1)
-        self.assertEqual(self.check_kept(pool.snows[0]), (True, False))
+
+    def short_reads(self, lakes=(True, True)):
+        """From here on every spec is of a short read of the winter packs."""
+        real = S.base_snow
+        p = mock.patch.object(S, "base_snow", lambda *a: real(*a)._replace(short=True, lakes=lakes))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_refresh_sets_what_the_photo_was_drawn_from(self):
+        """base_refresh: the entry's record is its new photo's, over the record of the one before; a kept photo's is whole
+        whatever this look at the packs read."""
+        self.set(self.white)
+        self.srv.snow_gen, self.srv.snow_hist = 7, {}
+        whole = self.sc.drawn(S.base_snow(self.srv, self.anchor, 0.0, 0.0))
+        old = {"base": "old.jpg", "snowDrawn": (3, self.sc.Drawn(True, True, True))}
+        info, pool = dict(old), Pool(self.srv)
+        self.refresh(pool, info)
+        self.assertEqual((len(pool.snows), info["snowDrawn"]), (1, (7, whole)))
+        self.assertFalse(whole.short)
+        self.assertNotEqual(info["base"], "old.jpg")
+        self.assertNotIn(KEY, self.srv.base_stale)
+        self.short_reads()
+        info = dict(old)
+        self.refresh(pool, info)                    # (the photo just made, from the revisit cache)
+        self.assertEqual((len(pool.snows), info["snowDrawn"]), (1, (7, self.sc.Drawn(True, True, False))))
+        revisit.ON = False
+        info = {"base": "old.jpg", "snowDrawn": (3, whole)}
+        self.refresh(pool, info)
+        self.assertEqual((len(pool.snows), info["snowDrawn"]), (2, (7, self.sc.Drawn(True, True, True))))
+
+    def test_block_photo_brings_its_record(self):
+        """_base_photo (painted; taken from the revisit cache) and _base_kept_photo: the record the entry gets."""
+        self.set(self.white)
+        srv, pool, Drawn = self.srv, Pool(self.srv), self.sc.Drawn
+        srv.snow_gen, srv.snow_hist = 7, {}
+
+        def record(make):
+            info = {"base": make(srv, self.anchor, 0.0, 0.0)[0]}
+            self.assertIsNotNone(info["base"])
+            S._base_snow_recheck(srv, KEY, info)
+            return info["snowDrawn"]
+        photo = lambda *a: S._base_photo(*a, pool)
+        whole = self.sc.drawn(S.base_snow(srv, self.anchor, 0.0, 0.0))
+        self.assertEqual((record(photo), len(pool.snows)), ((7, whole), 1))
+        self.short_reads()
+        for make in (photo, S._base_kept_photo):    # (kept: only what was read whole is)
+            os.remove(os.path.join(srv.out_dir, srv.base_name(KEY)))
+            srv.recent_full.clear()
+            self.assertEqual((record(make), len(pool.snows)), ((7, Drawn(True, True, False)), 1))
+        revisit.ON = False
+        os.remove(os.path.join(srv.out_dir, srv.base_name(KEY)))
+        srv.recent_full.clear()
+        self.assertEqual((record(photo), len(pool.snows)), ((7, Drawn(True, True, True)), 2))
+
+    def test_late_photo_brings_its_record(self):
+        """_base_later: a photo done after its block was sent. The entry shows it from then on, or keeps its own name (a
+        ground stand-in, a full photo) while the mod is sent it: the record is what any photo it may show reads."""
+        Drawn, srv, sent = self.sc.Drawn, self.srv, []
+        loop = SimpleNamespace(call_soon_threadsafe=lambda fn, *a: fn(*a), call_later=None)
+        srv.connections, srv.note_base = [SimpleNamespace(loop=loop, send=sent.append)], lambda *a: None
+        srv.quick_base_name = S.quick_base_name.__get__(srv)
+        srv.anchors, srv.snow_gen, srv.snow_hist = {1: self.anchor}, 7, {}
+        ground, full = "hm_1_0_0_base_g3.jpg", "full.jpg"
+        small, wide = Drawn(True, False, True), Drawn(False, True, False)
+        for info, name, want in (({}, "late.jpg", small),
+                                 ({"base": srv.quick_base_name(KEY)}, "late.jpg", small),
+                                 ({"base": ground}, ground, small),
+                                 ({"base": full, "snowDrawn": (2, wide)}, full, Drawn(True, True, True)),
+                                 ({"base": full, "snowDrawn": (2, None)}, full, Drawn(True, True, True))):
+            with self.subTest(info=dict(info)):
+                srv.hm, sent[:] = {KEY: info}, []
+                srv.base_stale.discard(KEY)
+                S._base_snow_note(srv, "late.jpg", 7, small)
+                f = concurrent.futures.Future()
+                f.set_result(("late.jpg", [], 0.0, None))
+                S._base_later(srv, KEY, f)
+                self.assertEqual((info["base"], info["snowDrawn"], len(sent)), (name, (7, want), 1))
+                self.assertNotIn(KEY, srv.base_stale)
+                srv.snow_gen = 8                    # (a change while it was made: listed)
+                S._base_snow_note(srv, "late.jpg", 7, small)
+                S._base_later(srv, KEY, f)
+                self.assertIn(KEY, srv.base_stale)
+                srv.snow_gen = 7
 
     def test_ter_snow_layer_takes_the_photos_snow(self):
         """_snow_layers paints from the spec handed to it (the photo's), never a sample of its own."""
