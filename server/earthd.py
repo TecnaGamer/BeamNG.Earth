@@ -8934,6 +8934,11 @@ class Server:
         import season as seasonmod
         im = self.imagery
         sn = snowcovermod.key_parts(snow)
+        # (the snow goes by the heights of the geometry's grid, and --sea on changes them at every level, _tile_geometry:
+        # floors carved near the player, the sea's sunk everywhere, SeaDem; a texture without snow keeps its key; the
+        # far-tile process's has the sea in its _far_key / _far_global_key)
+        if sn and getattr(self, "sea", None) is not None:
+            sn = (*sn, ("sea", seacarvemod.VERSION, naturalmod.sea_key()))
         if isinstance(tile, farfield.GTile):
             # (the season's week, season_key, as the far and base photo keys: "auto" alone served October's fall
             # colours in late November; a global tile's grade is its own latitude's)
@@ -8954,10 +8959,6 @@ class Server:
         gsize = imagerymod.gutter_square(0.0, 0.0, tile.size, px)[2]
         gen = (genground.far_key(self.mapdata, getattr(self, "veg", None) is not None),) \
             if genground.far_enabled(tile.level, gsize, px) else ()
-        # (the snow goes by the heights of the geometry's grid, and with --sea on the water's floors are carved in it,
-        # _tile_geometry: a texture without snow keeps its key; the far-tile process's has the sea in its _far_key)
-        if sn and getattr(self, "sea", None) is not None and tile.level <= seacarvemod.CARVE_MAX_LEVEL:
-            sn = (*sn, ("sea", seacarvemod.VERSION, naturalmod.sea_key()))
         return revisitmod.key("fartex", *revisitmod.frame_parts(anchor.lat, anchor.lon), tile.key, px,
                               self.road_mask_px(tile.level) if self.road_masks else 0,
                               imagerymod.place_chain([s.name for s in im.chain], anchor.lat, anchor.lon,

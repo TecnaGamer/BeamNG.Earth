@@ -196,6 +196,7 @@ class FarTexKeyTest(unittest.TestCase):
         (season_key, not "auto" alone: October's grade served in late November) and the snow spec's part."""
         import datetime
         import earthd
+        import farfield
         import season
         im = SimpleNamespace(chain=[SimpleNamespace(name="eox2016")], leaf_on=True, season_mode="auto")
         srv = SimpleNamespace(imagery=im, tone="auto", tex_modes=(), road_masks=False, mapdata=None, road_widths=None,
@@ -215,14 +216,15 @@ class FarTexKeyTest(unittest.TestCase):
                 sp = sc.spec_for_box(40.8, -77.6, 40.9, -77.5)
                 self.assertNotEqual(earthd.Server.tex_key(srv, anchor, tile, 256, sp), november)
                 self.assertEqual(earthd.Server.tex_key(srv, anchor, tile, 256, None), november)
-                # the snow goes by the grid's heights: with --sea on a near level's have the water's floors carved in
+                # the snow goes by the grid's heights, which --sea on changes at every level (SeaDem: carved or sunk)
                 near = SimpleNamespace(key=(2, 0, 0), level=2, size=1024.0, bbox=(0.0, 0.0, 1024.0, 1024.0))
+                world = farfield.GTile(9, 145, 192, 6, (0.0,) * 8, 50000.0)
                 keys = {}
                 for sea in (None, object()):
                     srv.sea = sea
-                    keys[sea is None] = [earthd.Server.tex_key(srv, anchor, t, 256, s) for t in (near, tile) for s in (sp, None)]
-                self.assertEqual([a == b for a, b in zip(keys[True], keys[False])], [False, True, True, True],
-                                 "only a carved level's snow")
+                    keys[sea is None] = [earthd.Server.tex_key(srv, anchor, t, 256, s) for t in (near, tile, world) for s in (sp, None)]
+                self.assertEqual([a == b for a, b in zip(keys[True], keys[False])], [False, True] * 3,
+                                 "the snow's alone, at every level")
         finally:
             season.utc_today = real
 
