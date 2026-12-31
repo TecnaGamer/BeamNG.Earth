@@ -7,25 +7,9 @@ use numpy::{IntoPyArray, PyArray1};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use super::pyobj::{items, lower_is, py_float, py_float_strict, py_str, py_strip};
+use super::pyobj::{items, py_float, py_float_strict, py_str};
 use super::pyobj::{CArr1, CArr2};
-
-/// roads.SIDEWALK_TAG's keys by the kernels' side code (roads._SIDES_OF: both, left, right, none).
-fn sidewalk_code(v: &Bound<'_, PyAny>) -> PyResult<Option<i8>> {
-    let s = py_str(v)?;
-    let s = py_strip(&s);
-    Ok(if lower_is(s, "both") {
-        Some(0)
-    } else if lower_is(s, "left") {
-        Some(1)
-    } else if lower_is(s, "right") {
-        Some(2)
-    } else if lower_is(s, "no") || lower_is(s, "none") || lower_is(s, "separate") {
-        Some(3)
-    } else {
-        None
-    })
-}
+use super::words;
 
 /// roads.cycle_streets: a cycleway with its pavements mapped on it (SIDEWALK_TAG both / left / right).
 fn cycle_street_flags(n: usize, cls: Option<&Bound<'_, PyAny>>, tags: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<bool>> {
@@ -35,9 +19,7 @@ fn cycle_street_flags(n: usize, cls: Option<&Bound<'_, PyAny>>, tags: Option<&Bo
         if i >= n {
             return Err(pyo3::exceptions::PyIndexError::new_err(format!("index {i} is out of bounds for axis 0 with size {n}")));
         }
-        if py_str(c)? == "cycleway" && matches!(sidewalk_code(v)?, Some(0..=2)) {
-            out[i] = true;
-        }
+        out[i] = py_str(c)? == "cycleway" && words::walked(words::sidewalk(&py_str(v)?));
     }
     Ok(out)
 }
@@ -169,16 +151,12 @@ pub fn spec_columns<'py>(py: Python<'py>, n: usize, names: Vec<String>, unbuilt:
     }
     let mut elig: Vec<bool> = (0..n).map(|i| road[i] && code[i] >= 0 && !unbuilt[i]).collect();
     let ring: Vec<bool> = match items(junction.as_ref())? {
-        Some(v) => v.iter().take(n).map(|x| { let s = py_str(x)?; Ok(s == "roundabout" || s == "circular") })
+        Some(v) => v.iter().take(n).map(|x| Ok(words::ring(&py_str(x)?)))
             .collect::<PyResult<_>>()?,
         None => vec![false; n],
     };
     let good: Vec<bool> = match items(smoothness.as_ref())? {
-        Some(v) => v.iter().take(n).map(|x| {
-            let s = py_str(x)?;
-            let s = py_strip(&s);
-            Ok(lower_is(s, "excellent") || lower_is(s, "good") || lower_is(s, "intermediate"))
-        }).collect::<PyResult<_>>()?,
+        Some(v) => v.iter().take(n).map(|x| Ok(words::smooth(&py_str(x)?))).collect::<PyResult<_>>()?,
         None => vec![false; n],
     };
     // (np.fromiter(..., n): a column shorter than the layer is a ValueError)
@@ -200,8 +178,7 @@ pub fn spec_columns<'py>(py: Python<'py>, n: usize, names: Vec<String>, unbuilt:
             for (i, x) in v.iter().enumerate() {
                 // str(v or "").strip()
                 let s = if x.is_truthy()? { py_str(x)? } else { String::new() };
-                let s = py_strip(&s);
-                if !s.is_empty() && s != "None" {
+                if let Some(s) = words::name(&s) {
                     if i >= n {
                         past(i)?;
                     }
@@ -216,7 +193,7 @@ pub fn spec_columns<'py>(py: Python<'py>, n: usize, names: Vec<String>, unbuilt:
     let mut sides = vec![-1i8; n];
     if let Some(v) = items(sidewalk.as_ref())? {
         for (i, x) in v.iter().enumerate() {
-            if let Some(c) = sidewalk_code(x)? {
+            if let Some(c) = words::sidewalk(&py_str(x)?) {
                 if i >= n {
                     past(i)?;
                 }

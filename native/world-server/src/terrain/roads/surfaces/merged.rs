@@ -1,12 +1,13 @@
 //! Correct OSM surfaces when the joined source way covers only part of
 //! a feature. Preserve source order for equal spans and equal total shares.
-use super::{compensated_sum, kind, present, strip, token, Kind, Road, Rule};
+use super::{missing, strip, sure, words, Native, Road, Rule};
 
-fn look(class: &str, t: &str) -> usize {
-    match t {
-        "rock" | "rocky" | "bedrock" => 4,
-        "grass" | "grass_paver" => 5,
-        _ => kind(class, Some(t)) as usize,
+impl words::Ground for Native {
+    fn rockish(&self, token: &str) -> bool {
+        matches!(token, "rock" | "rocky" | "bedrock")
+    }
+    fn grassy(&self, token: &str) -> bool {
+        matches!(token, "grass" | "grass_paver")
     }
 }
 
@@ -16,50 +17,8 @@ fn replacement<'a>(
     own: &[(f64, f64)],
     rules: impl Iterator<Item = Rule<&'a str>>,
 ) -> Option<&'a str> {
-    let mine = look(class, &token(osm));
-    let mut share = [0.; 6];
-    let mut order = [usize::MAX; 6];
-    let mut best = [(0., None); 6];
-    share[mine] = compensated_sum(own.iter().map(|(a, b)| b - a));
-    order[mine] = 0;
-    for (i, r) in rules.enumerate() {
-        let value = strip(r.value);
-        if !present(value) || value.eq_ignore_ascii_case("unknown") {
-            continue;
-        }
-        let (start, end) = (f64::from(r.start), f64::from(r.end));
-        let w = (end - start)
-            - compensated_sum(own.iter().map(|&(a, b)| {
-                let left = if a > start { a } else { start };
-                let right = if b < end { b } else { end };
-                (right - left).max(0.)
-            }));
-        if w <= 0. {
-            continue;
-        }
-        let t = token(value);
-        let k = if mine >= Kind::Gravel as usize && t == "unpaved" {
-            mine
-        } else {
-            look(class, &t)
-        };
-        order[k] = order[k].min(i + 1);
-        share[k] += w;
-        if w > best[k].0 {
-            best[k] = (w, Some(value));
-        }
-    }
-    let mut winner = mine;
-    for k in 0..6 {
-        if share[k] > share[winner] || (share[k] == share[winner] && order[k] < order[winner]) {
-            winner = k;
-        }
-    }
-    if winner == mine {
-        None
-    } else {
-        best[winner].1
-    }
+    let rules = rules.map(|r| (r.value, f64::from(r.start), f64::from(r.end)));
+    sure(words::replacement(&Native, class, osm, own, rules))
 }
 
 // Build reverse links in a single pass so each list reads in table order
@@ -119,7 +78,7 @@ pub fn correct_merged<'a>(
         if source.head[i] == usize::MAX || table.head[i] == usize::MAX {
             continue;
         }
-        let Some(osm) = r.osm.map(strip).filter(|s| present(s)) else {
+        let Some(osm) = r.osm.map(strip).filter(|s| !missing(s)) else {
             continue;
         };
         own.clear();

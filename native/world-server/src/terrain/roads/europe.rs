@@ -1,6 +1,9 @@
 //! European road details use a feature's middle coordinate to select a
 //! supported territory. Border data can become available during a layer read.
-use super::levels::{Point, Ring};
+use super::{
+    levels::{Point, Ring},
+    locations::places,
+};
 
 /// Sorted territory codes from europeinfra.KITS.
 pub const COUNTRIES: &[&str] = &[
@@ -25,7 +28,7 @@ pub fn country_for<'a>(
     [lon, lat]: Point,
     mut lookup: impl FnMut(Point) -> Result<Option<&'a str>, &'static str>,
 ) -> Result<Option<&'a str>, &'static str> {
-    if lat < 25. || (-168. < lon && lon < -33.) {
+    if !places::maybe_europe([lon, lat]) {
         return Ok(None);
     }
     Ok(lookup([lon, lat])?.filter(|code| COUNTRIES.binary_search(code).is_ok()))
