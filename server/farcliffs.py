@@ -283,11 +283,12 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
     fast.require(CLIFF_KERNEL, "distant cliff projection")
     fast.require_abi("CLIFF_PROJECT_ABI", 1, "distant cliff projection")
     ef = fast._ef
-    up = np.require(built.normals[:, 2], float, "CA")
+    source_up = built.normals[:, 2]
+    up = np.require(source_up, float, "CA")
     broad = ef.cliff_project_kind(up, step)
     if broad is None:
         return None
-    weight = _wall_weight(built, step, up) if broad else _ledge_weight(built, step, up)
+    weight = _wall_weight(built, step, source_up) if broad else _ledge_weight(built, step, source_up)
     if weight is None:
         return None
     p = np.ascontiguousarray(built.positions, float)

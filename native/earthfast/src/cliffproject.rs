@@ -41,15 +41,35 @@ fn cliff_project_kind(
     let up = up.as_slice()?;
     Ok(py.detach(|| core::kind(up, step)))
 }
+#[derive(FromPyObject)]
+enum Weights<'py> {
+    Single(PyReadonlyArray1<'py, f32>),
+    Double(PyReadonlyArray1<'py, f64>),
+}
+#[derive(FromPyObject)]
+enum MutableWeights<'py> {
+    Single(PyReadwriteArray1<'py, f32>),
+    Double(PyReadwriteArray1<'py, f64>),
+}
+
 #[pyfunction]
 fn cliff_project_sample<'py>(
     py: Python<'py>,
     tris: PyReadonlyArray2<'py, i64>,
-    weight: PyReadonlyArray1<'py, f64>,
+    weight: Weights<'py>,
 ) -> PyResult<Selection<'py, i64>> {
     let t = triples(&tris)?;
-    let w = weight.as_slice()?;
-    let plan = py.detach(|| core::sample(t, w)).map_err(invalid)?;
+    let plan = match weight {
+        Weights::Single(a) => {
+            let w = a.as_slice()?;
+            py.detach(|| core::sample(t, w))
+        }
+        Weights::Double(a) => {
+            let w = a.as_slice()?;
+            py.detach(|| core::sample(t, w))
+        }
+    }
+    .map_err(invalid)?;
     Ok(plan.map(|p| (p.faces.into_pyarray(py), p.vertices.into_pyarray(py))))
 }
 #[pyfunction]
@@ -61,7 +81,7 @@ fn cliff_project_labels<'py>(
     faces: PyReadonlyArray1<'py, i64>,
     vertices: PyReadonlyArray1<'py, i64>,
     up: PyReadonlyArray1<'py, f64>,
-    mut weight: PyReadwriteArray1<'py, f64>,
+    weight: MutableWeights<'py>,
     cover: PyReadonlyArray1<'py, f64>,
     broad: bool,
     allowed: [f64; 4],
@@ -73,11 +93,18 @@ fn cliff_project_labels<'py>(
         vertices: vertices.as_slice()?,
         up: up.as_slice()?,
     };
-    let w = weight.as_slice_mut()?;
     let codes = cover.as_slice()?;
-    let labels = py
-        .detach(|| mesh.labels(w, codes, broad, &allowed))
-        .map_err(invalid)?;
+    let labels = match weight {
+        MutableWeights::Single(mut a) => {
+            let w = a.as_slice_mut()?;
+            py.detach(|| mesh.labels(w, codes, broad, &allowed))
+        }
+        MutableWeights::Double(mut a) => {
+            let w = a.as_slice_mut()?;
+            py.detach(|| mesh.labels(w, codes, broad, &allowed))
+        }
+    }
+    .map_err(invalid)?;
     Ok(labels.map(|a| a.into_pyarray(py)))
 }
 #[pyfunction]
@@ -85,16 +112,23 @@ fn cliff_project_split<'py>(
     py: Python<'py>,
     tris: PyReadonlyArray2<'py, i64>,
     labels: PyReadonlyArray1<'py, i8>,
-    mut weight: PyReadwriteArray1<'py, f64>,
+    weight: MutableWeights<'py>,
     edges: PyReadonlyArray1<'py, i64>,
 ) -> PyResult<Selection<'py, bool>> {
     let t = triples(&tris)?;
     let labels = labels.as_slice()?;
-    let w = weight.as_slice_mut()?;
     let edges = edges.as_slice()?;
-    let split = py
-        .detach(|| core::split(t, labels, w, edges))
-        .map_err(invalid)?;
+    let split = match weight {
+        MutableWeights::Single(mut a) => {
+            let w = a.as_slice_mut()?;
+            py.detach(|| core::split(t, labels, w, edges))
+        }
+        MutableWeights::Double(mut a) => {
+            let w = a.as_slice_mut()?;
+            py.detach(|| core::split(t, labels, w, edges))
+        }
+    }
+    .map_err(invalid)?;
     Ok(split.map(|s| (s.faces.into_pyarray(py), s.ground.into_pyarray(py))))
 }
 
