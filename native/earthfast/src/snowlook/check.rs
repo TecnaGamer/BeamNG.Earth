@@ -465,7 +465,8 @@ mod tests {
             if road > 0 {
                 assert_eq!(drawn, [[100; 3]; 2]);
             } else {
-                assert_eq!(drawn, [[45, 45, 45], [222, 225, 230]], "the lake beside it");
+                // (white as a field: PARAMS' fresh snow, 236 240 246, times 1.04)
+                assert_eq!(drawn, [[45, 45, 45], [245, 250, 255]], "the lake beside it");
             }
         }
     }
