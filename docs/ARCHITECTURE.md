@@ -1760,14 +1760,21 @@ position; vehicles see water they drive into, but not water that appears around 
   be drawn again whenever the spec made for it now differs from the one it was drawn from. What a shown texture was drawn
   from is stored with it and goes where it goes: nothing is remembered per map box (such a memory was the last answer for the
   box, not what each texture shown over it was drawn from, and gave three faults in a row). A far texture's record holds
-  which lakes' ice it reads, small and wide, and whether a read of the packs was short for it (`TileInfo.snow_drawn`). A
+  which lakes' ice it reads, small and wide, and whether a read of the packs was short for it (`TileInfo.snow_drawn`); a
+  block's photo has the same on the block's entry (`hm[key]["snowDrawn"]`, with the snow generation it was drawn at),
+  also a late one the mod was sent over a stand-in the entry still names. A
   change of the field is judged by that: a change of the ice alone (the day's turn at midnight UTC, a day's new map) draws
-  only the far textures that read it again. One drawn from a short read reads any lake's; one whose record is not known (the
-  bulk restore's) and a block's photo count all the ice in the tables round them. The short ones carry their mark (a block's
-  photo in `base_short`); every 5 to 6 minutes (the packs ask for a failed part again after 5) their specs are made again off
+  only the textures that read it again. One drawn from a short read reads any lake's; one whose record is not known (the
+  bulk restore's, a stand-in) counts all the ice in the tables round it. The short ones carry their mark, a block's photo
+  until another replaces it; every 5 to 6 minutes (the packs ask for a failed part again after 5) their specs are made
+  again off
   the event loop, in a build scope of their own (a part that fails again is no running build's fault), and those that are
-  whole are listed; while the part stays away nothing is drawn again (`test_snow_flap.DrawnFromTest` checks the invariant,
-  and for the far textures that nothing more is listed, over random orders of failures, renders and changes).
+  whole are listed; while the part stays away nothing is drawn again. A version swap (`Connection.stale_swap`) builds a
+  second photo of a block beside the one shown, and what is kept by the block's key alone (`base_stale`, `base_pending`)
+  is changed by both: whichever photo is shown after it, the old one (given up, or its block came out the same) or the new
+  one, gets its own place on the list back and is judged by its own record for the changes meanwhile (`Server._base_shown`).
+  `test_snow_flap.DrawnFromTest` checks the invariant, and that nothing more is listed, over random orders of failures,
+  renders, changes and swaps.
   **One rule** (`pack_water`, `water_split`): a texel is asked once how far it is water, and its body how far it is still;
   what of the water is frozen is ice, the rest of it open, the rest of the texel land. Two tests, a loose one for open
   water and a strict one for ice, had left all between them dark: rings at the shores, cuts across bays, lines on photo

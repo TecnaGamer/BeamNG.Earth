@@ -617,9 +617,10 @@ def without_ice(spec):
     return spec if win is spec.field else spec._replace(sig=_sig(spec.head, win), field=win)
 
 
-def drawn(spec):
-    """What a texture made with spec (None: without snow) was drawn from (Drawn), or None: not known, all ice counts."""
-    return None if spec is None else Drawn(*spec.lakes, bool(spec.short))
+def drawn(spec, kept=False):
+    """What a texture made with spec (None: without snow) was drawn from (Drawn), or None: not known, all ice counts.
+    kept: taken from the revisit cache, where only what was read whole is kept: never short."""
+    return None if spec is None else Drawn(*spec.lakes, bool(spec.short) and not kept)
 
 
 # A render reads at most this share of its square past it (the gutter, 3 % a side, and snowlook.rs's coarse grid, a step
@@ -692,10 +693,10 @@ def look_changes(old, new, box, roads, lakes=None):
     lakes: (small, wide), the ice that texture reads: its own record's (Drawn), never another's over the same box; None:
     not known, all the ice in the tables counts.
     INVARIANT: a shown texture is listed to be drawn again whenever the spec made for it now differs from the one it was
-    drawn from. What it was drawn from is stored with it and goes where it goes (earthd.TileInfo.snow_drawn): nothing is
-    remembered here about a box, which was the last answer for the box and not what each texture shown over it was drawn
-    from (a part of a pack not had for one, had for its sibling: three faults in a row, tq728). A texture drawn from a
-    short read (Spec.short) reads any lake's ice, and its owner lists it once the part is had
+    drawn from. What it was drawn from is stored with it and goes where it goes (earthd.TileInfo.snow_drawn, a block's
+    entry's "snowDrawn"): nothing is remembered here about a box, which was the last answer for the box and not what each
+    texture shown over it was drawn from (a part of a pack not had for one, had for its sibling: three faults in a row,
+    tq728). A texture drawn from a short read (Spec.short) reads any lake's ice, and its owner lists it once the part is had
     (earthd.Server.snow_short_probe). So a change of the ice alone, once a day at midnight UTC or with a day's new map,
     draws only textures that read it."""
     lakes = (True, True) if lakes is None else lakes

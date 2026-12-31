@@ -5814,7 +5814,7 @@ class Server:
         snow = Server.base_snow(self, anchor, cx, cy)       # (its key's snow, handed on: _base_photo)
         name, _bk = Server._base_from_revisit(self, anchor, cx, cy, photo, snow=snow)
         if name is not None:
-            Server._base_snow_note(self, name, gen0)
+            Server._base_snow_note(self, name, gen0, snowcovermod.drawn(snow, kept=True))
         return name, photo, time.perf_counter() - t1, snow
 
     def _revisit_base_pool(self):
@@ -6200,7 +6200,7 @@ class Server:
         if not rev:
             name, bk = Server._base_from_revisit(self, anchor, cx, cy, photo, snow=snow)
             if name is not None:
-                Server._base_snow_note(self, name, gen0)
+                Server._base_snow_note(self, name, gen0, snowcovermod.drawn(snow, kept=True))
                 return name, photo, time.perf_counter() - t1, snow
         f0 = revisitmod.begin()             # (this photo's own faults: revisit.scope)
         try:
@@ -6213,10 +6213,11 @@ class Server:
                     name = self.write_base(anchor, cx, cy, photo=photo, quick=quick, **ck, **kw, snow=snow)
         finally:
             revisitmod.end(f0)
-        if name is not None and aid is not None and Server._snow_block_since(self, gen0, (aid, cx, cy)):
+        drawn = snowcovermod.drawn(snow)
+        if name is not None and aid is not None and Server._snow_block_since(self, gen0, (aid, cx, cy), drawn):
             self.base_stale.add((aid, cx, cy))      # (its snow changed since the snapshot: not kept, base_refresh)
         if name is not None:
-            Server._base_snow_note(self, name, gen0, snow)
+            Server._base_snow_note(self, name, gen0, drawn)
         if bk is not None and name is not None:
             self._base_keep(anchor, cx, cy, bk, name, (f0,),
                             (photo[-1], canopies[-1]) if canopies and canopies[-1] is not None and photo else None)
@@ -6333,11 +6334,11 @@ class Server:
             self._retex_pump()
         blocks = 0
         if self.near_visual == "detail":
-            for k in self.hm:
+            for k, info in self.hm.items():
                 if k[0] in self.anchors and k not in self.base_stale and \
                         (hint is None or Server._snow_block_near(self, hint, k)) and \
-                        Server._snow_block_changed(self, fields, uni, k):
-                    self.base_stale.add(k)
+                        Server._snow_block_changed(self, fields, uni, k, (info.get("snowDrawn") or (0, None))[1]):
+                    Server._base_snow_list(self, k, info)
                     blocks += 1
         self.snow_changes = getattr(self, "snow_changes", 0) + 1
         log.info("snow state changed (%s): %d far tiles to texture again (%d shown), %d block photos",
@@ -6370,57 +6371,103 @@ class Server:
         except Exception:
             return True
 
-    def _snow_block_changed(self, fields, uni, key):
-        """Does block key's photo look differ between a change's fields (its texels always fine enough for roads)?"""
+    def _snow_block_changed(self, fields, uni, key, drawn=None):
+        """Does block key's photo look differ between a change's fields (its texels always fine enough for roads)? Of the
+        lakes' ice what the photo was drawn from counts (drawn: its entry's "snowDrawn"; None: not known, all of it)."""
         if fields is None:
             return True
         if uni is not None:
             return uni[0]
         try:
-            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_block_box(self, key), True)
+            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_block_box(self, key), True,
+                                             None if drawn is None else (drawn.small, drawn.wide))
         except Exception as e:
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
 
-    def _base_snow_note(self, name, gen0, snow=None):
+    def _base_snow_note(self, name, gen0, drawn=None):
         """Photo name was made with the snow of generation gen0 (any thread): the terrain publication (_hm_done, on the
         event loop, where snow_changed runs) checks it again (_base_snow_recheck). A change published after the photo's
         own last check but before the block is in hm (snow_changed walks hm only) was lost (Codex r279-round2 P2).
-        snow: the spec it was painted from (None: taken whole from the revisit cache), for _base_drawn."""
+        drawn: what it was drawn from (snowcover.drawn). Kept by the photo's name only until its block has an entry."""
         gens = getattr(self, "base_snow_gens", None)
         if gens is None:
             gens = self.base_snow_gens = {}
-        gens[name] = (int(gen0), bool(getattr(snow, "short", False)))
+        gens[name] = (int(gen0), drawn)
         while len(gens) > 4096:                     # (names never published: the oldest dropped)
             gens.pop(next(iter(gens)))
 
-    def _base_snow_recheck(self, key, info):
-        """(event loop) Block key enters hm with info: its photo stale (base_stale) when the snow changed for it after the
-        generation the photo was made with (_base_snow_note), and marked when it was painted from a short read
-        (_base_drawn). Called as Server._base_snow_recheck(self, ...)."""
+    def _base_snow_recheck(self, key, info, name=None):
+        """(event loop) Block key enters hm with info, or shows photo name from now on (None: info's own): what the photo
+        was drawn from goes onto the entry, info["snowDrawn"] = (its snow generation, snowcover.Drawn or None), as
+        TileInfo.snow_drawn is a far texture's, and goes where the entry goes; and the photo is stale (base_stale) when
+        the snow changed for it after that generation (_base_snow_note). A photo without a note (a stand-in): no record.
+        Called as Server._base_snow_recheck(self, ...)."""
         gens = getattr(self, "base_snow_gens", None)
-        name = info.get("base") if isinstance(info, dict) else None
+        own = info.get("base") if isinstance(info, dict) else None
+        name = name or own
         if not gens or not name:
             return
         g = gens.pop(name, None)
         if g is None:
             return
-        Server._base_drawn(self, key, g[1])
-        if Server._snow_block_since(self, g[0], key):
-            self.base_stale.add(key)
+        gen0, drawn = g
+        had = info.get("snowDrawn")
+        if name != own and had is not None:
+            # (shown over a photo the entry keeps and names to the mod again: the record is of both, what either reads)
+            a, b = (d or snowcovermod.Drawn(True, True, False) for d in (had[1], drawn))
+            info["snowDrawn"] = gen0, snowcovermod.Drawn(a.small or b.small, a.wide or b.wide, a.short or b.short)
+        else:
+            info["snowDrawn"] = gen0, drawn
+        if Server._snow_block_since(self, gen0, key, drawn):
+            Server._base_snow_list(self, key, info)
 
-    def _base_drawn(self, key, short):
-        """(event loop) The photo block key shows now was painted from a short read of the winter packs (snowcover
-        Spec.short), or not: base_short, the blocks whose photo snow_short_probe lists once their spec is whole. By
-        block, set with each photo shown: what that photo was painted from, as TileInfo.snow_drawn is a far texture's.
-        Called as Server._base_drawn(self, ...)."""
-        marks = self.__dict__.setdefault("base_short", set())
-        (marks.add if short else marks.discard)(key)
+    def _base_snow_list(self, key, info):
+        """(event loop) The photo of block key's entry info is stale for its snow (base_stale). The entry keeps the
+        number of the mark when nothing else had listed the block: a mark for this photo alone (_base_shown)."""
+        only = key not in self.base_stale
+        self.base_stale.add(key)
+        if only and isinstance(self.base_stale, BaseStale):
+            info["snowListed"] = self.base_stale.marks.get(key)
+
+    def _base_by_key(self, key, info):
+        """(stale_swap, event loop) What is known of the photo of block key's entry info by the key alone, which the other
+        version's photo of the block changes too: (is it in base_stale, its base_pending, the photo's name, the snow
+        generation up to which snow_changed has judged it). For _base_shown."""
+        return (key in getattr(self, "base_stale", ()), getattr(self, "base_pending", {}).get(key), info.get("base"),
+                getattr(self, "snow_gen", 0))
+
+    def _base_shown(self, key, info, was, other=None):
+        """(stale_swap, event loop) Of the two versions' photos of block key that of hm's entry info is the one shown from
+        here on, other the entry that is not. Its place in base_stale as it was (was: _base_by_key, while the entry was
+        last in hm; its record of what it was drawn from is on the entry), unless it was painted again since; listed too
+        when its snow changed since then, by its own record; and a mark that was the other photo's snow's alone goes."""
+        stale = getattr(self, "base_stale", None)
+        if stale is None or key[0] not in getattr(self, "anchors", ()) or self.hm.get(key) is not info:
+            return
+        listed, pending, name, gen = was
+        mark = getattr(stale, "marks", {}).get(key)
+        if mark is not None and other is not None and other.get("snowListed") == mark and not self.base_pending.get(key):
+            stale.discard(key)
+        if key in stale:
+            return
+        if listed and info.get("base") == name:
+            if pending is None:
+                self.base_pending.pop(key, None)
+            else:
+                self.base_pending[key] = pending
+            stale.add(key)
+            return
+        gen0, drawn = info.get("snowDrawn") or (gen, None)
+        if self.near_visual == "detail" and Server._snow_block_since(self, max(gen0, gen), key, drawn):
+            Server._base_snow_list(self, key, info)
 
     def snow_short_probe(self):
         """(event loop: the net tick) The shown textures drawn from a short read of the winter packs (TileInfo.snow_drawn,
-        the far tiles'; base_short, the blocks' photos) whose spec is whole now: listed to be drawn again, a far tile as
-        for a new input (far_stale: live, nearest first), a photo in base_stale. This is the second half of the INVARIANT
+        the far tiles'; hm's "snowDrawn", the blocks' photos) whose spec is whole now: listed to be drawn again, a far
+        tile as for a new input (far_stale: live, nearest first), a photo in base_stale. A photo keeps its mark until
+        another replaces it: base_refresh takes one that failed off the list, and the next look lists it again (a far
+        tile stays stale). This is the second half of the INVARIANT
         (snowcover.look_changes): a shown texture is listed whenever the spec made for it now differs from the one it
         was drawn from; a part of a pack that came back changes no field, so nothing else would list it, and a lake
         drawn as the sea stayed until the next change of the weather. The specs are made in a worker thread (the packs
@@ -6431,13 +6478,13 @@ class Server:
         if not snowcovermod.ON or self.loop is None or self.loop.is_closed() \
                 or time.monotonic() < self.__dict__.get("_snow_probe_at", 0.0):
             return
-        marks = self.__dict__.setdefault("base_short", set())
-        marks.intersection_update([k for k in marks if k in self.hm and k[0] in self.anchors])  # (blocks that are gone)
         # (a global tile's square is every anchor's: tile_where; another's tile whose anchor is gone is on its way out)
         of = lambda aid: next(iter(self.anchors.values()), None) if aid == GLOBAL_AID else self.anchors.get(aid)
         tiles = [(ck, info, of(ck[0])) for ck, info in self.tiles.items()
                  if getattr(getattr(info, "snow_drawn", None), "short", False) and of(ck[0]) is not None]
-        blocks = [(k, self.anchors[k[0]]) for k in marks]
+        short = lambda info: getattr((info.get("snowDrawn") or (0, None))[1], "short", False)
+        blocks = [(k, info, self.anchors[k[0]]) for k, info in self.hm.items()
+                  if short(info) and k[0] in self.anchors and k not in self.base_stale]
         if not tiles and not blocks:
             return
         self._snow_probe_at = math.inf      # (one look at a time)
@@ -6454,37 +6501,40 @@ class Server:
                 return ([(ck, info) for ck, info, anchor in tiles
                          if whole(Server.far_snow, anchor, info.tile if getattr(info, "tile", None) is not None
                                   else farfield.tile_of(ck[1]), getattr(info, "tex_px", 0) or None)],
-                        [k for k, anchor in blocks if whole(Server.base_snow, anchor, k[1], k[2])])
+                        [(k, info, info.get("base")) for k, info, anchor in blocks
+                         if whole(Server.base_snow, anchor, k[1], k[2])])
 
         def done(fut):
             self._snow_probe_at = time.monotonic() + winterpacks.RETRY_S
             if fut.cancelled() or fut.exception() is not None:
                 return
             far, base = fut.result()
+            n = 0
             for ck, info in far:
                 if self.tiles.get(ck) is info and info.snow_drawn.short:    # (still the texture that was looked at)
                     info.snow_drawn = info.snow_drawn._replace(short=False)     # (listed from here on: stale)
                     Server.far_stale(self, ck, info, pump=False, event=True)
-            for k in base:
-                if k in marks and k in self.hm:
-                    marks.discard(k)
-                    self.base_stale.add(k)
-            if far or base:
+            for k, info, name in base:      # (still the photo that was looked at, and not listed meanwhile)
+                if self.hm.get(k) is info and info.get("base") == name and short(info) and k not in self.base_stale:
+                    Server._base_snow_list(self, k, info)
+                    n += 1
+            if far or n:
                 log.info("snow: %d far textures and %d block photos drawn without a part of a winter pack are drawn "
-                         "again: it is had now", len(far), len(base))
+                         "again: it is had now", len(far), n)
                 self._retex_pump()
         try:
             self.loop.run_in_executor(None, look).add_done_callback(done)
         except RuntimeError:                # (the executor shut: the server is going)
             self._snow_probe_at = time.monotonic() + winterpacks.RETRY_S
 
-    def _snow_block_since(self, gen0, key):
-        """Did block key's photo look change after snow generation gen0 (read before the photo job's snapshot)? A
-        generation no longer kept counts as a change. Called as Server._snow_block_since(self, ...)."""
+    def _snow_block_since(self, gen0, key, drawn=None):
+        """Did block key's photo look change after snow generation gen0 (read before the photo job's snapshot)? drawn:
+        what that photo was drawn from (_snow_block_changed). A generation no longer kept counts as a change. Called as
+        Server._snow_block_since(self, ...)."""
         hist = getattr(self, "snow_hist", None) or {}
         for g in range(int(gen0) + 1, int(getattr(self, "snow_gen", 0)) + 1):
             h = hist.get(g)
-            if h is None or Server._snow_block_changed(self, h[0], h[1], key):
+            if h is None or Server._snow_block_changed(self, h[0], h[1], key, drawn):
                 return True
         return False
 
@@ -7061,9 +7111,12 @@ class Server:
                 loop.call_later(0.25, apply, left - 1)
                 return
             self.note_base(key, name)
-            if info is not None and (not info.get("base") or info["base"] == self.quick_base_name(key)):
+            own = info is not None and (not info.get("base") or info["base"] == self.quick_base_name(key))
+            if own:
                 info["base"] = name
-                Server._base_snow_recheck(self, key, info)      # (a late photo: the same re-check, on the loop)
+            if info is not None:    # (a late photo: the same re-check, on the loop. The mod is sent it below, also where
+                Server._base_snow_recheck(self, key, info, name)    # the entry keeps another name: a ground stand-in's)
+            if own:
                 if photo and info.get("layers") and info.get("ter") and key not in self.hm_committed:
                     # lawns only where the photo is green (_finish_heightmap), in time for a block not committed
                     # yet (the mod reads its .ter at the commit); off the event loop (7.6 s of a Steam Deck's loop in
@@ -13685,8 +13738,8 @@ class Connection:
                     name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
                         revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, snow=snow))
                     f0.append(b)
-                snowed = False
-                if name is not None and not kept and Server._snow_block_since(s, gen0, key):
+                snowed, drawn = False, snowcovermod.drawn(snow, kept)
+                if name is not None and not kept and Server._snow_block_since(s, gen0, key, drawn):
                     s.base_stale.add(key)       # (its snow changed since the snapshot: not kept, painted again)
                     bk, snowed = None, True
                 info = s.hm.get(key)
@@ -13700,8 +13753,7 @@ class Connection:
                     return
                 info.pop("baseRetryAt", None)
                 old, info["base"] = info.get("base"), name
-                # (the photo shown from here on: painted from a short read of the winter packs, or not)
-                Server._base_drawn(s, key, not kept and bool(getattr(snow, "short", False)))
+                info["snowDrawn"] = gen0, drawn     # (what the photo shown from here on was drawn from)
                 if old and old != name and old != s.base_name(key):
                     # (kept until the block goes, prune_hm, with its pack: the mod may still show it a while, its
                     # refresh deferred at speed (core BASE_LATER_MS), and a material rebuild then needs the pack;
@@ -13944,7 +13996,9 @@ class Connection:
              effect (swapgen.lua); ok false when anything of it failed: it has put the old ground back then;
           5. then the held content (a tile each, replaced as any tile), the trees and the signs again.
         Any failure (a block that cannot be built, the tracker or the mod not done in time, ok false): 'swap_abort',
-        the mod drops what it staged, the anchor is the older version's again, whole. -> swapped?"""
+        the mod drops what it staged, the anchor is the older version's again, whole. -> swapped?
+        What a block's photo was drawn from is on its entry; its place in base_stale is by key, and both versions' photos
+        change it: the one shown after the swap gets its own back (_base_shown)."""
         s = self.s
         tr = self.roads
         token = self.swap_serial = getattr(self, "swap_serial", 0) + 1
@@ -13953,6 +14007,7 @@ class Connection:
             if k[0] == anchor.id and k not in keys and (s.hm.get(k) or {}).get("stale"):
                 keys.append(k)
         fresh, olds = {}, {}
+        listed, staged_as = {}, {}      # (Server._base_by_key of the photo shown, and of the one built)
         deadline = time.monotonic() + self.SWAP_BUILD_S
 
         def drop(info):
@@ -13968,6 +14023,7 @@ class Connection:
                 d0 = await self.loop.run_in_executor(s.ui_pool, self._block_digest, old)
                 # (built beside the one shown, under names of its own: the shown block's files stay as they are, the
                 # mod's rollback installs them again)
+                listed[key] = Server._base_by_key(s, key, old)
                 del s.hm[key]
                 anchor.stale_fresh.add(key)
                 try:
@@ -13977,16 +14033,18 @@ class Connection:
                     except (asyncio.CancelledError, asyncio.TimeoutError):
                         # The worker still owns its files. Undo its cache publication and retire just
                         # that candidate when it finishes, even if the swap's connection is gone.
-                        def discard(fut, key=key, old=old):
+                        def discard(fut, key=key, old=old, was=listed[key]):
                             if fut.cancelled() or fut.exception() is not None:
                                 return
                             result = fut.result()
                             if s.hm.get(key) is result:
                                 s.hm[key] = old
+                                Server._base_shown(s, key, old, was, result)
                             if result.get("ter") != old.get("ter"):
                                 drop(result)
                         build.add_done_callback(discard)
                         raise
+                    staged_as[key] = Server._base_by_key(s, key, info)
                 finally:
                     anchor.stale_fresh.discard(key)
                     s.hm.pop(key, None)
@@ -14053,6 +14111,8 @@ class Connection:
             if hasattr(tr, "swap_end"):
                 tr.swap_end(False)
             anchor.stale = (gen,)
+            for key, was in listed.items():
+                Server._base_shown(s, key, olds[key], was, fresh.get(key, (None,))[0])
             for info, _same in fresh.values():
                 drop(info)
             if isinstance(e, asyncio.CancelledError):
@@ -14070,9 +14130,11 @@ class Connection:
                 kept.pop("stale", None)
                 _base_wait_drop(s, key, kept)   # (a wait after no progress, base_refresh: the old entry's, not the copy's)
                 s.hm[key] = kept
+                Server._base_shown(s, key, kept, listed[key], info)
                 drop(info)
             else:
                 s.hm[key] = info
+                Server._base_shown(s, key, info, staged_as[key], old)
                 s.hm_sent.append(key)
                 # (the older block's own files: once the mod no longer needs them for a rollback)
                 s.retire_terrain(block_files(old))
