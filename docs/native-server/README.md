@@ -15,7 +15,7 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-31, 01:54 UTC. `dev` is at `1ac55d95` with native 742. No release contains the native server.
+As of 2026-12-31, 02:50 UTC. `dev` is at `4532e397` with native 743. No release contains the native server.
 
 - **In `dev`:** #2120, #2224, #2227, #2379, #2396, #2397, #2423 and #2439. #2396 brought in #2229, #2231, #2234, #2237, #2253, #2267, #2270 and #2271, which are closed.
 - **Drafts:**
