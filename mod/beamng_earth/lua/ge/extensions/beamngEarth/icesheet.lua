@@ -10,7 +10,8 @@
 -- The order is always: the sheet made, a frame later its water hidden; the water drawn again, then the sheet deleted.
 -- A sheet is only looks, the water under it is physics: nothing here throws into sea.lua (guarded, at the end), and
 -- nothing here says whether water work is done. A sheet that would not go, or water that would not be drawn again, is
--- owed: tried again with a growing wait until it is done (M.cleanup), also when its block is long gone.
+-- owed: tried again with a growing wait until it is done (M.cleanup), also when its block is long gone. So are a reload's
+-- searches for the sheets left behind that failed.
 local M = {}
 
 M.PREFIX = 'bngEarthIce_'            -- .. the block's key (never the material's own name: it would shadow it)
@@ -20,12 +21,15 @@ M.MATERIALS = '/levels/beamng_earth/art/weather/weather.materials.json'
 M.LIFT_M = 0.05
 M.OVERLAP_M = 0.1       -- a sheet this much larger than its square: each is flat and tilted by itself (a 512 m one's edge is
                         -- 5 mm off the Earth's curve), and no water is drawn under them that would fill a hairline gap
-M.PER_FRAME = 8         -- sheets made, coloured or taken away a frame
+M.PER_FRAME = 8         -- sheets made, coloured or taken away a frame, what is owed included
 M.MAX_TRIES = 3         -- a sheet that failed so often waits for the next message (no error every frame)
 M.MAX_WAIT = 240        -- frames: the longest wait between two tries of a cleanup that keeps failing
 M.made, M.errors, M.lastError = 0, 0, nil
 M.owes = false          -- something is owed: sea.lua calls M.cleanup every frame while it is
-local owed, tick = {}, 0        -- block key -> { m, wait, at }: m's water to draw again, then m's sheet to delete
+-- block key -> { m, wait, at }: m's water to draw again, then m's sheet (by id, or a left behind one by name) to
+-- delete; SEARCH: a reload's search for the sheets left behind. due: the earliest at.
+local owed, tick, due = {}, 0, math.huge
+local SEARCH = '?search'        -- (no block's key)
 local isReady                   -- M.ready() of this step, asked once
 local said = {}
 local missing = false   -- the shape or the material was not there: not asked for again before the next message
@@ -94,8 +98,34 @@ local function failed(err)
   complain(err)
 end
 
+local function owe(key, m)
+  owed[key] = owed[key] or { m = m, wait = 1, at = tick + 1 }
+  due, M.owes = math.min(due, tick + 1), true
+end
+
+-- A sheet of an unloaded copy of the mod that would not go.
+function M.adopt(name)
+  owe(tostring(name):sub(#M.PREFIX + 1), { name = name })
+end
+
+-- A reload could not ask for the sheets left behind.
+function M.search()
+  owe(SEARCH, { search = true })
+end
+
 -- The block drawn again, then its sheet gone. May throw: the record then says what is left.
 local function clean(m)
+  if m.search then              -- (every sheet there is was left behind: none is made before this succeeded)
+    for _, name in ipairs(scenetree.findClassObjects('TSStatic') or {}) do
+      if tostring(name):sub(1, #M.PREFIX) == M.PREFIX then M.adopt(name) end
+    end
+    m.search = nil
+  end
+  if m.name then
+    local o = scenetree.findObject(m.name)
+    if o then o:delete() end
+    m.name = nil
+  end
   if m.covered then
     local w = m.id and scenetree.findObjectById(m.id)
     if w then w:setRenderEnabled(true) end
@@ -115,8 +145,7 @@ local function release(key, m)
   if ok then return true end
   failed(err)
   if owed[key] and owed[key].m ~= m then key = key .. '#' .. tostring(m.sheet or m.id) end
-  owed[key] = owed[key] or { m = m, wait = 1, at = tick + 1 }
-  M.owes = true
+  owe(key, m)
   return false
 end
 
@@ -126,33 +155,32 @@ function M.drop(key, m)
   release(key, m)
 end
 
--- A sheet of an unloaded copy of the mod that would not go.
-function M.adopt(name)
-  local o = scenetree.findObject(name)
-  if o then release(name:sub(#M.PREFIX + 1), { sheet = o:getID() }) end
-end
-
--- What is owed, a few a frame. Returns whether something was done (then the blocks are to be looked at again).
+-- What is owed and due, a few a frame; while nothing is due, one comparison. Returns whether something was done (then
+-- the blocks are to be looked at again) and how much of the frame's PER_FRAME that took.
 function M.cleanup()
   tick = tick + 1
-  local budget, done = M.PER_FRAME, false
-  for key, e in pairs(owed) do
-    if e.at <= tick and budget > 0 then
-      budget = budget - 1
-      local was = e.m.covered
-      local ok, err = pcall(clean, e.m)
-      if ok then
-        owed[key] = nil
-      else
-        failed(err)
-        e.wait = math.min(e.wait * 2, M.MAX_WAIT)
-        e.at = tick + e.wait
-      end
-      done = done or ok or was ~= e.m.covered
-    end
+  if tick < due then return false, 0 end
+  local keys, done = {}, false
+  for key, e in pairs(owed) do      -- (collected first: a search owes more, no new keys in a traversal)
+    if e.at <= tick and #keys < M.PER_FRAME then keys[#keys + 1] = key end
   end
+  for _, key in ipairs(keys) do
+    local e = owed[key]
+    local was = e.m.covered
+    local ok, err = pcall(clean, e.m)
+    if ok then
+      owed[key] = nil
+    else
+      failed(err)
+      e.wait = math.min(e.wait * 2, M.MAX_WAIT)
+      e.at = tick + e.wait
+    end
+    done = done or ok or was ~= e.m.covered
+  end
+  due = math.huge
+  for _, e in pairs(owed) do due = math.min(due, e.at) end
   M.owes = next(owed) ~= nil
-  return done
+  return done, #keys
 end
 
 -- After an origin rebase moved the block (m.t is mapped). One that cannot be moved goes, a new one is made in its place.
@@ -168,12 +196,12 @@ end
 function M.retry(made)
   missing = false
   for _, m in pairs(made) do m.iceTries = nil end
-  for _, e in pairs(owed) do e.wait, e.at = 1, tick + 1 end
+  for _, e in pairs(owed) do e.wait, e.at, due = 1, tick + 1, tick + 1 end
 end
 
 -- The level's end: its objects go with it.
 function M.reset()
-  owed, M.owes, missing = {}, false, false
+  owed, due, M.owes, missing = {}, math.huge, false, false
 end
 
 -- One block brought a step nearer to rgb (nil: no ice). Returns the work done (of budget) and whether another step is
@@ -181,7 +209,8 @@ end
 local function advance(key, m, rgb, tilt, budget)
   local o = rgb and m.sheet and scenetree.findObjectById(m.sheet)
   if not o then
-    if rgb and isReady == nil then isReady = M.ready() end
+    -- (while the search is owed none is made: it would take ours for one left behind)
+    if rgb and isReady == nil then isReady = not owed[SEARCH] and M.ready() end
     local wanted = rgb and isReady      -- (no shape: the water stays; one whose sheet is gone is drawn again)
     if not (wanted or m.sheet or m.covered) then return 0, false end
     if budget <= 0 then return 0, true end
@@ -208,11 +237,11 @@ local function advance(key, m, rgb, tilt, budget)
   return work, false
 end
 
--- Some of the work: made: sea.lua's blocks (key -> record), colourOf(key) -> { r, g, b } or nil. A block with something
--- owed waits for it (one sheet a key). Returns whether something is left for the next frame, and whether a block was
--- covered or uncovered.
-function M.step(made, colourOf, tilt)
-  local budget, again, changed = M.PER_FRAME, false, false
+-- Some of the work: made: sea.lua's blocks (key -> record), colourOf(key) -> { r, g, b } or nil, spent: what M.cleanup
+-- took of this frame's PER_FRAME. A block with something owed waits for it (one sheet a key). Returns whether something
+-- is left for the next frame, and whether a block was covered or uncovered.
+function M.step(made, colourOf, tilt, spent)
+  local budget, again, changed = M.PER_FRAME - (spent or 0), false, false
   isReady = nil
   for key, m in pairs(made) do
     if m.id and not owed[key] then
@@ -258,7 +287,7 @@ local function guarded(f)
   end
   return function(...) return result(pcall(f, ...)) end
 end
-for _, name in ipairs({ 'drop', 'adopt', 'cleanup', 'move', 'retry', 'reset', 'step', 'status' }) do
+for _, name in ipairs({ 'drop', 'adopt', 'search', 'cleanup', 'move', 'retry', 'reset', 'step', 'status' }) do
   M[name] = guarded(M[name])
 end
 

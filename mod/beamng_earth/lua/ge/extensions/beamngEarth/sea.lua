@@ -426,9 +426,9 @@ local function iceColour(key)
 end
 
 -- A few blocks a frame, until every made one agrees with iceRows and none is still to be made.
-local function iceStep()
+local function iceStep(spent)
   local ver = setVer
-  local again, changed = ice.step(made, iceColour, tilt)
+  local again, changed = ice.step(made, iceColour, tilt, spent)
   iceChanged = iceChanged or changed
   if not again and settledVer == ver then
     iceVer = ver
@@ -547,8 +547,14 @@ local function cullRivers(now)
 end
 
 function M.update(anchorId, player)
-  -- (what the ice could not clean up: also without a set, its blocks may be gone; done: the blocks' ice looked at again)
-  if ice and ice.owes and ice.cleanup() then iceVer, iceChanged = -1, true end
+  -- (what the ice could not clean up: also without a set, its blocks may be gone; done: the blocks' ice looked at
+  -- again; spent: what that took of the ice's work of this frame)
+  local spent = 0
+  if ice and ice.owes then
+    local done, n = ice.cleanup()
+    spent = n
+    if done then iceVer, iceChanged = -1, true end
+  end
   if want == nil or want.anchorId ~= anchorId then
     if madeAnchor ~= nil then removeAll() end
     return
@@ -601,7 +607,7 @@ function M.update(anchorId, player)
     end
     if not missing then settledVer = ver end
   end
-  if ice and iceVer ~= setVer then iceStep() end
+  if ice and iceVer ~= setVer then iceStep(spent) end
   if player then
     local t = tileAt(player)
     if not t then
@@ -756,8 +762,13 @@ do
         end
       end
     end
-    -- (the water first; a sheet that will not go does not stop the mod's load)
+    -- (the water first; a sheet that will not go does not stop the mod's load: what cannot be looked up or deleted
+    -- now is icesheet.lua's to finish)
     local ok, names = pcall(scenetree.findClassObjects, 'TSStatic')
+    if not ok then
+      ice = require('beamngEarth/icesheet')
+      ice.search()
+    end
     for _, name in ipairs(ok and names or {}) do
       if tostring(name):sub(1, 12) == 'bngEarthIce_'
           and not pcall(function() local o = scenetree.findObject(name); if o then o:delete() end end) then

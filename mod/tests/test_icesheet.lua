@@ -459,6 +459,95 @@ do
   T.check(has() == 'lake open sea' and sea.riversVersion ~= ver, 'after the thaw: back')
 end
 
+-- walks of the list of what is owed (known by its records' wait) while f runs
+local function walks(f)
+  local realPairs, n = pairs, 0
+  pairs = function(t)
+    local _, v = next(t)
+    if type(v) == 'table' and v.wait then n = n + 1 end
+    return realPairs(t)
+  end
+  f()
+  pairs = realPairs
+  return n
+end
+
+-- Codex V1: what is owed and the ice's own work share one frame's budget, and what waits costs no walk through the list
+do
+  local tiles, rows, broken = {}, {}, false
+  for i = 1, 16 do tiles[i] = tile('L' .. i, i * 64, 0, 3, 64); rows[i] = { 'L' .. i, 200, 200, 200 } end
+  local function freeze()
+    iceMsg(40, rows); run(40, 20)
+    T.check(sheets() == 16, 'sixteen frozen (test setup): ' .. sheets())
+    for _, s in ipairs(S.liveOf('TSStatic')) do
+      local del = s.delete
+      s.delete = function(self) if broken then error('injected delete failure') end; del(self) end
+    end
+  end
+  local function thaw(what, frames)
+    local last, most = sheets(), 0
+    for _ = 1, frames do
+      run(40, 1); most = math.max(most, last - sheets()); last = sheets(); whole(what)
+    end
+    T.check(last == 0 and most <= ice.PER_FRAME, what .. ': all gone, at most 8 a frame: ' .. most .. ', left ' .. last)
+  end
+  sea.clear(); run(40, 4)
+  seaMsg(40, tiles); freeze()
+  broken = true; iceMsg(40, {}); run(40, 1)
+  T.check(sheets() == 16, 'the first frame\'s deletes fail (test setup)')
+  broken = false; thaw('a thaw tried again', 6)
+  freeze()
+  broken = true; iceMsg(40, {}); run(40, 1000)
+  local n = walks(function() run(40, 200) end)
+  T.check(n <= 8, 'waiting costs no walk through the list: ' .. n .. ' in 200 frames')
+  T.check(sea.status().ice.owed == 8 or sea.status().ice.owed == 16, 'still owed: ' .. sea.status().ice.owed)
+  broken = false; run(40, 300)
+  T.check(sheets() == 0 and sea.status().ice.owed == 0, 'and done as soon as it can be')
+end
+
+-- Codex V2: after a reload, a search for the old sheets that fails is owed like a sheet: tried until it succeeded
+for _, how in ipairs({ { 'findClassObjects', 'TSStatic' }, { 'findObject', 'bngEarthIce_La' } }) do
+  for _, n in ipairs({ how[1] == 'findObject' and 2 or 1, 1e9 }) do
+    local fn, arg = how[1], how[2]
+    local what = 'reload, ' .. fn .. (n == 1e9 and ' always: ' or ' ' .. n .. ' times: ')
+    sea.clear()
+    for _ = 1, 300 do sea.update(50, far) end
+    T.check(sheets() == 0, what .. 'no sheet before (test setup)')
+    local old = realCreate('TSStatic'); old:registerObject('bngEarthIce_La')
+    local real, calls = scenetree[fn], 0
+    scenetree[fn] = function(x)
+      if x == arg then
+        calls = calls + 1
+        if calls <= n then error('injected ' .. fn .. ' failure') end
+      end
+      return real(x)
+    end
+    package.loaded['beamngEarth/sea'], package.loaded[MODULE] = nil, nil
+    local okLoad, fresh = pcall(require, 'beamngEarth/sea')
+    T.check(okLoad, what .. 'loaded')
+    if okLoad then sea = fresh end
+    seaMsg(50, { tile('La', 0, 0, 5, 512) }); iceMsg(50, { { 'La', 200, 200, 200 } })
+    ice = package.loaded[MODULE]
+    if n < 1e9 then
+      run(50, 40)
+    else
+      run(50, 3000)
+      T.check(calls > 15 and calls < 40, what .. 'never given up, seldom tried: ' .. calls)
+      T.check(drawn('La') and sheets() == 1 and S.objects[old.id], what .. 'no second sheet beside the old one')
+      local w = walks(function() run(50, 200) end)
+      T.check(w <= 8, what .. 'waiting costs no walk through the list: ' .. w)
+      T.check(sea.status().ice.owed == 1, what .. 'counted')
+      scenetree[fn] = real
+      run(50, 300)
+    end
+    scenetree[fn] = real
+    T.check(S.objects[old.id] == nil, what .. 'the old sheet is deleted')
+    T.check(sheets() == 1 and sheet('La') and not drawn('La'), what .. 'and the lake has its new one')
+    T.check(sea.status().ice.owed == 0, what .. 'nothing owed')
+    S.objects[old.id] = nil
+  end
+end
+
 local bad = 0
 for _, ok in ipairs(hiddenAt) do if not ok then bad = bad + 1 end end
 T.check(#hiddenAt > 0 and bad == 0, 'water was only ever hidden under a sheet that is there: ' .. bad)
