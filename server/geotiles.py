@@ -288,19 +288,12 @@ class GeoBox:
         self.gx, self.gy, self.z = int(gx), int(gy), int(z)
         self.key = key(gx, gy, z)
         self.frame = frame(gx, gy, z)
-        q = np.asarray(quad(self.frame, gx, gy, z), np.float64)
-        self.quad = q
-        s, w, n, e = info(gx, gy, z)[2:]
-        # (the edges' middles: a parallel bows from its chord between the corners)
-        mids = []
-        for la, lo in (((s, 0.5 * (w + e))), (n, 0.5 * (w + e)), (0.5 * (s + n), w), (0.5 * (s + n), e)):
-            x, y, _ = self.frame.geodetic_to_enu(la, lo, 0.0)
-            mids.append((float(x), float(y)))
-        mids = np.asarray(mids)
-        allp = np.vstack([q, mids])
-        self.box = OwnedBox((allp[:, 0].min(), allp[:, 1].min(), allp[:, 0].max(), allp[:, 1].max()), self)
-        self.inner = (max(q[0, 0], q[3, 0], mids[2, 0]) + OWN_EDGE_M, max(q[0, 1], q[1, 1], mids[0, 1]) + OWN_EDGE_M,
-                      min(q[1, 0], q[2, 0], mids[3, 0]) - OWN_EDGE_M, min(q[2, 1], q[3, 1], mids[1, 1]) - OWN_EDGE_M)
+        fast.require(743, "geotile ownership")
+        fast.require_abi("GEO_OWNERSHIP_ABI", 1, "geotile ownership")
+        self._owner = fast._ef.GeoOwnership((self.frame.lat0, self.frame.lon0), self.z, (self.gx, self.gy), OWN_EDGE_M)
+        self.quad = np.asarray(self._owner.corners(), np.float64)
+        self.box = OwnedBox(self._owner.bounds(), self)
+        self.inner = tuple(np.asarray(self._owner.inner(), np.float64))
 
     def __repr__(self):
         return self.key
@@ -309,33 +302,10 @@ class GeoBox:
         """Whether each point (x, y) of this frame's world (h = 0) lies in the tile: scalars in, a bool out; arrays in,
         a bool array."""
         if isinstance(x, float) and isinstance(y, float):
-            # (one point, the far buildings' centre test per building: the same tests on plain floats, the kernel only
-            # in the edges' band; the arrays' path cost ~5 % of a first visit's far building tiles)
-            i0, j0, i1, j1 = self.inner
-            if x >= i0 and x <= i1 and y >= j0 and y <= j1:
-                return True
-            b = self.box
-            if x < b[0] - OWN_EDGE_M or x > b[2] + OWN_EDGE_M or y < b[1] - OWN_EDGE_M or y > b[3] + OWN_EDGE_M:
-                return False
-            fast.require(NEED_CONTENT, "geo_owns")
-            return bool(fast._ef.geo_owns(float(self.frame.lat0), float(self.frame.lon0), self.z, self.gx, self.gy,
-                                          np.array([x], np.float64), np.array([y], np.float64))[0])
-        scalar = np.ndim(x) == 0 and np.ndim(y) == 0
-        X, Y = np.broadcast_arrays(np.atleast_1d(np.asarray(x, np.float64)), np.atleast_1d(np.asarray(y, np.float64)))
-        X, Y = X.ravel(), Y.ravel()
-        i0, j0, i1, j1 = self.inner
-        b = self.box
-        inside = (X >= i0) & (X <= i1) & (Y >= j0) & (Y <= j1)
-        outside = (X < b[0] - OWN_EDGE_M) | (X > b[2] + OWN_EDGE_M) | (Y < b[1] - OWN_EDGE_M) | (Y > b[3] + OWN_EDGE_M)
-        out = inside.copy()
-        ask = ~inside & ~outside
-        if ask.any():
-            fast.require(NEED_CONTENT, "geo_owns")
-            out[ask] = fast._ef.geo_owns(float(self.frame.lat0), float(self.frame.lon0), self.z, self.gx, self.gy,
-                                         np.ascontiguousarray(X[ask]), np.ascontiguousarray(Y[ask]))
-        if scalar:
-            return bool(out[0])
-        return out.reshape(np.broadcast(np.asarray(x), np.asarray(y)).shape)
+            return self._owner.owns(x, y)
+        a, b = np.broadcast_arrays(np.asarray(x, np.float64), np.asarray(y, np.float64))
+        mask = self._owner.mask(a if a.flags.aligned else a.copy(), b if b.flags.aligned else b.copy())
+        return mask.reshape(a.shape) if a.ndim else bool(mask[0])
 
     def side(self):
         """m: the side of a square of the tile's area (buildings.coverage)."""

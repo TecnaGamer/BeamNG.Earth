@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
-    "test_localization", "test_protocol", "test_protocol_agreement", "test_geodesy", "test_cache",
+    "test_localization", "test_protocol", "test_protocol_agreement", "test_geodesy", "test_geo_ownership", "test_cache",
     "test_cpupin", "test_budget", "test_class_grid", "test_install", "test_updates", "test_selfupdate", "test_bmplaunch",
     "test_launcher_linux", "test_launcher_lifecycle", "test_launcher_update", "test_process_lifecycle", "test_srvrestart", "test_start_supervisor",
     "test_launcher_registry", "test_launcher_desktop", "test_windows_helpers",

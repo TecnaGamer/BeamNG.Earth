@@ -14,6 +14,8 @@ This library supplies the shared server code for the Rust migration in [#1809](h
 
 A worker can share an `Anchor` across terrain jobs. Only a successful z10 survey is cached, so a cancelled attempt or missing tile can be retried. A completed survey retains the height quantum and releases its working grid. A ground query outside the supported resident coverage returns an error to the provider. The provider decides whether to use another source. Treating a cache miss as zero metres would create false ground.
 
+`tile_ownership` assigns points in a geotile frame. Supply the frame origin, tile key, zoom and edge margin in metres. Only points in the uncertain band need the inverse geographic projection.
+
 ## Dependencies and system calls
 
 The only external crate in the Linux and Windows dependency trees is `libm` 0.2.16 (MIT), pinned to the same version as the existing map kernels. Its archive checksum matches `Cargo.lock`. The crate supplies deterministic mathematical functions, including architecture-specific square root and fused multiply-add paths. Its build script selects compile-time features. It has no network or storage role in the application.

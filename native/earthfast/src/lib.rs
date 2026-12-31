@@ -347,6 +347,7 @@ mod places;
 mod directions;
 mod geocode_providers;
 mod geocode_ranking;
+mod tileownership;
 mod geopoint;
 mod groundahead;
 mod map_labels;
@@ -7158,6 +7159,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     directions::register(m)?;
     geocode_providers::register(m)?;
     geocode_ranking::register(m)?;
+    tileownership::register(m)?;
     geopoint::register(m)?;
     groundahead::register(m)?;
     map_labels::register(m)?;

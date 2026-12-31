@@ -7,6 +7,7 @@ mod norm;
 pub use norm::py_hypot;
 #[path = "../../earthfast/src/geotiles/grid.rs"]
 pub mod geotiles;
+pub mod tile_ownership;
 #[path = "../../earthfast/src/host/bridge_steps.rs"]
 pub mod bridge_steps;
 
