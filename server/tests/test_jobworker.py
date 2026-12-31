@@ -1043,7 +1043,7 @@ def stores(_a, _session):
             f()
         except pools.Abandoned:
             said.append(f)
-    print(len(said), file=sys.stderr, flush=True)
+    os.write(2, b"%d\\n" % len(said))          # (print ends its lines with \\r\\n on Windows)
 jobworker.KINDS["stores"] = stores""", start=True))
         self.assertEqual(w.call("stores")["fault"]["text"], "made up")
         self.assertIn("8\n", w.text())
