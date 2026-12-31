@@ -2293,7 +2293,8 @@ class RefusalRearm(unittest.TestCase):
             conn = SimpleNamespace(send=lambda m: None, slot_holds={})
             real, s.tile_pool = s.tile_pool, self.refusing()
             try:
-                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.01, create=True), \
+                # (well above the 15.6 ms steps of Python 3.12's clock on Windows, where a timer may fire a step early)
+                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.2, create=True), \
                         self.assertLogs(earthd.log, "WARNING") as logs:
                     t0 = time.monotonic()
                     while key not in far.failed and time.monotonic() - t0 < 2.0 and len(renewals) <= 4 * mx:
@@ -2305,7 +2306,7 @@ class RefusalRearm(unittest.TestCase):
             self.assertEqual(sent, [], "a refused restamp was logged as a sent record")
             self.assertEqual(len(renewals), mx, f"{len(renewals)} renewals: a refused restamp renewed again at once")
             for i in range(1, mx):
-                self.assertGreaterEqual(renewals[i] - renewals[i - 1], 0.01 * 2 ** (i - 1) * 0.9, i)
+                self.assertGreaterEqual(renewals[i] - renewals[i - 1], 0.2 * 2 ** (i - 1) * 0.9, i)
             self.assertIn(key, far.failed)
             errors = [line for line in logs.output if line.startswith("ERROR")]
             self.assertEqual(len(errors), 1, errors)

@@ -120,6 +120,15 @@ class HoldBoostTest(unittest.TestCase):
     """Connection.hold_boost / Server.split_boost: every core while the edge guard holds the car, the cores as before
     after (2026-11-02)."""
 
+    def setUp(self):
+        # (the core layout server() stands for, 8 cores with two threads each: on the test machine's own, one of two
+        # physical cores has none to spare for the server and full_split rightly gives None)
+        from unittest import mock
+        layout = [((0, k), [k, k + 8]) for k in range(8)]
+        patch = mock.patch.object(earthd.cpupin, "_siblings", lambda usable=None: layout)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def server(self):
         s = types.SimpleNamespace(boost_full=False, boost_on=False, server_cpus={6, 7, 14, 15},
                                   game_cpus={0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13}, boost_cpus={3, 4, 5, 6, 7, 11, 12, 13, 14, 15})
