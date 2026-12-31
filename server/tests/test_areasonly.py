@@ -144,7 +144,9 @@ class OnlyTest(unittest.TestCase):
         self.saved_areas(BOX, BOX2, (39.35, -76.62, 39.36, -76.61))
         a, _ = self.run_areas(start=False)
         a.areas[0].update(state="running", done=30, total=120)
-        self.assertEqual(a.only.look(), (["Area 1: 25 %, 30 of 120", "2 more after that"], True))
+        self.assertEqual(a.only.look(), (["Area 1: downloading, 25 %", "2 more after that"], True))
+        a.areas[0].update(_phase="trees", msg="a note")
+        self.assertEqual(a.only.look()[0][0], "Area 1: adding trees, 25 % (a note)")
         a.areas[0].update(state="waiting", msg="offline: waiting")
         self.assertEqual(a.only.look()[0][0], "Area 1: offline: waiting")
         for x in a.areas:

@@ -2233,9 +2233,11 @@ const areaStates = {
   queued: "map.area.queued", checking: "map.area.checking", running: "map.area.running",
   paused: "map.area.paused", waiting: "map.area.waiting", done: "map.area.done",
 }
+// (what a running area builds, once its downloads are there: server areas.py PHASE_OF)
+const areaPhases = { world: "map.area.world", trees: "map.area.trees", far: "map.area.far" }
 function areaStateText(a) {
   const pct = `${areaPct(a)} %`
-  const key = a.held ? "map.area.held" : areaStates[a.state]
+  const key = a.held ? "map.area.held" : areaPhases[a.phase] || areaStates[a.state]
   const what = key ? t(key) : a.state
   return a.msg ? `${pct} · ${what}: ${a.msg}` : `${pct} · ${what}`
 }

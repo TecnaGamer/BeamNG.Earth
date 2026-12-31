@@ -120,6 +120,8 @@ SIZES = {"dem": 110e3, "img": 25e3, "cell": 120e3}      # bytes on disk (a cell:
                                                         # knows no better
 
 
+PHASE_OF = {"geo": "world", "lidar": "world", "trees": "trees", "far": "far"}     # a step's kind -> what the list says
+
 NO_PHOTO = ""               # (prebuild_geo's answer for a tile short of its rock's photo alone: blockworker.NO_PHOTO)
 
 
@@ -131,7 +133,7 @@ def unavailable_msg(n, why=""):
     """The done area's note when n of its items could not be downloaded (MAX_FAILED_PASSES); why: the commonest
     reason (reason())."""
     return (f"{n} items unavailable ({why + '; ' if why else ''}no server had them in {MAX_FAILED_PASSES} tries): "
-            "delete the area and Pre-cache it again to retry")
+            "asked for again after an update, or with the app's --cache-areas")
 
 
 class Short(Exception):
@@ -358,7 +360,7 @@ class Areas:
         self.areas = []                 # dicts (the store's fields + the runtime's)
         self.next_id = 1
         self.wake = threading.Event()
-        self.far_scale = 1.0            # the building distance last heard from a game (set_far_scale; kept in the store)
+        self.far_scale = 1.0            # the building distance last heard from a game (set_far_scale)
         self.only = None                # areasonly.Runner: the areas made without a game (launcher.py --cache-areas)
         self.linz = threading.BoundedSemaphore(LINZ_RENDERS)
         self.closed = False
@@ -588,7 +590,7 @@ class Areas:
                 log.info("areas: %s was done with other cache formats or plan inputs (an update): checked again",
                          a["id"])
                 a["complete"], a["retry_at"], a["failedPasses"], a["unavailable"] = False, 0.0, 0, 0
-                a["done"] = 0
+                a["_again"] = True
                 try:
                     os.remove(self._done_path(a["id"]))
                 except OSError:
@@ -725,8 +727,8 @@ class Areas:
                 hasattr(s, "prebuild_far") and far_ok is not None and bool(far_ok()))
 
     def set_far_scale(self, scale):
-        """The game's building distance (earthd.Connection.set_graphics): how far round an area saved from now on its far
-        buildings are built."""
+        """The game's building distance (earthd.Connection.set_graphics): how far round an area its far buildings are
+        built from now on."""
         scale = float(scale)
         if scale != self.far_scale:
             with self.lock:
@@ -1133,6 +1135,7 @@ class Areas:
             def shown(a):
                 return dict({k: a[k] for k in ("id", "name", "s", "w", "n", "e", "state", "done", "total", "mode")},
                             msg=note(a), **({"state": "paused", "held": True} if not a["complete"] and self.waits(a)
+                                            else {"phase": a["_phase"]} if a["state"] == "running" and a.get("_phase")
                                             else {}))
 
             def note(a):
@@ -1153,7 +1156,7 @@ class Areas:
         """[{name, state, msg, done, total, paused, complete, checked}] of the areas (areasonly.Runner)."""
         with self.lock:
             return [dict({k: a[k] for k in ("name", "state", "msg", "done", "total", "paused", "complete")},
-                         checked=bool(a.get("_checked"))) for a in self.areas]
+                         checked=bool(a.get("_checked")), phase=a.get("_phase")) for a in self.areas]
 
     @staticmethod
     def _preview(a):
@@ -1286,8 +1289,8 @@ class Areas:
         return False
 
     def _parked(self, a):
-        """A scenery step holds a road process for up to half a minute: not started while the player drives (nor in fast
-        mode's absence before the live work is done, _gate). False: the area was paused / deleted, or the server closes."""
+        """A scenery step holds a road process for up to half a minute: not started while the player drives (fast mode:
+        the game is paused). False: the area was paused / deleted, or the server closes."""
         driving = getattr(self.s, "driving", None)
         held = False
         while driving is not None and not self.is_fast(a) and driving():
@@ -1330,9 +1333,13 @@ class Areas:
         steps = self.steps(box, mode, a["route"], bool(a.get("scenery")))
         done_imgs = self._done_set(a["id"])
         with self.lock:
-            a["total"], a["done"], a["state"], a["msg"] = len(steps), 0, "checking", ""
+            # (one that was done keeps its bar while it is looked through: most of it is there)
+            again = a.pop("_again", False)
+            a["total"], a["state"], a["msg"], a["_phase"] = len(steps), "checking", "", None
+            a["done"] = min(a["done"], a["total"]) if again else 0
             a["_why"] = {}
             a["_damaged"] = set()
+        found = 0
         self._changed(force=True)
         failed = short = 0
         todo = []
@@ -1343,13 +1350,16 @@ class Areas:
                 k = self.s.geo_prebuilt(st[2], st[3])
                 if k is not None:
                     world.append(k)
-                    a["done"] += 1
-                    continue
-                todo.append(st)
+                    found += 1
+                else:
+                    todo.append(st)
             elif self._present(st, done_imgs):
-                a["done"] += 1
+                found += 1
             else:
                 todo.append(st)
+            if not again:
+                a["done"] = found
+        a["done"] = found
         if any(st[0] == "geo" for st in steps):
             self._write_world(a["id"], world, before)
         a["_world"] = world
@@ -1430,9 +1440,9 @@ class Areas:
             w[r] = w.get(r, 0) + 1
 
     def _pin_blocks(self, blocks):
-        """The z12 archive blocks a pass will ask for (decisions.region_block), pinned here one after the other. Each was
-        pinned by its own step, a read and a rewrite of one small file: fast mode's threads did so at once, on Windows
-        os.replace then failed for all but one ("[WinError 5] Access is denied": a failed item, and minutes until the
+        """The z12 archive blocks a pass will ask for (decisions.region_block), pinned here one after the other. Each
+        was pinned by its own step, a read and a rewrite of one small file: fast mode's threads did so at once, on
+        Windows os.replace then failed for all but one ("[WinError 5] Access is denied": a failed item, and minutes until the
         next pass) and a pin could get lost. A step finds its block's pin there and writes nothing."""
         import decisions
         vv = decisions.vkey(self.s.mapdata.versions()) if blocks else None
@@ -1497,6 +1507,7 @@ class Areas:
         """One plan step's downloads: True done, "short" done but short (Short: asked again later), False failed
         (skipped this pass), None the pass waits. Every failure's reason is counted for the area's note."""
         tries = FAST_DEFER_TRIES if self.is_fast(a) else DEFER_TRIES
+        a["_phase"] = PHASE_OF.get(st[0])
         for n in range(tries):
             t0 = time.monotonic()
             try:

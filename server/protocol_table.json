@@ -857,7 +857,7 @@
    }
   },
   "areas": {
-   "doc": "the saved areas [{id, name, s, w, n, e, state, done, total, msg, mode, held?, route?}] after hello, a change and while one downloads (at most every areas.STATUS_S); result: the answer to an area_add / area_cmd",
+   "doc": "the saved areas [{id, name, s, w, n, e, state, done, total, msg, mode, held?, phase? (what a running one builds: world, trees, far), route?}] after hello, a change and while one downloads (at most every areas.STATUS_S); result: the answer to an area_add / area_cmd",
    "fields": {
     "areas": {"type": "list"},
     "pinnedBytes": {"type": "int", "optional": true},

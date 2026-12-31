@@ -13,7 +13,7 @@ import dmath
 
 CELL_Z = 14
 KINDS = ("bldpack", "bldfar", "brfar", "bldsky", "bldhz")       # (built in this order: the nearest kinds first)
-HORIZON_M = 35000.0     # the horizon ring built ahead at most (its reach at the "max" distance is 120 km: play has the rest)
+HORIZON_M = 35000.0     # the horizon ring built ahead at most (at "max" it reaches 120 km: play has the rest)
 VFS = "/x"              # (nothing of a job's files is served)
 # the estimate's rough numbers a step (a suburb of ~2,500 road geotiles, 2026-12-30): seconds in a process, bytes kept
 COST = {"trees": (25.0, 0.6e6), "bldpack": (6.0, 3.0e6), "bldfar": (8.0, 4.1e6), "bldsky": (2.0, 0.65e6),

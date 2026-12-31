@@ -251,14 +251,16 @@ class AreaTest(unittest.TestCase):
         n, pins = s.prebuilds, areas.pinned_world(self.dir)
         with open(os.path.join(self.dir, "areas", "a1.world"), "a") as f:
             f.write("older\n")
-        real, seen = s.prebuild_trees, []
+        real, seen, shown = s.prebuild_trees, [], []
         s.prebuild_trees = lambda x, y: (seen.append(areas.pinned_world(self.dir)), real(x, y))[1]
         with mock.patch.object(areas.Areas, "validity", lambda self, a: "new"):
-            b = areas.Areas(self.dir, s)
+            b = areas.Areas(self.dir, s, notify=lambda: shown.append(b.message()["areas"][0]))
             self.addCleanup(b.close)
             b.start()
             self.assertTrue(wait_for(lambda: b.areas[0].get("valid") == "new" and b.areas[0]["complete"], 60))
         self.assertEqual(s.prebuilds, n)
+        self.assertTrue(shown and all(m["done"] > 0.4 * m["total"] for m in shown), "never as if it began anew")
+        self.assertLessEqual({"trees", "far"}, {m.get("phase") for m in shown})
         self.assertTrue(seen and all(pins | {"older"} <= p for p in seen))
         self.assertTrue(wait_for(lambda: "older" not in areas.pinned_world(self.dir)))
 

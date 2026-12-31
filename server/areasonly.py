@@ -1,6 +1,7 @@
 """The saved areas made without a game (launcher.py --cache-areas: BNGEARTH_CACHE_AREAS=full or half in the server's
-environment): the server downloads and builds every saved area that is not done (areas.py), each in fast mode, says how far it is in a small file the launcher's window
-reads (status_path, watch), and is told to stop by the launcher when all is done.
+environment): the server downloads and builds every saved area that is not done (areas.py), each in fast mode, says how
+far it is in a small file the launcher's window reads (status_path, watch), and is stopped by the launcher when all is
+done.
 
 What the game tells a server at its hello and is part of a road tile's key (town signs, German junction signs, the
 roads' wear) comes from the settings file instead: built under other keys the tiles would never be found in play, so
@@ -29,6 +30,9 @@ MODES = ("full", "half")        # half: half the processes (a cooler, quieter PC
 # the settings of the road tiles' keys: (setting, Server method, its values)
 SETTINGS = (("townSigns", "set_towns", (True, False)), ("germanJunctionSigns", "set_dej", (True, False)),
             ("roadDetail", "set_road_wear", ("off", "basic", "full")))
+
+
+PHASES = {"world": "building the world", "trees": "adding trees", "far": "adding the skyline"}
 
 
 HELD = "held:"                  # before the mode: a run the launcher started for held areas, not the player
@@ -132,7 +136,8 @@ class Runner:
             if a["complete"]:
                 unsure = unsure or not a["checked"]
             elif a["state"] == "running" and a["total"]:
-                lines.append(f"{a['name']}: {100 * a['done'] // a['total']} %, {a['done']} of {a['total']}"
+                what = PHASES.get(a["phase"], "downloading")
+                lines.append(f"{a['name']}: {what}, {100 * a['done'] // a['total']} %"
                              + (f" ({a['msg']})" if a["msg"] else ""))
             elif a["msg"] or a["state"] == "checking":
                 lines.append(f"{a['name']}: {a['msg'] or a['state']}")
