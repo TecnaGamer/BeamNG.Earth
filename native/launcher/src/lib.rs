@@ -5,7 +5,9 @@ pub mod app_paths;
 #[cfg(all(unix, feature = "shader-stamp"))] // (only the native Linux start asks)
 pub mod shader_stamp;
 pub mod steam;
+pub mod vehicle;
 pub mod approvals;
+pub mod collada;
 
 #[cfg(feature = "app")]
 pub mod app_settings;
@@ -17,8 +19,10 @@ pub mod cache;
 #[cfg(feature = "app")]
 pub mod checks;
 pub mod childenv;
+pub mod jbeam;
 #[path = "../../earthfast/src/lifetime/core.rs"]
 pub mod parent_guard;
+pub mod offsets;
 #[cfg(feature = "app")]
 pub mod cli;
 #[cfg(feature = "app")]
@@ -64,6 +68,7 @@ pub mod catalogs;
 pub mod monitor;
 #[cfg(feature = "app")]
 pub mod multiplayer;
+pub mod model_arrays;
 #[cfg(feature = "app")]
 pub mod notices;
 #[cfg(feature = "app")]
