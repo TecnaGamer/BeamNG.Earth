@@ -63,7 +63,8 @@ folders and exact locations before posting a log.
 
 Use the installer's `.venv` Python, not the system one: `.venv/bin/python` on Linux and macOS,
 `.\.venv\Scripts\python` on Windows (written `.venv/bin/python` below; on Windows use the other). Install the test
-packages into it once: `.venv/bin/python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard`.
+packages into it once:
+`.venv/bin/python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard fonttools==4.68.0`.
 
 | What you changed | Run (from the repo root) |
 |---|---|

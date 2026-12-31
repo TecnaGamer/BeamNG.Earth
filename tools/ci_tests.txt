@@ -2,7 +2,8 @@
 #
 #   KIND OS TEST | REASON      KIND: notrun, skip or xfail    OS: linux, windows or any    TEST: module[.Class[.test]]
 #
-# notrun: not started there (local data, live network, the game, a GPU, timing). Every run prints these lines.
+# notrun: not started there (local data, live network, the game, a GPU, timing). Every run prints these lines. A file of
+#         which every test class is listed is not started at all.
 # skip:   may skip itself there. A skip that is not listed fails the run.
 # xfail:  a registered @expectedFailure, as in the local gate's pgate_verdict.py. Another one fails the run.
 
@@ -121,6 +122,7 @@ skip linux test_lod2_classify.BuilderTest.test_foundations_and_ruins_are_left_ou
 skip linux test_lod2_classify.BuilderTest.test_the_convergence_of_every_sources_grid | a real grid needs pyproj
 skip linux test_lod2_classify.BuilderTest.test_validate_leaves_the_models_shapeless_codes_be | reading a model needs lxml
 skip linux test_maptiles.TileFilesTest.test_sweep_junctions_on_windows | Windows junctions
+skip any test_mesh.TexturedShapeTest.test_uv2_convention_matches_engine | BeamNG.drive not installed (compares with a stock shape of the game)
 skip linux test_nycmassing.BandsTest.test_courtyard_cut_open_and_no_setback_dropped | shapely (the builder's) not installed
 skip linux test_nycmassing.BandsTest.test_stacked_bands | shapely (the builder's) not installed
 skip linux test_osm_building_colours.ColourParseTest.test_css_names_complete | matplotlib not installed

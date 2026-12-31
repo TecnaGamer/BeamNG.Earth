@@ -29,13 +29,36 @@ class PlanTest(unittest.TestCase):
 
     def test_a_new_file_is_planned_and_a_listed_one_is_not(self):
         listed = ci.entries("notrun linux test_b | reason\nnotrun any test_c.Case | reason\n")
-        self.assertEqual(ci.modules("linux", False, listed, ["test_a", "test_b", "test_c", "test_new"]),
+        two = "class Case(unittest.TestCase): pass\nclass Other(unittest.TestCase): pass\n"
+        self.assertEqual(ci.modules("linux", False, listed, ["test_a", "test_b", "test_c", "test_new"], lambda m: two),
                          ["test_a", "test_c", "test_new"])
+
+    def test_a_module_whose_classes_are_all_listed_is_not_started(self):
+        listed = ci.entries("notrun linux test_a.A | reason\nnotrun any test_a.B | reason\n")
+        both = "class Helper: pass\nclass A(unittest.TestCase): pass\nclass B(A): pass\n"
+
+        def planned(source, system="linux"):
+            return ci.modules(system, True, listed, ["test_a"], lambda m: source)
+        self.assertEqual(planned(both), [])
+        self.assertEqual(planned(both, "windows"), ["test_a"], "A is not listed there")
+        for more in ("class New(A): pass\n", "if x:\n    class New(A): pass\n", "from test_b import Case\n",
+                     "from cases import *\n", "def load_tests(*a): pass\n"):
+            self.assertEqual(planned(both + more), ["test_a"], more)
+        self.assertEqual(planned("class A(unittest.TestCase): pass\n"), ["test_a"], "B is gone: started, a stale entry")
+        self.assertEqual(planned(""), ["test_a"], "empty: started, so red")
+        one = ci.entries("notrun any test_a.A.test_1 | reason\n")
+        self.assertEqual(ci.modules("linux", True, one, ["test_a"], lambda m: both), ["test_a"], "one test of a class")
+
+    def test_what_is_not_started_is_printed(self):
+        said = []
+        ci.print_not_run("linux", False, ci.entries(), said.append)
+        self.assertIn("test_e2e", ci.not_started("linux", ci.entries()))
+        self.assertTrue(any(line.startswith("NOT RUN on linux: test_e2e: not started") for line in said), said)
 
     def test_the_repo_s_own_plan(self):
         listed = ci.entries()
         for system in ci.SYSTEMS:
-            left_out = {e.id for e in ci.of(listed, "notrun", system)}
+            left_out = {e.id for e in ci.of(listed, "notrun", system)} | set(ci.not_started(system, listed))
             self.assertEqual(set(ci.modules(system, True, listed)), set(ci.all_modules()) - left_out)
             self.assertTrue(ci.modules(system, False, listed))
 

@@ -13,6 +13,7 @@ are known. Any other skip or expected failure, a test module without a result an
 run. Nothing is retried. Each module runs in a process of its own (tools/run_tests.py).
 """
 import argparse
+import ast
 import collections
 import hashlib
 import json
@@ -70,13 +71,43 @@ def all_modules():
     return sorted(p.stem for p in TESTS.glob("test_*.py"))
 
 
-def modules(system, everything, listed, present=None):
-    """The planned modules: those with a "notrun" entry for the whole file are left out."""
+def source_of(module):
+    return (TESTS / f"{module}.py").read_text(encoding="utf-8")
+
+
+def nothing_left(module, names, source):
+    """Whether the classes in names ("module.Class") are all of the module's tests. When in doubt False: the module is
+    then started, and one without a test is red."""
+    tree = ast.parse(source)
+    imported = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+    if any(isinstance(n, ast.ImportFrom) and ((n.module or "").split(".")[-1].startswith("test_")
+                                             or any(a.name == "*" for a in n.names)) for n in imported):
+        return False            # (another file's test classes would run here too)
+    if any(isinstance(n, (ast.FunctionDef, ast.Name)) and "load_tests" in (getattr(n, "name", ""), getattr(n, "id", ""))
+           for n in ast.walk(tree)):
+        return False
+    # (a class without a base holds no tests of its own)
+    classes = {f"{module}.{n.name}" for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.bases}
+    return bool(classes) and classes == set(names)
+
+
+def not_started(system, listed, present=None, source=source_of):
+    """The modules of which every test class has a "notrun" entry of its own."""
+    present = set(all_modules() if present is None else present)
+    parts = collections.defaultdict(list)
+    for e in of(listed, "notrun", system):
+        if "." in e.id:
+            parts[e.id.split(".")[0]].append(e.id)
+    return sorted(m for m, names in parts.items() if m in present and nothing_left(m, names, source(m)))
+
+
+def modules(system, everything, listed, present=None, source=source_of):
+    """The planned modules: those with a "notrun" entry for the whole file, or for each of its classes, are left out."""
     present = all_modules() if present is None else present
     wanted = present if everything or system == "linux" else sorted(set(quality_gate.MODULES))
     if gone := sorted(set(wanted) - set(present)):
         raise ValueError("no such test module: " + ", ".join(gone))
-    left_out = {e.id for e in of(listed, "notrun", system)}
+    left_out = {e.id for e in of(listed, "notrun", system)} | set(not_started(system, listed, present, source))
     return [m for m in wanted if m not in left_out]
 
 
@@ -143,6 +174,8 @@ def cmd_plan(args):
 def print_not_run(system, everything, listed, say):
     for e in of(listed, "notrun", system):
         say(f"NOT RUN on {system}: {e.id}: {e.reason}")
+    for m in not_started(system, listed):
+        say(f"NOT RUN on {system}: {m}: not started, all its test classes are listed above")
     if system == "windows" and not everything:
         rest = len(set(all_modules()) - set(quality_gate.MODULES))
         say(f"NOT RUN on windows: {rest} more modules, tested on Linux only (not in quality_gate.MODULES)")
@@ -218,7 +251,8 @@ def cmd_times(args):
     known = json.loads(TIMES.read_text(encoding="utf-8"))
     for system in SYSTEMS:
         for folder in Path(args.results).glob(f"results-{system}-*"):
-            known[system].update({r["module"]: round(r["seconds"]) for r in load(folder)})
+            # (1 at least: a module is a process, and all those of 0 would land in one shard)
+            known[system].update({r["module"]: max(1, round(r["seconds"])) for r in load(folder)})
         known[system] = {m: s for m, s in sorted(known[system].items()) if m in set(all_modules())}
     TIMES.write_text(json.dumps(known, indent=0) + "\n", encoding="utf-8", newline="\n")
     return 0
