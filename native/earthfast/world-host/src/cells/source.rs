@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(fs::read_to_string(temp.0.join(&path)).unwrap(), index());
         // Another elevation release: asking again would not help.
         let refused = build(&mut source(&temp, &web), &named, "0.0.12").unwrap_err();
-        assert_eq!(refused, "made with elevation \"mt:0.0.13\"");
+        assert_eq!(refused, "made with elevation \"0.0.13\"");
         assert!(web.asked().is_empty());
         let off = json!({"cip": {"enabled": false}});
         assert!(build(&mut source(&temp, &web), &off, "0.0.13").is_err());

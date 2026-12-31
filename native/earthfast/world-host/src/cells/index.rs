@@ -124,7 +124,10 @@ impl Index {
             return Err(Damaged("inputs"));
         }
         let code = &inputs["code"];
-        let word = |v: &Value| v.as_str().unwrap_or("?").chars().take(64).collect();
+        let word = |v: &Value| {
+            let word = v.as_str().unwrap_or("?").trim_start_matches("mt:");
+            word.chars().take(64).collect()
+        };
         if code["overture"] != want.overture {
             return Err(Overture(word(&code["overture"])));
         }
@@ -332,7 +335,7 @@ mod tests {
             ..WANT
         };
         let refused = Index::read(published().to_string().as_bytes(), &older).unwrap_err();
-        assert_eq!(refused.to_string(), "made with elevation \"mt:0.0.13\"");
+        assert_eq!(refused.to_string(), "made with elevation \"0.0.13\"");
     }
 
     #[test]
