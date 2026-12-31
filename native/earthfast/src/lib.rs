@@ -30,6 +30,7 @@ mod deckfit;
 mod deckpieces;
 mod cliffstrips;
 mod clifftransition;
+mod cliffjoin;
 use crate::dm::Dm;
 mod companion;
 mod dm;
@@ -7568,6 +7569,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_layout, m)?)?;
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_surface_uv, m)?)?;
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_finish, m)?)?;
+    cliffjoin::register(m)?;
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_clip, m)?)?;
     m.add_function(wrap_pyfunction!(cliffcuts::cliff_cut_toes, m)?)?;
     gameinstall::register(m)?;

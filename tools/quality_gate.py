@@ -63,6 +63,7 @@ MODULES = (
     "test_highwayroutes_port", "test_signplacement_port", "test_signmesh_port", "test_routestations_port",
     "test_colormatch_port", "test_demsample_port", "test_launchwaits_port", "test_sessionpins_port",
     "test_exit_network", "test_manifestfreeze", "test_pagesdata", "test_cippins",
+    "test_cliff_join",
     "test_bakepack_port", "test_windturbines_port", "test_windturbines", "test_windturbines_global", "test_stale_refresh",
     "test_cliffstock", "test_cliff_compiled_stock", "test_cliff_stock_cache", "test_installer_kernels",
     "test_v2host", "test_quick_once", "test_prov_refresh", "test_provisional_follow", "test_terrain_files",
