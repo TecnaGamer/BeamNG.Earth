@@ -1,6 +1,6 @@
 //! The developer option BNGEARTH_JOB_WORKER: the Python worker builds all terrain blocks of the
 //! session, first and follow, graded. No native builder runs beside it.
-use super::{invalid, text, validate_mode};
+use super::{elevation::Mode, invalid, text, validate_mode};
 use earth_launcher::{player::Performance, server_env::Environment};
 use earth_world::{cpu_split, membudget::startup::Budget, server_flags::Value, startup::Plan};
 use earth_world_host::jobs::{self, Fault, Options, Settings, PROGRAM};
@@ -20,6 +20,7 @@ pub(super) const CAPACITY: usize = 8;
 pub(super) fn program(
     plan: &Plan,
     get: impl Fn(&str) -> Option<std::ffi::OsString>,
+    cells: Mode,
 ) -> io::Result<Option<Vec<String>>> {
     let Some(value) = get(PROGRAM) else {
         return Ok(None);
@@ -29,13 +30,23 @@ pub(super) fn program(
             return Err(invalid(&format!("choose either {name} or {PROGRAM}")));
         }
     }
-    if validate_mode(plan, false, true).is_err() || plan.square != 1 {
+    if !fits(plan, cells == Mode::Download)? || plan.square != 1 {
         return Err(invalid(&format!(
-            "{PROGRAM} needs --offline --imagery off --airports off --near-visual terrain and a one-metre grid"
+            "{PROGRAM} needs --offline (or BNGEARTH_FETCH_CELLS=1 and --weather off) --imagery off --airports off --near-visual terrain and a one-metre grid"
         )));
     }
     let value = value.to_str().ok_or_else(|| invalid(PROGRAM))?;
     jobs::program(value).map(Some).map_err(|e| invalid(&e))
+}
+
+/// This server fetches the map cells for the worker: then it needs no --offline. Nothing else is
+/// fetched for it, and the worker itself never uses the network.
+fn fits(plan: &Plan, cells: bool) -> io::Result<bool> {
+    let quiet = matches!(plan.get("--imagery"), Some(Value::Imagery(None)))
+        && text(plan, "--weather")? == "off"
+        && text(plan, "--airports")? == "off"
+        && text(plan, "--near-visual")? == "terrain";
+    Ok(validate_mode(plan, false, true).is_ok() || (cells && quiet))
 }
 
 /// Threads of one call of a native kernel in the worker. The Python server is pinned to its share of
@@ -58,6 +69,7 @@ pub(super) fn settings(
     performance: &Performance,
     budget: &Budget,
     vars: Environment,
+    cells: &[(&str, String)],
     [user_dir, cache_dir, out_dir]: [&Path; 3],
 ) -> io::Result<Settings> {
     let on = |key| Ok::<_, io::Error>(text(plan, key)? == "on");
@@ -69,9 +81,11 @@ pub(super) fn settings(
     let choices = [("BNGE_NATIVE_THREADS", threads.to_string())];
     // Not with --pin off, as in the Python server.
     let choices = &choices[..usize::from(performance.placement.is_some())];
+    let mut environment = jobs::environment(vars, choices);
+    jobs::replace(&mut environment, cells);
     Ok(Settings {
         program,
-        environment: jobs::environment(vars, choices),
+        environment,
         options: Options {
             app: include_str!("../../../../VERSION").trim().to_owned(),
             user_dir: user_dir.to_owned(),

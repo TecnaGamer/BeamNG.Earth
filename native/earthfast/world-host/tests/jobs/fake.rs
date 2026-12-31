@@ -17,6 +17,15 @@ mod setup;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
+/// What the host says about the map cells.
+const CELLS: [&str; 5] = [
+    "BNE_V2_CIP",
+    "BNE_V2_CIP_BUILD",
+    "BNGE_OVERTURE_RELEASE",
+    "BNGE_DEM_CDN",
+    "BNGEARTH_ASK_CELLS",
+];
+
 struct Fake {
     top: PathBuf,
     plan: Value,
@@ -125,11 +134,24 @@ fn main() {
     let mut hello = json!({"pid": process::id(), "kinds": ["build", "survey"], "start_s": 0.1,
         "run": if run.is_null() { first } else { run.clone() }});
     let names: Vec<_> = std::env::vars().map(|(name, _)| name).collect();
-    fake.seen(&json!({"start": init["args"], "pid": process::id(), "names": names}));
+    let cells: serde_json::Map<_, _> = std::env::vars()
+        .filter(|(name, _)| CELLS.contains(&name.as_str()))
+        .map(|(name, value)| (name, value.into()))
+        .collect();
+    if cells.get("BNGEARTH_ASK_CELLS") == Some(&json!("1")) {
+        hello["cells"] = json!({"build": cells["BNE_V2_CIP_BUILD"]});
+    }
+    fake.seen(
+        &json!({"start": init["args"], "pid": process::id(), "names": names, "cells": cells,
+            "second": std::env::var("BNGE_BNWT_URL").ok()}),
+    );
     match start.as_str() {
         "refuse" => return send(&bytes(&fault(&json!(0), "refused"))),
         "no build" => hello["kinds"] = json!(["survey"]),
+        "ask" => send(&bytes(&json!({"n": 0, "ask": 1, "what": "files",
+            "archive": "cells", "keys": [[14, 1, 1]]}))),
         "other run" => hello["run"] = json!({"V0": "y"}),
+        "other cells" => hello["cells"] = json!({"refused": "pipeline differ"}),
         _ => {}
     }
     send(&bytes(&json!({"n": 0, "ok": hello, "s": 0.1, "mb": 50})));
@@ -142,8 +164,14 @@ fn main() {
         }
         process::exit(0);
     });
+    let mut asked = 0;
     loop {
         let head = next.recv().unwrap();
+        if !head["answer"].is_null() {
+            // It crossed the end of its job.
+            fake.seen(&json!({"late": head}));
+            continue;
+        }
         if head["kind"] == "bye" {
             fake.seen(&json!({"bye": process::id()}));
             if start == "stays" {
@@ -163,18 +191,76 @@ fn main() {
             continue;
         }
         let mut answer = json!({"n": n, "ok": block(args, &out, 3), "s": 0.1, "mb": 50});
+        let mut ask = || {
+            asked += 1;
+            let own = json!([[14, asked, 5]]);
+            let keys = fake.plan.get("keys").unwrap_or(&own);
+            let cells = json!("cells");
+            let archive = fake.plan.get("archive").unwrap_or(&cells);
+            json!({"n": n, "ask": asked, "what": "files", "archive": archive, "keys": keys})
+        };
+        // "ask 3": three questions, and a block once they are answered.
+        if let Some(count) = word.strip_prefix("ask ").and_then(|k| k.parse().ok()) {
+            for _ in 0..count {
+                send(&bytes(&ask()));
+            }
+            let mut files = true;
+            for _ in 0..count {
+                let head = next.recv().unwrap();
+                files &= head["ok"] == true;
+                fake.seen(&json!({"heard": head}));
+            }
+            if !files {
+                // Python goes on for a while, or gives up as it likes.
+                send(&bytes(&fault(n, "failed")));
+                continue;
+            }
+        }
         match word.as_str() {
+            "ask and die" => {
+                send(&bytes(&ask()));
+                process::exit(7);
+            }
+            // Whatever the answer is.
+            "ask and go on" => {
+                send(&bytes(&ask()));
+                fake.seen(&json!({"heard": next.recv().unwrap()}));
+                answer["ok"] = block(args, &out, 22);
+            }
+            "ask until left" => {
+                send(&bytes(&ask()));
+                next.recv().unwrap();
+                let begun = std::time::Instant::now();
+                let mut left = String::new();
+                while left.is_empty() && begun.elapsed() < Duration::from_secs(1) {
+                    thread::sleep(Duration::from_millis(5));
+                    left = fs::read_to_string(&list).unwrap_or_default();
+                }
+                fake.seen(&json!({"stopped": left}));
+                answer = fault(n, "supply");
+            }
+            "ask and be deaf" => {
+                send(&bytes(&ask()));
+                thread::sleep(HOUR);
+            }
+            "ask wrongly" => {
+                let mut head = ask();
+                head["ask"] = json!(9);
+                send(&bytes(&head));
+                continue;
+            }
             "die" => process::exit(7),
             "hang" => thread::sleep(HOUR),
             "spin" => loop {
                 std::hint::spin_loop();
             },
-            "left" => {
+            "left" | "left without files" => {
                 // As a build does it: given up once its anchor is on the list.
                 while fs::read_to_string(&list).unwrap_or_default().is_empty() {
                     thread::sleep(Duration::from_millis(5));
                 }
-                answer = fault(n, "cancelled");
+                let asked = word != "left";
+                answer = fault(n, if asked { "supply" } else { "cancelled" });
             }
             "cut" => {
                 send(&bytes(&answer)[..50]);
@@ -211,6 +297,7 @@ fn main() {
         match word.as_str() {
             "then die" => process::exit(9),
             "talk" => send(&bytes(&answer)),
+            "ask later" => send(&bytes(&ask())),
             _ => {}
         }
     }

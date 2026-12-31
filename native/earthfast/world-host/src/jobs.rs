@@ -23,14 +23,17 @@ mod frame;
 #[cfg_attr(not(windows), path = "jobs/unix.rs")]
 mod os;
 mod process;
+mod questions;
 
 pub use build::{Block, Built, Options, Survey};
-pub use process::{environment, program, PROGRAM};
+pub use process::{environment, program, replace, PROGRAM};
+pub use questions::{Key, Order, Reply, Supply};
 
 use abandon::{Abandoned, Running};
 use earth_world::host::pool::{due, overdue, process_cpu, Decision, Watch};
 use frame::End;
 use process::{say, whole, Process};
+use questions::Questions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -43,13 +46,15 @@ pub enum Kind {
     Failed,
     Died,
     Hung,
+    /// Files that the job needs do not come (see Supply).
+    Supply,
     /// The answer does not hold what was asked for.
     Answer,
     /// No worker can be started.
     Start,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Fault {
     pub kind: Kind,
     /// For the player's error message and the log.
@@ -84,12 +89,21 @@ impl Fault {
             "disk" => Kind::Disk,
             "memory" => Kind::Memory,
             "failed" => Kind::Failed,
+            "supply" => Kind::Supply,
             _ => return None,
         };
-        let said = format!("{}: {}", text("type", 80)?, text("text", 500)?);
+        let (name, said) = (text("type", 80)?, text("text", 500)?);
+        let said = match kind {
+            // The player reads this.
+            Kind::Supply => format!("The map data of this place cannot be read: {said}"),
+            _ => format!("{name}: {said}"),
+        };
+        let fault = Self::new(kind, said);
         Some(Self {
             trace: text("trace", 4000)?,
-            ..Self::new(kind, said)
+            // The worker has dropped a damaged file: the next one asks for it.
+            again: fault.again || kind == Kind::Supply,
+            ..fault
         })
     }
 }
@@ -148,7 +162,31 @@ impl Default for Limits {
 const CEILING: f64 = 3.;
 const BUSY: f64 = 0.05;
 const POLL: Duration = Duration::from_millis(100);
+/// While a job waits for files: it may ask for more a hundred times.
+const QUICK: Duration = Duration::from_millis(20);
 const STARTS: u32 = 3;
+/// Blocks whose map data did not come, that are remembered.
+const LACKING: usize = 16;
+
+/// A block whose map data did not come. The game asks again every five seconds for
+/// as long as the player stands there, and each attempt costs a worker.
+struct Lack {
+    /// Its place, its centre there and its size. Not its anchor: each attempt to
+    /// arrive somewhere gets a new one.
+    block: ([u64; 4], usize),
+    fault: Fault,
+    times: u32,
+    until: Instant,
+}
+
+/// The rest after so many failures in a row: none after the first one, then the
+/// pause between two workers, twice that, and so on up to six times.
+fn rest(times: u32, pause: Duration) -> Duration {
+    match times {
+        0 | 1 => Duration::ZERO,
+        n => pause * (1 << (n - 2).min(3)).min(6),
+    }
+}
 
 pub struct Settings {
     /// From program.
@@ -164,16 +202,26 @@ pub struct Settings {
 /// What all workers of one session share.
 pub struct Shared {
     settings: Settings,
+    supply: Option<Arc<dyn Supply>>,
     left: Abandoned,
     /// What the first worker decided for the whole session: part of the cache keys and of the output.
     run: Mutex<Value>,
+    /// The oldest first. For all workers: one learns from the others' attempts.
+    lacking: Mutex<Vec<Lack>>,
 }
 
 impl Shared {
     pub fn new(settings: Settings) -> Arc<Self> {
+        Self::with_supply(settings, None)
+    }
+
+    /// `supply`: where files come from that a job asks for.
+    pub fn with_supply(settings: Settings, supply: Option<Arc<dyn Supply>>) -> Arc<Self> {
         Arc::new(Self {
+            supply,
             left: Abandoned::new(&settings.options.out_dir),
             run: Mutex::new(Value::Null),
+            lacking: Mutex::default(),
             settings,
         })
     }
@@ -205,6 +253,10 @@ pub struct Owner {
     replaced: Option<Instant>,
     /// Its memory after the last answer.
     mb: Option<f64>,
+    /// Its questions so far.
+    asked: u64,
+    /// How long the last job had open questions.
+    waited: Duration,
     unknown: BTreeSet<String>,
 }
 
@@ -218,6 +270,8 @@ impl Owner {
             tried: None,
             replaced: None,
             mb: None,
+            asked: 0,
+            waited: Duration::ZERO,
             unknown: BTreeSet::new(),
         }
     }
@@ -267,7 +321,7 @@ impl Owner {
                 self.replaced = Some(Instant::now());
             }
             self.started += 1;
-            self.mb = None;
+            (self.mb, self.asked) = (None, 0);
             let begun = Instant::now();
             let result = self.start(control);
             self.tried = Some(Instant::now());
@@ -314,6 +368,7 @@ impl Owner {
             stop: control.stop,
         };
         let hello = self.answer(None, &control)?;
+        let cells = hello.get("cells").cloned().unwrap_or(Value::Null);
         let hello = hello.as_object();
         let read = || {
             let hello = hello?;
@@ -345,6 +400,9 @@ impl Owner {
                 })
             }
         };
+        if let (Ok(_), Some(supply)) = (&done, &shared.supply) {
+            supply.hello(&cells);
+        }
         done.map_err(|text| {
             self.end(&text);
             failed(text)
@@ -391,7 +449,25 @@ impl Owner {
         let mut watch = Watch::default();
         let mut sampled = f64::NEG_INFINITY;
         let mut left: Option<Instant> = None;
+        let shared = self.shared.clone();
+        let supply = shared.supply.as_deref();
+        let mut questions = Questions::default();
+        // Files that will not come, and since when that is known.
+        let mut lacks: Option<(Fault, Instant)> = None;
+        let mut asking: Option<Instant> = None;
+        self.waited = Duration::ZERO;
         loop {
+            let (answers, why) = questions.answers(process.n);
+            for answer in answers {
+                process.send(frame::pack(&answer).expect("a short frame"));
+            }
+            if let Some(why) = why {
+                lacks.get_or_insert_with(|| (Fault::new(Kind::Supply, why), Instant::now()));
+            }
+            if let Some(since) = asking.take() {
+                self.waited += since.elapsed();
+            }
+            asking = (!questions.is_empty()).then(Instant::now);
             // The limits are read before the channel: an answer that is there is always used.
             let now = start.elapsed().as_secs_f64();
             let mut verdict = None;
@@ -425,16 +501,41 @@ impl Owner {
                     again: start.elapsed() < limits.repeat,
                     ..Fault::new(Kind::Hung, format!("no answer after {now:.0} s, {why}"))
                 }));
+                if let Some((_, since)) = &lacks {
+                    // Else it would go on without them, or look for them elsewhere.
+                    running.cancel();
+                    if since.elapsed() >= limits.grace {
+                        verdict = verdict.or_else(|| Some(Fault::cancelled()));
+                    }
+                }
             } else if start.elapsed() >= limits.start {
                 verdict = Some(Fault::new(Kind::Hung, format!("no hello after {now:.0} s")));
             }
             let wait = if verdict.is_some() {
                 Duration::ZERO
-            } else {
+            } else if questions.is_empty() {
                 POLL.min(limits.job)
+            } else {
+                QUICK
+            };
+            // Whatever the worker says of a job whose files did not come.
+            let lack = |fault: Fault| match &lacks {
+                Some((lack, _)) if fault.kind != Kind::Died => lack.clone(),
+                _ => fault,
             };
             match process.receive(wait) {
+                Some(Ok(head)) if running.is_some() && head.contains_key("ask") => {
+                    let heard = questions.hear(&head, process.n, &mut self.asked, supply);
+                    if let Err(text) = heard {
+                        self.end(&text);
+                        return Err(lack(Fault::new(Kind::Answer, text)));
+                    }
+                }
                 Some(Ok(head)) => match self.reply(&head) {
+                    Ok(result) if lacks.is_some() => {
+                        let said = result.err().unwrap_or_else(Fault::cancelled);
+                        return Err(lack(said));
+                    }
                     Ok(result) => return result,
                     Err(text) => {
                         self.end(&text);
@@ -452,6 +553,7 @@ impl Owner {
                 }
                 None => {
                     if let Some(fault) = verdict {
+                        let fault = lack(fault);
                         self.end(&fault.text);
                         return Err(fault);
                     }
@@ -521,11 +623,30 @@ impl Owner {
         mut attempt: impl FnMut(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         for attempt_no in [1, 2] {
-            let begun = Instant::now();
+            let (begun, before) = (Instant::now(), (self.started, self.asked));
             let result = attempt(self);
             let seconds = begun.elapsed().as_secs_f64();
             let mb = self.mb.map_or("?".into(), |mb| format!("{mb:.0}"));
-            let spent = format!("worker {}, {seconds:.1} s, {mb} MB", self.started);
+            let mut spent = format!("worker {}, {seconds:.1} s, {mb} MB", self.started);
+            // A new worker counts from one again.
+            let same = self.started == before.0;
+            let asked = self.asked - if same { before.1 } else { 0 };
+            if asked > 0 {
+                let waited = self.waited.as_secs_f64();
+                spent += &format!(", {asked} questions for files, waited {waited:.1} s");
+            }
+            if let Err(Fault {
+                kind: Kind::Supply, ..
+            }) = result
+            {
+                // What it made without the files must not come into another block.
+                self.leave("map data that a job needed did not come");
+                if control.over() {
+                    // The player has gone on, nothing is wrong with the worker: the pause
+                    // between two replacements is not for the place where they arrive.
+                    self.replaced = None;
+                }
+            }
             let fault = match result {
                 Ok(done) => {
                     say(&format!("{what}: done ({spent})"));
@@ -570,9 +691,71 @@ impl Owner {
         })
     }
 
+    /// Remember a block that map data was missing for, or forget it.
+    fn lacks(&self, block: ([u64; 4], usize), result: &Result<Built, Fault>) {
+        let mut lacking = self
+            .shared
+            .lacking
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let found = lacking.iter().position(|lack| lack.block == block);
+        let before = found.map(|i| lacking.remove(i));
+        match result {
+            Err(fault) if fault.kind == Kind::Supply => {
+                let times = before.map_or(0, |lack| lack.times) + 1;
+                let rest = rest(times, self.limits().pause);
+                if !rest.is_zero() {
+                    let seconds = rest.as_secs_f64();
+                    say(&format!(
+                        "{times} times in a row, not again for {seconds:.0} s"
+                    ));
+                }
+                if lacking.len() == LACKING {
+                    lacking.remove(0);
+                }
+                lacking.push(Lack {
+                    block,
+                    fault: fault.clone(),
+                    times,
+                    until: Instant::now() + rest,
+                });
+            }
+            // Nothing was learned about its map data.
+            Err(_) => lacking.extend(before),
+            Ok(_) => {}
+        }
+    }
+
     /// Build one block. serial gives a number that the session has never used in a file name.
     /// On a failure all files of the job are gone, but for those in retry: something still held them.
     pub fn build(
+        &mut self,
+        block: &Block,
+        control: &Control<'_>,
+        serial: &mut dyn FnMut() -> io::Result<u64>,
+        retry: &mut Vec<PathBuf>,
+    ) -> Result<Built, Fault> {
+        let ((lat, lon), (x, y)) = (block.place, block.center);
+        let own = ([lat, lon, x, y].map(f64::to_bits), block.size);
+        let held = {
+            let lacking = self
+                .shared
+                .lacking
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut held = lacking.iter().filter(|lack| lack.block == own);
+            held.find(|lack| Instant::now() < lack.until)
+                .map(|lack| lack.fault.clone())
+        };
+        if let Some(fault) = held {
+            return Err(fault);
+        }
+        let result = self.build_now(block, control, serial, retry);
+        self.lacks(own, &result);
+        result
+    }
+
+    fn build_now(
         &mut self,
         block: &Block,
         control: &Control<'_>,

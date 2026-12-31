@@ -79,12 +79,18 @@ fn host(files: Files, gate: Arc<Mutex<()>>) -> Host {
             let head = head.to_ascii_lowercase();
             let name = head.split(' ').nth(1).unwrap_or_default();
             asked.lock().unwrap().push(name.to_owned());
-            let file = &files[name];
+            let Some(file) = files.get(name) else {
+                let head =
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes());
+                continue;
+            };
             let bytes = head.split_once("\r\nrange: bytes=").map(|(_, range)| {
                 drop(gate.lock());
                 assert!(!head.contains("\r\nif-match"), "{head}");
                 let (first, last) = range.lines().next().unwrap().split_once('-').unwrap();
-                [first, last].map(|n| n.parse::<usize>().unwrap())
+                let [first, last] = [first, last].map(|n| n.parse::<usize>().unwrap());
+                [first, last.min(file.len() - 1)]
             });
             let (status, body) = match bytes {
                 Some([first, last]) => {
@@ -104,11 +110,16 @@ fn host(files: Files, gate: Arc<Mutex<()>>) -> Host {
     host
 }
 
-#[test]
-fn the_cells_around_a_block_arrive_after_it() {
+fn one_section() -> Vec<u8> {
     let mut cell = b"BCIP\x01\x00\x01\x00\x01aB".to_vec();
     cell.extend([0; 8]);
     cell.extend([0x28, 0xb5, 0x2f, 0xfd]);
+    cell
+}
+
+#[test]
+fn the_cells_around_a_block_arrive_after_it() {
+    let cell = one_section();
     let gate = Arc::new(Mutex::new(()));
     let tiles = host(build(&cell), gate.clone());
     let packs = Host::new(files(&[512], false, LIST), "-", |_| unreachable!());
@@ -156,4 +167,210 @@ fn the_cells_around_a_block_arrive_after_it() {
         stop(&mut server);
         assert_eq!(*tiles.1.lock().unwrap(), [""; 0]);
     }
+}
+
+/// A session whose blocks a (fake) worker builds from the cells of this host.
+fn worker(root: &Scratch, tiles: &Host, plan: Value, more: &str) -> Session {
+    fs::write(root.0.join("plan.json"), plan.to_string()).unwrap();
+    Session::new(worker_command(root, tiles, more))
+}
+
+fn worker_command(root: &Scratch, tiles: &Host, more: &str) -> Command {
+    let mut cmd = command(&root.0, tiles, more);
+    let fake = std::path::absolute(env!("CARGO_BIN_EXE_fake-session-worker")).unwrap();
+    cmd.env_remove("BNGEARTH_FETCH_ELEVATION")
+        .env("BNGE_PINNED_DEM", root.0.join("dem"))
+        .env("BNGEARTH_JOB_WORKER", json!([fake, root.0]).to_string())
+        .env("BNGEARTH_FETCH_CELLS", "1")
+        .env("BNGE_CDN_SWITCH", format!("{}/cdn.json", tiles.0))
+        .env("BNE_V2_CIP_URL", &tiles.0)
+        // In a wrong form: the worker gets the one that this server has chosen.
+        .env("BNGE_OVERTURE_RELEASE", "2026")
+        .env("BNE_V2_CIP_BUILD", "");
+    cmd
+}
+
+fn seen(root: &Scratch) -> Vec<Value> {
+    let text = fs::read_to_string(root.0.join("seen")).unwrap();
+    let lines = text.lines().map(serde_json::from_str);
+    lines.map(Result::unwrap).collect()
+}
+
+const PART: &str = "/one.pmtiles";
+
+#[test]
+fn a_worker_waits_for_its_cells() {
+    let gate = Arc::new(Mutex::new(()));
+    let tiles = host(build(&one_section()), gate.clone());
+    let root = fixture();
+    let plan = json!({"jobs": ["good", "ask 2"], "keys": [[14, 8191, 8191], [14, 700, 700]]});
+    let shut = gate.lock().unwrap();
+    let Session(mut server, line, mut player) = worker(&root, &tiles, plan, "");
+    let begin = Instant::now();
+    while !seen(&root).iter().any(|l| l["word"] == "ask 2") {
+        assert!(begin.elapsed() < TIMEOUT);
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert!(seen(&root).iter().all(|l| l.get("heard").is_none()));
+    drop(shut);
+    receive(&mut player, "anchor_ready");
+    let seen = seen(&root);
+    let heard: Vec<_> = seen.iter().filter_map(|l| l.get("heard")).collect();
+    assert_eq!(heard.len(), 2, "{line}");
+    assert!(heard.iter().all(|h| h["ok"] == true));
+    let (overture, name) = BUILD.split_once('/').unwrap();
+    let want = json!({
+        "BNE_V2_CIP": "on", "BNE_V2_CIP_BUILD": name, "BNGE_OVERTURE_RELEASE": overture,
+        "BNGE_DEM_CDN": "0.0.13", "BNGEARTH_ASK_CELLS": "1",
+    });
+    assert_eq!(seen[0]["cells"], want);
+    let log = log(&root);
+    assert!(log.contains(", 2 questions for files, waited "), "{log}");
+    stop(&mut server);
+    // Without the network the worker has what is on disk, and asks for nothing.
+    let plan = json!({"jobs": vec!["good"; 4]});
+    tiles.1.lock().unwrap().clear();
+    let Session(mut server, _, mut player) = worker(&root, &tiles, plan, "--offline");
+    receive(&mut player, "anchor_ready");
+    stop(&mut server);
+    let lines = self::seen(&root);
+    let start = lines.iter().rev().find(|l| l.get("start").is_some());
+    let cells = &start.unwrap()["cells"];
+    assert_eq!(
+        (&cells["BNE_V2_CIP"], &cells["BNGEARTH_ASK_CELLS"]),
+        (&json!("on"), &json!("0"))
+    );
+    assert_eq!(*tiles.1.lock().unwrap(), [""; 0]);
+}
+
+/// What the build leaves out, from the same host: a tile of the archive "base",
+/// and a picture of the ground cover.
+fn others(files: &mut Files) {
+    let mut tile = one_section();
+    tile[..6].copy_from_slice(b"BNWT\x02\x00");
+    tile.remove(12); // the letter
+    let part = build(&tile).remove(&format!("/cip1/{BUILD}{PART}"));
+    files.insert(format!("{SECOND}/base.p0.pmtiles"), part.unwrap());
+    for (name, source, layers) in [
+        ("base", "parquet", "water land_use infrastructure"),
+        ("transportation", "pmtiles2", "roads connectors road_routes"),
+        ("buildings", "pmtiles2", "buildings building_parts"),
+        ("places", "pmtiles2", "places"),
+    ] {
+        let layers: Vec<_> = layers.split(' ').collect();
+        let index = json!({
+            "format": "bnwt", "version": 2, "content": 1, "release": "2026-12-16.0",
+            "archive": name, "source": source, "layers": layers,
+            "coverage": [[0, 0, 16383, 16383]],
+            "parts": [{"file": format!("{name}.p0.pmtiles"), "first": CELL, "last": CELL}],
+        });
+        files.insert(
+            format!("{SECOND}/{name}.c1.index.json"),
+            index.to_string().into(),
+        );
+    }
+    let switch: &mut Vec<u8> = files.get_mut("/cdn.json").unwrap();
+    let mut doc: Value = serde_json::from_slice(switch).unwrap();
+    doc["bnwt"] = json!({"enabled": true, "release": "2026-12-16.0"});
+    *switch = doc.to_string().into();
+    files.insert(PICTURE.into(), vec![7; 300_000]);
+}
+
+const SECOND: &str = "/bnwt2/2026-12-16.0";
+/// In small letters, as this host reads it.
+const PICTURE: &str = "/cover/esa_worldcover_10m_2021_v200_n45e006_map.tif";
+
+/// A session whose worker asks for this with every block.
+fn asking(root: &Scratch, tiles: &Host, archive: &str, key: [u32; 3]) -> Session {
+    let plan = json!({"jobs": vec!["ask 1"; 8], "archive": archive, "keys": [key]});
+    fs::write(root.0.join("plan.json"), plan.to_string()).unwrap();
+    let mut cmd = worker_command(root, tiles, "");
+    cmd.env("BNGEARTH_WORLDCOVER_URL", format!("{}/cover", tiles.0));
+    Session::new(cmd)
+}
+
+#[test]
+fn a_worker_gets_what_the_build_leaves_out() {
+    let mut files = build(&one_section());
+    others(&mut files);
+    let tiles = host(files, Arc::default());
+    let root = fixture();
+    let raw = root.0.join("cache/mapdata/raw");
+    let Session(mut server, _, mut player) = asking(&root, &tiles, "base", [12, 2047, 2047]);
+    receive(&mut player, "anchor_ready");
+    let folder = raw.join("bnwt/2026-12-16.0/base/tiles/14");
+    let read = |x: u16, y: u16| fs::read(folder.join(format!("{x}/{y}.bnwt"))).unwrap();
+    assert!(read(8191, 8191).starts_with(b"BNWT"));
+    let rest = (8188..8192).flat_map(|x| (8188..8192).map(move |y| (x, y)));
+    assert_eq!(rest.filter(|&(x, y)| read(x, y).is_empty()).count(), 15);
+    stop(&mut server);
+    let Session(mut server, _, mut player) = asking(&root, &tiles, "worldcover", [16, 1742, 1]);
+    receive(&mut player, "anchor_ready");
+    let picture = raw.join("worldcover/v200-2021/N45E006");
+    let size = fs::read_to_string(picture.join("size")).unwrap();
+    assert_eq!(size, "300000");
+    let block = fs::read(picture.join("1.blk")).unwrap();
+    assert_eq!(block.len(), 300_000 - (256 << 10));
+    stop(&mut server);
+    let starts = seen(&root).into_iter().filter(|l| l.get("start").is_some());
+    let second: Vec<_> = starts.map(|l| l["second"].clone()).collect();
+    assert_eq!(second, [&*tiles.0, &tiles.0]);
+    assert!(!log(&root).contains("no second archives"));
+}
+
+#[test]
+fn a_worker_is_told_when_there_are_no_second_archives() {
+    let mut files = build(&one_section());
+    others(&mut files);
+    files.remove(&format!("{SECOND}/places.c1.index.json"));
+    let tiles = host(files, Arc::default());
+    let root = fixture();
+    let Session(mut server, _, mut player) = asking(&root, &tiles, "base", [12, 2047, 2047]);
+    receive(&mut player, "anchor_error");
+    stop(&mut server);
+    assert_eq!(seen(&root)[0]["second"], "off");
+    let log = log(&root);
+    let line = "map cells: no second archives: places: HTTP 404";
+    assert!(log.contains(line), "{log}");
+}
+
+#[test]
+fn a_block_without_its_cells_is_an_error_and_the_next_one_works() {
+    let mut files = build(&one_section());
+    files.retain(|name, _| !name.ends_with(PART));
+    let tiles = host(files, Arc::default());
+    let root = fixture();
+    let plan = json!({"jobs": ["good", "ask 1", "good", "good"], "keys": [[14, 8191, 8191]]});
+    let Session(mut server, _, mut player) = worker(&root, &tiles, plan, "");
+    let error = receive(&mut player, "anchor_error");
+    let why = "The map data of this place cannot be downloaded: HTTP 404";
+    assert_eq!(
+        (&error["requestId"], &error["error"]),
+        (&json!(1), &json!(why))
+    );
+    let names = cached(&root.0.join("game"));
+    assert!(!names.contains("hm_"), "{names}");
+    go(&mut player, 2, 1.);
+    assert_eq!(receive(&mut player, "anchor_ready")["requestId"], 2);
+    stop(&mut server);
+    // By a new worker: the first one may hold plans that lack the cell.
+    assert_eq!(fs::read(root.0.join("starts")).unwrap().len(), 2);
+}
+
+#[test]
+fn a_worker_that_does_not_take_the_build_works_without_it() {
+    let tiles = host(build(&one_section()), Arc::default());
+    let root = fixture();
+    let plan = json!({"starts": ["other cells"]});
+    let Session(mut server, _, mut player) = worker(&root, &tiles, plan, "");
+    receive(&mut player, "anchor_ready");
+    stop(&mut server);
+    let log = log(&root);
+    let line = "map cells: the worker does not take build 201352aeb0de6437, \
+                blocks have what is on disk: pipeline differ";
+    assert_eq!(log.matches(line).count(), 1, "{log}");
+    // No cell is fetched ahead for it.
+    let asked = tiles.1.lock().unwrap();
+    assert!(!asked.iter().any(|name| name.ends_with(PART)), "{asked:?}");
 }
