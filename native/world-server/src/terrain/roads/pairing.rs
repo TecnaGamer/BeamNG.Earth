@@ -98,11 +98,12 @@ mod tests {
 
     #[test]
     fn a_too_short_neighbour_is_no_pair() {
-        // 11 samples, one every 10 m: 7 beside the neighbour are enough, 6 are not
+        // 11 samples, one every 10 m: 7 beside the neighbour are enough, 6 are not. At 45 m, the widest gap, none counts
+        // past the neighbour's end
         let a = [[0., 0.], [100., 0.]];
-        assert!(measure(&a, &[[0., 10.], [60., 10.]]).is_some());
-        assert_eq!(measure(&a, &[[0., 10.], [59., 10.]]), None);
-        assert_eq!(measure(&a, &[[41., -10.], [100., -10.]]), None);
+        assert!(measure(&a, &[[0., 45.], [60., 45.]]).is_some());
+        assert_eq!(measure(&a, &[[0., 45.], [59., 45.]]), None);
+        assert_eq!(measure(&a, &[[41., -45.], [100., -45.]]), None);
     }
 
     #[test]
