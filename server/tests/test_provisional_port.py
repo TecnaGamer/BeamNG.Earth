@@ -275,6 +275,27 @@ class AgainstTheOldCodeTest(unittest.TestCase):
     def test_a_teleports_first_block(self):
         self.same("first")
 
+    @mock.patch.object(earthd.staging, "GROUND", True)
+    @mock.patch.object(earthd.genground, "ON", True)
+    def test_only_cold_cip_defers_the_full_render(self):
+        for enabled, warm in ((True, False), (True, True), (False, False)):
+            defer = enabled and not warm
+            with self.subTest(warm=warm, enabled=enabled), mock.patch.object(
+                    earthd.staging, "DEFER_PHOTO", enabled), mock.patch.object(
+                    earthd.Server, "base_kept", return_value=warm):
+                host = Host()
+                host.s.mapdata = types.SimpleNamespace(cip=object())
+                host.s.write_quick_base = mock.Mock(return_value="q.png")
+                result = host.play("make_provisional", None)
+                calls = result["log"]
+                start = next(i for i, v in enumerate(calls) if v.startswith("urgent_base_pool.submit"))
+                preview = next(i for i, v in enumerate(calls) if v.startswith("quick_early.submit"))
+                built = calls.index("photo process.result(None)")
+                self.assertEqual(start < built, not defer)
+                self.assertLess(preview, built)
+                self.assertIn("urgent_base_pool's future", result["kept"][1])
+                self.assertEqual("photoAfterHeights" in result["info"], defer)
+
     def test_a_follow_block(self):
         self.same("follow")
 

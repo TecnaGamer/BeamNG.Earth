@@ -1,14 +1,16 @@
 # Local CIP storage and grouped decoding
 
-Five experiments for servers already using compact cells. All default off. Restart the server after changing its environment.
+Seven experiments for servers already using compact cells. All default off. Restart the server after changing its environment.
 
 * `BNGE_CIP_BATCH=1` groups up to four requested map layers per native decode. It also reads LiDAR road heights and the corresponding gaps together.
 * `BNGE_CIP_PACKS=1` stores small cells arriving in one range in immutable local packs. Existing loose files remain usable. Reverting to loose-only mode leaves packs on disk and may download their contents again. Use separate cache roots for comparisons.
 * `BNGE_CIP_DIRECT=1` reads LiDAR road heights directly and limits duplicate local files during normal driving. See [the driving experiment](#driving-and-direct-reads) below.
 * `BNGE_CIP_OUTPUT=1` reduces duplicate writes of generated terrain and textures. It can also run independently when the map source falls back. See [generated output](#generated-output).
 * `BNGE_CIP_REUSE=1` reuses staged road files, combines some terrain repaints and skips confirmed duplicate surface deliveries. See [road file reuse](#road-file-reuse).
+* `BNGE_CIP_GROUND=1` corrects late photo materials on graded terrain and speeds up reading neighbouring road cells. See [late photo materials and road grading](#late-photo-materials-and-road-grading).
+* `BNGE_CIP_DEFER_PHOTO=1` delays the first full generated photo on cold starts. Leave this off for normal tests. It can delay grading.
 
-The regular CIP switch, release, code-input checks, weekly data pins, coverage and fallbacks still apply. No new CDN format, kernel export, terrain key or game setting is needed. The switches are excluded from block cache settings because none changes a generated block. There is no migration or destructive rewrite of an existing cache.
+The regular CIP switch, release, code-input checks, weekly data pins, coverage and fallbacks still apply. No new CDN format, kernel export, terrain key or game setting is needed. The switches are excluded from block cache settings because the stored inputs and generation rules are unchanged. A late correction can change the delivered materials. There is no migration or destructive rewrite of an existing cache.
 
 ## What changes on a read
 
@@ -259,3 +261,57 @@ Use the [output test](#repeating-the-output-tests) recipe with the control serve
 ```
 
 The targeted regression suite passed with all switches off and again with all five enabled (538 passed and two Fells Point cache-dependent tests skipped per configuration). The two Lua road suites passed 634 checks under LuaJIT. Keep the switch experimental pending tests of in-game installation, grip, cold load and Windows disk behaviour.
+
+## Late photo materials and road grading
+
+A detailed photo can arrive after the game starts using a block. The previous server could display the new texture while leaving the old lawn and dirt classification in the terrain. With `BNGE_CIP_GROUND=1`, a graded block that outlasts the photo wait can receive a second terrain message. The correction runs on a worker using the same RGB and classifier as the normal delivery. It writes a private .ter and only masks whose materials changed, reusing the height PNG and other masks. An unchanged grid costs no output writes. The old files stay available through the existing terrain tickets. A failed or superseded job cannot replace the active block.
+
+This applies to the late result of the block's original photo job. The separate refresh path for skipped photos, provisional terrain and winter snow processing keep their existing policies. An additional terrain refresh may cause an in-game hitch. Check vegetation, grip, release of files and frame time on a Windows client before enabling this by default.
+
+For grade separation, eight clean resident CIP road layers need one check of the current join versions. The reader preserves caller order and updates the memory cache's eviction order. It routes misses, incomplete data, LiDAR fallback, old joins and instrumented reads through the normal batch loader. In six alternating pairs of 1,000 lookups of eight resident empty road layers, median CPU time fell from 343 to 23 ms, with zero writes in either mode. This measures lookup overhead only. Geometry, downloads and solving the road grades are excluded.
+
+The independent `BNGE_CIP_DEFER_PHOTO` switch lets the provisional height worker finish returning its road joins before the full generated photo starts. The preview still runs alongside it. Warm photos and fast starts retain their original scheduling. A trial using fewer crossing checks changed 7,568 provisional height samples in Manhattan. That shortcut was discarded.
+
+### WorldLab ground tests
+
+Repeat the [reuse tests](#repeating-the-reuse-tests) with control server `527149d`, adding `--env BNGE_CIP_REUSE=1` on both sides. On the candidate add `--env BNGE_CIP_GROUND=1 --env BNGE_CIP_DEFER_PHOTO=1`. The two behaviours were tested together before separating the scheduling switch. The original captures list only the ground flag. For the separate start test, omit the deferral flag and replace the drive arguments with `--stop-after 78`.
+
+Both full drives started with fresh generated and CIP caches, local raw archives and a warm OS cache. Manhattan used the 217-cell archive, USGS 3DEP road data and z16 Mapterhorn terrain at about 0.91 m spacing. Both servers read all 16 initial LiDAR cells. Each row below compares the previous branch with both changes enabled. MB are decimal. Gross Linux process-tree writes include temporary files and logs. Cancellation is reported separately.
+
+| Measurement | Manhattan previous | Manhattan both | Kansas previous | Kansas both |
+| --- | ---: | ---: | ---: | ---: |
+| First terrain (s) | 12.50 | 11.70 | 1.72 | 2.37 |
+| First graded terrain (s) | 57.99 | 63.48 | 4.22 | 8.41 |
+| First road tile (s) | 89.62 | 79.00 | 4.60 | 6.04 |
+| Distant terrain ready (s) | 99.32 | 100.49 | 21.49 | 29.46 |
+| Elapsed (s) | 297.5 | 296.8 | 135.5 | 143.2 |
+| Server CPU (s) | 755.32 | 749.38 | 105.09 | 97.55 |
+| Motion CPU (s) | 93.95 | 88.47 | 47.76 | 31.50 |
+| Gross writes (MB) | 1004.63 | 946.40 | 404.39 | 330.61 |
+| Cancelled writes (MB) | 93.75 | 104.62 | 1.81 | 17.22 |
+| Motion writes (MB) | 108.34 | 99.20 | 232.79 | 173.75 |
+| Motion write calls | 2253 | 2733 | 9097 | 7479 |
+
+In Manhattan the first full photo slipped from 21.26 to 27.08 s. A second short start confirmed earlier initial terrain (11.62 to 11.07 s) with all 1,048,576 heights equal. Deferral trades some later latency for that preview. These single drives overlapped tests and rendering on a four-core host. File counts, write calls and SSD wear are different measurements. A reduction in bytes here does not establish a reduction in physical writes.
+
+* Both Manhattan sessions ended early, with 13 and 14 of 39 road tiles ready. Both lacked offline DEM tile 15/9648/12316 for planning and reported 32 edge steps, one low road and one or two high roads. All 14 shared road surface geometries and six terrain-only renders matched. Full scenes differed where assets arrived at different times.
+* The candidate corrected 424,668 samples on the starting block 59 ms after the full photo arrived. The control received the second block's photo late and kept 446,376 lawn samples that the candidate classified as dirt. Both candidate .ter files, height PNGs and full photos matched the earlier on-time control from the reuse test. One reused loose-soil mask differed at 120 pixels, all beneath terrain holes. No other delivered masks differed for those two blocks.
+* Kansas settled on both sides with 37 road tiles each, 297 versus 279 distant tiles, and 11 versus 18 flagged edge steps. All 73 shared road surfaces and three shared final material grids matched. Different block coverage affects CPU and bytes. The offline runs measure neither CDN latency nor game frame time.
+
+### Replaying a late photo
+
+Run the following on a WorldLab capture containing a graded block delivered with a placeholder followed by its full JPEG.
+
+```sh
+.venv/bin/python tools/benchmark_cip_ground.py build/ny-control --runs 5
+```
+
+The replay checks captured file hashes, compares both paths using the same decoded RGB, verifies that the original terrain is intact, compares changed mask files and reapplies the photo to check that it produces no second correction. In five repetitions per case the three distinct Manhattan locations took 58–84 ms of median CPU per correction and wrote 3.26–3.29 MB each. Kansas took 23 ms and 3.17 MB. Terrain and the two rewritten masks matched the before-delivery classifier byte for byte. JPEG decoding can shift sample counts relative to the live renderer's uncompressed RGB.
+
+### Startup and regression checks
+
+The first Manhattan grading stage took 36.03 s on the previous branch and 43.04 s with both experiments enabled. Of the four surrounding road plans in the block worker the slowest took 35.97 and 42.18 s respectively. Those plans run concurrently. The lookup benchmark omits almost all of that work. In particular the old path records a wait for its neighbouring cell pool and the new path records layer waits directly. Compare whole plan times across these versions.
+
+The 30 targeted modules passed with defaults and again with ground corrections and the five earlier options enabled (954 passed, 14 skipped per configuration). Eight modules also passed with photo deferral enabled (164 passed, two skipped). Skips cover disabled dirt features and comparisons requiring an unavailable older commit. The default suite includes reruns after restoring the tracked mod fixtures and terrain material tables in a sparse checkout.
+
+In the separate 78 s Manhattan starts without deferral the control sent terrain at 13.38 s and graded terrain at 67.75 s. The candidate sent terrain at 16.26 s and missed the grading cutoff while the test suite was running. Repeating the candidate with `--stop-after 100` after the suite finished gave 14.99 s for terrain, 28.77 s for the full photo and 63.38 s for graded terrain. The initial and first graded .ter hashes matched the control. These results do not establish a repeatable cold-load improvement. Leave both options off by default.

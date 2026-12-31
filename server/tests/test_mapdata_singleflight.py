@@ -83,6 +83,23 @@ class SingleFlightTest(unittest.TestCase):
         self.assertEqual(self.md.cell_stats().get("urgent_over"), 1)
         self.assertEqual(self.md._loading, {})
 
+    def test_neighbour_roads_preserve_order_and_reject_old_or_short_joins(self):
+        md = self.md
+        keys = [KEY, mapcells.CellKey(KEY.z, KEY.x + 1, KEY.y)]
+        with patch.object(md, "layer_arrays", side_effect=lambda *a: self.arrays("roads")), \
+                patch.object(md, "_osm_join", side_effect=lambda k, f, *a: (f, True, False)):
+            expected = [md.cell(k, ("roads",)).layers["roads"] for k in keys]
+            with patch.object(md, "cells", wraps=md.cells) as cells:
+                out = md.neighbour_roads(keys[::-1])
+                self.assertIs(out[0], expected[1])
+                self.assertIs(out[1], expected[0])
+                cells.assert_not_called()
+                expected[0]._bnge_joins = ("obsolete",)
+                self.assertIsNot(md.neighbour_roads(keys)[0], expected[0])
+                expected[1]._bnge_fallback = time.monotonic() - mapdata.STAND_IN_S - 1.
+                self.assertIsNot(md.neighbour_roads(keys)[1], expected[1])
+                self.assertEqual(cells.call_count, 2)
+
     def test_failed_producer_wakes_all_readers_and_next_request_retries(self):
         release = threading.Event()
         def fail(*args):

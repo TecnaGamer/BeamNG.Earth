@@ -2457,6 +2457,34 @@ class MapData:
                     futs.append((layer, fut, shared))
         return key, cd, mem, futs, layers
 
+    def neighbour_roads(self, keys):
+        """Roads in caller order for grade separation and lane flow. A ring
+        of clean hits needs one join snapshot and no per-cell frame or future.
+        Let cells() handle mixed rings, invalidation and all fault accounting."""
+        keys = tuple(_key(k) for k in keys)
+        if not self.MEASURING:
+            slots = [(str(k), "roads") for k in keys]
+            gen = _joins(self.versions())
+            with self._mem_lock:
+                layers = []
+                for slot in slots:
+                    entry = self._mem.get(slot)
+                    if entry is None:
+                        break
+                    layer = entry[0]
+                    attrs = getattr(layer, "__dict__", {})
+                    if (attrs.get("_bnge_joins") != gen or "_bnge_fallback" in attrs
+                            or "_bnge_short" in attrs or attrs.get("_lidar_rule")):
+                        break
+                    layers.append(layer)
+                else:
+                    for slot in slots:
+                        self._mem.move_to_end(slot)
+                    self._cell_stats["memory_hits"] += len(slots)
+                    return layers
+        # Submit all missing layers before collecting, without a second pool.
+        return [c.layers.get("roads") for c in self.cells(keys, layers=("roads",), kind="demand")]
+
     def _cell_collect(self, state):
         """cell()'s second half: the CellData once its layers are in (an error raised once all have finished)."""
         key, cd, mem, futs, layers = state

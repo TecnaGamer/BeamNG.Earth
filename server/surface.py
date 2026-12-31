@@ -1679,6 +1679,28 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     return _write_changes(out_dir, path, mask_names_, data, off, lay, _photo_changes(lay, to_local, rgb))
 
 
+def photo_revision(out_dir, info, names, rgb):
+    """Classify an already delivered block under new names. Return only the
+    replacements. Unchanged masks and the height PNG keep their existing leases."""
+    data, _, off, lay, to_local = _read_ter(os.path.join(out_dir, info["ter"]))
+    previous = lay.copy()
+    changes = _photo_changes(lay, to_local, rgb)
+    if changes is None:
+        return None
+    # The kernel can return both material pairs even when only one changed.
+    diff = previous != lay
+    touched = set(previous[diff]) | set(lay[diff])
+    if not touched:
+        return None
+    changes = changes[0], changes[1], [i for i in changes[2] if i in touched]
+    masks = mask_names(os.path.splitext(names[0])[0])
+    layers = list(info["layers"])
+    for i in changes[2]:
+        layers[i] = masks[i]
+    _write_changes(out_dir, os.path.join(out_dir, names[1]), masks, data, off, lay, changes)
+    return names[1], layers, changes[0]
+
+
 def _photo_changes(lay, to_local, rgb):
     return _surface_kernel().surface_photo(lay, to_local, rgb, (LAWN, DIRT, SNOW, LOOSE), heightmap.TER_HOLE,
                                            (LAWN_GREEN, SNOW_BRIGHT, SNOW_GREY))

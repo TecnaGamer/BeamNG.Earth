@@ -5962,10 +5962,20 @@ class Server:
         x, y = float(cx), float(cy)
         base = None
         detail = self.near_visual == "detail"
-        if native.provisional_photo(detail, detail and self.imagery is not None, None):
-            base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
-            anchor.first_base = ((x, y), base)
         pool = _provisional_pool(self)
+        defer_photo = False
+        if native.provisional_photo(detail, detail and self.imagery is not None, None):
+            # On a cold CIP start the generated photo and the provisional worker
+            # both decode and join the same city roads. Let the worker publish
+            # its joins before starting the full photo. The preview still runs
+            # beside the heights. Warm photos keep their original head start.
+            defer_photo = (staging.DEFER_PHOTO and pool is not None and PROVISIONAL_ELSEWHERE and genground.ON
+                           and getattr(getattr(self, "mapdata", None), "cip", None) is not None
+                           and getattr(self, "speed", 0.) < QUICK_SYNC_MAX_V
+                           and not Server.base_kept(self, anchor, x, y))
+            if not defer_photo:
+                base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
+                anchor.first_base = ((x, y), base)
         key = (anchor.id, x, y)
         if pool is None or not PROVISIONAL_ELSEWHERE:
             with urgent():
@@ -5973,12 +5983,18 @@ class Server:
                                                  ground_at=ground_at, ground=True)
             _provisional_log("provisional block %s in %.2f s (%s)", key, time.perf_counter() - t0, info)
             return info
-        if base is not None and native.provisional_photo(True, True, (getattr(self, "speed", 0.), QUICK_SYNC_MAX_V)):
+        if defer_photo or (base is not None and native.provisional_photo(
+                True, True, (getattr(self, "speed", 0.), QUICK_SYNC_MAX_V))):
             self.quick_futs[key] = self.quick_early.submit(
-                self._quick_once, anchor, x, y, lambda: self.write_quick_base(anchor, cx, cy))
+                self._quick_once, anchor, x, y, lambda: self.write_quick_base(anchor, cx, cy, first_photo=True)
+                if defer_photo else self.write_quick_base(anchor, cx, cy))
         sent = time.time()
         with self.writing_block(key) as names:
             info = _provisional_heights(pool, self, anchor, x, y, q, names, ground_at=tuple(ground_at))
+            if defer_photo:
+                base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
+                anchor.first_base = ((x, y), base)
+                info.setdefault("stages", {})["photoAfterHeights"] = 1.0
             started, finished = info.pop("started", None), info.pop("finished", None)
             if started is not None and finished is not None:
                 stages = info.setdefault("stages", {})
@@ -6937,7 +6953,13 @@ class Server:
                     self.quick_pool.submit(self._quick_later, anchor, cx, cy)
                 info["stages"]["baseWait"] = time.perf_counter() - t1
                 info["stages"]["baseLater"] = 1.0
-                base.add_done_callback(lambda f, key=(anchor.id, cx, cy): self._base_later(key, f))
+                key = (anchor.id, cx, cy)
+                if staging.GROUND and info.get("ter") and info.get("layers"):
+                    # The same first photo can serve the provisional and graded
+                    # builds. Only its graded callback may correct materials.
+                    base.add_done_callback(lambda f: self._base_later(key, f, expected=info))
+                else:
+                    base.add_done_callback(lambda f: self._base_later(key, f))
                 info["seconds"] = time.perf_counter() - t0
                 info["zoom"] = anchor.hm_zoom
                 return info
@@ -7046,7 +7068,54 @@ class Server:
         except RuntimeError:
             pass                                # (the loop has closed)
 
-    def _base_later(self, key, fut, tries=4):
+    def _photo_revision(self, key, info, rgb):
+        """Event loop. Never patch a file BeamNG may already have opened.
+        Keep the previous block available until all replacements are ready."""
+        original, base = info["ter"], info.get("base")
+        anchor = self.anchors.get(key[0])
+
+        def current():
+            return (anchor is not None and self.anchors.get(key[0]) is anchor
+                    and self.hm.get(key) is info and info.get("ter") == original and info.get("base") == base
+                    and key not in self.hm_inflight and not getattr(anchor, "stale", ())
+                    and getattr(anchor, "swap_gate", None) is None and self.late_switching is None)
+
+        if not current():
+            return
+        snapshot = dict(info)
+
+        def prepare():
+            with self.writing_block(key) as names:
+                return surfacemod.photo_revision(self.out_dir, snapshot, names, rgb)
+
+        def publish(f):
+            try:
+                result = f.result()
+            except Exception as e:
+                log.info("photo revision %s: %s", key, e)
+                return
+            if result is None:
+                return
+            ter, layers, count = result
+            old = {original, *snapshot["layers"]}
+            new = {ter, *layers}
+            if not current():
+                self.retire_terrain(new - old)
+                return
+            info.update(ter=ter, layers=layers)
+            self.retire_terrain(old - new)
+            log.info("photo revision %s: %d samples corrected", key, count)
+            for c in list(self.connections):
+                if (getattr(c, "active", None) == key[0] and not c.closing
+                        and (c.hm_key == key or c.pending_block == self.layout.block_at(*key[1:]))):
+                    c.send({"type": "terrain_refresh", "anchorId": key[0], **c.terrain_msg(key, info)})
+
+        loop = asyncio.get_running_loop()
+        job = loop.run_in_executor(self.quick_pool, prepare)
+        job.add_done_callback(publish)
+        return job
+
+    def _base_later(self, key, fut, tries=4, expected=None):
         """A block sent without its photo (not done BASE_WAIT_S after its heights): the photo, once rendered, onto the block's entry (later
         terrain_ready answers) and to the mod (block_base: the block in use takes it now, a ready one at its commit)."""
         try:
@@ -7063,14 +7132,26 @@ class Server:
 
         def apply(left=tries):
             info = self.hm.get(key)
-            if info is None and left > 0:       # (the block's entry is stored just after it is built)
+            provisional = expected is not None and expected.get("provisional")
+            if expected is not None and info is not expected:
+                if provisional:
+                    if info is not None:       # the graded block has taken over
+                        return
+                elif left > 0 and key in self.hm_inflight:
+                    loop.call_later(0.25, apply, left - 1)
+                    return
+                else:
+                    return                    # superseded, evicted or abandoned
+            elif info is None and left > 0:
                 loop.call_later(0.25, apply, left - 1)
                 return
             self.note_base(key, name)
             if info is not None and (not info.get("base") or info["base"] == self.quick_base_name(key)):
                 info["base"] = name
                 Server._base_snow_recheck(self, key, info)      # (a late photo: the same re-check, on the loop)
-                if photo and info.get("layers") and info.get("ter") and key not in self.hm_committed:
+                if photo and expected is not None and not provisional and snow is None:
+                    self._photo_revision(key, info, photo[0])
+                elif photo and info.get("layers") and info.get("ter") and key not in self.hm_committed:
                     # lawns only where the photo is green (_finish_heightmap), in time for a block not committed
                     # yet (the mod reads its .ter at the commit); off the event loop (7.6 s of a Steam Deck's loop in
                     # a drive). Never a block in use: the engine watches its .ter, reloaded it when patched here and
@@ -7262,7 +7343,7 @@ class Server:
         log.info("ground stand-in photo %s in %.2f s (its imagery not on disk)", key, time.perf_counter() - t0)
         return name
 
-    def write_quick_base(self, anchor, cx, cy, far_only=False):
+    def write_quick_base(self, anchor, cx, cy, far_only=False, first_photo=False):
         """A block's stand-in photo while its own is drawn: the last full photos' overlap, then the far tiles' textures
         on disk (far_standin_tiles: what the far field showed there, often sharper than the imagery pass), then the
         aerial imagery alone at QUICK_BASE_PX (no roofs, painted roads or rock) where they have none, packed for the
@@ -7338,7 +7419,7 @@ class Server:
             # The first stand-in already runs on quick_early. Queueing its BC7 job behind
             # the provisional block can keep the player waiting for both in series.
             first = getattr(anchor, "first_base", None)
-            if pool is not None and not (terraincache.COMPACT_OUTPUT and first and first[0] == (cx, cy)):
+            if pool is not None and not (first_photo or terraincache.COMPACT_OUTPUT and first and first[0] == (cx, cy)):
                 pool.submit(blockworker.base_entry, *args).result()
             else:
                 terraincache.base_entry(*args)
