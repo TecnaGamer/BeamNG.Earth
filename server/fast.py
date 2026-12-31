@@ -103,7 +103,9 @@ MIN_VERSION = 744 # (744: the background imagery, the terrain texture borders an
 # The baked packs' and the turbine index's files (PRs #2431 and #2433) are listed, locked, read and written in
 # Python: BAKE_PACK_ABI 3 and WIND_TURBINE_ABI 3.
 # 744: imagery.py: WARM_POLICY_ABI 1 (PR #2482) and TEXTURE_GUTTER_ABI 1 (PR #2485); farfield.py: SKIRT_UV_ABI 1 (PR #2486);
-# sheerrock.py: ROCK_MASK_ABI 1 (PR #2487). The road rules of PRs #2483 and #2488 have no new name.
+# sheerrock.py: ROCK_MASK_ABI 1 (PR #2487), WALL_FIELD_ABI 2 (PR #2490), ROCK_UV_ABI 2 (PR #2491), ROCK_GRID_ABI 1 (PR #2494),
+# ROCK_RIDGE_ABI 1 (PR #2495) and ROCK_BANDS_ABI 1 (PR #2496); farcliffs.py: CLIFF_WEIGHT_ABI 1 (PR #2497); FACE_AXIS_ABI 1
+# (PR #2492). The road rules of PRs #2483, #2488 and #2498 have no new name.
 # 743: three more waits moved out from under a Rust frame: the private cliff assets (PR #2434), STOCK_ASSETS_ABI 2, stock_*
 # in place of stock_prepare (cliffstock.py opens and reads the archives); the provisional terrain and the shared photo (PR
 # #2436), PROVISIONAL_ABI 1 (earthd.py waits, provisional.rs decides); the deadline scheduler (PR #2437, only with

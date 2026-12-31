@@ -226,7 +226,7 @@ PROJECTED = 'bne_sheer_ground'
 
 def _weight_inputs(built, up):
     import fast
-    fast.require(742, "distant cliff weights")
+    fast.require(744, "distant cliff weights")
     fast.require_abi("CLIFF_WEIGHT_ABI", 1, "distant cliff weights")
     return fast._ef, np.require(built.planar, float, "CA"), np.require(up, float, "CA")
 

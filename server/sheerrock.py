@@ -120,7 +120,7 @@ def _offset(up, step):
 
 def _wall_native():
     import fast
-    fast.require(742, "wall fields")
+    fast.require(744, "wall fields")
     fast.require_abi("WALL_FIELD_ABI", 2, "wall fields")
     return fast._ef
 
@@ -144,7 +144,7 @@ def chart(pos, tris, normals, lat, lon, z, offset):
 
 def _chart_native():
     import fast
-    fast.require(742, "rock texture coordinates")
+    fast.require(744, "rock texture coordinates")
     fast.require_abi("ROCK_UV_ABI", 2, "rock texture coordinates")
     return fast._ef
 
@@ -161,7 +161,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=N
     lat, lon, z = lat.ravel()[used], lon.ravel()[used], h.ravel()[used]
     pos = np.column_stack(tile.frame.geodetic_to_enu(lat, lon, z))
     import fast
-    fast.require(742, "wall normals")
+    fast.require(744, "wall normals")
     fast.require_abi("ROCK_RIDGE_ABI", 1, "wall normals")
     halo = np.require(halo, requirements="CA")
     step, normals = fast._ef.rock_normals(used, lat, halo, width, tile.z)
@@ -220,7 +220,7 @@ def stream_shape(mesh):
 
 def _grid_native():
     import fast
-    fast.require(742, "detailed rock grid")
+    fast.require(744, "detailed rock grid")
     fast.require_abi("ROCK_GRID_ABI", 1, "detailed rock grid")
     return fast._ef
 
@@ -322,7 +322,7 @@ def tile_mesh(*args):
 
 def _bands_native():
     import fast
-    fast.require(742, "rock mineral bands")
+    fast.require(744, "rock mineral bands")
     fast.require_abi("ROCK_BANDS_ABI", 1, "rock mineral bands")
     return fast._ef
 
