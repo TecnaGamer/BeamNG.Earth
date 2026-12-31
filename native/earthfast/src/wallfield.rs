@@ -99,6 +99,7 @@ fn wall_offset<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (steps, up, slope, full, sag, foot, params, sag_is_f32=false))]
 fn wall_skin<'py>(
     py: Python<'py>,
     steps: PyReadonlyArray1<'py, u8>,
@@ -108,6 +109,7 @@ fn wall_skin<'py>(
     sag: PyReadonlyArray1<'py, f64>,
     foot: PyReadonlyArray1<'py, f64>,
     params: (f64, f64, f64, f64, f64),
+    sag_is_f32: bool,
 ) -> PyResult<(Vector<'py>, Vector<'py>)> {
     let steps = steps.as_slice()?;
     let (up, slope, full, sag, foot) = (
@@ -129,6 +131,7 @@ fn wall_skin<'py>(
         grounded,
         dive,
         dive_sag,
+        sag_is_f32,
         foot_lift,
     };
     let (weight, lift): (Vec<_>, Vec<_>) = steps
@@ -140,7 +143,7 @@ fn wall_skin<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("WALL_FIELD_ABI", 1)?;
+    m.add("WALL_FIELD_ABI", 2)?;
     m.add_function(wrap_pyfunction!(wall_edge, m)?)?;
     m.add_function(wrap_pyfunction!(wall_foot, m)?)?;
     m.add_function(wrap_pyfunction!(wall_coverage, m)?)?;

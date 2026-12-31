@@ -12,6 +12,14 @@ import sheerrock
 
 
 class WallFieldTest(unittest.TestCase):
+    def test_border_depth_keeps_source_precision(self):
+        for dtype in (np.float32, np.float64):
+            sag = np.array([40., 1.], dtype)
+            up = np.full(2, .9)
+            _, lift = sheerrock._skin(np.zeros(2), up, up, np.ones(2), sag, np.zeros(2))
+            expected = -(sheerrock.DIVE + np.minimum(.125 * sag, sheerrock.DIVE_SAG))
+            np.testing.assert_array_equal(lift, expected.astype(np.float64))
+
     def test_hole_on_transposed_mask(self):
         mask = np.ones((20, 20), bool)
         mask[8, 10] = False

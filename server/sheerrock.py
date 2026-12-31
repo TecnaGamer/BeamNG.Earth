@@ -124,7 +124,7 @@ def _skin(steps, up, slope, full, sag, foot):
     return _wall_native().wall_skin(
         np.require(steps, np.uint8, "CA"),
         *(np.require(a, np.float64, "CA") for a in (up, slope, full, sag, foot)),
-        (SHELF, GROUNDED, DIVE, DIVE_SAG, FOOT_LIFT))
+        (SHELF, GROUNDED, DIVE, DIVE_SAG, FOOT_LIFT), np.asarray(sag).dtype == np.float32)
 
 
 def _foot(mask, h, step):
@@ -144,7 +144,7 @@ def _offset(up, step):
 def _wall_native():
     import fast
     fast.require(742, "wall fields")
-    fast.require_abi("WALL_FIELD_ABI", 1, "wall fields")
+    fast.require_abi("WALL_FIELD_ABI", 2, "wall fields")
     return fast._ef
 
 

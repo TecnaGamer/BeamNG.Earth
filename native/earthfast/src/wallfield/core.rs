@@ -119,9 +119,20 @@ pub struct Skin {
     pub grounded: f64,
     pub dive: f64,
     pub dive_sag: f64,
+    pub sag_is_f32: bool,
     pub foot_lift: f64,
 }
 impl Skin {
+    // Clamp and add the border depth at the source grid precision before
+    // mixing with the float64 upright fraction.
+    fn border_depth(&self, sag: f64) -> f64 {
+        if self.sag_is_f32 {
+            f64::from(self.dive as f32 + (0.125 * sag as f32).min(self.dive_sag as f32))
+        } else {
+            self.dive + (0.125 * sag).min(self.dive_sag)
+        }
+    }
+
     /// Return opacity and normal displacement. A crest dives below the
     /// ground. A lower edge instead fades on the ground and lifts over one cell.
     pub fn vertex(
@@ -142,7 +153,7 @@ impl Skin {
         let upright = vertical(up);
         let (lift, clear, share) = match steps {
             0 => (
-                upright * face - (1. - upright) * (self.dive + (0.125 * sag).min(self.dive_sag)),
+                upright * face - (1. - upright) * self.border_depth(sag),
                 upright.min(weight),
                 0_f64,
             ),
@@ -178,6 +189,7 @@ mod tests {
     #[test]
     fn crest_dives_and_lower_edge_fades() {
         let skin = Skin {
+            sag_is_f32: false,
             shelf: 0.014,
             grounded: 0.28,
             dive: 0.3,
