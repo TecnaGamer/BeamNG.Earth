@@ -160,41 +160,17 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=N
     grid_lat, grid_lon = lat, lon
     lat, lon, z = lat.ravel()[used], lon.ravel()[used], h.ravel()[used]
     pos = np.column_stack(tile.frame.geodetic_to_enu(lat, lon, z))
-    # Central differences from a shared border (halo: two samples). An edge vertex
-    # gets the same offset on both tiles even if one chart ends at the join.
-    # Evaluate the Mercator scale at each vertex. Using tile.box here
-    # gives the same border two slightly different normals and opacities.
-    step = (2 * np.pi * 6378137. / (1 << tile.z)) * dnp.cos(np.radians(lat)) / (width - 1)
-    j, i = np.divmod(used, width)
-    east, west, north, south = halo[j+2, i+3], halo[j+2, i+1], halo[j+3, i+2], halo[j+1, i+2]
-    dx = (east - west) / (2 * step)
-    dy = (north - south) / (2 * step)
-    normals = np.column_stack((-dx, -dy, np.ones_like(dx)))
-    if not np.isfinite(normals).all():
-        np.nan_to_num(normals, copy=False)
-    normals /= dnp.norm(normals, axis=1, keepdims=True)
+    import fast
+    fast.require(742, "wall normals")
+    fast.require_abi("ROCK_RIDGE_ABI", 1, "wall normals")
+    halo = np.require(halo, requirements="CA")
+    step, normals = fast._ef.rock_normals(used, lat, halo, width, tile.z)
     tint, missing = _tint(cache_dir, grid_lat.ravel()[used], grid_lon.ravel()[used])
-    # The smoothed normal is for shading. At a sharp bend it can
-    # underestimate the clearance needed by the finer terrain. Use
-    # the four incident cells, including those across the tile edge.
-    peak = np.fmax.reduce((rise[j, i], rise[j+1, i], rise[j, i+1], rise[j+1, i+1]))
+    clearance, sag = fast._ef.rock_clearance(used, halo, z, np.require(rise, np.float64, "CA"),
+                                             step, normals, (SOLID, *RIDGE))
     up = normals[:, 2]
-    corner = step / np.sqrt(step * step + peak)
-    clearance = up + np.clip((1. - up) * 5., 0., .8) * (corner - up)
-    across, along = east + west - 2. * z, north + south - 2. * z
-    # On a sharp ridge the slopes either side cancel out in the central difference: it reads as a level shelf, and
-    # a clear vertex on the ground between lifted rock is a see-through notch before the sky. There the skin takes
-    # at least the slope from which on it is opaque. Two cells each way as well: a crest can be level for a cell
-    # either side. A shelf in a face has ground behind it, its bends cancel out, and it stays clear.
-    level = np.flatnonzero(clearance > SOLID)
-    if len(level):
-        j, i = j[level], i[level]
-        wide = halo[j+2, i+4] + halo[j+2, i] + halo[j+4, i+2] + halo[j, i+2] - 4. * z[level]
-        bend = np.minimum((across + along)[level], .5 * wide) / step[level]
-        ridge = np.nan_to_num(np.minimum(np.maximum((-RIDGE[0] - bend) / RIDGE[1], 0.), 1.))
-        clearance[level] = np.minimum(clearance[level], 1. - ridge * (1. - SOLID))
     weight, lift = _skin(steps.ravel()[used], up, clearance, _offset(clearance, step),
-                         np.nan_to_num(np.maximum(np.abs(across), np.abs(along))), foot.ravel()[used])
+                         sag, foot.ravel()[used])
     # Invisible primitives can still write depth on the translucent path,
     # and a triangle between border vertices alone lies under the ground.
     tris = native.rock_visible(tris, weight, lift)

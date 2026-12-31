@@ -331,6 +331,9 @@ mod tests {
     }
 }
 
+#[path = "../../earthfast/src/rockridge/core.rs"]
+pub mod rockridge;
+
 /// Interpolation footprint inside the collidable part of the block.
 /// The last north and east samples belong to the grid, the strip beyond
 /// them does not. Avoid reading any heights for a point outside the block.

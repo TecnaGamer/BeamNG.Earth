@@ -26,6 +26,7 @@ mod cliffstock;
 mod gameinstall;
 mod cliffground;
 mod cliffselect;
+mod rockridge;
 mod clifflod;
 mod rockgrid;
 mod cliffdetail;
@@ -7469,6 +7470,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // out (Codex review of 308)
     // 616 (608-615 kept for other branches): PR #1412's opt-in dynamic cliffs (BNE_CLIFFS; server/cliffsettings.py
     // CLIFF_KERNEL): generation, placement, material preparation, canyon contact strips on the terrain-blended rim
+    rockridge::register(m)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_edges, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_trial, m)?)?;
