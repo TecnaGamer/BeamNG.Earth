@@ -69,6 +69,9 @@ pub trait Grid<T> {
     }
 }
 
+#[path = "../../earthfast/src/cliffweight/core.rs"]
+pub mod cliffweight;
+
 impl<T: Copy, const N: usize> Grid<T> for [[T; N]; N] {
     fn shape(&self) -> (usize, usize) {
         (N, N)

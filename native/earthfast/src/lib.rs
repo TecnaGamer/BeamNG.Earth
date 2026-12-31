@@ -7,6 +7,7 @@
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
 mod childenv;
 mod cliffcuts;
+mod cliffweight;
 mod powerplants;
 mod cellgrid;
 mod mapcells;
@@ -7609,6 +7610,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 616 (608-615 kept for other branches): PR #1412's opt-in dynamic cliffs (BNE_CLIFFS; server/cliffsettings.py
     // CLIFF_KERNEL): generation, placement, material preparation, canyon contact strips on the terrain-blended rim
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_edges, m)?)?;
+    cliffweight::register(m)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_trial, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_validate, m)?)?;
