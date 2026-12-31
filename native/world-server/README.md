@@ -9,6 +9,7 @@ This library supplies the shared server code for the Rust migration in [#1809](h
 | `server_flags`, `startup` | Parse options, resolve paths and settings, produce command help | Process arguments, environment and app defaults |
 | `cpu_detection`, `cpu_split`, `placement`, `membudget` | Plan worker placement, cache budgets and memory pressure responses | Hardware and memory observations |
 | `host` | Classify frames, track stream and block ownership, plan queue and retirement work | Socket and worker events, leases, session timers |
+| `road_display` | Resolve shared road coverage, delayed hourly levels and swap grants | Vehicle and camera patches, held tiles, sampled levels and the last presentation |
 | `geodesy`, `terrain` | Local coordinate frames, elevation levels, relief surveys, height sampling, quantization and terrain bytes | A validated layout, elevation tiles or tile sources, cancellation and output buffers |
 | `staging` | Publish completed files and sweep stale staging files | Trusted application paths and a writer |
 

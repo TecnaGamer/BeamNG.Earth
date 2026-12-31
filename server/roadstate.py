@@ -348,8 +348,11 @@ class RoadState:
         for c, p in poses.items():
             if p.camera is not None:
                 patches[c].update((gx, gy) for gx, gy, _ in geotiles.tiles_near(p.frame, *p.camera, PATCH_M))
-        near = set().union(*held.values(), *patches.values())
-        order = tuple(sorted(near))
+        fast.require_abi("ROAD_DISPLAY_ABI", 1, "local road display")
+        order, covered = ef.roadstate_coverage(
+            [(c in cover, list(keys)) for c, keys in patches.items()],
+            [(c in cover, list(keys)) for c, keys in held.items()])
+        order = tuple(order)
         halo = self._halo(order)
         sec = int(utc) % 3600
         zero = [0] * ef.ROADSTATE_NL
@@ -358,42 +361,31 @@ class RoadState:
             sec = 3599       # the held hour has already finished its display transition
         if expired:
             self.keys = {}
-            smooth = [zero + zero + [0, ef.ROADSTATE_WET_STEPS]] * len(order)
+            samples = None
         else:
             sites = self._sites(halo)
             outputs = self._outputs(sites, utc)
             index = {site: i for i, site in enumerate(outputs)}
             positions = {k: i for i, k in enumerate(halo)}
             offsets = [self._edge_offset(k, sites[k][0]) for k in halo] if self.field == "edge" else None
-            smooth = ef.roadstate_targets(
-                halo, list(outputs.values()), [index.get(self.sites.get(k), len(index)) for k in halo],
-                sec, [positions[k] for k in order], offsets)
-        ordinary = set().union(*(p for c, p in patches.items() if c not in cover))
-        players = sorted({p.tile for p in poses.values()})
+            samples = (halo, list(outputs.values()), [index.get(self.sites.get(k), len(index)) for k in halo],
+                       [positions[k] for k in order], offsets)
+        display = ef.RoadDisplay(order, covered, sec, bool(self.field), DELAY_MAX_S, samples)
+        players = [p.tile for p in poses.values()]
         with self.lock:
             old = self.tiles.copy()
         shown = [old.get(k, {}).get("shown", zero) for k in order]
-        ordinary.update(set().union(*(keys for c, keys in held.items() if c not in cover)))
-        covered = set().union(*(patches[c] for c in cover if c in patches)) - ordinary
-        n = len(zero)
-        valid = [row[-1] == ef.ROADSTATE_WET_STEPS for row in smooth]
-        urgent = [expired or (k in covered and ok) for k, ok in zip(order, valid)]
-        # The hourly key always uses the current canonical vector. The clock,
-        # cover and budget only select the presentation to deliver.
-        delivery = [row[:n] if u or self.field or sec >= ef.roadstate_delay_s(*k, DELAY_MAX_S)
-                    else row[n:2*n] for k, u, row in zip(order, urgent, smooth)]
-        new, changed, self.cursor = ef.roadstate_ease(order, shown, delivery, valid, urgent, players,
-                                                      SWAPS_PER_TICK, self.cursor)
-        staged = {k: {"shown": levels, "target": row[:n], "wet": row[-2]}
-                  for k, levels, row, ok in zip(order, new, smooth, valid) if ok}
-        for k, ok in zip(order, valid):
-            if not ok and k in old:
+        rows, changed, self.cursor = display.advance(shown, players, SWAPS_PER_TICK, self.cursor)
+        staged = {k: {"shown": row[0], "target": row[1], "wet": row[2]}
+                  for k, row in zip(order, rows) if row is not None}
+        for k, row in zip(order, rows):
+            if row is None and k in old:
                 staged[k] = old[k]
         self.stats["ticks"] += 1
         self.stats["changes"] += len(changed)
         for c, patch in patches.items():
             patch.update(held.get(c, ()))
-        return [order[i] for i in changed], patches, staged
+        return changed, patches, staged
 
     def drop_connection(self, conn):
         self.players.pop(conn, None)

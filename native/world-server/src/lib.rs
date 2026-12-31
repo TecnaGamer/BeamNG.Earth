@@ -26,6 +26,7 @@ pub mod membudget;
 pub mod colour;
 pub mod placement;
 pub mod route_marker;
+pub mod road_display;
 pub mod rebase;
 pub mod route_stations;
 pub mod server_flags;
