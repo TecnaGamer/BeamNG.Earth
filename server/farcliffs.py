@@ -279,15 +279,13 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
     step = built.size / (len(built.grid) - 1)
     if not 0 < step <= 16:
         return None
-    up = built.normals[:, 2]
-    core = up < 1 / 3
-    steep = up < .5
-    broad = np.count_nonzero(core) >= 8 and np.count_nonzero(steep) >= 16
-    # Keep gentle ground on the cheap path. A localised road cut can
-    # have a very steep face but only one steep *smoothed* normal.
-    if not broad and (step > 4 or not steep.any()):
-        return None
     fast.require(CLIFF_KERNEL, "distant cliff projection")
+    fast.require_abi("CLIFF_PROJECT_ABI", 1, "distant cliff projection")
+    ef = fast._ef
+    up = np.require(built.normals[:, 2], float, "CA")
+    broad = ef.cliff_project_kind(up, step)
+    if broad is None:
+        return None
     weight = _wall_weight(built, step, up) if broad else _ledge_weight(built, step, up)
     if weight is None:
         return None
@@ -295,40 +293,25 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
     t = np.ascontiguousarray(built.tris, np.int64)
     # Restrict geographic conversion and land-cover sampling to the
     # candidate triangles. Include all three corners for exclusions.
-    active = weight > 0
-    a, b, c = t.T
-    idx = np.flatnonzero(active[a] | active[b] | active[c])
-    if len(idx) < 48:
+    plan = ef.cliff_project_sample(t, weight)
+    if plan is None:
         return None
-    sample = np.flatnonzero(np.bincount(t[idx].ravel()))
+    idx, sample = plan
     lat, lon, height = frame.enu_to_geodetic(*(p[sample] + built.pos).T)
     cover, complete = surface.classes(lat, lon, fetch=False)
     if not complete:
         import revisit
         revisit.fault(here=True)
-    # A top-down forest label can include a wall. Exclude water, buildings,
-    # crops, snow and unknown land cover from the surrounding apron.
-    eligible = np.zeros(len(p), bool)
-    eligible[sample] = np.isin(cover, (*EXPOSED_CLASSES, FOREST_CLASS))
-    if broad:
-        if np.count_nonzero(core & eligible) < 8 or np.count_nonzero(steep & eligible) < 16:
-            return None
-    elif not np.any(steep & eligible) or np.count_nonzero((weight >= .5) & eligible) < 8:
+    # Keep the cover query and retry bookkeeping outside the numeric kernels.
+    labels = ef.cliff_project_labels(p, t, idx, sample, up, weight, np.require(cover, float, "CA"),
+                                     broad, (*EXPOSED_CLASSES, FOREST_CLASS))
+    if labels is None:
         return None
-    weight[~eligible] = 0.
-    # Skirts have zero horizontal area. Preserve the original photo UVs
-    # there and on triangles that touch an excluded ground class.
-    a, b, c = t[idx].T
-    x, y = p[:, 0], p[:, 1]
-    real = (x[b] - x[a]) * (y[c] - y[a]) > (x[c] - x[a]) * (y[b] - y[a]) + 1.e-5
-    labels = np.full(len(t), -1, np.int8)
-    labels[idx[real & eligible[a] & eligible[b] & eligible[c]]] = 0
-    weight[fast._ef.cliff_far_boundaries(p, t, labels)] = 0.
-    idx = idx[(labels[idx] == 0) & ((weight[a] > 0) | (weight[b] > 0) | (weight[c] > 0))]
-    if len(idx) < 48 or len(idx) == len(t):
+    edges = ef.cliff_far_boundaries(p, t, labels)
+    split = ef.cliff_project_split(t, labels, weight, edges)
+    if split is None:
         return None
-    ground_mask = np.ones(len(t), bool)
-    ground_mask[idx] = False
+    idx, ground_mask = split
     ids, tris = sheerrock._compact(t[idx].ravel())
     tris = tris.reshape(-1, 3)
     normals = built.normals[ids]

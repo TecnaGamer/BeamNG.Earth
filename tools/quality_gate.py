@@ -59,6 +59,7 @@ MODULES = (
     "test_species", "test_bridgerailings",
     "test_cliff_weight",
     "test_hklamps",
+    "test_cliff_project",
     "test_hkbuildings",
     "test_worldlab",
     "test_pull_reports", "test_check_player_reports",

@@ -354,6 +354,9 @@ pub struct Contact {
     wy: f64,
 }
 
+#[path = "../../earthfast/src/cliffproject/core.rs"]
+pub mod cliffproject;
+
 impl Contact {
     pub fn locate(
         size: usize,
