@@ -4059,7 +4059,7 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
     import roads as roadsmod
     import roadsys
     import roadsurf3
-    fast.require(670, "roadsys_handover_zone")
+    fast.require(roadsys.STRUCTURES_KERNEL, "roadsys_handover_zone")
     shape = cdae.decode(blob)
     meshes = [m for m in shape["meshes"] if m.get("type") == 0]
     names = [m["name"] for m in shape["materials"]]
