@@ -1,12 +1,12 @@
 //! Mapterhorn's tiles of one release, stored in the cache as the Python server
 //! stores them (server/dem.py): zoom 0-12 in packs from the project's tile host,
 //! the deeper ones from Mapterhorn's regional archives.
-mod client;
+pub(crate) mod client;
 mod lane;
 mod list;
 mod pack;
 mod region;
-mod store;
+pub(crate) mod store;
 
 use super::mirror::{Key, Refused, Supply};
 use client::{Client, Clock, System};

@@ -2,4 +2,5 @@
 //! build of them this server reads, and what that build has. A build never
 //! changes, and its name is a digest of what it was made from.
 pub mod index;
+pub mod source;
 pub mod switch;
