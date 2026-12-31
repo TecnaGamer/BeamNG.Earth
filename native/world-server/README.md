@@ -10,6 +10,7 @@ This library supplies the shared server code for the Rust migration in [#1809](h
 | `cpu_detection`, `cpu_split`, `placement`, `membudget` | Plan worker placement, cache budgets and memory pressure responses | Hardware and memory observations |
 | `host` | Classify frames, track stream and block ownership, plan queue and retirement work | Socket and worker events, leases, session timers |
 | `geodesy`, `terrain` | Local coordinate frames, elevation levels, relief surveys, lattice axes and chunk keys, height sampling, quantization and terrain bytes | A validated layout, elevation tiles or tile sources, cancellation and output buffers |
+| `late_areas` | Group connected road changes and select affected blocks and tiles before publishing new terrain | Cell keys, links, degree boxes, projected block bounds and geotile extents |
 | `staging` | Publish completed files and sweep stale staging files | Trusted application paths and a writer |
 | `late_changes` | Match roads and decks, sample changed stretches and group the affected ground | Source identity keys, numeric station arrays and projected coordinates |
 

@@ -18,6 +18,7 @@ processes' look, the comparison), plancache.PlanCache.load (a kept copy waits fo
 own process)."""
 
 import os
+from itertools import islice
 
 import numpy as np
 
@@ -40,61 +41,48 @@ LATE_PAD_M = 700.0      # m round a changed box with no block in use, or its cel
 TOUCH_DEG = 1e-4        # degrees (~10 m): changed boxes of two cells this close are one area
 
 
+def _native():
+    fast.require(743, "late ground areas")
+    fast.require_abi("LATE_AREA_ABI", 1, "late ground areas")
+    return fast._ef
+
+
 def touch(a, b):
     """Do any of two arrays of degree boxes meet (TOUCH_DEG)?"""
     if not len(a) or not len(b):
         return False
-    a, b = np.asarray(a)[:, None], np.asarray(b)[None]
-    return bool(((a[..., 0] <= b[..., 2] + TOUCH_DEG) & (b[..., 0] <= a[..., 2] + TOUCH_DEG)
-                 & (a[..., 1] <= b[..., 3] + TOUCH_DEG) & (b[..., 1] <= a[..., 3] + TOUCH_DEG)).any())
+    return _native().late_touch(np.asarray(a, np.float64), np.asarray(b, np.float64), TOUCH_DEG)
 
 
 def entry(cell, boxes, log):
-    """(cell, its changed boxes (n, 4), the cells of log's entries whose boxes they meet): one of Server.late_log."""
+    """Keep the changed boxes and links to prior entries that meet them."""
     cell, boxes = tuple(int(v) for v in cell), np.asarray(boxes, np.float64).reshape(-1, 4)
-    return cell, boxes, frozenset(c for c, b, _l in log if c[0] == cell[0] and abs(c[1] - cell[1]) <= 2
-                                  and abs(c[2] - cell[2]) <= 2 and touch(boxes, b))
+    links = _native().late_links(cell, boxes, [(c, b) for c, b, _ in log], TOUCH_DEG)
+    return cell, boxes, frozenset(links)
 
 
 def areas(log):
-    """log's entries (entry) in groups whose changed ground meets: a road's change over a cell's edge comes whole."""
-    at, group = {}, list(range(len(log)))
-    for i, (c, _b, _l) in enumerate(log):
-        at.setdefault(c, []).append(i)
-
-    def root(i):
-        while group[i] != i:
-            group[i] = group[group[i]]
-            i = group[i]
-        return i
-    for i, (c, _b, links) in enumerate(log):
-        for o in links | {c}:
-            for j in at.get(o, ()):
-                group[root(i)] = root(j)
-    out = {}
-    for i, e in enumerate(log):
-        out.setdefault(root(i), []).append(e)
-    return list(out.values())
+    """Group the original entries in publication order, including repeated cells."""
+    groups = _native().late_areas([(cell, tuple(links)) for cell, _, links in log])
+    return [[log[i] for i in group] for group in groups]
 
 
 def tiles_on(tiles, boxes):
     """The geotiles (gx, gy) of tiles on any of the degree boxes."""
     if not len(boxes):
         return set()
-    lo, hi = boxes[:, :2].min(0), boxes[:, 2:].max(0)
-    out = set()
-    for t in tiles:
-        s, w, n, e = geotiles.info(*t)[2:]
-        if (s < hi[0] and lo[0] < n and w < hi[1] and lo[1] < e and bool(
-                ((boxes[:, 0] < n) & (s < boxes[:, 2]) & (boxes[:, 1] < e) & (w < boxes[:, 3])).any())):
-            out.add(t)
+    # Bound scratch space even for a long session's sent-tile set.
+    native, out = _native(), set()
+    source = ((tile, geotiles.info(*tile)[2:]) for tile in tiles)
+    while batch := list(islice(source, 256)):
+        keys, bounds = zip(*batch)
+        out.update(keys[i] for i in native.late_tiles_on(boxes, bounds))
     return out
 
 
 def on_block(boxes, box):
     """Does any of (n, 4) frame boxes (frame_boxes) meet a block's (block_box)?"""
-    x0, y0, x1, y1 = box
-    return bool(((boxes[:, 0] < x1) & (x0 < boxes[:, 2]) & (boxes[:, 1] < y1) & (y0 < boxes[:, 3])).any())
+    return _native().late_on_block(boxes, box)
 
 
 def block_box(key, size):
