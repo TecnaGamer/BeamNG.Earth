@@ -249,6 +249,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Where a long motorway viaduct begins close to its slip roads, the motorway should now rise early enough for them to pass under it instead of running into its side (thanks @Mob1K7105, #1502).
 - Hong Kong: road heights should follow the real roads better on approaches, bridges and in gaps of the height data (thanks @glki6, #1449).
 - Choosing a download folder should no longer overwrite or delete a file there named `.bnge-write-test`, or write through a link of that name: the writability check now uses a new file of its own (from PR #1852). Checked by tests.
+- Front porches on detached houses should no longer stand in a nearby road: where the porch roof would reach into a carriageway (or within its clearance margin), the porch is left out and the front door sits at ground level. Checked with new unit tests only; not yet checked in a game.
 
 #### Bridges and ramps
 
