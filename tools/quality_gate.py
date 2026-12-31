@@ -91,6 +91,7 @@ MODULES = (
     "test_sharedmem", "test_worker_start", "test_enginepatch", "test_enginepatch_terfast", "test_ground_cut",
     "test_terrainpatch", "test_snow_flap",
     # PR #2335's car shapes. No network or game (each skips its one look at an installed game or Agent Traffic).
+    "test_traffic_parts",
     "test_ambientagent", "test_ambientstock",
     "test_ambientmesh",
 )

@@ -122,6 +122,7 @@ mod textureplan;
 mod texturestamp;
 mod installfiles;
 mod installerplan;
+mod vehicleparts;
 mod stockassets;
 mod ambientmesh;
 mod clearance;
@@ -7320,6 +7321,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     texturestamp::register(m)?;
     installfiles::register(m)?;
     installerplan::register(m)?;
+    vehicleparts::register(m)?;
     stockassets::register(m)?;
     ambientmesh::register(m)?;
     // 287 (on 285; 286 is the stage-sharing branch's, 284 the governor branch's): the per-sample kernels on threads
