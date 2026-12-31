@@ -12,6 +12,7 @@ use crate::elevation::fetch::{
 };
 use std::{
     collections::{BTreeMap, HashMap},
+    io::{stderr, Write},
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
@@ -64,6 +65,8 @@ struct Board {
     /// those ahead of their time.
     tickets: HashMap<Cell, [usize; 2]>,
     threads: usize,
+    /// Those of them that have cells at hand, which are not in the queue any more.
+    busy: usize,
     logged: BTreeMap<String, f64>,
 }
 
@@ -303,7 +306,7 @@ impl Inner {
             board.flights.insert(cell, flight);
         }
         board.queue.extend(groups);
-        while board.threads < THREADS.min(board.queue.len()) {
+        while board.threads < THREADS.min(board.busy + board.queue.len()) {
             let own = Arc::clone(inner);
             // Detached. The process does not wait for a slow host at its end.
             let named = thread::Builder::new().name("cells".into());
@@ -330,6 +333,7 @@ impl Inner {
     fn work(&self) {
         let mut board = self.board();
         while let Some((part, cells)) = board.next() {
+            board.busy += 1;
             drop(board);
             // A flight that never ends would keep its waiters for ever.
             let result = catch_unwind(AssertUnwindSafe(|| self.fetch(part, &cells)));
@@ -337,8 +341,9 @@ impl Inner {
                 result.unwrap_or_else(|_| Err(Fault::Lasting("a fault in this program".into())));
             let now = self.clock.now();
             board = self.board();
+            let mut line = None;
             if let Err(fault) = result {
-                self.log(&mut board, part, &fault, now);
+                line = self.line(&mut board, &fault, now);
                 for cell in cells {
                     if let Some(flight @ Flight::Running) = board.flights.get_mut(&cell) {
                         *flight = Flight::Failed(fault.clone(), now);
@@ -346,6 +351,14 @@ impl Inner {
                 }
             }
             self.changed.notify_all();
+            if let Some(line) = line {
+                // A log that nobody reads must not hold the others up, and not
+                // eprintln: it panics when the log cannot be written.
+                drop(board);
+                let _ = writeln!(stderr(), "earthd: map cells: {line}");
+                board = self.board();
+            }
+            board.busy -= 1;
         }
         board.threads -= 1;
     }
@@ -391,21 +404,19 @@ impl Inner {
         Ok(part)
     }
 
-    fn log(&self, board: &mut Board, part: Option<usize>, fault: &Fault, now: f64) {
-        if self.stop.load(Ordering::Relaxed) {
-            return;
-        }
-        let name = part.map_or("empty cells", |i| &self.index.parts()[i].file);
-        let cause = match fault {
+    /// For the log, but not the same again and again. It names no file and no
+    /// cell: players show their logs, and those would tell where they were.
+    fn line(&self, board: &mut Board, fault: &Fault, now: f64) -> Option<String> {
+        let line = match fault {
             Fault::Host(cause) | Fault::Lasting(cause) => cause,
             Fault::Changed => "changed on the host",
         };
-        let line = format!("{}: {cause}", name.trim_end_matches(".pmtiles"));
         board.logged.retain(|_, at| now - *at < QUIET);
-        if !board.logged.contains_key(&line) {
-            eprintln!("earthd: map cells: {line}");
-            board.logged.insert(line, now);
+        if self.stop.load(Ordering::Relaxed) || board.logged.contains_key(line) {
+            return None;
         }
+        board.logged.insert(line.to_owned(), now);
+        Some(line.to_owned())
     }
 }
 
@@ -858,13 +869,11 @@ mod tests {
             let a = [(0, 1, damaged), (1, 1, body("one"))];
             let b = files(0).remove(1);
             let set = Set::of("damaged", vec![("a", made(0, &a, 0)), b]);
-            let (x, y) = cell(0);
-            assert_eq!(
-                set.ask(&[0]),
-                failed(&format!("cell {x}/{y} is damaged"), true)
-            );
-            assert_eq!(set.kept().1, 0);
+            assert_eq!(set.ask(&[0, 1, 5]), failed("a damaged cell", true));
+            // It does not take those along that came with it.
             assert_eq!(set.ask(&[1, 5]), State::Ready);
+            assert_eq!((set.kept().1, set.file(0)), (2, None));
+            assert_eq!(set.asked().len(), 6);
         }
     }
 
@@ -938,6 +947,73 @@ mod tests {
     }
 
     #[test]
+    fn two_groups_that_see_the_same_change_start_again_only_once() {
+        let set = Set::new("one-change");
+        assert_eq!(set.ask(&[0]), State::Ready);
+        let part = set.cells.0.part(0).unwrap();
+        let mut old = 0;
+        // Both groups had the first version. One has the new one already.
+        set.change(|_, _, mut part| {
+            part.etag = Some("\"two\"".into());
+            Ok(part)
+        });
+        assert_eq!(set.ask(&[1]), State::Ready);
+        let before = set.kept();
+        assert_eq!(before.0.len(), 3);
+        part.forget(old);
+        assert_eq!(set.kept(), before);
+        old += 1;
+        part.forget(old);
+        assert_eq!(set.kept().0.len(), 0);
+    }
+
+    #[test]
+    fn a_new_group_does_not_wait_for_a_slow_one() {
+        let set = Set::new("slow");
+        let held = set.web.slow.lock().unwrap();
+        let mut one = set.cells.ahead(&[cell(0)]);
+        until(|| set.web.asked.lock().unwrap().len() == 1);
+        let mut two = set.cells.ahead(&[cell(5)]);
+        until(|| set.web.asked.lock().unwrap().len() == 2);
+        drop(held);
+        assert_eq!(
+            (one.wait(LONG), two.wait(LONG)),
+            (State::Ready, State::Ready)
+        );
+        until(|| set.cells.0.board().threads == 0);
+        assert_eq!(set.cells.0.board().busy, 0);
+    }
+
+    #[test]
+    fn a_part_that_is_given_up_is_not_opened_again() {
+        let set = Set::new("evicted");
+        let inner = &set.cells.0;
+        let part = || inner.part(0).unwrap();
+        let (bad, good) = (part(), Arc::clone(&inner.part(1).unwrap()));
+        bad.give_up();
+        let others = (2..PARTS).map(|i| (i, Arc::clone(&good)));
+        inner.parts.lock().unwrap().splice(1.., others);
+        inner.part(1).unwrap();
+        assert_eq!(inner.parts.lock().unwrap().len(), PARTS);
+        inner.parts.lock().unwrap().push((PARTS, good));
+        inner.part(1).unwrap();
+        assert_eq!(inner.parts.lock().unwrap().len(), PARTS);
+        assert!(Arc::ptr_eq(&part(), &bad));
+    }
+
+    #[test]
+    fn the_log_has_no_place_and_no_line_twice() {
+        let set = Set::new("log");
+        let (inner, fault) = (&set.cells.0, Fault::Host("reset".into()));
+        let line = |now| inner.line(&mut inner.board(), &fault, now);
+        assert_eq!(line(0.), Some("reset".into()));
+        assert_eq!((line(1.), line(QUIET - 1.)), (None, None));
+        assert_eq!(line(QUIET), Some("reset".into()));
+        set.cells.stop();
+        assert_eq!(line(9. * QUIET), None);
+    }
+
+    #[test]
     fn two_who_want_the_same_cell_share_a_request() {
         let set = Set::new("shared");
         let held = set.web.slow.lock().unwrap();
@@ -986,12 +1062,18 @@ mod tests {
         let held = set.web.slow.lock().unwrap();
         let mut ticket = set.cells.ask(&[cell(0)]);
         until(|| !set.web.asked.lock().unwrap().is_empty());
+        set.cells.0.board().threads += THREADS;
+        let _queued = set.cells.ahead(&[cell(5)]);
+        set.cells.0.board().threads -= THREADS;
         thread::scope(|s| {
             let wait = s.spawn(|| ticket.wait(LONG));
             set.cells.stop();
             assert_eq!(wait.join().unwrap(), failed("the server ends", true));
         });
         drop(held);
+        // The head was on its way. Nothing is asked for after it.
+        until(|| set.cells.0.board().threads == 0);
+        assert_eq!(set.asked().len(), 1);
     }
 
     #[test]

@@ -455,6 +455,23 @@ mod tests {
     }
 
     #[test]
+    fn a_watch_hears_who_leaves() {
+        struct Spy(Arc<Mutex<Vec<u64>>>);
+        impl Watch for Spy {
+            fn begins(&mut self, _: u64, _: &[(f64, f64)]) {}
+            fn leaves(&mut self, connection: u64) {
+                self.0.lock().unwrap().push(connection);
+            }
+        }
+        let mut pool = Pool::new(session(), PathBuf::new(), 4, 1, 2).unwrap();
+        let left = Arc::new(Mutex::new(Vec::new()));
+        pool.watch(Box::new(Spy(left.clone())));
+        pool.supersede(42);
+        pool.cancel(43);
+        assert_eq!(*left.lock().unwrap(), [43]);
+    }
+
+    #[test]
     fn a_new_frame_keeps_the_follow_block_until_the_player_leaves() {
         let mut pool = Pool::new(session(), PathBuf::new(), 4, 1, 4).unwrap();
         let [block, old, rebase, other] = [(); 4].map(|()| Flag::default());

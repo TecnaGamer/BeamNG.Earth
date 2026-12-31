@@ -230,6 +230,14 @@ pub(super) fn path(tiles: &Path, (x, y): Cell) -> PathBuf {
     tiles.join(x.to_string()).join(format!("{y}.cip"))
 }
 
+#[derive(Default)]
+struct Opened {
+    /// How many versions of the file were found to be old.
+    version: u64,
+    /// None: not opened yet.
+    archive: Option<Archive<Remote>>,
+}
+
 pub(super) struct Part {
     way: Way,
     url: String,
@@ -237,8 +245,7 @@ pub(super) struct Part {
     size: u64,
     /// `cells/tiles/14`.
     tiles: PathBuf,
-    /// None: not opened yet.
-    archive: Mutex<Option<Archive<Remote>>>,
+    archive: Mutex<Opened>,
     /// The host has another file than the build.
     bad: AtomicBool,
 }
@@ -253,7 +260,7 @@ impl Part {
             dir: cells.join("parts").join(name),
             size: p.bytes.into(),
             tiles: cells.join("tiles").join(ZOOM.to_string()),
-            archive: Mutex::new(None),
+            archive: Mutex::default(),
             bad: AtomicBool::new(false),
         }
     }
@@ -274,51 +281,66 @@ impl Part {
         self.bad.load(Ordering::Relaxed)
     }
 
-    fn archive(&self) -> MutexGuard<'_, Option<Archive<Remote>>> {
+    pub(super) fn give_up(&self) {
+        self.bad.store(true, Ordering::Relaxed);
+    }
+
+    fn archive(&self) -> MutexGuard<'_, Opened> {
         self.archive.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Brings these cells into the cache. `done` hears of each one as soon as it
     /// is there. A failed read says nothing about the cells that it was for.
     pub(super) fn fetch(&self, cells: &[Cell], done: &mut dyn FnMut(Cell)) -> Result<(), Fault> {
-        if !self.bad() {
-            match self.once(cells, done) {
-                Err(Fault::Changed) => self.forget(),
-                other => return other,
+        let mut version = 0;
+        for _ in 0..2 {
+            if self.bad() {
+                break;
             }
-            match self.once(cells, done) {
-                Err(Fault::Changed) => {
-                    self.forget();
-                    self.bad.store(true, Ordering::Relaxed);
-                }
+            match self.once(cells, done, &mut version) {
+                Err(Fault::Changed) => self.forget(version),
                 other => return other,
             }
         }
+        self.give_up();
         Err(lasting("another file than the build's"))
     }
 
+    /// Not if another thread has done so and reads a newer version by now.
     /// Python leaves the leaves, which are named by their place alone.
-    fn forget(&self) {
-        *self.archive() = None;
+    pub(super) fn forget(&self, version: u64) {
+        let mut opened = self.archive();
+        if opened.version != version {
+            return;
+        }
+        opened.version += 1;
+        opened.archive = None;
         for name in ["head.bin", "head.json"] {
             let _ = fs::remove_file(self.dir.join(name));
         }
         let _ = fs::remove_dir_all(self.dir.join("leaf"));
     }
 
-    fn once(&self, cells: &[Cell], done: &mut dyn FnMut(Cell)) -> Result<(), Fault> {
+    /// `version` is set to that of the file that was read.
+    fn once(
+        &self,
+        cells: &[Cell],
+        done: &mut dyn FnMut(Cell),
+        version: &mut u64,
+    ) -> Result<(), Fault> {
         let keys: Vec<_> = (cells.iter())
             .map(|&(x, y)| (ZOOM.into(), x.into(), y.into()))
             .collect();
         let mut opened = self.archive();
-        if opened.is_none() {
+        *version = opened.version;
+        if opened.archive.is_none() {
             let mut remote = self.remote();
             // Asked here: an archive that does not open takes its source along.
             remote.head()?;
             let archive = Archive::of_kind(Kind::Cells, remote, LEAVES, 0);
-            *opened = Some(archive.map_err(|e| lasting(&e))?);
+            opened.archive = Some(archive.map_err(|e| lasting(&e))?);
         }
-        let archive = opened.as_mut().expect("just opened");
+        let archive = opened.archive.as_mut().expect("just opened");
         let spans = archive.locate(&keys).map_err(|e| {
             let fault = archive.source().fault.lock().unwrap().take();
             fault.unwrap_or(Fault::Lasting(e))
@@ -331,6 +353,7 @@ impl Part {
             self.put(cell, &[])?;
             done(cell);
         }
+        let mut damaged = false;
         for (from, to, which) in tile_plan::plan(&spans, GAP, |at, length, gap, _| {
             ranges(at, length, gap, CHUNK)
         }) {
@@ -342,13 +365,16 @@ impl Part {
                 let (at, length) = spans[i].expect("a planned span");
                 let start = (at - from) as usize;
                 let data = &body[start..start + length as usize];
-                if !cell_ok(data) {
-                    let (x, y) = cells[i];
-                    return Err(lasting(&format!("cell {x}/{y} is damaged")));
+                if cell_ok(data) {
+                    self.put(cells[i], data)?;
+                    done(cells[i]);
+                } else {
+                    damaged = true;
                 }
-                self.put(cells[i], data)?;
-                done(cells[i]);
             }
+        }
+        if damaged {
+            return Err(lasting("a damaged cell"));
         }
         Ok(())
     }

@@ -156,7 +156,11 @@ pub(super) fn open(
     let switch = source.switch();
     let release = match layout::release_of(|| Some(switch.clone()), &env) {
         Ok(release) => release,
-        Err(e) if elevation == Mode::Download => return Err(e),
+        Err(e) if elevation == Mode::Download => {
+            // The log has not begun: say here why the file is missing.
+            let why = source.notes().into_iter().map(|n| format!("; {n}"));
+            return Err(invalid(&format!("{e}{}", why.collect::<String>())));
+        }
         // The session may have its elevation from elsewhere.
         Err(_) => {
             start.notes = source.notes();
@@ -203,7 +207,10 @@ pub(super) fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use earth_world_host::elevation::fetch::{Answer, Lost};
+    use earth_world_host::{
+        cells::index::{Index, Wanted},
+        elevation::fetch::{Answer, Lost},
+    };
     use serde_json::json;
     use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex};
 
@@ -276,6 +283,71 @@ mod tests {
         Ok((release, start.notes.join("|"), asked))
     }
 
+    /// Cells without a way to their host.
+    fn cells(temp: &Temp) -> Cells {
+        let inputs = include_str!("../../../earthfast/world-host/src/cells/tests/inputs.json");
+        let inputs: serde_json::Value = serde_json::from_str(inputs).unwrap();
+        let (release, build) = ("2026-12-16.0", "201352aeb0de6437");
+        let doc = json!({
+            "format": "cip", "version": 1, "archive": "cells", "release": release,
+            "build": build, "inputs": inputs, "coverage": [[0, 0, 16383, 16383]],
+            "parts": [{"file": "a.pmtiles", "bytes": 200, "first": 89478485, "last": 357913940}],
+        });
+        let want = Wanted {
+            overture: release,
+            build,
+            elevation: "0.0.13",
+            namespace: "f858b3afb604ec39",
+        };
+        let index = Index::read(doc.to_string().as_bytes(), &want).unwrap();
+        let (overture, name) = (release.into(), build.into());
+        let build = Build {
+            overture,
+            name,
+            index,
+        };
+        Cells::new(&temp.0, build, None)
+    }
+
+    #[test]
+    fn the_cells_of_a_players_last_three_blocks_are_wanted() {
+        let temp = Temp::new("ahead");
+        let mut ahead = Ahead::new(cells(&temp));
+        for block in 1..=5 {
+            ahead.begins(7, &[(49.3771, 10.1786)]);
+            assert_eq!(ahead.tickets[&7].len(), block.min(BLOCKS));
+        }
+        ahead.begins(8, &[(49.3771, 10.1786)]);
+        ahead.leaves(7);
+        assert_eq!(ahead.tickets.keys().collect::<Vec<_>>(), [&8]);
+        ahead.leaves(9);
+    }
+
+    #[test]
+    fn the_option_is_one_or_nothing() {
+        let mode = |flags: &[&str], value: Option<&str>| {
+            let flags: Vec<_> = flags.iter().map(Into::into).collect();
+            let plan =
+                earth_world::startup::Settings::read(Path::new(""), None, |_| None).resolve(&flags);
+            mode(&plan.unwrap(), |key| {
+                assert_eq!(key, OPTION);
+                value.map(Into::into)
+            })
+        };
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(mode(&[], off).unwrap(), Mode::Off);
+        }
+        for wrong in ["2", "yes", " 1"] {
+            assert!(mode(&[], Some(wrong)).is_err());
+        }
+        if cfg!(feature = "elevation-http") {
+            assert_eq!(mode(&[], Some("1")).unwrap(), Mode::Download);
+            assert_eq!(mode(&["--offline"], Some("1")).unwrap(), Mode::Disk);
+        } else {
+            assert!(mode(&[], Some("1")).is_err());
+        }
+    }
+
     const BOTH: [Mode; 2] = [Mode::Download; 2];
     const HILLS: [Mode; 2] = [Mode::Off, Mode::Download];
 
@@ -299,6 +371,7 @@ mod tests {
         let doc = json!({"dem": {"bngmt": {"enabled": true, "release": "0.0.13"}}});
         let missing = start(&temp, HILLS, &[], &[]).unwrap_err().to_string();
         assert!(missing.contains("no cached pack release"), "{missing}");
+        assert!(missing.ends_with("; cdn.json: HTTP 404"), "{missing}");
         let got = start(&temp, HILLS, &[], &[(SWITCH, doc.clone())]).unwrap();
         let asked = vec![SWITCH.to_owned()];
         assert_eq!(got, (Some("0.0.13".into()), String::new(), asked));
