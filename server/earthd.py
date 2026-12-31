@@ -8737,6 +8737,7 @@ class Server:
         material = texture = used = None
         tex_bytes = 0
         tex_whole = False       # (the texture kept or rendered here with a complete fault record: the piece memo's, rule K)
+        kept = False            # (taken as it was made before, from a whole read of the winter packs: snowcover.drawn)
         tk = mask_here = None   # (its fartex key and this render's road mask: the piece memo's, Codex r276a P2b)
         pending = set() if self.colormatch is not None or self.deshadow is not None else None
         part = self.piece_parts.get((anchor.id, node.key)) if node is not tile else None
@@ -8757,6 +8758,7 @@ class Server:
             self.write_file(os.path.join(self.out_dir, texture), data)
             if was:             # (the photos it waits for: the sibling's too, analyses off as well)
                 pending = set(pending or ()) | set(was)
+            kept = True
             material = self.matslots.take(ck)
             self.degraded.discard(ck)
         elif self.imagery is not None:
@@ -8772,7 +8774,7 @@ class Server:
                     mask_here = surfacemod.put_road_mask(os.path.join(self.out_dir, texture), blobs.get("mask.dds"))
                     revisitmod.place(blobs["tex.dds"], os.path.join(self.out_dir, texture))
                     tex_bytes, used = int(extra["tex_bytes"]), extra["used"]
-                    tex_whole = True            # (kept: whole)
+                    tex_whole = kept = True     # (kept: whole)
                     tex_b = revisitmod.taken((0, 0, None))
                     if pending is not None:     # (kept with corrections still to come: their regions, as rendered)
                         pending |= kept_pending(extra)
@@ -8904,7 +8906,7 @@ class Server:
         if material is not None:
             info.rev = self.tex_rev.get(ck, 0)
             info.cm_pending = frozenset(pending or ())
-            info.snow_drawn = snowcovermod.drawn(snow)      # (the one spec of this texture, wherever it was made)
+            info.snow_drawn = snowcovermod.drawn(snow, kept)    # (the one spec of this texture, wherever it was made)
             if ck in self.degraded:
                 info.stale = True
         return info
