@@ -1837,11 +1837,12 @@ position; vehicles see water they drive into, but not water that appears around 
   again off
   the event loop, in a build scope of their own (a part that fails again is no running build's fault), and those that are
   whole are listed; while the part stays away nothing is drawn again. A version swap (`Connection.stale_swap`) builds a
-  second photo of a block beside the one shown: `photo_shown` stays the shown one's until the commit, and the block's other
-  marks by key (`base_stale`, `base_pending`), which both photos change, are put back when the old block stays
-  (`Server._swap_back`).
+  second photo of a block beside the one shown: `photo_shown` stays the shown one's until the commit (`_photo_held`: also
+  for a message of which the mod takes only the rock), and a photo sent just before the commit is heard of leaves the block
+  owed another. The entry's photo name and the marks for missing imagery are not reconciled after a swap that is given up:
+  a rule that copies one of these facts into another in a later event-loop step had a hole each time.
   `test_snow_flap.DrawnFromTest` checks the invariant, and that nothing more is listed, over random orders of failures,
-  renders, changes and swaps.
+  renders, changes and swaps; `test_swap_walk` walks every order of a swap's and a refresh's steps with one more event.
   **One rule** (`pack_water`, `water_split`): a texel is asked once how far it is water, and its body how far it is still;
   what of the water is frozen is ice, the rest of it open, the rest of the texel land. Two tests, a loose one for open
   water and a strict one for ice, had left all between them dark: rings at the shores, cuts across bays, lines on photo
