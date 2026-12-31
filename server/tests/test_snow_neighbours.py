@@ -2,6 +2,7 @@
 world's data and the texture's level alone, never from the texture's corner, its gutter or its window. One made-up world (lakes,
 arms, rivers, the sea past the mapped coast, islands with woods) seen by pairs of neighbours of every size a far tile has, through
 the calls the server and its workers make: far_snow's spec, rockface.tile_inputs, look_from_rock and the look itself."""
+import itertools
 import os
 import sys
 import unittest
@@ -221,12 +222,18 @@ def most(rows):
     return tuple(max(r[k] for r in rows) for k in range(3))
 
 
-def run(sc, world, relief, fn, *args, seed, n):
+# The lakes' ice (narrow, wide; eighths): wide ones partly open, then all frozen. A lake's woods are told apart only as it
+# freezes: in cells that are all water a wood as dark as the lake is drawn as the open lake (snowlook.rs open_more), so the
+# checks that there are woods to see look at full ice; the seams are checked at both.
+ICES = ((8, 3), (8, 8))
+
+
+def run(sc, world, relief, fn, *args, seed, n, ice=ICES[0]):
     """fn's pairs in the world, or (land) in one without a lake."""
     out = []
     for land in range(1 + (fn is not global_pairs)):
         sc.set_packs(test_snowcover.LookTest.water_packs(lambda la, lo: np.zeros(np.broadcast(la, lo).shape, np.uint8)) if land else world.packs())
-        test_snowcover.LookTest.s1(None, sc, 8, 3)
+        test_snowcover.LookTest.s1(None, sc, *ice)
         out.append(fn(sc, world, *args, relief, np.random.default_rng(seed), n))
     return out
 
@@ -250,10 +257,10 @@ class NeighbourTest(unittest.TestCase):
             for size, px, nodes in ((256.0, 256, 33), (1024.0, 256, 33), (1024.0, 512, 65), (4096.0, 512, 65), (16384.0, 256, 33),
                                     (32768.0, 512, 65), (WIDE_M, 256, 33)):
                 got = {}
-                for relief in (False, True):
-                    with self.subTest(size=size, px=px, relief=relief):
-                        ice, land = run(sc, world, relief, frame_pairs, size, px, nodes, seed=int(size) + px + 2, n=2)
-                        got[relief] = np.concatenate([r[3][0].ravel() for r in ice])
+                for state, relief in itertools.product(ICES, (False, True)):
+                    with self.subTest(size=size, px=px, relief=relief, state=state):
+                        ice, land = run(sc, world, relief, frame_pairs, size, px, nodes, seed=int(size) + px + 2, n=2, ice=state)
+                        got[state, relief] = np.concatenate([r[3][0].ravel() for r in ice])
                         place, shares, rise = most(ice)
                         self.assertLessEqual(place, PLACE)
                         self.assertLessEqual(shares, PLACE)
@@ -261,7 +268,7 @@ class NeighbourTest(unittest.TestCase):
                         two, twenty, _ = texels(ice, land)
                         self.assertLessEqual(two, WIDE_2 if size >= WIDE_M else OVER_2)
                         self.assertLessEqual(twenty, WIDE_20 if size >= WIDE_M else OVER_20)
-                woods = max(woods, float((np.abs(got[True] - got[False]) > 20).mean()))
+                woods = max(woods, float((np.abs(got[ICES[1], True] - got[ICES[1], False]) > 20).mean()))
         self.assertGreater(woods, 0.02, "no wood on an island in any strip: the test sees nothing of them")
 
     def test_a_terrain_block_s_photo_moves(self):
@@ -273,16 +280,17 @@ class NeighbourTest(unittest.TestCase):
         self.assertTrue(all(by % 128 == 0 for by in heightmap.GRID_BY_M.values()), "snowlook.rs WOOD_MOVE_M")
         with winter("real") as sc:
             world, got = World(2), {}
-            for block, px, relief, generated in ((1024.0, 1024, False, True), (1024.0, 1024, True, False), *(
-                    (b, p, True, True) for b in sorted(heightmap.GRID_BY_M) for p in earthd.BASE_SIZES[:2])):
-                with self.subTest(block=block, px=px, relief=relief, generated=generated):
-                    ice, land = run(sc, world, relief, block_pairs, block, px, generated, seed=5, n=1)
-                    got[block, px, relief] = np.concatenate([a.ravel() for ((a, _),) in ice])
+            for state, (block, px, relief, generated) in itertools.product(ICES, (
+                    (1024.0, 1024, False, True), (1024.0, 1024, True, False), *(
+                        (b, p, True, True) for b in sorted(heightmap.GRID_BY_M) for p in earthd.BASE_SIZES[:2]))):
+                with self.subTest(block=block, px=px, relief=relief, generated=generated, state=state):
+                    ice, land = run(sc, world, relief, block_pairs, block, px, generated, seed=5, n=1, ice=state)
+                    got[state, block, px, relief] = np.concatenate([a.ravel() for ((a, _),) in ice])
                     two, twenty, most_ = texels(ice, land)
                     # (0.009 % at most over 2 levels apart, on level ground too: the land look's, by the photo's edge)
                     self.assertLessEqual(two, 0.02)
                     self.assertEqual(twenty, 0.0, most_)
-        woods = float((np.abs(got[1024.0, 1024, True] - got[1024.0, 1024, False]) > 20).mean())
+        woods = float((np.abs(got[ICES[1], 1024.0, 1024, True] - got[ICES[1], 1024.0, 1024, False]) > 20).mean())
         self.assertGreater(woods, 0.01, "no wood on an island in any photo: the test sees nothing of them")
 
     def test_global_tiles(self):

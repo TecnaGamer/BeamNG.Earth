@@ -1940,7 +1940,11 @@ impl SnowLook {
                 // (and over the map's lake it keeps the photo's own colour, neither white nor as dark as the water)
                 let over_lake = road_zone.is_some() && wmask.is_some_and(|wm| wm[i * px + j] == WATER_STILL);
                 let open_w = if over_lake { 0.0 } else { open_w + more };
-                let is_water = water + (lake - water) * (still * frozen) + more;
+                // (what no crown stands in: the water the photo shows, open or frozen. Not the rest of an all-water cell, a wood
+                // drawn as the open lake: its crowns are hidden by open_w alone. Were they let in as the ice grows, the wood
+                // would first whiten and then darken again)
+                let iced = still * frozen;
+                let is_water = water + (lake - water) * iced + more.min((lake - water).max(0.0) * (1.0 - iced));
                 let mut keep_mul = if over_lake { 0.0 } else { 1.0 - open_w };
                 // a crown (green, darker than the stand round it or simply dark): an evergreen one keeps most of its
                 // colour (near black under snow); a deciduous one is a bare crown over the snow, a light grey-brown
@@ -2002,7 +2006,7 @@ impl SnowLook {
                 let age = (hl(3) + road_zone.map_or(0.0, |z| ROAD_AGE[z])).clamp(0.0, 3.0);
                 let colour = p.snow_colour(age);
                 let sh = p.snow_shade(lum, ice_w);
-                let dim = (1.0 - p.ever_dark * crown_k * c.min(1.0)) * water_dim;
+                let dim = (1.0 - p.ever_dark * crown_k * (1.0 - more) * c.min(1.0)) * water_dim;
                 let sh = sh * road_zone.map_or(1.0, |z| ROAD_DIM[z]);
                 let amt = amt.max(0.0);
                 let bt = bare_t * c.min(1.0);

@@ -394,6 +394,22 @@ mod tests {
                 last = now;
             }
         }
+        // (woods, fields and green water in cells that are all water: drawn as the open lake, then as they are. With their crowns
+        // let in by the ice, dark green ones fell by up to 8 levels)
+        let colours: [[i64; 3]; 8] = [[21, 47, 25], [44, 56, 38], [30, 41, 38], [88, 78, 64], [60, 100, 96], [70, 96, 72], [30, 40, 60], [130, 128, 100]];
+        let full = Array2::from_elem((N, N), 250u8);
+        for size in [800.0, 4000.0, 16000.0] {
+            let patches: Vec<usize> = (0..256).map(|_| r.next(colours.len() as u64) as usize).collect();
+            let img = Array3::from_shape_fn((PX, PX, 3), |(i, j, ch)| {
+                (colours[patches[i / 16 * 16 + j / 16]][ch] + (i * 7 + j * 13) as i64 % 9 - 4) as u8
+            });
+            let states: Vec<_> = (0..=8).map(|ice| draw(size, &full, ice, &img)).collect();
+            for (ice, two) in states.windows(2).enumerate() {
+                for (q, &x) in two[1].indexed_iter() {
+                    assert!(x >= two[0][q], "all water, {size} m, ice {ice}, {q:?}: {} to {x}, photo {}", two[0][q], img[q]);
+                }
+            }
+        }
     }
 
     /// A road texel looks the same whatever the lakes' ice is, by every rule that finds water: the map's mask, the pack's
