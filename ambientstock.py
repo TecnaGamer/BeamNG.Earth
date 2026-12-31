@@ -55,21 +55,14 @@ def parts(z):
     return index
 
 
+def _offsets():
+    fast = _traffic_fast()
+    fast.require_abi("TRAFFIC_OFFSETS_ABI", 1, "traffic model offsets")
+    return fast._ef
+
+
 def vector(row, key, default=0.0):
-    match = re.search(r'"'+key+r'"\s*:\s*\{([^{}]*)\}', row)
-    if not match:
-        return [default]*3
-    result = []
-    for axis in 'xyz':
-        value = re.search(r'"'+axis+r'"\s*:\s*"?([^",\s}]+)', match[1])
-        raw = value[1] if value else str(default)
-        # Stock van spells its rear offset as a literal with a zero adjustment.
-        if raw.startswith('$=') and raw.endswith('+0.0'):
-            raw = raw[2:-4]
-        if raw == '$roamerBumperOffset':
-            raw = '0'  # short wheelbase only
-        result.append(float(raw))
-    return result
+    return _offsets().traffic_vector(row, key, default)
 
 
 def selected(z, db, key):
@@ -85,14 +78,7 @@ def selected(z, db, key):
         part = parked[slot] if axle else body[slot]
         section = db.get(part, '')
         sections.append((axle, section))
-        for end in 'FR':
-            offset = section.find('"simple_traffic_suspension_'+end+'_')
-            if offset < 0:
-                continue
-            offsets = dict(re.findall(r'"\$susp'+end+r'HubOffset([XZ])"\s*:\s*([.\d-]+)', section))
-            if len(offsets) == 2:
-                x, y, z0 = vector(section[offset:], 'nodeMove')
-                hubs[end] = (x+float(offsets['X']), y, z0+float(offsets['Z']))
+        hubs.update(_offsets().traffic_stock_hubs(section))
     return native.jbeam_meshes(sections, None, len(hubs) == 2), hubs
 
 

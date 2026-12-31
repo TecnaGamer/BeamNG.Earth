@@ -43,14 +43,9 @@ def selection(z, prefix, model, key):
     for slot, default in native.jbeam_defaults(body, family):
         if default in db:
             selected.setdefault(slot, default)
-    chassis = '\n'.join(db.get(part, '') for part in selected.values())
-    hubs, sections = {}, []
-    for end in 'FR':
-        tag = '"'+model+'_suspension_'+end+'"'
-        line = next((line for line in chassis.splitlines() if tag in line and '"nodeOffset"' in line), None)
-        if not line:
-            raise ValueError('missing axle offset')
-        hubs[end] = stock.vector(line, 'nodeOffset')
+    chassis = [db.get(part, '') for part in selected.values()]
+    hubs = dict(stock._offsets().traffic_agent_hubs(chassis, model))
+    sections = []
     slots = list(selected)
     for i, axle in native.jbeam_slots(slots, model):
         part = selected[slots[i]]

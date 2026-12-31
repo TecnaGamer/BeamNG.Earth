@@ -87,6 +87,7 @@ MODULES = (
     # read real elevation tiles over the network.
     "test_deckspans", "test_deckspans_port", "test_bridgelane304", "test_farrestore", "test_farwaits_port",
     "test_far_owner_races", "test_farstate", "test_farcover", "test_horizon", "test_port2125", "test_farfield",
+    "test_traffic_offsets",
     # PRs #2443 to #2446. No network, game or local data (test_enginepatch skips its one look at an installed game;
     # test_sharedmem's real blocks are Windows' own, a file stands in for one elsewhere).
     "test_sharedmem", "test_worker_start", "test_enginepatch", "test_enginepatch_terfast", "test_ground_cut",
