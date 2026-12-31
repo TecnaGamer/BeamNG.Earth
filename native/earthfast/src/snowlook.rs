@@ -1871,15 +1871,19 @@ impl SnowLook {
                 };
                 // ice_w: frozen, snow-covered still water, flat and as bright as a field; open_w: open water under a winter
                 // sky, darker than the summer photo's
-                let frozen = if still > 0.0 { ice() } else { 0.0 };
+                // (a road over a lake, a bridge or a causeway, is none of its ice: it is drawn as if the lake were open)
+                let frozen = if still > 0.0 && road_zone.is_none() { ice() } else { 0.0 };
                 // (a wood in the lake is no part of it)
                 let lake = match &mut woods {
                     Some(woods) if still * frozen > 0.0 => lake * (1.0 - woods.at(i, j, (cr, cgg, cb))),
                     _ => lake,
                 };
                 let (ice_w, open_w) = water_split(water, lake, still, frozen);
+                // (and over the map's lake it keeps the photo's own colour, neither white nor as dark as the water)
+                let over_lake = road_zone.is_some() && wmask.is_some_and(|wm| wm[i * px + j] == WATER_STILL);
+                let open_w = if over_lake { 0.0 } else { open_w };
                 let is_water = water + (lake - water) * (still * frozen);
-                let mut keep_mul = 1.0 - open_w;
+                let mut keep_mul = if over_lake { 0.0 } else { 1.0 - open_w };
                 // a crown (green, darker than the stand round it or simply dark): an evergreen one keeps most of its
                 // colour (near black under snow); a deciduous one is a bare crown over the snow, a light grey-brown
                 // (the evergreen share: the climate's, the mountains' conifers; snow_evergreen)

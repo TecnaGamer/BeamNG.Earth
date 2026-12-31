@@ -224,6 +224,23 @@ def next_roads(old, pending, look, raw, hour):
     return fast.snow_tables().snow_update_roads(old, pending, snow(look), raw, hour, True)
 
 
+def _same_ground(a, b):
+    """Is a cell's ground (_Cell.pixels) the same as before?"""
+    if a is b:
+        return True
+    return a is not None and b is not None and len(a) == len(b) and all(
+        x is y or np.array_equal(x, y) for x, y in zip(a, b))
+
+
+def _ice_by_height(table):
+    """Has an S1 table lakes' ice that is not the same at all its rows? Only there do the heights a texture's lakes can
+    stand at (snowcover.Field.lake_heights) change what the texture reads (_ice_read: rows outside them take the nearest
+    one's ice)."""
+    import snowcover
+    n = snowcover.S1_SNOW_COLS
+    return table is not None and any(r[n:] != table.rows[0][n:] for r in table.rows)
+
+
 class _Deferred(Exception):
     """A ring held back by the day's Open-Meteo weight."""
 
@@ -807,9 +824,11 @@ class SnowField:
         """(event loop) A staged update in effect: the cells gone dropped, the new tables and bin states taken, the
         ring's refresh noted. Returns the cells whose drawn table changed (the caller invalidates their renders in the
         same step: Service._publish); a cell without a table that came in or went counts beside one with wide lakes' ice,
-        the model's or the maps': how far that reaches into it depends on whether it is known (snowlook.rs wide_ice)."""
+        the model's or the maps': how far that reaches into it depends on whether it is known (snowlook.rs wide_ice). A
+        cell whose ground is another now, or came in or went, can change the heights the lakes of a texture stand at,
+        and with them the ice it reads: it counts where any ice differs by height."""
         import snowcover
-        changed, blank = [], []
+        changed, blank, ground = [], [], []
         with self.lock:
             tables = staged.get("tables", {})
             iced = {k for k, c in self.cells.items() if self._wide_ice(c.table)}
@@ -821,6 +840,8 @@ class SnowField:
                     changed.append(k)
                 elif c is not None and c.made:
                     blank.append(k)
+                if c is not None and c.pixels is not None:
+                    ground.append(k)
             for k, (table, states, z_cell, rows, made, road_next, ice) in staged.get("tables", {}).items():
                 c = self.cells.get(k)
                 if c is None:
@@ -828,7 +849,10 @@ class SnowField:
                 if not c.made and table is None:
                     blank.append(k)
                 c.states, c.z_cell, c.rows, c.made, c.road_next = states, z_cell, rows, made, road_next
+                was = c.pixels
                 c.ice, c.lakes, c.pixels = ice
+                if not _same_ground(was, c.pixels):
+                    ground.append(k)
                 if table != c.table:
                     c.table = table
                     changed.append(k)
@@ -837,6 +861,9 @@ class SnowField:
                 wrap = int(360 / CELL_DEG)
                 changed += [(ci, cj) for ci, cj in blank if any(
                     ((ci + i) % wrap, cj + j) in iced for i in (-1, 0, 1) for j in (-1, 0, 1))]
+            # (a table that is another now, or went, is named itself, and its textures are within reach of it)
+            if ground and any(_ice_by_height(c.table) for c in self.cells.values()):
+                changed += sorted(set(ground) - set(changed))
             if staged.get("done"):
                 self.refreshed[staged["ring"]] = staged["key"]
         if changed:
