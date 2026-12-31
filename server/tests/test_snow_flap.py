@@ -760,7 +760,7 @@ class DrawnFromTest(unittest.TestCase):
         """The real Connection.base_refresh of block key, listed. at: called while it is rendered, after its photo is
         written, before it is sent. fails: it raises, "early" (nothing rendered) or "late" (rendered, not sent)."""
         import asyncio
-        srv, E, tasks = self.srv, self.earthd, []
+        srv, E, tasks, raised = self.srv, self.earthd, [], []
         committed, sent = getattr(srv, "hm_committed", []), getattr(srv, "hm_sent", [])
 
         def elsewhere(*_a, **_k):
@@ -774,7 +774,7 @@ class DrawnFromTest(unittest.TestCase):
             return name
         srv.hm_committed, srv.hm_sent = [key], [key]
         srv.base_rev, srv.base_skipped, srv.base_backoff, srv.imagery = itertools.count(1), set(), {}, object()
-        srv.photo_pool, srv.block_pools = object(), None
+        srv.photo_pool, srv.block_pools, srv.hm_pool = object(), None, None
         srv._base_from_revisit, srv.base_revisit_key = (lambda *a, **k: (None, None)), (lambda *a, **k: None)
         srv._base_elsewhere, srv.base_name = elsewhere, lambda key: "hm_base"
         conn = SimpleNamespace(s=srv, base_busy=False, send=self.send, spawn=tasks.append, loop=SimpleNamespace(
@@ -782,12 +782,14 @@ class DrawnFromTest(unittest.TestCase):
         self.assertTrue(self.listed(key))
         srv.hm[key].pop("baseRetryAt", None)
         with mock.patch.object(E.fast._ef, "photo_refresh_key", lambda *a: key if key in srv.base_stale else None, create=True), \
-                mock.patch.object(E.fast, "require", lambda *a: None), mock.patch.object(E.log, "exception"):
+                mock.patch.object(E.fast, "require", lambda *a: None), mock.patch.object(
+                    E.log, "exception", lambda *_a: raised.append(sys.exc_info()[1])):
             E.Connection.base_refresh(conn, 1)
             self.assertEqual(len(tasks), 1)
             # (its steps end at once: driven to its end here, also inside the loop of a swap)
             with self.assertRaises(StopIteration):
                 tasks[0].send(None)
+        self.assertEqual([str(e) for e in raised], {None: [], "early": ["no render"], "late": ["not kept"]}[fails])
         srv.hm_committed, srv.hm_sent = committed, sent
 
     @staticmethod
@@ -830,7 +832,14 @@ class DrawnFromTest(unittest.TestCase):
         anchor.stale, anchor.stale_fresh, anchor.swap_gate = ({"id": "old"},), set(), None
         loop = asyncio.new_event_loop()
         hold, tasks = asyncio.Event(), []
-        call = lambda fn: fn() if fn is not None else None
+        wrong = []
+
+        def call(fn):       # (a check that fails in it is the test's, not a swap given up)
+            try:
+                return fn() if fn is not None else None
+            except AssertionError as e:
+                wrong.append(e)
+                raise
 
         class Inline:
             def submit(self, fn, *a):
@@ -844,7 +853,8 @@ class DrawnFromTest(unittest.TestCase):
             call(out)
             if how.startswith("late"):
                 await hold.wait()
-            return self.block(key, photo, how.endswith("failed"), **made)
+            return self.block(key, lambda: call(photo), how.endswith("failed"),
+                              **dict(made, done=lambda: call(made.get("done"))))
 
         async def wait_for(aw, timeout):
             if how.startswith("late") and not hold.is_set():
@@ -860,9 +870,9 @@ class DrawnFromTest(unittest.TestCase):
         def send(m):
             self.send(m)
             if m["type"] == "terrain_refresh":
-                self.shows((how, "staged"))
+                call(lambda: self.shows((how, "staged")))
                 call(staged)
-                self.shows((how, "sent while staged"))
+                call(lambda: self.shows((how, "sent while staged")))
             elif m["type"] == "swap_end":
                 loop.call_soon(answer)
         srv.ui_pool, srv.out_dir, srv.terrain = Inline(), "/nowhere", terrain
@@ -871,7 +881,7 @@ class DrawnFromTest(unittest.TestCase):
         conn = SimpleNamespace(s=srv, roads=SimpleNamespace(), active=1, closing=False, send=send, loop=loop,
                                veg=None, signs=SimpleNamespace(refresh=lambda: None), terrain_msg=self.terrain_msg,
                                rim_skirt=False, SWAP_BUILD_S=5.0, SWAP_COMMIT_S=5.0,
-                               _block_digest=lambda info: how == "same" or info["base"])
+                               _block_digest=lambda info: how == "same" or info["ter"])
 
         async def run():
             ok = await self.earthd.Connection.stale_swap(conn, anchor, {"id": "old"}, 0.0)
@@ -887,6 +897,8 @@ class DrawnFromTest(unittest.TestCase):
                 ok = loop.run_until_complete(run())
         finally:
             loop.close()
+        if wrong:
+            raise wrong[0]
         self.assertEqual(ok, how in ("committed", "same"))
         self.assertEqual(srv.hm[key]["ter"] == old["ter"], how != "committed", "the block the mod shows")
         self.shows(how)
@@ -1331,7 +1343,7 @@ class DrawnFromTest(unittest.TestCase):
                 if self.listed(key) and key not in before and not self.drawn[key].short:
                     self.assertNotEqual(tuple(self.whole(key).sig), tuple(self.drawn[key].sig),
                                         (*why, key, "listed, but its spec is the one it has"))
-        for seed in range(32):
+        for seed in range(96):
             rnd = random.Random(7280 + seed)
             name = rnd.choice(sorted(shares))
             self.share, self.down = shares[name], set()
@@ -1371,6 +1383,7 @@ class DrawnFromTest(unittest.TestCase):
                 elif do == "swap":
                     key, how = rnd.choice(self.BLOCKS), rnd.choice(self.HOW)
                     before = {k for k in keys if self.listed(k)}
+                    waited = key in before
                     down = set(rnd.sample(("east", "west"), rnd.choice((0, 0, 1, 2))))
                     steps_at = {"out": lambda: self.away(*down)}
                     when = rnd.choice((None, None, "photo", "staged", "late"))
@@ -1403,7 +1416,7 @@ class DrawnFromTest(unittest.TestCase):
                         self.assertTrue(key not in before or self.listed(key), (seed, name, n, how, when, key, "its place"))
                     no_more((seed, name, n, how, when, act), before)
                     steps["swapped" if how == "committed" else "swap given up"] += 1
-                    steps["listed by a swap"] += self.listed(key) and key not in before
+                    steps["listed by a swap"] += self.listed(key) and not waited
                 elif do == "refresh":       # (one block's photo, as listed for its imagery: sent, or it fails)
                     key, fails = rnd.choice(self.BLOCKS), rnd.choice((None, None, "early", "late"))
                     before = {k for k in keys if self.listed(k)} | {key}
@@ -1480,11 +1493,13 @@ class DrawnRecordTest(_ServerCase):
                     # (the part is back: the probe's look)
                     self.now, ck = whole, self.s.far_ck(self.a.id, second.key)
                     self.s.tiles.clear()
-                    self.s.tiles[ck] = info
+                    self.s.tiles[ck], self.s.anchors[self.a.id] = info, self.a
                     asked = []
                     self.s._snow_probe_at = 0.0
                     self.s.loop = SimpleNamespace(is_closed=lambda: False, run_in_executor=self.at_once)
-                    with mock.patch.object(earthd.Server, "far_stale", lambda s, ck, *a, **k: asked.append(ck)):
+                    with mock.patch.multiple(earthd.Server, far_snow=lambda s, *a: self.now,    # (as the probe calls it)
+                                             far_stale=lambda s, ck, *a, **k: asked.append(ck)), \
+                            mock.patch.object(snowcover, "ON", True):
                         self.s.snow_short_probe()
                     self.assertEqual(asked, [] if kept else [ck])
 
@@ -1503,7 +1518,7 @@ class DrawnRecordTest(_ServerCase):
             s._base_snow_note(s.base_name(key, 3), 0, None)
             s.note_base(key, s.base_name(key, 3))
         s.hm_committed.append(keys[1])
-        with mock.patch.object(earthd, "HM_CACHE", 1), mock.patch.object(s, "remove_off_loop", list):
+        with mock.patch.object(earthd, "HM_CACHE", 1), mock.patch.object(s, "remove_off_loop", lambda *a, **k: None):
             s.evict_heightmaps()
         self.assertEqual((list(s.photo_shown), list(s.base_snow_gens)), ([keys[1]], [s.base_name(keys[1], 3)]))
         s.hm.clear()
@@ -1512,6 +1527,7 @@ class DrawnRecordTest(_ServerCase):
         s.hm[kept] = {"base": "b", "heightmap": "y.png", "ter": "y.ter"}
         s.note_base(kept, "b")
         s.hm_committed.clear()
+        s.anchors.update({aid: self.a, other.id: other})
         s.prune(other.id)
         self.assertNotIn(aid, s.anchors)
         self.assertEqual((list(s.photo_shown), list(s.base_snow_gens)), ([kept], []))
