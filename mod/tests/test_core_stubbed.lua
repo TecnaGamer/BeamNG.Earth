@@ -1352,8 +1352,17 @@ core.reconnect()
 T.check(core.cacheState() == nil and not core.cacheClear(), 'disconnected: numbers gone, no request sent')
 do
   local n = #received('hello')
+  local sea = require('beamngEarth/sea')
+  local realForget, realOnIce, forgot, iced = sea.forgetIce, sea.onIce, 0, nil
+  sea.forgetIce = function() forgot = forgot + 1; return realForget() end
+  sea.onIce = function(msg) iced = msg end
   T.check(pumpUntil(function() return #received('hello') > n end, 10), 'reconnect sends a new hello')
   local h = received('hello')[#received('hello')]
+  T.check(forgot == 1, 'a new connection drops the last server\'s lake ice: ' .. forgot)
+  T.check(h.seaIce == 1, 'hello says it can draw lake ice near the car')
+  core._netHandle({ type = 'sea_ice', anchorId = 1, v = 1, tiles = {} })
+  T.check(iced and iced.v == 1, 'a sea_ice message reaches sea.lua')
+  sea.forgetIce, sea.onIce = realForget, realOnIce
   T.check(h.streamLease == 1 and h.leaseId == 'game-owner' and h.leaseSession == 'traffic-reload',
     'reconnect names the same game resource owner')
   T.check(h.slotSession == 'traffic-reload' and type(h.slotsHeld) == 'table' and type(h.held) == 'table',
