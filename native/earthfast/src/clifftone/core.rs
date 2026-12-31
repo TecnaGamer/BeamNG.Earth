@@ -69,6 +69,18 @@ pub fn project(
     weight: &[f64],
     layer: Layer<'_>,
 ) -> Option<Paint> {
+    project_typed(photo, target, weight, layer, false, false)
+}
+
+/// Preserve the original operand precision before mixing with the RGB channels.
+pub fn project_typed(
+    photo: &[[f64; 3]],
+    target: &[[f64; 3]],
+    weight: &[f64],
+    layer: Layer<'_>,
+    single_weight: bool,
+    single_up: bool,
+) -> Option<Paint> {
     let n = weight.len();
     let values = match layer {
         Layer::Wall { bands, .. } => bands,
@@ -86,12 +98,30 @@ pub fn project(
                 let tint = target[i].map(|c| c * bands[i]);
                 (w, f64::balance(tint, 255. / factor, None))
             }
-            Layer::Cut { up } => (w * ((0.59 - up[i]) / 0.28).clamp(0.12, 1.), target[i]),
+            Layer::Cut { up } => {
+                let ramp = if single_up {
+                    ((0.59 - up[i] as f32) / 0.28).clamp(0.12, 1.) as f64
+                } else {
+                    ((0.59 - up[i]) / 0.28).clamp(0.12, 1.)
+                };
+                let gain = if single_weight && single_up {
+                    (w as f32 * ramp as f32) as f64
+                } else {
+                    w * ramp
+                };
+                (gain, target[i])
+            }
+        };
+        let single_gain = single_weight && (matches!(layer, Layer::Wall { .. }) || single_up);
+        let photo_gain = if single_gain {
+            (1_f32 - gain as f32) as f64
+        } else {
+            1. - gain
         };
         let mut rgba = [255.; 4];
         for j in 0..3 {
             // Keep the products separate. Retain NaNs for the caller’s byte cast.
-            rgba[j] = (photo[i][j] * (1. - gain) + gain * rgb[j])
+            rgba[j] = (photo[i][j] * photo_gain + gain * rgb[j])
                 .round_ties_even()
                 .clamp(0., 255.);
         }

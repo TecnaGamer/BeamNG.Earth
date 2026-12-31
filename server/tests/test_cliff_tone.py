@@ -56,3 +56,12 @@ class CliffTone(unittest.TestCase):
         with patch.object(fast._ef, "CLIFF_TONE_ABI", 0):
             with self.assertRaises(fast.NativeMissing):
                 cliffcolors.rock_tint(np.ones((2, 3)))
+
+    def test_single_precision_lip_before_rounding(self):
+        up = np.array([.45], np.float32)
+        photo = np.zeros((1, 3))
+        target = np.full((1, 3), 101.)
+        gain = np.clip((.59 - up) / .28, .12, 1.)
+        colors, _ = fast._ef.cliff_tone(photo, target, np.ones(1), up.astype(float), None, True, True)
+        np.testing.assert_array_equal(colors[:, :3], np.rint(gain[:, None] * target))
+        self.assertEqual(colors[0, 0], 50.)
