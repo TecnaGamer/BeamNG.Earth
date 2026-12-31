@@ -474,6 +474,22 @@ def _within(a, b):
     return on(a[:1]) and on(a)              # (nearly all of them lie apart from their first point on)
 
 
+_LAID = {}              # {(id of a line, of another or None): (the lines, weakly, what was made of them)}: _looked
+
+
+def _looked(a, b, make):
+    """make() of one line of a map cell or of two, once: a bridge is looked at again from each of its ends, with the same ones round it"""
+    key, lines = (id(a), None if b is None else id(b)), (a,) if b is None else (a, b)
+    got = _LAID.get(key)
+    if got is None or any(w() is not ln for w, ln in zip(got[0], lines)):
+        if not all(hasattr(ln, "dtype") for ln in lines):
+            return make()
+        if len(_LAID) > WHOSE_MOST:
+            _LAID.clear()
+        got = _LAID[key] = tuple(map(weakref.ref, lines)), make()
+    return got[1]
+
+
 def _once(line, bridges):
     """bridges with one copy of each: line's own where it is one of them, else the longest"""
     import numpy as np
@@ -482,13 +498,15 @@ def _once(line, bridges):
         return bridges
     ls = [np.asarray(b, np.float64)[:, :2] for b in bridges]
     me = np.asarray(line, np.float64)[:, :2]
-    lo, hi = np.array([b.min(0) for b in ls]), np.array([b.max(0) for b in ls])
+    box = np.array([_looked(b, None, lambda: (*ln.min(0).tolist(), *ln.max(0).tolist())) for b, ln in zip(bridges, ls)], np.float64)
+    lo, hi = box[:, :2], box[:, 2:]
     size = (hi - lo).sum(1)
     inside = ((lo[:, None] > lo - SAME_M) & (hi[:, None] < hi + SAME_M)).all(2)    # [i, j]: i's box in j's
     np.fill_diagonal(inside, False)
     drop = set()
     for i, j in zip(*np.nonzero(inside)):
-        if i in drop or j in drop or len(ls[i]) < 2 or len(ls[j]) < 2 or not _within(ls[i], ls[j]):
+        if i in drop or j in drop or len(ls[i]) < 2 or len(ls[j]) < 2 or not _looked(
+                bridges[i], bridges[j], lambda: _within(ls[i], ls[j])):
             continue
         if ls[i].shape == ls[j].shape and np.array_equal(ls[i], ls[j]):
             continue                    # (equal copies: Earth knows them)
@@ -829,11 +847,16 @@ def _joint():
     def trusted_under(pt, u, half_over, z_at):
         # (asked for the road under a motorway's bridge, which was dug down to the mean of the ground 30-90 m before it and behind it,
         # however high the bridge: into the cutting of another motorway past it, Los Angeles. Its own height, less what the bridge needs)
-        if "_lower_underpasses" in getattr(z_at, "__qualname__", ""):
+        asks = getattr(z_at, "__qualname__", "")
+        if "_lower_underpasses" in asks:
             return None
         if getattr(_who, "pts", None) is not None:
             _who.pts.append(np.asarray(pt, np.float64)[:2])
-        return under(pt, u, half_over, z_at)
+        if getattr(_who, "region", None) is None or not asks.endswith((".zat", "._z_raw")):
+            return under(pt, u, half_over, z_at)
+        # (by the bare ground: the same street under the same bridge, asked again in each region it is in)
+        return _kept(_who.region[0], "_smooth_trusted", (*map(float, pt[:2]), *map(float, u[:2]), float(half_over)),
+                     lambda: under(pt, u, half_over, z_at))
 
     def solve_(deck, low, *a, **k):
         pts = getattr(_who, "pts", None)
@@ -1037,6 +1060,10 @@ GROUND_RUN = 0.06       # ... and a road on the ground, to a bridge
 GROUND_UP_M = 2.5       # m a joint on the ground is raised for that at most
 JOINT_ROUNDS = 6                        # bridges one after another that is followed over
 WORK_X = 4                              # times Earth's limit of the work for one region
+FITS_M = 1e-6           # m: heights that keep a chain's limits to this keep them
+FOUND = 2               # the last heights found of a chain that are tried again
+NEXT_ROUNDS = 2         # joints from those that changed to those solved with them, at the most ...
+NEXT_SHARE = 0.6        # ... and the share of all of them past which these are asked at once
 
 
 def _solver():
@@ -1097,6 +1124,14 @@ def _solver():
             at = {i: m for m, i in enumerate(ns)}
             yield ns, [(at[c[0]], c[1], at[c[2]], *c[3:]) for c in by.get(t, ())]
 
+    class Unsure(Exception):
+        """the solver has no answer where heights were found that keep every limit (it stops on rounding)"""
+
+    def asked(mine, cp):
+        """what tells one question about a group of chains from another"""
+        return tuple((id(c["t"]), id(c.get("w")), *(None if c.get(b) is None else hash(np.asarray(c[b], np.float64).tobytes())
+                                                    for b in ("lo", "hi"))) for c in mine), tuple(cp)
+
     def exact(chains, couplings, info, a=(), k={}):
         """the solve, each group of chains that hang together by itself and once: most questions about a region change one of them, and
         a big interchange was solved whole a thousand times"""
@@ -1104,14 +1139,16 @@ def _solver():
         info.clear()
         for ns, cp in groups(len(chains), couplings):
             mine = [chains[n] for n in ns]
-            key = tuple((id(c["t"]), id(c.get("w")), *(None if c.get(b) is None else hash(np.asarray(c[b], np.float64).tobytes())
-                                                       for b in ("lo", "hi"))) for c in mine), tuple(cp)
+            key = asked(mine, cp)
             got = None if memo is None else memo.get(key)
             if got is None:
                 one = {}
                 try:
                     got = in_units(mine, cp, one, a, k), one, mine
+                    found(mine, got[0])
                 except cw.SolveFailure as e:
+                    if (_who.__dict__.get("told") or {}).get(key):
+                        raise Unsure from e
                     got = e.with_traceback(None), one, mine
                 if memo is not None:
                     memo[key] = got
@@ -1170,11 +1207,95 @@ def _solver():
         free = hi - lo > 1e-6
         return dict(c, lo=np.where(free, -np.inf, lo), hi=np.where(free, np.inf, hi))
 
+    def found(mine, zs):
+        """keeps the heights of chains that were found together, the last few of each"""
+        for c, z in zip(mine, zs) if _who.__dict__.get("heights") is not None else ():
+            _who.heights.setdefault(id(c["t"]), (c["t"], deque(maxlen=FOUND)))[1].appendleft(np.asarray(z, np.float64))
+
+    def bounds(c):
+        """(lo, hi) of a chain as arrays"""
+        return (np.full(len(c["t"]), v) if c.get(b) is None else np.asarray(c[b], np.float64) for b, v in (("lo", -np.inf), ("hi", np.inf)))
+
+    def tells(mine, cp):
+        """whether a group of chains has an answer, as far as that is seen without solving it: where heights found before still fit, or
+        do with those chains that changed and the next ones solved anew between the others as they lie, it has one; where these have none
+        by themselves, all of them have none. None: only the solver can tell"""
+        had = _who.__dict__.get("heights")
+        if not had:
+            return None
+        zs, free = [], set()
+        for n, c in enumerate(mine):
+            lo, hi = bounds(c)
+            all_ = had.get(id(c["t"]), (None, ()))[1]
+            z = next((z for z in all_ if (z >= lo - FITS_M).all() and (z <= hi + FITS_M).all()), None)
+            if z is None:
+                free.add(n)
+            zs.append(z)
+        by = {}
+        for a, i, b, j, kind, v in cp:
+            by.setdefault(a, set()).add(b)
+            by.setdefault(b, set()).add(a)
+            if zs[a] is not None and zs[b] is not None:
+                gap = zs[a][i] - zs[b][j] - v
+                if gap < -FITS_M or kind == "eq" and gap > FITS_M:
+                    free |= {a, b}
+        size, most = [len(c["t"]) for c in mine], NEXT_SHARE * sum(len(c["t"]) for c in mine)
+        for _ in range(NEXT_ROUNDS if free else 0):
+            free |= {m for n in free for m in by.get(n, ())}
+            if sum(size[n] for n in free) > most:
+                return None
+            ns = sorted(free)
+            at, own, tied = {n: m for m, n in enumerate(ns)}, [], {}
+            for a, i, b, j, kind, v in cp:
+                if a in at and b in at:
+                    own.append((at[a], i, at[b], j, kind, v))
+                elif a in at:
+                    tied.setdefault(a, []).append((i, zs[b][j] + v, True, kind == "eq"))
+                elif b in at:
+                    tied.setdefault(b, []).append((j, zs[a][i] - v, kind == "eq", True))
+            some = [mine[n] for n in ns]
+            held = []
+            for n, c in zip(ns, some):
+                lo, hi = map(np.array, bounds(c))
+                for i, z, up, down in tied.get(n, ()):
+                    lo[i] = max(lo[i], z) if up else lo[i]
+                    hi[i] = min(hi[i], z) if down else hi[i]
+                held.append(dict(c, lo=lo, hi=np.where((lo > hi) & (lo < hi + FITS_M), lo, hi)))
+            for q in (held, some):
+                info = {}
+                try:
+                    got = real(q, own, diagnostics=info)
+                except cw.SolveFailure:
+                    if q is some and info.get("infeasible"):
+                        return False
+                else:
+                    if q is held:
+                        for n, z in zip(ns, got):
+                            zs[n] = z
+                        found(mine, zs)
+                        return True
+        return None if free else True
+
     def fails(chains, couplings=()):
-        try:
-            exact(chains, couplings, {})
-        except cw.SolveFailure:
-            return True
+        """have the chains no answer together? Most of what is asked about a region is only this, and of chains few of which changed
+        since the last time (tells): in the middle of Tokyo two of three seconds the solver took went into heights nobody used"""
+        said, left = _who.__dict__.get("told"), []
+        for ns, cp in groups(len(chains), couplings) if said is not None else ():
+            mine = [chains[n] for n in ns]
+            key = asked(mine, cp)
+            got = _who.answers.get(key)
+            if got is None and key not in said:
+                said[key] = tells(mine, cp)
+            yes = said[key] if got is None else not isinstance(got[0], cw.SolveFailure)
+            if yes is False:
+                return True
+            if yes is None:
+                left.append((mine, cp))
+        for mine, cp in left if said is not None else ((chains, couplings),):
+            try:
+                exact(mine, cp, {})
+            except cw.SolveFailure:
+                return True
         return False
 
     def eased(c):
@@ -1670,11 +1791,16 @@ def _solver():
         return least(order[:some], lambda out: fails(*without(out, ch, cp)))
 
     def solve(chains, couplings=(), *a, diagnostics=None, **k):
-        was, _who.answers = _who.__dict__.get("answers"), {}
+        was = [_who.__dict__.get(what) for what in ("answers", "heights", "told")]
         try:
-            return answer(chains, couplings, {} if diagnostics is None else diagnostics, a, k)
+            for quick in (True, False):
+                _who.answers, _who.heights, _who.told = {}, {} if quick else None, {} if quick else None
+                try:
+                    return answer(chains, couplings, {} if diagnostics is None else diagnostics, a, k)
+                except Unsure:          # (all over again then, each question to the solver)
+                    log.debug("smoothroads: no answer from the solver where there is one")
         finally:
-            _who.answers = was
+            _who.answers, _who.heights, _who.told = was
 
     def answer(chains, couplings, info, a, k):
         chains = [settled(floored(c)) for c in known(chains)]
@@ -1894,7 +2020,7 @@ def _banks():
         px = pad / max(0.05, dmath.cos(math.radians(la)))
         out = {}
         for k in sorted(set(mapcells.cells_for_bbox(la - pad, lo - px, la + pad, lo + px)), key=str):
-            for q in pl._cw_cell_parts(k):
+            for q in _parts_at(pl, pl._cw_cell_parts(k), pt - grading.CW_MARGIN_M, pt + grading.CW_MARGIN_M):
                 if (np.abs(q[1] - pt) <= grading.CW_MARGIN_M).all(1).any():
                     out.setdefault(q[0], q)
         return out
@@ -1922,7 +2048,7 @@ def _banks():
                 look |= {(i, t) for i in mine for t in (0, -1)}
                 for i, t in sorted(look):
                     e = parts[i][1][t]
-                    if (i not in mine and (not parts[i][2] or (dnp.hypot(*(ends - e).T) <= cw.TOUCH_M).sum() > 1)
+                    if (i not in mine and (not parts[i][2] or len(_within_m(ends, e, cw.TOUCH_M)) > 1)
                             or any(dnp.hypot(*(e - b)) < 1.0 for b in been)):
                         continue
                     been.append(e)
@@ -1971,16 +2097,31 @@ def _banks():
             out[a:b] = np.where(u < 1.0, near + (OVER_M - OVER_END_M) * u, far)
         return out
 
-    def sample_(*a, **k):
-        got = sample(*a, **k)
+    def sample_(parts, order, *a, **k):
+        """(Neighbouring cells' regions overlap: most of their chains are the same, so what is known of one is looked up once a planner)"""
         reg = getattr(_who, "region", None)
-        if reg:
-            _who.table.setdefault("nodes", {})[id(got[0])] = got[0], np.concatenate(
-                [got[0][:0], *(np.asarray(a[0][i][1], np.float64)[:, :2] for i, _r in a[1])])
-        _who.floor = floor_of(got[0], np.asarray(got[3], bool)) if reg else None
-        _who.along = (_streets_under(reg[0], *a[:2], got), got[0], np.asarray(got[3], bool),
-                      np.array([grading._cw_level(q) for q in a[0]], np.float64)[np.asarray(got[2], np.int64)]) if reg else (None,) * 4
+        if not reg:
+            _who.floor, _who.along = None, (None,) * 4
+            return sample(parts, order, *a, **k)
+        h = hashlib.blake2b(repr((order, a, k)).encode(), digest_size=16)
+        for q in parts:
+            h.update(repr((q[0], *map(str, q[2:]))).encode())
+            h.update(np.asarray(q[1], np.float64).tobytes())
+
+        def make():
+            got = sample(parts, order, *a, **k)
+            br = np.asarray(got[3], bool)
+            return got, z_raw(reg[0], got[0]), floor_of(got[0], br), (_streets_under(reg[0], parts, order, got), got[0], br, np.array(
+                [grading._cw_level(q) for q in parts], np.float64)[np.asarray(got[2], np.int64)])
+        got, raw, _who.floor, _who.along = _kept(reg[0], "_smooth_along", h.digest(), make)
+        _who.table.setdefault("raw", {})[id(got[0])] = got[0], raw
+        _who.table.setdefault("nodes", {})[id(got[0])] = got[0], np.concatenate(
+            [got[0][:0], *(np.asarray(parts[i][1], np.float64)[:, :2] for i, _r in order)])
         return got
+
+    def _z_raw(self, p):
+        had = (getattr(_who, "table", None) or {}).get("raw", {}).get(id(p))
+        return had[1] if had is not None and had[0] is p else z_raw(self, p)
 
     def weights_(*a, **k):
         w = np.asarray(weights(*a, **k), np.float64).view(Weights)
@@ -2218,11 +2359,11 @@ def _banks():
             if off > 1.0:
                 return off
         return seg_dist(line, p)
-    cell_parts, z_at, cluster, seg_dist = cls._cw_cell_parts, cls._cw_z_at, cls._cw_cluster_solve, grading._seg_dist
+    cell_parts, z_at, cluster, seg_dist, z_raw = cls._cw_cell_parts, cls._cw_z_at, cls._cw_cluster_solve, grading._seg_dist, cls._z_raw
     sample, weights, branch_ties, grading._seg_dist = cw.sample, cw.weights, cw.branch_ties, _seg_dist
     cw.sample, cw.weights, cw.branch_ties = sample_, weights_, branch_ties_
     cls._cw_region_calc, cw.chains = _cw_region_calc, chains_
-    cls._cw_cell_parts, cls._cw_z_at, cls._cw_cluster_solve = _cw_cell_parts, _cw_z_at, _cw_cluster_solve
+    cls._cw_cell_parts, cls._cw_z_at, cls._cw_cluster_solve, cls._z_raw = _cw_cell_parts, _cw_z_at, _cw_cluster_solve, _z_raw
 
 
 # ---- 11. the streets under a motorway's bridges ------------------------------------------------------------------------------
@@ -2245,16 +2386,13 @@ def _streets_under(pl, parts, order, got):
 
     def streets(k):
         if k not in table:
-            c, had = pl._cell_enu(k), pl.__dict__.setdefault("_smoothroads_streets", {})
-            if str(k) not in had or had[str(k)][0] is not c:
+            c = pl._cell_enu(k)
+            if "_smooth_streets" not in c:
                 rows = [np.asarray(ln, np.float64)[:, :2] for ln, _h, cl in c["ground"]
                         if len(ln) > 1 and cw.family(cl) is None and cl not in xs.PATHS and cl not in grading.UNGRADED]
-                if len(had) > 256:
-                    had.clear()
-                had[str(k)] = c, (
-                    rows, np.array([ln.min(0) for ln in rows]).reshape(-1, 2), np.array([ln.max(0) for ln in rows]).reshape(-1, 2),
-                    np.array([ln[[0, -1]] for ln in rows]).reshape(-1, 2, 2), np.asarray(c["ends"], np.float64).reshape(-1, 2), c["bridges"])
-            table[k] = had[str(k)][1]
+                c["_smooth_streets"] = (rows, np.array([[*ln.min(0), *ln.max(0)] for ln in rows]).reshape(-1, 4).T, np.array(
+                    [ln[[0, -1]] for ln in rows]).reshape(-1, 2), np.asarray(c["ends"], np.float64).reshape(-1, 2), c["bridges"])
+            table[k] = c["_smooth_streets"]
         return table[k]
 
     def touching(e):
@@ -2263,10 +2401,11 @@ def _streets_under(pl, parts, order, got):
         if (at := (float(e[0]), float(e[1]))) not in had:
             had[at] = []
             for k in _cells_at(pl, e - 3.0, e + 3.0):
-                rows, _lo, _hi, tips, _ends, _bridges = streets(k)
-                for n in np.flatnonzero((dnp.hypot(*(tips - e).transpose(2, 0, 1)) < grading.APPROACH_TOUCH_M).any(1)) if len(rows) else ():
+                rows, _box, tips, _ends, _bridges = streets(k)
+                for n in sorted(set((_within_m(tips, e, grading.APPROACH_TOUCH_M, True) // 2).tolist())):
                     q = rows[n]
-                    had[at].append((len(q), tips[n].ravel().tolist(), q[-1] if dnp.hypot(*(q[0] - e)) < dnp.hypot(*(q[-1] - e)) else q[0], _run(q)))
+                    had[at].append((len(q), tips[2 * n:2 * n + 2].ravel().tolist(),
+                                    q[-1] if dnp.hypot(*(q[0] - e)) < dnp.hypot(*(q[-1] - e)) else q[0], _run(q)))
         return had[at]
 
     def on_from(ln, at):
@@ -2322,10 +2461,10 @@ def _streets_under(pl, parts, order, got):
                 out.append(dict(at=np.array([int(np.argmin(dnp.hypot(*(xy - e).T)))]), z=z, clear=0.0, ends=[]))
         lo, hi = ln.min(0) - 2.0, ln.max(0) + 2.0
         cells, near = [streets(k) for k in _cells_at(pl, lo, hi)], []
-        for rows, a, b, _tips, _ends, _bridges in cells:
-            near += [rows[m] for m in np.flatnonzero((a <= hi).all(1) & (b >= lo).all(1))] if len(rows) else []
+        for rows, box, _tips, _ends, _bridges in cells:
+            near += [rows[m] for m in np.flatnonzero((box[0] <= hi[0]) & (box[1] <= hi[1]) & (box[2] >= lo[0]) & (box[3] >= lo[1]))]
         # (an end from which another bridge goes on is no abutment: a street there passes under the bridge)
-        ends = np.concatenate([c[4] for c in cells])
+        ends = np.concatenate([c[3] for c in cells])
         free = [(dnp.hypot(*(ends - e).T) < cw.TOUCH_M).sum() == (dnp.hypot(*(ends - e).T) < 0.02).sum() and not (
             0 <= m < len(order) and parts[order[m][0]][2]) for e, m in ((ln[0], n + 1 if back else n - 1), (ln[-1], n - 1 if back else n + 1))]
         clear = ROOM_M + roads.deck_depth(roads.geom_span([ln])) + grading.ROAD_LIFT
@@ -2358,7 +2497,7 @@ def _streets_under(pl, parts, order, got):
                     d = dnp.hypot(*(xy[own] - q).T)
                     out.append(dict(at=own[d <= max(float(d.min()), STREET_HALF_M)], z=z, clear=clear if short else 0.0, ends=[]))
         # (and the bridges of streets under it)
-        rows, level = [b for c in cells for b in c[5]], grading._cw_level(parts[i])
+        rows, level = [b for c in cells for b in c[4]], grading._cw_level(parts[i])
         low = [b for b in _levels(pl, rows, rows) if b[2] < level and cw.family(b[1]) is None]
         was, _who.asks = getattr(_who, "asks", False), True
         try:
@@ -2425,25 +2564,34 @@ def _street_up(row, solved, box):
     solved ones [(xy, z, on a bridge)] it leads onto (box: the low and the high corner of each)"""
     import grading
     import numpy as np
+    if not row["ends"] or not solved:
+        return 0.0
     table = getattr(_who, "table", None)
-    met = {} if table is None else table.setdefault("met", {})      # (the same ends and chains again at each step of a region's solve)
-    up, ends = 0.0, np.array([e for e, _m, _g in row["ends"]], np.float64).reshape(-1, 1, 2)
-    for n, i in np.argwhere(((box[None, :, :2] <= ends + 3.0) & (box[None, :, 2:] >= ends - 3.0)).all(2)).tolist():
-        (e, m, ground), (xy, z, br) = row["ends"][n], solved[i]
-        key = float(e[0]), float(e[1]), id(xy)
-        if key not in met:
-            d = dnp.hypot(*(xy - e).T)
-            met[key] = int(np.argmin(d)), float(d.min())
-        j, off = met[key]
-        lift = float(z[j]) - ground
-        if off > 3.0 or lift < grading.APPROACH_MIN_LIFT:
-            continue
-        if 0 < j < len(xy) - 1 and br[j - 1:j + 2].all():
-            continue            # (streets that meet under a bridge do not lead onto it: each round it went up by itself, 21 m in Dubai)
-        steep = grading.APPROACH_GRADE if br[max(j - 1, 0):j + 2].any() else STREET_GRADE
-        run = float(np.clip(lift * math.pi / 2 / steep, grading.JUNCTION_TAPER_M, grading.APPROACH_MAX_RUN))
-        if m < run:
-            up = max(up, lift / 2 * (1 + dmath.cos(math.pi * m / run)))
+    # (the same ends and chains again at each step of a region's solve: which of the ends lie on which chain, and where on it)
+    _row, met = ({} if table is None else table.setdefault("met", {})).setdefault(id(row), (row, {}))
+    new = [i for i, q in enumerate(solved) if id(q[0]) not in met]
+    if new:
+        met.update((id(solved[i][0]), []) for i in new)
+        ends, at = np.array([e for e, _m, _g in row["ends"]], np.float64).reshape(-1, 1, 2), box[new]
+        for n, i in np.argwhere(((at[:, :2] <= ends + 3.0) & (at[:, 2:] >= ends - 3.0)).all(2)).tolist():
+            xy = solved[new[i]][0]
+            d = dnp.hypot(*(xy - ends[n, 0]).T)
+            j = int(np.argmin(d))
+            if d[j] <= 3.0:
+                met[id(xy)].append((n, j))
+    up = 0.0
+    for xy, z, br in solved:
+        for n, j in met[id(xy)]:
+            _e, m, ground = row["ends"][n]
+            lift = float(z[j]) - ground
+            if lift < grading.APPROACH_MIN_LIFT:
+                continue
+            if 0 < j < len(xy) - 1 and br[j - 1:j + 2].all():
+                continue        # (streets that meet under a bridge do not lead onto it: each round it went up by itself, 21 m in Dubai)
+            steep = grading.APPROACH_GRADE if br[max(j - 1, 0):j + 2].any() else STREET_GRADE
+            run = float(np.clip(lift * math.pi / 2 / steep, grading.JUNCTION_TAPER_M, grading.APPROACH_MAX_RUN))
+            if m < run:
+                up = max(up, lift / 2 * (1 + dmath.cos(math.pi * m / run)))
     return up
 
 
@@ -4689,6 +4837,14 @@ def _unranked(p, own):
     seg = own[1:] | own[:-1]
     at = [0, *(np.flatnonzero(np.diff(seg)) + 1).tolist(), len(seg)]
     return [_piece(p, a, b, grading.GRADE_RANK_NONE if seg[a] else p.rank) for a, b in zip(at, at[1:])]
+
+
+def _within_m(pts, e, r, less=False):
+    """which of the points lie within r m of e (less: nearer than that). Of thousands of them the few near it both ways first"""
+    import numpy as np
+    n = np.flatnonzero((np.abs(pts[:, 0] - e[0]) < r + 0.01) & (np.abs(pts[:, 1] - e[1]) < r + 0.01))
+    d = dnp.hypot(*(pts[n] - e).T)
+    return n[d < r if less else d <= r]
 
 
 def _run(line):

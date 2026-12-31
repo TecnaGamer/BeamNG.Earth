@@ -113,11 +113,11 @@ def weight(n, **own):
 tags = itertools.count()
 
 
-def chain(z, floor=None):
-    lo = np.full(5, -np.inf)
+def chain(z, floor=None, n=5):
+    lo = np.full(n, -np.inf)
     if floor is not None:
         lo[2] = floor
-    return dict(t=np.full(5, z), w=np.ones(5), grade=0.06, K=25.0, lo=lo, hi=np.full(5, np.inf), tag=next(tags))
+    return dict(t=np.full(n, z), w=np.ones(n), grade=0.06, K=25.0, lo=lo, hi=np.full(n, np.inf), tag=next(tags))
 
 
 seen, hard = [], True
@@ -158,7 +158,7 @@ z = cw.solve([dict(c, lo=np.r_[1.0, np.full(len(c["t"]) - 1, -np.inf)], hi=np.r_
              [(0, 0, n, 0, "eq", 0.0) for n in (1, 2, 3)], diagnostics={})
 check("of ramps that cannot all fit the shortest give way, no more than it takes", sorted(q[0] for q in fx._who.ordinary) == [2.0, 4.0])
 fx._who.ordinary = []
-z = cw.solve([dict(chain(0.0), forks=True) for _ in range(3)],
+z = cw.solve([dict(chain(0.0, n=41), forks=True) for _ in range(3)],
              [(0, 0, 1, 0, "eq", 0.0), (0, 5, 1, 5, "ge", 6.0), (0, 40, 2, 40, "ge", 6.0)], diagnostics={})
 left = {c[2]: c[5] for c in seen[-1] if c[4] == "ge"}
 check("a road over another right past their fork parts from it as far as it can, the others keep their height", 2.0 < left[1] <= 2.4 and left[2] == 6.0)
@@ -166,7 +166,7 @@ check("a road over another right past their fork parts from it as far as it can,
 # bridges in each other's way are built lower alike, before one gives up all of it
 def beside_(y, n=41):
     w = weight(n, streets=None, floor=None, br=np.ones(n, bool), xy=np.stack([np.arange(n) * 4.0, np.full(n, y)], axis=1))
-    return dict(chain(0.0), forks=True, w=w)
+    return dict(chain(0.0, n=n), forks=True, w=w)
 
 
 for seven, want in ((8.5, 6.1), (6.9, 6.1), (6.2, 6.2)):
@@ -570,7 +570,7 @@ def way(xy, br, level, streets=()):
 
 
 r_was, sys.modules["roads"] = sys.modules["roads"], types.SimpleNamespace(
-    deck_depth=lambda span: 1.0, geom_span=lambda lines: 30.0,
+    deck_depth=lambda span: 1.0, geom_span=lambda lines: 30.0, FACTS_SHORT_S=10.0,
     _crossings_by=lambda tun, lines: [[(0, 120.0, np.array([120.0, 0.0]))] if abs(ln[0, 0] - 120.0) < 1 else [] for ln in lines])
 sys.modules["grading"].CW_HEADROOM_M, sys.modules["grading"].ROAD_LIFT, cw.COUPLE_M = 6.0, 0.0, 1.0
 sys.modules["grading"]._cw_level = lambda q: q[5]
