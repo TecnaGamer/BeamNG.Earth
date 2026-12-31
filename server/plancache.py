@@ -216,6 +216,9 @@ def for_grader(cache_dir, grader, widths, wet):
     instead of planning again."""
     md = getattr(grader, "md", None)
     signature = f"w{int(widths is not None)}s{int(wet is not None)}"
+    import grading
+    if grading.PROFILE_ZOOM != 16:
+        signature += f"z{grading.PROFILE_ZOOM}"
     import drivefeat
     if drivefeat.ENDS and getattr(getattr(grader, "store", None), "roadend_urban", None) is None:
         signature += "u0"       # (road ends planned without the land cover's built-up streets: other circles, PR #1595)

@@ -134,7 +134,7 @@ class RoutingTableTest(unittest.TestCase):
                 self.assertNotIn(KEY, s.anchors[1].short_geo)
 
     def test_the_test_pools_line_is_kept(self):
-        src = inspect.getsource(earthd.Server.build_roads_geo)
+        src = inspect.getsource(earthd.Server._build_roads_geo)        # (build_roads_geo: our budget.rush wrapper)
         self.assertIn('pool = getattr(self, "late_pool", None) if (gx, gy) in pending and not st else None', src)
         self.assertIn('if not LIVE_LATE and getattr(anchor, "swap_gate", None) is None:', src)
 

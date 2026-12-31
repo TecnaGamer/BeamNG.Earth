@@ -497,7 +497,7 @@ class CoverMap:
         def asks(y):
             lat = imagerymod.tile_lat(z, y + 0.5)
             plan = (DRIVE_IMG_Z, ()) if self.imagery is None else self._photo_plan(im.chain if im else (), lat)
-            return demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM), plan
+            return demmod.terrain_zoom(lat), plan
         out = []
         for (hm, plan), rows in itertools.groupby(range(y0, y0 + h), key=asks):
             rows = list(rows)

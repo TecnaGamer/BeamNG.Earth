@@ -1072,6 +1072,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "队列中的瓦片会闪烁，接下来的 10 项导入按加载顺序编号。仅本次会话。",
   "settings.item.loading.name": "加载热图",
+  "settings.item.loadmap.desc": "从上方查看服务器在你前方构建的内容：根据速度和转向预测的区域，其地图单元已就绪、加载中、排队或缺失，以及就绪到多远。仅本次会话。",
+  "settings.item.loadmap.name": "加载地图",
   "settings.item.localPois.desc": "绘制地图中标注的公园外野餐桌、凉亭和篝火坑，以及路边十字架和神龛、纪念碑、徒步路标和信息牌。首次访问某地时会下载更多地图数据。",
   "settings.item.localPois.name": "步道与路边地标",
   "settings.item.lodPx.desc": "高级设置。依据远处地形切换细节时允许的最大像素跳变选择细节级别，考虑分辨率和视野。0：关闭，仅由地形细节决定（默认）。1–2：切换不明显，山地和悬崖更精细，平地较粗略、所需部件少。更高：部件更少，切换更明显。立即生效。",

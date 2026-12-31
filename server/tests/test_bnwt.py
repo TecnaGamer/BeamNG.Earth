@@ -580,7 +580,8 @@ class ContentGuard(unittest.TestCase):
     # (pmtiles.FAR). The cells without such a road are the same: 60 of 3,143 stored ones made again, byte for byte; the
     # ones with it, in an archive built before, are found (pmtiles.unplaced) and read from the tiles.
     # far is given for the roads alone: buildings and places are read as before. All three stay at 1)
-    FINGERPRINT = {("base", 1): "c03bdad4f5d28814", ("transportation", 1): "21681efda0a0265f",
+    # (2026-12-31, Map-Ahead merge: upstream's base rows above read through our _Block / _simplified)
+    FINGERPRINT = {("base", 1): "6d1f8882ba9bbac1", ("transportation", 1): "21681efda0a0265f",
                    ("buildings", 1): "f9f7f0521e5ea9f1", ("places", 1): "3ea84a3676ab14bf"}
 
     @staticmethod
@@ -592,7 +593,9 @@ class ContentGuard(unittest.TestCase):
         spec = bnwt.ARCHIVES[name]
         parts = [repr(sorted((k, overture.LAYERS[k]) for k in spec["layers"])), repr(sorted(spec.items()))]
         if spec["source"] == "parquet":
-            fns = (overture.Reader.query, overture.Reader._run, overture.Reader._plan, overture._number_rows,
+            fns = (overture.Reader.query, overture.Reader._read, overture.Reader._block, overture.Reader._block_read,
+                   overture.Reader._from_block, overture._Block, overture.Reader._run, overture.Reader._features,
+                   overture._geometry, overture._thinned, overture.Reader._plan, overture._number_rows,
                    overture.tolerant, overture.empty, overture.intersects, mg.build, mg.clip_polygon_parts,
                    mg.clip_ring, mg._clip_edge, mg.parse_wkb, mg._geom, mg._coords, mg.text_column, mg.float_column,
                    mg.bool_column, bnwtunit.unit_rows, bnwtunit.cell_layer, bnwtunit.assign)
