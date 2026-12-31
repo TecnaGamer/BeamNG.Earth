@@ -455,7 +455,7 @@ def ask(a, s):
             out[i] = "there"
         except Exception as e:
             out[i] = f"{type(e).__name__}: {e}"
-    out, all = {}, [threading.Thread(target=one, args=(i,), daemon=True) for i in range(a["n"])]
+    out, all = {}, [threading.Thread(target=one, args=(i,), daemon=not a.get("pool")) for i in range(a["n"])]
     if a.get("cancel"):
         import xproc
         end = threading.Event()
@@ -536,9 +536,9 @@ jobworker.KINDS.update(ask=ask, late=late)
         self.question(w, 2, 5)
         self.reply(w, 5)
         self.assertEqual(w.read()["ok"], {"out": ["there"]})
-        w.ask("ask", n=2, wait=0, until=2)
+        w.ask("ask", n=2, wait=0, until=2, pool=True)           # (threads that Python's own end waits for)
         [w.read() for _ in range(3)]
-        self.assertEqual(w.bye()[0], 0)                         # (its end does not wait for them)
+        self.assertEqual(w.bye()[0], 0)
 
     def test_a_cancelled_job_waits_no_longer(self):
         w = self.worker(script(self.ASK))

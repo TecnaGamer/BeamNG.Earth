@@ -737,7 +737,7 @@ def _job(head, session):
 
 
 _questions = None                   # this process's Questions, from main's start on
-_bring_cells = None                 # (lat, lon, cx, cy, half) -> the map cells under a block are there; None: not asked for
+_bring_cells = None                 # (lat, lon, cx, cy, half): the map cells under a block, here before it is begun
 
 
 def main():
