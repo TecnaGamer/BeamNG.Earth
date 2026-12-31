@@ -689,8 +689,8 @@ def look_changes(old, new, box, roads, lakes=None):
     lakes: (small, wide), the ice that texture reads: its own record's (Drawn), never another's over the same box; None:
     not known, all the ice in the tables counts.
     INVARIANT: a shown texture is listed to be drawn again whenever the spec made for it now differs from the one it was
-    drawn from. What it was drawn from is stored with it and goes where it goes (earthd.TileInfo.snow_drawn, a block's
-    entry's "snowDrawn"): nothing is remembered here about a box, which was the last answer for the box and not what each
+    drawn from. What it was drawn from is stored with it and goes where it goes (earthd.TileInfo.snow_drawn; of a block
+    the photo the mod was last sent, earthd.Server.photo_shown): nothing is remembered here about a box, which was the last answer for the box and not what each
     texture shown over it was drawn from (a part of a pack not had for one, had for its sibling: three faults in a row,
     tq728). A texture drawn from a short read (Spec.short) reads any lake's ice, and its owner lists it once the part is had
     (earthd.Server.snow_short_probe). So a change of the ice alone, once a day at midnight UTC or with a day's new map,
