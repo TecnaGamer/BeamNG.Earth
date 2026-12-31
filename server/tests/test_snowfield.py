@@ -623,13 +623,36 @@ class FieldTest(FieldFakes, unittest.TestCase):
         return f
 
     @staticmethod
-    def near_named(sf, named, box):
-        """Is a texture's box within Server.snow_changed's reach of a named cell?"""
+    def within(sf, cells, box, large=False):
+        """Is a texture's box within Server.snow_changed's reach of one of the cells? large False: a cell's pad alone."""
         import snowcover
-        pad = (snowcover.FIELD_PAD_CELLS + 1) * sf.CELL_DEG
         s, w, n, e = box
-        return any(s <= b[2] + pad and n >= b[0] - pad and w <= b[3] + pad and e >= b[1] - pad
-                   for b in (sf.cell_box(*k) for k in named))
+        e += 360.0 * (e < w)
+        pad = (snowcover.FIELD_PAD_CELLS + 1) * sf.CELL_DEG
+        if large:
+            pad = max(pad, snowcover.RENDER_REACH * max(n - s, e - w))
+        return any(s <= b[2] + pad and n >= b[0] - pad and w <= b[3] + pad + t and e >= b[1] - pad + t
+                   for b in (sf.cell_box(*k) for k in cells) for t in (-360.0, 0.0, 360.0))
+
+    def drawn_again(self, boxes, old, new, named):
+        """The numbers of the boxes whose far tile, and those whose block photo, Server.snow_changed has drawn again for the
+        cells publish() named (the real pre-filter and comparison; only the squares' boxes are given), and how many it
+        compared."""
+        import earthd
+        import snowcover
+        srv = self.far_tiles(dict(enumerate(boxes)))
+        srv.near_visual, srv.photo_shown = "detail", {(1, i, 0): None for i in range(len(boxes))}
+        listed, seen = set(), []
+        real = snowcover.look_changes
+        with mock.patch.object(earthd.Server, "_snow_tile_box", lambda _s, ck, tile: boxes[ck[1]]), \
+                mock.patch.object(earthd.Server, "_snow_block_box", lambda _s, k: boxes[k[1]]), \
+                mock.patch.object(earthd.Server, "_snow_roads_of", lambda *a: False), \
+                mock.patch.object(earthd.Server, "_base_rec", lambda _s, k: SimpleNamespace(owed=False, drawn=None)), \
+                mock.patch.object(earthd.Server, "_base_snow_list", lambda _s, k, rec: listed.add(k[1])), \
+                mock.patch.object(snowcover, "look_changes", lambda *a: seen.append(1) or real(*a)):
+            if named:       # (snow.Service._publish: nothing named, no call)
+                srv.snow_changed(fields=(old, new), cells=named)
+        return {i for (_, i), t in srv.tiles.items() if t.stale}, listed, len(seen)
 
     def test_a_late_bare_cell_moves_the_heights_of_the_lakes(self):
         """The review's witness (icemerge1.txt, P2-2): a cell with small lakes open at 900 m and half frozen at 1,200 m,
@@ -652,19 +675,19 @@ class FieldTest(FieldFakes, unittest.TestCase):
             new = f.provider(0, 0, 0, 0)
             self.assertEqual(new.lake_heights(*box), (1200, 1800))
             self.assertEqual(snowcover.look_changes(old, new, box, False), ice)
-            self.assertEqual(self.near_named(sf, named, box), ice, "without ice nothing is named, as before")
+            self.assertEqual(named, [b] if ice else [], "without ice nothing is named, as before")
+            self.assertEqual(self.drawn_again([box], old, new, named)[:2], ({0}, {0}) if ice else (set(), set()))
 
-    def test_publish_names_every_cell_whose_ground_shows(self):
+    def test_every_texture_whose_ground_moved_is_drawn_again(self):
         """Random ground, ice by height and cells that come (with a table or bare), go or get another ground under an equal
-        table: where a texture's look changes, up to ones many cells wide, a cell publish() names is within reach."""
+        table: publish() and the real Server.snow_changed draw exactly the far tiles and block photos again whose look
+        changed, up to ones many cells wide (they ask for ground farther off than a cell's pad), over the date line too."""
         import random
         import snowcover
         need()
         rnd = random.Random(11)
         sf, f0 = self.field(0.0, 0.0, 0)
-        at = sf.cell_of(46.375, -87.375)
-        keys = [(at[0] + i, at[1] + j) for i in range(-15, 16) for j in range(-10, 11)]
-        west, north = sf.cell_box(at[0] - 15, at[1])[1], sf.cell_box(at[0], at[1] - 10)[2]
+        wrap = int(360 / sf.CELL_DEG)
         height, heights = lambda: rnd.choice((300, 900, 1500, 2100)), (0, 600, 1200, 1800)
 
         def table(ice):
@@ -673,9 +696,12 @@ class FieldTest(FieldFakes, unittest.TestCase):
             pick = lambda: tuple(rnd.choice((0, 4, 8)) for _ in heights) if ice else (0,) * 4
             return snowcover.Table(tuple((z, 8, 4, 8, 4, 0, a, b) for z, a, b in zip(heights, pick(), pick())),
                                    snowcover.NO_ROAD, 0)
-        moved, wide = 0, 0
+        moved, large, across = 0, 0, 0
         for turn in range(60):
-            ice = turn % 6 > 0
+            ice, lon = turn % 6 > 0, (-87.375, 179.875)[turn % 2]
+            at = sf.cell_of(46.375, lon)
+            keys = [((at[0] + i) % wrap, at[1] + j) for i in range(-15, 16) for j in range(-10, 11)]
+            west, north = lon - 0.125 - 15 * 0.25, sf.cell_box(at[0], at[1] - 10)[2]
             f = self.placed(sf, f0, keys)
             # (one height everywhere but for the cells that move: else what one of them says is hidden by the others)
             base, kind = height(), {k: table(ice) for k in keys}
@@ -686,18 +712,25 @@ class FieldTest(FieldFakes, unittest.TestCase):
             old = f.provider(0, 0, 0, 0)
             named = f.publish({"gone": some} if how == "gone" else {"tables": {k: staged(k, height()) for k in some}})
             new = f.provider(0, 0, 0, 0)
+            self.assertLessEqual(set(named), set(some))
             if not ice and how == "ground":
                 self.assertEqual(named, [], "no ice: nothing moved")
+            boxes = []
             for _ in range(12):
                 dx, dy = rnd.choice(((0.02, 0.02), (0.3, 0.2), (5.6, 1.5), (6.2, 3.0)))
                 w, n = west + rnd.uniform(0, 7.75 - dx), north - rnd.uniform(0, 5.25 - dy)
-                box = (n - dy, w, n, w + dx)
-                if snowcover.look_changes(old, new, box, False):
-                    moved += 1
-                    wide += dx > 5 and not any(self.near_named(sf, [k], box) for k in some)
-                    self.assertTrue(self.near_named(sf, named, box), (turn, how, some, box))
+                boxes.append((n - dy, (w + 180) % 360 - 180, n, (w + dx + 180) % 360 - 180))
+            want = {i for i, b in enumerate(boxes) if snowcover.look_changes(old, new, b, False)}
+            tiles, photos, compared = self.drawn_again(boxes, old, new, named)
+            self.assertEqual((tiles, photos), (want, want), (turn, how, some))
+            # (each compared once where the filter lets it through, and no other)
+            self.assertEqual(compared, 2 * sum(self.within(sf, named, b, True) for b in boxes))
+            moved += len(want)
+            large += sum(not self.within(sf, some, boxes[i]) for i in want)
+            across += sum(boxes[i][3] < boxes[i][1] for i in want)
         self.assertGreater(moved, 40)
-        self.assertGreater(wide, 0, "a texture that no cell of the change is within reach of")
+        self.assertGreater(large, 0, "a texture no cell of the change is within a cell's pad of")
+        self.assertGreater(across, 0, "a texture over the date line")
 
     def test_a_late_bare_cell_beside_a_lake_seen_frozen(self):
         """Mild weather, no model ice anywhere: the near ring has a lake the maps saw frozen, the far ring brings in the

@@ -6392,8 +6392,9 @@ class Server:
         enough for the roads, _snow_roads_of). None (a mode set live): every texture. Only tiles some connection shows
         or holds are queued (the others are stale: rendered again when sent).
         cells: the snow field's cells (snowfield.py (ci, cj)) whose tables changed, a pre-filter: a texture farther than
-        a cell's pad from all of them (snowcover.FIELD_PAD_CELLS) cannot have changed, its look not compared (S-7: a
-        ring of ~1,000 cells' tables, one valley's change).
+        a cell's pad from all of them (snowcover.FIELD_PAD_CELLS; a large one: than it asks for the ground its lakes lie
+        on, snowcover.Field.lake_heights) cannot have changed, its look not compared (S-7: a ring of ~1,000 cells'
+        tables, one valley's change).
         Each change is a new snow generation (snow_gen, its fields kept in snow_hist): a render submitted before it,
         a first build too, is checked when it is in (_tile_done, _snow_since) and made again where its look changed.
         Stelvio, 2026-11-28: a road share moving in one plow class re-rendered all 1,403 far tiles, twice in two
@@ -6401,12 +6402,14 @@ class Server:
         hint = None
         if cells is not None and fields is not None:
             import snowfield
-            pad = (snowcovermod.FIELD_PAD_CELLS + 1) * snowfield.CELL_DEG
+            cell_pad = (snowcovermod.FIELD_PAD_CELLS + 1) * snowfield.CELL_DEG
             boxes = [snowfield.cell_box(ci, cj) for ci, cj in cells]
 
             def hint(box):          # (a texture's box within a pad of a changed cell, the date line between them or not)
                 s_, w_, n_, e_ = box
                 wide = (e_ - w_) % 360.0
+                # (1e-9: lake_heights rounds its own way; its LAKE_PAD_DEG is less than a cell's pad)
+                pad = max(cell_pad, snowcovermod.RENDER_REACH * max(n_ - s_, wide) + 1e-9)
                 return any(s_ <= b[2] + pad and n_ >= b[0] - pad and
                            ((b[1] - pad - w_) % 360.0 <= wide or (w_ - (b[1] - pad)) % 360.0 <= b[3] - b[1] + 2.0 * pad)
                            for b in boxes)
