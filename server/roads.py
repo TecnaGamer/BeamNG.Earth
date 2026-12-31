@@ -14823,8 +14823,15 @@ def mouth_openings(tunnels, cell_fn, frame, drawn, box, square, q=None):
             import revisit
             revisit.fault()
             cells.append(None)
+    try:
+        parts = _by_id(tunnels.parts(cells, box))
+    except Exception as e:          # (a chain's other cells not at hand, as in block_tunnel_holes)
+        (log.debug if isinstance(e, OSError) else log.warning)("tunnel openings: %s: %s", type(e).__name__, e)
+        import revisit
+        revisit.fault()
+        return []
     out, seen = [], set()
-    for fid, spec, xy, z, _lon in _by_id(tunnels.parts(cells, box)):
+    for fid, spec, xy, z, _lon in parts:
         xy, z = np.asarray(xy, np.float64), np.asarray(z, np.float64)
         if len(xy) < 2 or not np.isfinite(z).all():
             continue

@@ -14,6 +14,51 @@ const PIT_FULL_M: f64 = 3.0;
 const EDGE_M: f64 = 1.0;
 /// m the carriageway on the median's other side may lie further from the barrier's line than the nearer one
 const SIDES_M: f64 = 0.5;
+/// m between two points of one pit (a barrier's module is 3 to 4 m long, the two rails of a median up to this apart)
+const PIT_STEP_M: f64 = 12.0;
+/// m a pit may be long: an underpass, a motorway's askew too. A longer one is the median's own ditch, whose barrier
+/// stands in it as before
+const PIT_LONG_M: f64 = 80.0;
+
+/// Whether each point of at that is a pit's belongs to one no longer than PIT_LONG_M (points PIT_STEP_M apart are one pit's).
+fn short_pits(at: &[[f64; 2]], pit: &[bool]) -> Vec<bool> {
+    let cell = |p: &[f64; 2]| ((p[0] / PIT_STEP_M).floor() as i64, (p[1] / PIT_STEP_M).floor() as i64);
+    let mut left: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
+    for i in (0..at.len()).filter(|&i| pit[i]) {
+        left.entry(cell(&at[i])).or_default().push(i);
+    }
+    let mut out = vec![false; at.len()];
+    let mut seen = vec![false; at.len()];
+    for first in (0..at.len()).filter(|&i| pit[i]) {
+        if seen[first] {
+            continue;
+        }
+        seen[first] = true;
+        let mut group = vec![first];
+        let mut k = 0;
+        while k < group.len() {
+            let p = at[group[k]];
+            let (cx, cy) = cell(&p);
+            for c in (-1..=1).flat_map(|u| (-1..=1).map(move |v| (cx + u, cy + v))) {
+                for &j in left.get(&c).map_or(&[][..], |v| &v[..]) {
+                    if !seen[j] && (at[j][0] - p[0]).hypot(at[j][1] - p[1]) <= PIT_STEP_M {
+                        seen[j] = true;
+                        group.push(j);
+                    }
+                }
+            }
+            k += 1;
+        }
+        // (its length: the farthest point from its farthest end)
+        let far = |q: [f64; 2]| group.iter().map(|&i| (at[i], (at[i][0] - q[0]).hypot(at[i][1] - q[1])))
+            .fold((q, 0.0), |m, v| if v.1 > m.1 { v } else { m });
+        let long = far(far(at[first]).0).1;
+        for i in group {
+            out[i] = long <= PIT_LONG_M;
+        }
+    }
+    out
+}
 
 /// The height a barrier stands at over the point p: ground z, spread its rails' distance from the median's middle; the
 /// carriageways (points, heights, half width). As the ground, or over a pit the carriageways' height for rails along
@@ -73,7 +118,14 @@ pub fn median_seat<'py>(py: Python<'py>, ends: PyReadonlyArray2<'py, f64>, z: Py
     }
     let roads: Vec<(&[[f64; 2]], &[f64], f64)> =
         (0..h.len()).map(|k| (&line[off[k]..off[k + 1]], &lz[off[k]..off[k + 1]], h[k])).collect();
-    let out: Vec<f64> = (0..z.len()).map(|i| seat([e[[i, 0]], e[[i, 1]]], z[i], sp[i], &roads)).collect();
+    let at: Vec<[f64; 2]> = e.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+    let mut out: Vec<f64> = (0..z.len()).map(|i| seat(at[i], z[i], sp[i], &roads)).collect();
+    let pit: Vec<bool> = (0..z.len()).map(|i| z[i].is_finite() && out[i].to_bits() != z[i].to_bits()).collect();
+    for (i, short) in short_pits(&at, &pit).into_iter().enumerate() {
+        if pit[i] && !short {
+            out[i] = z[i];
+        }
+    }
     Ok(out.into_pyarray(py))
 }
 
@@ -104,6 +156,16 @@ mod tests {
         assert!(at(8.0, 0.25, 6.0) == 6.0);
         // (a narrow gap's middle is the carriageways' own edge)
         assert!((at(2.0, 0.25, 0.3) - 7.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_long_ditch_is_no_pit() {
+        let row = |n: usize| -> Vec<[f64; 2]> { (0..n).map(|i| [0.0, i as f64 * 3.8]).collect() };
+        assert!(short_pits(&row(12), &[true; 12]).iter().all(|&s| s));
+        assert!(short_pits(&row(40), &[true; 40]).iter().all(|&s| !s));
+        // (two underpasses along one median, 50 m apart, are two pits)
+        let two: Vec<bool> = (0..40).map(|i| i < 12 || i > 25).collect();
+        assert!(short_pits(&row(40), &two) == two);
     }
 
     #[test]

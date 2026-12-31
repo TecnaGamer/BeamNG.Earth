@@ -3771,6 +3771,19 @@ class OpeningInTheDrawnRoads(unittest.TestCase):
         self.assertTrue(covered(2.5, 0.4, 0.0) and covered(9.5, 0.4, 0.0), "the tunnel's own floor")
         self.assertEqual(roads.mouth_openings(None, None, FRAME, ground, box, 1.0), [])
 
+    def test_a_cell_not_at_hand_costs_no_road(self):
+        """The rest of a tunnel's chain unreadable (offline): the tile's roads as laid, and not kept."""
+        import revisit
+        from test_roads import FRAME
+
+        def parts(cells, box):
+            raise OSError("offline")
+        with revisit.scope() as f:
+            got = roads.mouth_openings(types.SimpleNamespace(parts=parts, heights={}, mouths={}), lambda key: None, FRAME,
+                                       lambda la, lo: np.zeros(np.shape(la)), (-30.0, -30.0, 30.0, 30.0), 1.0)
+        self.assertEqual(got, [])
+        self.assertEqual(f.n, 1)
+
 
 class ShortDigTest(unittest.TestCase):
     """tunnelchain.rs buried_floor_short."""
