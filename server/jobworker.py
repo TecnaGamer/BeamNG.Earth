@@ -10,7 +10,7 @@ job has a body yet, so any other length than 0 is refused. The JSON part is one 
 n counts up by one, and one job runs at a time. A frame that breaks these rules ends the process (BROKEN): there is no
 search for the next frame. A sound frame whose job or fields are wrong is answered with a "refused" fault instead.
 
-Nothing that arrives can run code: a kind is looked up in KINDS, each field is checked (INIT, BUILD, SURVEY), and
+Nothing that arrives can run code: a kind is looked up in KINDS, each field is checked (init, build, survey), and
 nothing is unpickled. The host names the files and removes them; this side only writes the ones it is told to, in the
 session's folder. Offline only so far: a start with "offline": false is refused.
 """
@@ -160,11 +160,15 @@ def _say(e):
 
 # ---- what a job may be asked with: {field: check}, a check returns the value to use
 
-def fields(args, spec):
+def _keys(args, spec):
     if type(args) is not dict:
         raise Refused("args is not an object")
     if set(args) != set(spec):
         raise Refused(f"missing or unknown fields: {', '.join(sorted(set(args) ^ set(spec)))}")
+
+
+def fields(args, spec):
+    _keys(args, spec)
     out = {}
     for name, check in spec.items():
         try:
@@ -190,14 +194,6 @@ def _whole(low, high):
     return check
 
 
-def _number(limit):
-    def check(v):
-        if type(v) not in (int, float) or not abs(float(v)) <= limit:       # (also refuses NaN)
-            raise ValueError
-        return float(v)         # (cache keys hold repr(float): 0 and 0.0 are the same place)
-    return check
-
-
 def _text(pattern):
     rx = re.compile(pattern)
 
@@ -214,12 +210,6 @@ def _folder(v):
         raise ValueError
     v.encode("utf-8")
     return v
-
-
-def _pair(v):
-    if type(v) is not list or len(v) != 2:
-        raise ValueError
-    return tuple(map(_number(sys.float_info.max), v))
 
 
 # What earthd.py decides once a run and its workers inherit. The first worker of a session decides (run: null) and
@@ -239,12 +229,6 @@ INIT = {"v": _whole(1, 1), "app": _text(r"[ -~]{1,80}"), "host_pid": _whole(1, 2
         "offline": _flag, "roads": _flag, "grading": _flag, "road_widths": _flag, "surface": _flag, "sea": _flag,
         "gas_stations": _flag, "regional_poles": _text(r"[a-z-]{1,20}"), "bridge_profile": _text("curve|legacy"),
         "log_level": _whole(0, 50), "blockcache_mb": _whole(0, 1 << 20), "run": _run}
-# (the longitude as earthd's prepare_anchor wraps it, (lon + 180) % 360 - 180: 36.9 in place of 36.900000000000006 moved
-# one height of a block's four million by a step)
-SURVEY = {"lat": _number(90), "lon": _number(180), "size": _whole(1, 4096)}
-BUILD = {**SURVEY, "aid": _whole(1, 2 ** 53 - 1), "hm_zoom": _whole(10, 16), "q": _number(1), "cx": _number(1e6),
-         "cy": _number(1e6), "name": _text(r"[0-9a-z_.-]{1,120}"), "ter_name": _text(r"[0-9a-z_.-]{1,120}"),
-         "provisional": _flag, "ground_at": _pair}
 
 
 def check_init(args):
@@ -389,28 +373,40 @@ def start(a):
 
 # ---- the jobs
 
-def _size(size):
+def _request(args, places=None):
+    # Import only after the worker has set its environment.
     import earthd
-    if size not in earthd.BLOCK_SIZES:
-        raise Refused(f"size: {size} is not one of {earthd.BLOCK_SIZES}")
+    import fast
+    import heightmap
+    fast.require(743, "offline jobs")
+    fast.require_abi("JOB_REQUEST_ABI", 1, "offline jobs")
+    native = fast._ef
+    _keys(args, native.JOB_SURVEY_KEYS if places is None else native.JOB_BUILD_KEYS)
+    try:
+        if places is None:
+            return native.job_survey(args, earthd.BLOCK_SIZES)
+        return native.job_build(args, earthd.BLOCK_SIZES, heightmap.Q_LADDER, places)
+    except ValueError as e:
+        kind, value = e.args
+        if kind == "field":
+            raise Refused(f"{value}: {args[value]!r:.80} is not allowed") from None
+        if kind == "size":
+            raise Refused(f"size: {value} is not one of {earthd.BLOCK_SIZES}") from None
+        if kind == "q":
+            raise Refused(f"q: {value} is not a height step") from None
+        if kind == "names":
+            raise Refused("name, ter_name: not this block's") from None
+        if kind == "aid":
+            raise Refused(f"aid: {value} is another place") from None
+        raise
 
 
 def build(args, session):
     """blockworker.build: one terrain block's files in the session's folder. -> its record."""
     import blockworker
-    import heightmap
-    a = fields(args, BUILD)
-    _size(a["size"])
-    aid, lat, lon, cx, cy = (a[k] for k in ("aid", "lat", "lon", "cx", "cy"))
-    if a["q"] not in heightmap.Q_LADDER:
-        raise Refused(f"q: {a['q']} is not a height step")
-    if not re.fullmatch(rf"hm_{aid}_{int(cx)}_{int(cy)}_[0-9]{{1,19}}\.png", a["name"]) or \
-            a["ter_name"] != a["name"][:-4] + ".ter":
-        raise Refused("name, ter_name: not this block's")
-    if session["places"].setdefault(aid, (lat, lon)) != (lat, lon):     # (frames and graders are kept by the id alone)
-        raise Refused(f"aid: {aid} is another place")
-    info = blockworker.build(aid, lat, lon, a["hm_zoom"], a["q"], cx, cy, a["size"], session["out_dir"], a["name"],
-                             a["ter_name"], fuel_pads=[], provisional=a["provisional"], ground_at=a["ground_at"])
+    aid, lat, lon, zoom, q, cx, cy, size, name, ter_name, provisional, ground_at = _request(args, session["places"])
+    info = blockworker.build(aid, lat, lon, zoom, q, cx, cy, size, session["out_dir"], name, ter_name,
+                             fuel_pads=[], provisional=provisional, ground_at=ground_at)
     # (the deck seat, for a quicker rebuild of the same block: bytes and arrays, which no frame carries; without it the
     # seat is solved again, with the same result)
     info.pop("seatKept", None)
@@ -424,11 +420,10 @@ def survey(args, session):
     import earthd
     import geodesy
     import heightmap
-    a = fields(args, SURVEY)
-    _size(a["size"])
-    frame = geodesy.EnuFrame(a["lat"], a["lon"])
-    return {"q": earthd.survey_q(frame, blockworker._s.dem, a["size"] * heightmap.SQUARE),
-            "hm_zoom": dem.zoom_for(a["lat"], 1.25, dem.FINE_ZOOM)}
+    lat, lon, size = _request(args)
+    frame = geodesy.EnuFrame(lat, lon)
+    return {"q": earthd.survey_q(frame, blockworker._s.dem, size * heightmap.SQUARE),
+            "hm_zoom": dem.zoom_for(lat, 1.25, dem.FINE_ZOOM)}
 
 
 KINDS = {"build": build, "survey": survey}

@@ -21,6 +21,7 @@ mod cliffplacement;
 mod clifffar;
 mod cliffstock;
 mod gameinstall;
+mod jobrequest;
 mod cliffground;
 mod cliffselect;
 mod clifflod;
@@ -7571,6 +7572,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffsurface::cliff_mesh_clip, m)?)?;
     m.add_function(wrap_pyfunction!(cliffcuts::cliff_cut_toes, m)?)?;
     gameinstall::register(m)?;
+    jobrequest::register(m)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_output, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_restore, m)?)?;
     m.add_function(wrap_pyfunction!(clifflod::cliff_lod_clusters, m)?)?;

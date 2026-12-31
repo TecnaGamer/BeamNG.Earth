@@ -20,7 +20,7 @@ MODULES = (
     "test_connection_cleanup", "test_initial_loading", "test_tile_ownership", "test_matslots", "test_stream_reconnect",
     "test_far_camera",
     "test_netfetch", "test_mapdata", "test_rangeread", "test_grading", "test_deck_ground", "test_roadz", "test_roadz_inputs", "test_measured_lanes",
-    "test_road_seams", "test_drivability", "test_determinism", "test_npyguard", "test_roadgeo", "test_roadlayoutcache", "test_jobworker", "test_fast", "test_snowpack", "test_restart",
+    "test_road_seams", "test_drivability", "test_determinism", "test_npyguard", "test_roadgeo", "test_roadlayoutcache", "test_jobworker", "test_job_request", "test_fast", "test_snowpack", "test_restart",
     "test_rule_row_slice_refs",
     "test_far_rays",
     "test_catchup", "test_gpu_service",
