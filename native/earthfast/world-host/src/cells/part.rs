@@ -191,10 +191,14 @@ fn there(path: &Path) -> bool {
 }
 
 fn keep(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> Result<(), Fault> {
-    store::put(path, data, enough).map_err(|e| match e.kind() {
+    store::put(path, data, enough).map_err(unwritten)
+}
+
+fn unwritten(e: io::Error) -> Fault {
+    match e.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => lasting("the disk is full"),
         kind => lasting(&format!("the cache cannot be written: {kind}")),
-    })
+    }
 }
 
 /// Is this a cell? Only its table is read: a damaged body is found by the
@@ -214,15 +218,32 @@ fn cell_ok(data: &[u8]) -> bool {
     data.len() as u64 <= CELL_LIMIT && table().unwrap_or(false)
 }
 
-/// Is the cell in the cache? An empty file says that it has no content.
-pub(super) fn stored(path: &Path) -> bool {
+/// What the cache has of a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Copy {
+    None,
+    /// The cell has no content, or a power cut has left this of it.
+    Empty,
+    Whole,
+}
+
+pub(super) fn copy(path: &Path) -> Copy {
     use io::Read;
     let read = || {
         let mut start = Vec::new();
         fs::File::open(path)?.take(4).read_to_end(&mut start)?;
-        io::Result::Ok(start.is_empty() || start == b"BCIP")
+        io::Result::Ok(match &start[..] {
+            b"" => Copy::Empty,
+            b"BCIP" => Copy::Whole,
+            _ => Copy::None,
+        })
     };
-    read().unwrap_or(false)
+    read().unwrap_or(Copy::None)
+}
+
+/// Another process may hold it there.
+fn stored(path: &Path) -> bool {
+    copy(path) != Copy::None
 }
 
 /// The folder of the cells, and each cell's file in it.
@@ -353,7 +374,10 @@ impl Part {
             self.put(cell, &[])?;
             done(cell);
         }
-        let mut damaged = false;
+        // Too large a cell is not even asked for.
+        let large = |span: &(u64, u64)| span.1 > CELL_LIMIT;
+        let mut damaged = spans.iter().flatten().any(large);
+        let spans: Vec<_> = spans.iter().map(|s| s.filter(|s| !large(s))).collect();
         for (from, to, which) in tile_plan::plan(&spans, GAP, |at, length, gap, _| {
             ranges(at, length, gap, CHUNK)
         }) {
@@ -381,10 +405,10 @@ impl Part {
 
     /// A cell that has no content.
     pub(super) fn empty(file: &Path) -> Result<(), Fault> {
-        keep(file, &[], stored)
+        store::put_safely(file, &[], stored).map_err(unwritten)
     }
 
     fn put(&self, cell: Cell, data: &[u8]) -> Result<(), Fault> {
-        keep(&path(&self.tiles, cell), data, stored)
+        store::put_safely(&path(&self.tiles, cell), data, stored).map_err(unwritten)
     }
 }

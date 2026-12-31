@@ -30,6 +30,8 @@ pub trait Order: Send {
 /// Where the files of a job come from.
 pub trait Supply: Send + Sync {
     fn order(&self, archive: &str, keys: &[Key]) -> Box<dyn Order>;
+    /// What a new worker says of its map cells: {"build": ..}, {"refused": why} or null.
+    fn hello(&self, _cells: &Value) {}
 }
 
 /// Without a source.

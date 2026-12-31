@@ -79,6 +79,14 @@ pub fn environment(
     out
 }
 
+/// Put these in place of what the environment has.
+pub fn replace(environment: &mut Vec<(OsString, OsString)>, values: &[(&str, String)]) {
+    for (name, value) in values {
+        environment.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        environment.push((name.into(), value.into()));
+    }
+}
+
 pub(super) struct Process {
     child: Child,
     group: os::Group,

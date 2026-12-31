@@ -473,6 +473,13 @@ def late(a, s):
 jobworker.KINDS.update(ask=ask, late=late)
 """
 
+    def folders(self):          # (nothing in them is read here: no copy of the cache)
+        top = Path(tempfile.mkdtemp(dir=_top["dir"].name))
+        got = [top / "cache", top / "game", top / "game" / "temp" / "beamngEarth" / "s1"]
+        for path in (got[0], got[2]):
+            path.mkdir(parents=True)
+        return [str(p) for p in got]
+
     def question(self, w, n, k):
         got = w.read()
         x = got["keys"][0][1]
@@ -548,6 +555,107 @@ jobworker.KINDS.update(ask=ask, late=late)
         self.question(w, 1, 1)
         w.ask("ask", n=1)
         self.assertEqual(w.p.wait(20), jobworker.BROKEN)
+
+
+class CellTest(Case):
+    """Blocks from map cells that the host brings when the worker asks for them (BNGEARTH_ASK_CELLS)."""
+
+    RELEASE = "2026-10-21.0"
+
+    @classmethod
+    def setUpClass(cls):
+        """The test place's map as a build's cells: the arrays that its layers' own files have."""
+        import cip
+        import mapcells
+        import mapdata
+        import netfetch
+        cls.cells, layer_name = {}, mapdata.MapData.layer_name
+        with mock.patch.dict(os.environ, ENV, clear=True):
+            md, c = mapdata.MapData(_top["cache"], fetcher=netfetch.Fetcher(offline=True)), mapcells.cell_of(LAT, LON)
+            for x in range(c.x - 2, c.x + 3):
+                for y in range(c.y - 2, c.y + 3):
+                    key, sections = type(c)(c.z, x, y), {}
+                    for layer in filter(mapdata._cip_layer, mapdata.ALL_LAYERS):
+                        with np.load(md.path(key, layer)) as f:
+                            sections[f"m:{layer_name(layer)}"] = {k: f[k] for k in f.files}
+                    cls.cells[14, x, y] = cip.encode_cell(key, sections)
+            inputs = {"code": cip.code_inputs(cls.RELEASE), "data": {}}
+        cls.build = cip.build_id(inputs)
+        cls.index = {"format": "cip", "version": cip.FORMAT, "release": cls.RELEASE, "build": cls.build,
+                     "archive": "cells", "inputs": inputs, "parts": [],
+                     "coverage": [[c.x - 2, c.y - 2, c.x + 2, c.y + 2]]}
+
+    def cell_worker(self, there=(), index=None):
+        """A worker that finds only the build's index and these cells, and none of the layers' own files."""
+        import shutil
+        cache, user, out = self.folders()
+        shutil.rmtree(os.path.join(cache, "mapdata"))
+        self.top = Path(cache, "mapdata", "raw", "cip", self.RELEASE, self.build, "cells")
+        self.top.mkdir(parents=True)
+        (self.top / "index.json").write_text(json.dumps(index or self.index), encoding="utf-8")
+        self.bring(there)
+        return self.worker(folders=(cache, user, out), env={
+            "BNE_V2_CIP": "on", "BNE_V2_CIP_BUILD": self.build, "BNGE_OVERTURE_RELEASE": self.RELEASE,
+            "BNGEARTH_ASK_CELLS": "1"})
+
+    def bring(self, keys):
+        for z, x, y in keys:
+            path = self.top / "tiles" / str(z) / str(x) / f"{y}.cip"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.cells[z, x, y])
+
+    def finish(self, w, answer):
+        """(the job's answer, all keys asked for). answer(keys) -> fields of the host's answer."""
+        asked = []
+        while True:
+            got = w.read()
+            if "ask" not in got:
+                return got, asked
+            self.assertEqual((got["what"], got["archive"]), ("files", "cells"))
+            asked += map(tuple, got["keys"])
+            w.raw(frame({"n": got["n"], "answer": got["ask"], **answer(asked[-len(got["keys"]):])}))
+
+    def test_a_block_is_the_same_wherever_its_map_comes_from(self):
+        def bring(keys):
+            self.bring(keys)
+            return {"ok": True}
+        plain = self.worker()
+        got = plain.call("build", **job(0))
+        self.assertTrue(got["ok"]["roadsComplete"], got)
+        want = self.files(plain.out, "hm_1_0_0_0")
+        for there in ((), self.cells):
+            with self.subTest(there=len(there)):
+                w = self.cell_worker(there)
+                self.assertEqual(w.hello["ok"]["cells"], {"build": self.build})
+                w.ask("build", **job(0))
+                got, asked = self.finish(w, bring)
+                self.assertTrue(got["ok"]["roadsComplete"], got)
+                self.assertEqual(len(asked), len(set(asked)))
+                self.assertEqual(not asked, bool(there))
+                self.assertLessEqual(set(asked), set(self.cells))
+                mine = self.files(w.out, "hm_1_0_0_0")
+                self.assertEqual([k for k in want if mine[k] != want[k]], [])
+                self.assertEqual(sorted(mine), sorted(want))
+                w.ask("build", **job(1, 256.0))         # (the next one finds them)
+                self.assertEqual(set(self.finish(w, bring)[1]) & set(asked), set())
+
+    def test_without_its_cells_a_block_is_not_whole(self):
+        w = self.cell_worker()
+        w.ask("build", **job(0))
+        got, asked = self.finish(w, lambda _: {"ok": False, "why": "HTTP 503"})
+        self.assertTrue(asked)
+        self.assertFalse("ok" in got and got["ok"]["roadsComplete"] and got["ok"]["surfaceComplete"], got)
+        # A host that says "there" and is wrong is not asked for ever.
+        w = self.cell_worker()
+        w.ask("build", **job(0))
+        got, asked = self.finish(w, lambda _: {"ok": True})
+        self.assertFalse("ok" in got and got["ok"]["roadsComplete"] and got["ok"]["surfaceComplete"], got)
+        self.assertLess(len(asked), 10 * len(self.cells))
+
+    def test_a_build_of_other_code_is_refused(self):
+        inputs = {**self.index["inputs"], "code": {**self.index["inputs"]["code"], "pipeline": -1}}
+        w = self.cell_worker(index={**self.index, "inputs": inputs})
+        self.assertIn("pipeline differ", w.hello["ok"]["cells"]["refused"])
 
 
 class LifeTest(Case):

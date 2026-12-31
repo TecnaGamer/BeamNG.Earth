@@ -184,11 +184,22 @@ impl Pool {
         settings: jobs::Settings,
         capacity: usize,
     ) -> io::Result<(Self, mpsc::Receiver<Result<(), jobs::Fault>>)> {
+        let shared = jobs::Shared::new(settings);
+        Self::with_shared(session, root, budget_mib, shared, capacity)
+    }
+
+    /// The same for a worker whose jobs may ask for files (jobs::Supply).
+    pub fn with_shared(
+        session: Arc<Session>,
+        root: impl Roots + Send + 'static,
+        budget_mib: u16,
+        shared: Arc<jobs::Shared>,
+        capacity: usize,
+    ) -> io::Result<(Self, mpsc::Receiver<Result<(), jobs::Fault>>)> {
         let (mut pool, from, done) = Self::empty(capacity)?;
         let (epoch, start) = pool.clock;
         pool.credits = 3;
         let wake = pool.wake.clone();
-        let shared = jobs::Shared::new(settings);
         let (tell, started) = mpsc::sync_channel(1);
         let run = move || {
             let mut worker = Worker::new(shared);

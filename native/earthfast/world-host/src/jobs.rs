@@ -26,7 +26,7 @@ mod process;
 mod questions;
 
 pub use build::{Block, Built, Options, Survey};
-pub use process::{environment, program, PROGRAM};
+pub use process::{environment, program, replace, PROGRAM};
 pub use questions::{Key, Order, Reply, Supply};
 
 use abandon::{Abandoned, Running};
@@ -221,6 +221,8 @@ pub struct Owner {
     mb: Option<f64>,
     /// Its questions so far.
     asked: u64,
+    /// How long the last job had open questions.
+    waited: Duration,
     unknown: BTreeSet<String>,
 }
 
@@ -235,6 +237,7 @@ impl Owner {
             replaced: None,
             mb: None,
             asked: 0,
+            waited: Duration::ZERO,
             unknown: BTreeSet::new(),
         }
     }
@@ -331,6 +334,7 @@ impl Owner {
             stop: control.stop,
         };
         let hello = self.answer(None, &control)?;
+        let cells = hello.get("cells").cloned().unwrap_or(Value::Null);
         let hello = hello.as_object();
         let read = || {
             let hello = hello?;
@@ -362,6 +366,9 @@ impl Owner {
                 })
             }
         };
+        if let (Ok(_), Some(supply)) = (&done, &shared.supply) {
+            supply.hello(&cells);
+        }
         done.map_err(|text| {
             self.end(&text);
             failed(text)
@@ -413,6 +420,8 @@ impl Owner {
         let mut questions = Questions::default();
         // Files that will not come, and since when that is known.
         let mut lacks: Option<(Fault, Instant)> = None;
+        let mut asking: Option<Instant> = None;
+        self.waited = Duration::ZERO;
         loop {
             let (answers, why) = questions.answers(process.n);
             for answer in answers {
@@ -420,6 +429,14 @@ impl Owner {
             }
             if let Some(why) = why {
                 lacks.get_or_insert_with(|| (Fault::new(Kind::Supply, why), Instant::now()));
+            }
+            match asking {
+                Some(since) if questions.is_empty() => {
+                    self.waited += since.elapsed();
+                    asking = None;
+                }
+                None if !questions.is_empty() => asking = Some(Instant::now()),
+                _ => {}
             }
             // The limits are read before the channel: an answer that is there is always used.
             let now = start.elapsed().as_secs_f64();
@@ -576,11 +593,17 @@ impl Owner {
         mut attempt: impl FnMut(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         for attempt_no in [1, 2] {
-            let begun = Instant::now();
+            let (begun, asked) = (Instant::now(), self.asked);
             let result = attempt(self);
             let seconds = begun.elapsed().as_secs_f64();
             let mb = self.mb.map_or("?".into(), |mb| format!("{mb:.0}"));
-            let spent = format!("worker {}, {seconds:.1} s, {mb} MB", self.started);
+            let mut spent = format!("worker {}, {seconds:.1} s, {mb} MB", self.started);
+            // (a new worker counts from one again)
+            let asked = self.asked.checked_sub(asked).unwrap_or(self.asked);
+            if asked > 0 {
+                let waited = self.waited.as_secs_f64();
+                spent += &format!(", {asked} questions for files, waited {waited:.1} s");
+            }
             let fault = match result {
                 Ok(done) => {
                     say(&format!("{what}: done ({spent})"));

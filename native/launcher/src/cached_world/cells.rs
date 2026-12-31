@@ -1,7 +1,8 @@
 //! The developer option BNGEARTH_FETCH_CELLS: this server looks for the map
 //! cells that the project publishes, as the Python server does. It finds their
-//! build and fetches those around each new block into the cache. Nothing in this
-//! server uses them yet.
+//! build and fetches those around each new block into the cache. The Python
+//! worker (BNGEARTH_JOB_WORKER) builds its blocks from them and waits for those
+//! that it needs. Nothing else in this server uses them yet.
 use super::{elevation::Mode, invalid, layout};
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
@@ -9,6 +10,7 @@ use earth_world_host::{
         fetch::{Cells, Ticket},
         near,
         source::{Build, Source},
+        supply::ForJobs,
         switch::{self, Env},
     },
     elevation::fetch::Transport,
@@ -54,14 +56,17 @@ const BLOCKS: usize = 3;
 /// Fetches the cells around each new block. Nobody waits for them.
 pub(super) struct Ahead {
     cells: Cells,
+    worker: Option<Arc<ForJobs>>,
     /// By connection, the newest last.
     tickets: BTreeMap<u64, VecDeque<Ticket>>,
 }
 
 impl Ahead {
-    pub(super) fn new(cells: Cells) -> Self {
+    /// `worker`: whom they are for, if anybody.
+    pub(super) fn new(cells: Cells, worker: Option<Arc<ForJobs>>) -> Self {
         Self {
             cells,
+            worker,
             tickets: BTreeMap::new(),
         }
     }
@@ -69,6 +74,9 @@ impl Ahead {
 
 impl Watch for Ahead {
     fn begins(&mut self, connection: u64, outline: &[(f64, f64)]) {
+        if self.worker.as_ref().is_some_and(|w| w.refused()) {
+            return;
+        }
         let own = self.tickets.entry(connection).or_default();
         own.push_back(self.cells.ahead(&near::around(outline)));
         if own.len() > BLOCKS {
@@ -79,6 +87,24 @@ impl Watch for Ahead {
     fn leaves(&mut self, connection: u64) {
         self.tickets.remove(&connection);
     }
+}
+
+/// The worker reads the build and the releases that were chosen here, whatever
+/// the environment says: all four or none.
+fn for_worker(build: Option<(&str, &str, &str)>, asks: bool) -> Vec<(&'static str, String)> {
+    let mut out = match build {
+        None => vec![("BNE_V2_CIP", "off")],
+        Some((overture, name, elevation)) => vec![
+            ("BNE_V2_CIP", "on"),
+            ("BNE_V2_CIP_BUILD", name),
+            ("BNGE_OVERTURE_RELEASE", overture),
+            ("BNGE_DEM_CDN", elevation),
+        ],
+    };
+    // With --offline nothing would come: a block has what is on disk.
+    out.push(("BNGEARTH_ASK_CELLS", if asks { "1" } else { "0" }));
+    let own = |(name, value): (_, &str)| (name, value.to_owned());
+    out.into_iter().map(own).collect()
 }
 
 /// What the session keeps from one reading of the switch file.
@@ -93,6 +119,23 @@ pub(super) struct Start {
 }
 
 impl Start {
+    /// For the worker's environment, in place of what is there.
+    pub(super) fn worker(&self, mode: Mode) -> Vec<(&'static str, String)> {
+        if mode == Mode::Off {
+            return Vec::new();
+        }
+        let build = self.build.as_ref().zip(self.elevation.as_deref());
+        let build = build.map(|(b, elevation)| (&*b.overture, &*b.name, elevation));
+        for_worker(build, build.is_some() && self.tiles.is_some())
+    }
+
+    /// The build's name.
+    pub(super) fn build(&self) -> String {
+        self.build
+            .as_ref()
+            .map_or_else(String::new, |b| b.name.to_string())
+    }
+
     /// The downloads. None: no cells, or no request.
     pub(super) fn fetch(self, cache: &Path) -> Option<Cells> {
         let (base, way) = self.tiles?;
@@ -312,7 +355,7 @@ mod tests {
     #[test]
     fn the_cells_of_a_players_last_three_blocks_are_wanted() {
         let temp = Temp::new("ahead");
-        let mut ahead = Ahead::new(cells(&temp));
+        let mut ahead = Ahead::new(cells(&temp), None);
         for block in 1..=5 {
             ahead.begins(7, &[(49.3771, 10.1786)]);
             assert_eq!(ahead.tickets[&7].len(), block.min(BLOCKS));
@@ -321,6 +364,30 @@ mod tests {
         ahead.leaves(7);
         assert_eq!(ahead.tickets.keys().collect::<Vec<_>>(), [&8]);
         ahead.leaves(9);
+    }
+
+    #[test]
+    fn the_worker_reads_what_was_chosen_here_or_no_cells() {
+        let names = |v: Vec<(&'static str, String)>| {
+            let pairs: Vec<_> = v.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            pairs.join(" ")
+        };
+        let build = Some(("2026-12-16.0", "201352aeb0de6437", "0.0.13"));
+        let on = "BNE_V2_CIP=on BNE_V2_CIP_BUILD=201352aeb0de6437 \
+                  BNGE_OVERTURE_RELEASE=2026-12-16.0 BNGE_DEM_CDN=0.0.13 BNGEARTH_ASK_CELLS=";
+        assert_eq!(names(for_worker(build, true)), format!("{on}1"));
+        assert_eq!(names(for_worker(build, false)), format!("{on}0"));
+        let off = "BNE_V2_CIP=off BNGEARTH_ASK_CELLS=0";
+        assert_eq!(names(for_worker(None, false)), off);
+        // A start that has found no build, and one without the option.
+        let start = Start {
+            elevation: Some("0.0.13".into()),
+            build: None,
+            tiles: None,
+            notes: Vec::new(),
+        };
+        assert_eq!(names(start.worker(Mode::Download)), off);
+        assert!(start.worker(Mode::Off).is_empty());
     }
 
     #[test]

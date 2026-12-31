@@ -39,6 +39,24 @@ fn held(e: &io::Error) -> bool {
 /// Rename to its final name in the same folder: readers see a whole file or
 /// none. `enough` accepts the file that is there when it cannot be replaced.
 pub(crate) fn put(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Result<()> {
+    place(path, enough, |tmp| fs::write(tmp, data))
+}
+
+/// The same, but the data is on the disk before the file has its name. After a
+/// power cut there is no empty file then, only none.
+pub(crate) fn put_safely(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Result<()> {
+    place(path, enough, |tmp| {
+        let mut file = fs::File::create(tmp)?;
+        file.write_all(data)?;
+        file.sync_data()
+    })
+}
+
+fn place(
+    path: &Path,
+    enough: fn(&Path) -> bool,
+    write: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
@@ -46,7 +64,7 @@ pub(crate) fn put(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Re
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
     tmp.push(format!(".{}.{count}.tmp", std::process::id()));
     let mut waits = HELD_MS.into_iter();
-    let result = fs::write(&tmp, data).and_then(|()| loop {
+    let result = write(Path::new(&tmp)).and_then(|()| loop {
         match fs::rename(&tmp, path) {
             Err(_) if enough(path) => {
                 let _ = fs::remove_file(&tmp);

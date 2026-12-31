@@ -17,6 +17,15 @@ mod setup;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
+/// What the host says about the map cells.
+const CELLS: [&str; 5] = [
+    "BNE_V2_CIP",
+    "BNE_V2_CIP_BUILD",
+    "BNGE_OVERTURE_RELEASE",
+    "BNGE_DEM_CDN",
+    "BNGEARTH_ASK_CELLS",
+];
+
 struct Fake {
     top: PathBuf,
     plan: Value,
@@ -125,11 +134,21 @@ fn main() {
     let mut hello = json!({"pid": process::id(), "kinds": ["build", "survey"], "start_s": 0.1,
         "run": if run.is_null() { first } else { run.clone() }});
     let names: Vec<_> = std::env::vars().map(|(name, _)| name).collect();
-    fake.seen(&json!({"start": init["args"], "pid": process::id(), "names": names}));
+    let cells: serde_json::Map<_, _> = std::env::vars()
+        .filter(|(name, _)| CELLS.contains(&name.as_str()))
+        .map(|(name, value)| (name, value.into()))
+        .collect();
+    if cells.get("BNGEARTH_ASK_CELLS") == Some(&json!("1")) {
+        hello["cells"] = json!({"build": cells["BNE_V2_CIP_BUILD"]});
+    }
+    fake.seen(
+        &json!({"start": init["args"], "pid": process::id(), "names": names, "cells": cells}),
+    );
     match start.as_str() {
         "refuse" => return send(&bytes(&fault(&json!(0), "refused"))),
         "no build" => hello["kinds"] = json!(["survey"]),
         "other run" => hello["run"] = json!({"V0": "y"}),
+        "other cells" => hello["cells"] = json!({"refused": "pipeline differ"}),
         _ => {}
     }
     send(&bytes(&json!({"n": 0, "ok": hello, "s": 0.1, "mb": 50})));
@@ -171,7 +190,8 @@ fn main() {
         let mut answer = json!({"n": n, "ok": block(args, &out, 3), "s": 0.1, "mb": 50});
         let mut ask = || {
             asked += 1;
-            let keys = json!([[14, asked, 5]]);
+            let own = json!([[14, asked, 5]]);
+            let keys = fake.plan.get("keys").unwrap_or(&own);
             json!({"n": n, "ask": asked, "what": "files", "archive": "cells", "keys": keys})
         };
         // "ask 3": three questions, and a block once they are answered.

@@ -467,6 +467,11 @@ impl<B: Backend> Server<World<B>> {
         let token = c.session.lease().expect("ticketed connection");
         let mut ready = false;
         let mut dispose = files;
+        // The player can do something about a host that is away.
+        let why = match &result {
+            Err(Error::Worker(e)) if e.kind == jobs::Kind::Supply => Some(e.text.clone()),
+            _ => None,
+        };
         if let Ok(terrain) = result {
             let ticket = resources.terrain.hold(token.to_owned(), dispose.clone());
             dispose = resources.terrain.retire(dispose);
@@ -496,7 +501,7 @@ impl<B: Backend> Server<World<B>> {
                     Some(super::follow::failure(
                         &request,
                         &Value::from(job.aid),
-                        "terrain unavailable",
+                        why.as_deref().unwrap_or("terrain unavailable"),
                     ))
                 }
             }
@@ -513,8 +518,9 @@ impl<B: Backend> Server<World<B>> {
                         resources.anchors.due(job.aid + 1);
                     }
                     let request = &plan.request_id;
+                    let why = Value::from(why.as_deref().unwrap_or("first terrain unavailable"));
                     Some(RawValue::from_string(format!(
-                        r#"{{"type":"anchor_error","requestId":{request},"stage":"preparing","error":"first terrain unavailable"}}"#
+                        r#"{{"type":"anchor_error","requestId":{request},"stage":"preparing","error":{why}}}"#
                     )).expect("validated request id"))
                 }
             }

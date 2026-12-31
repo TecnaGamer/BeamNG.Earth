@@ -415,6 +415,44 @@ def _decide_run(cache_dir, user_dir, log):
     roadsurf.mark_run_start()
 
 
+def _cells():
+    """The hello's word on the map cells: the build that this process reads, or why it does not. None: no cells."""
+    import cip
+    r = cip.any_reader()
+    if r is None:
+        return None
+    try:
+        r.archive().open("demand")
+        return {"build": r.build}
+    except Exception as e:
+        return {"refused": _clean(e)[-TEXT_MAX:]}
+
+
+def _ask_for_cells():
+    """The host fetches the map cells (BNGEARTH_ASK_CELLS=1). Here a cell that is not on disk is only asked for."""
+    import bnwt
+    import cip
+
+    def read(reader, arch, squares, kind, stats, progress):
+        there = lambda sq: os.path.exists(arch._tile_path(*sq))         # noqa: E731
+        want = [sq for sq in squares if not there(sq)]
+        for i in range(0, len(want), Questions.KEYS):
+            some = want[i:i + Questions.KEYS]
+            try:
+                _questions.files("cells", some)
+            except NoFiles as e:
+                raise bnwt.Unavailable(str(e)) from e
+            for sq in some:
+                if not there(sq):
+                    raise bnwt.Unavailable(f"{sq}: not there, but the host says so")
+        stats["tiles"] += len(squares)
+        stats["fetched"] += len(want)
+        stats["requests"] += bool(want)
+        if progress is not None:
+            progress(stats)
+    cip.Reader._read_squares = read
+
+
 def start(a):
     """What earthd.py does before its workers start, then what each of them does (blockworker.init). -> the hello."""
     t0 = time.perf_counter()
@@ -449,6 +487,9 @@ def start(a):
         os.environ[roadz.PREFETCH_ENV] = "1"
     earthd.raise_open_files()
     import blockworker
+    asks = os.environ.get("BNGEARTH_ASK_CELLS") == "1"
+    if asks:
+        _ask_for_cells()
     blockworker.init(a["cache_dir"], True, a["roads"], a["grading"], a["road_widths"], a["surface"], None,
                      a["log_level"], False, a["sea"], 0, None, a["gas_stations"], a["regional_poles"])
     s = blockworker._s
@@ -463,7 +504,7 @@ def start(a):
     if have != want:            # (a module was imported before its value was set: the next worker's keys would differ)
         raise RuntimeError(f"values read at import differ from the environment: {have}, {want}")
     return {"pid": os.getpid(), "kinds": sorted(KINDS), "run": {k: env.get(k) for k in RUN},
-            "start_s": round(time.perf_counter() - t0, 3)}
+            "start_s": round(time.perf_counter() - t0, 3), **({"cells": _cells()} if asks else {})}
 
 
 # ---- the jobs

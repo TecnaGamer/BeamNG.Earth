@@ -3,7 +3,7 @@
 //! says how far it is.
 use super::{
     index::{Index, ZOOM},
-    part::{path, stored, Cell, Fault, Part, Way},
+    part::{copy, path, Cell, Copy, Fault, Part, Way},
     source::{Build, CELLS},
 };
 use crate::elevation::fetch::{
@@ -11,7 +11,7 @@ use crate::elevation::fetch::{
     Transport,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{stderr, Write},
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
@@ -29,6 +29,8 @@ const THREADS: usize = 4;
 const PARTS: usize = 64;
 /// Seconds without another try after a failed one.
 const HOLD: f64 = 10.;
+/// The most of them. They double each time for what will hardly come.
+const LONGEST: f64 = 640.;
 /// Seconds without the same line in the log.
 const QUIET: f64 = 60.;
 
@@ -51,7 +53,7 @@ const AHEAD: usize = 1;
 enum Flight {
     Queued,
     Running,
-    /// Why, and when.
+    /// Why, and until when it is not asked for again.
     Failed(Fault, f64),
 }
 
@@ -64,6 +66,11 @@ struct Board {
     /// How many tickets there are for a cell: those that somebody waits for, and
     /// those ahead of their time.
     tickets: HashMap<Cell, [usize; 2]>,
+    /// How often a cell has failed for a lasting reason.
+    failures: HashMap<Cell, u32>,
+    /// Cells that a thread has seen or put in the cache. An empty one is right.
+    /// The Python worker may delete old files, so an order looks again.
+    known: HashSet<Cell>,
     threads: usize,
     /// Those of them that have cells at hand, which are not in the queue any more.
     busy: usize,
@@ -189,7 +196,7 @@ impl Cells {
 }
 
 impl Ticket {
-    /// Does not wait. It may read a few bytes of a file.
+    /// Does not wait, not even for the disk.
     pub fn state(&mut self) -> State {
         let inner = Arc::clone(&self.inner);
         let board = inner.board();
@@ -227,7 +234,7 @@ impl Ticket {
                 });
                 true
             }
-            None if stored(&inner.file(cell)) => false,
+            None if board.known.contains(&cell) => false,
             None => {
                 fault = Some(failed("not in the cache", false));
                 true
@@ -274,21 +281,52 @@ impl Inner {
         path(&self.folder.join("tiles").join(ZOOM.to_string()), cell)
     }
 
+    /// Is this what the build has of the cell? An empty file is only believed if
+    /// the build has no content there: a power cut can leave one, and it would
+    /// be a hole in the map for ever. Without a way to the host nothing better
+    /// can come.
+    fn right(&self, board: &Board, cell: Cell, copy: Copy) -> bool {
+        match copy {
+            Copy::Whole => true,
+            Copy::Empty => {
+                self.way.is_none()
+                    || board.known.contains(&cell)
+                    || self.index.place(cell.0, cell.1).is_none()
+            }
+            Copy::None => false,
+        }
+    }
+
+    /// Until when a cell is not asked for again.
+    fn failed(&self, board: &mut Board, cell: Cell, fault: &Fault, now: f64) -> f64 {
+        if !matches!(fault, Fault::Lasting(_)) {
+            return now + HOLD;
+        }
+        let failures = board.failures.entry(cell).or_default();
+        *failures += 1;
+        now + (HOLD * 2f64.powi(*failures as i32 - 1)).min(LONGEST)
+    }
+
     fn order(inner: &Arc<Self>, cells: &[Cell], kind: usize) -> Ticket {
         let mut cells = cells.to_vec();
         cells.sort_unstable();
         cells.dedup();
         // The host's own thread orders ahead: no look at the disk there.
-        let is_open = |cell: &Cell| kind == AHEAD || !stored(&inner.file(*cell));
-        let open: Vec<_> = cells.iter().copied().filter(is_open).collect();
+        let look = |cell: &Cell| match kind {
+            AHEAD => Copy::None,
+            _ => copy(&inner.file(*cell)),
+        };
+        let copies: Vec<_> = cells.iter().map(look).collect();
         let now = inner.clock.now();
         let mut guard = inner.board();
         let board = &mut *guard;
+        let open = cells.iter().zip(copies);
+        let open = open.filter(|(cell, copy)| !inner.right(board, **cell, *copy));
+        let open: Vec<_> = open.map(|(cell, _)| *cell).collect();
         for &cell in &cells {
             board.tickets.entry(cell).or_default()[kind] += 1;
         }
-        let held =
-            |flight: &mut Flight| !matches!(flight, Flight::Failed(_, at) if now - *at >= HOLD);
+        let held = |flight: &mut Flight| !matches!(flight, Flight::Failed(_, end) if now >= *end);
         board.flights.retain(|_, flight| held(flight));
         // By part, in the order of the files.
         let mut groups = BTreeMap::<Option<usize>, Vec<Cell>>::new();
@@ -301,7 +339,7 @@ impl Inner {
                 groups.entry(part).or_default().push(cell);
                 Flight::Queued
             } else {
-                Flight::Failed(Fault::Lasting("not in the build".into()), now)
+                Flight::Failed(Fault::Lasting("not in the build".into()), now + HOLD)
             };
             board.flights.insert(cell, flight);
         }
@@ -318,7 +356,7 @@ impl Inner {
         if board.threads == 0 {
             for cell in board.queue.drain(..).flat_map(|(_, all)| all) {
                 let why = Fault::Host("no thread".into());
-                board.flights.insert(cell, Flight::Failed(why, now));
+                board.flights.insert(cell, Flight::Failed(why, now + HOLD));
             }
         }
         drop(guard);
@@ -345,8 +383,10 @@ impl Inner {
             if let Err(fault) = result {
                 line = self.line(&mut board, &fault, now);
                 for cell in cells {
-                    if let Some(flight @ Flight::Running) = board.flights.get_mut(&cell) {
-                        *flight = Flight::Failed(fault.clone(), now);
+                    if let Some(Flight::Running) = board.flights.get(&cell) {
+                        let end = self.failed(&mut board, cell, &fault, now);
+                        let flight = Flight::Failed(fault.clone(), end);
+                        board.flights.insert(cell, flight);
                     }
                 }
             }
@@ -365,12 +405,18 @@ impl Inner {
 
     fn fetch(&self, part: Option<usize>, cells: &[Cell]) -> Result<(), Fault> {
         let mut done = |cell: Cell| {
-            self.board().flights.remove(&cell);
+            let mut board = self.board();
+            board.known.insert(cell);
+            board.failures.remove(&cell);
+            board.flights.remove(&cell);
             self.changed.notify_all();
         };
         // Some may have come between the look at the disk and the order.
-        let open = |cell: &Cell| !stored(&self.file(*cell));
-        let (open, there): (Vec<Cell>, Vec<Cell>) = cells.iter().partition(|c| open(c));
+        let there = |cell: &Cell| {
+            let copy = copy(&self.file(*cell));
+            self.right(&self.board(), *cell, copy)
+        };
+        let (there, open): (Vec<Cell>, Vec<Cell>) = cells.iter().partition(|c| there(c));
         there.into_iter().for_each(&mut done);
         match part {
             _ if open.is_empty() => Ok(()),
@@ -421,7 +467,7 @@ impl Inner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         cells::index::{self, tests::doc},
@@ -442,7 +488,7 @@ mod tests {
     const URL: &str = "https://t.example/cip1/2026-12-16.0/201352aeb0de6437/";
 
     /// The cell with the n-th number after that of 8/8.
-    fn cell(n: u32) -> Cell {
+    pub fn cell(n: u32) -> Cell {
         let id = checked_tile_id(ZOOM, 8, 8).unwrap() + u64::from(n);
         let mut near = (0..64).map(|i| (8 + i / 8, 8 + i % 8));
         let found = near.find(|&(x, y)| checked_tile_id(ZOOM, x, y) == Some(id));
@@ -514,9 +560,9 @@ mod tests {
         out
     }
 
-    type Change = fn(&str, Range<u64>, Answered) -> Result<Answered, Lost>;
+    pub type Change = fn(&str, Range<u64>, Answered) -> Result<Answered, Lost>;
 
-    struct Web {
+    pub struct Web {
         files: Vec<(&'static str, Vec<u8>)>,
         asked: Mutex<Vec<String>>,
         change: Mutex<Change>,
@@ -552,11 +598,11 @@ mod tests {
         }
     }
 
-    struct Set {
+    pub struct Set {
         web: Arc<Web>,
-        clock: Arc<Manual>,
+        pub clock: Arc<Manual>,
         temp: Temp,
-        cells: Cells,
+        pub cells: Cells,
     }
 
     /// Part a has the cells 0, 1 and 3, part b 5 to 8. 5 and 6 are the same.
@@ -593,7 +639,7 @@ mod tests {
     }
 
     impl Set {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             Self::of(name, files(0))
         }
         fn of(name: &str, files: Vec<(&'static str, Vec<u8>)>) -> Self {
@@ -621,10 +667,10 @@ mod tests {
             let build = index(&self.web.files);
             self.cells = Cells::with_clock(&self.temp.0, build, Some(tiles), self.clock.clone());
         }
-        fn change(&self, change: Change) {
+        pub fn change(&self, change: Change) {
             *self.web.change.lock().unwrap() = change;
         }
-        fn asked(&self) -> Vec<String> {
+        pub fn asked(&self) -> Vec<String> {
             let mut asked = std::mem::take(&mut *self.web.asked.lock().unwrap());
             asked.sort();
             asked
@@ -943,6 +989,80 @@ mod tests {
             assert!(Instant::now() < end, "too late");
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn an_empty_file_counts_only_if_the_archive_agrees() {
+        let mut set = Set::new("empty");
+        assert_eq!(set.ask(&[0, 1, 2, 4]), State::Ready);
+        set.asked();
+        // As a power cut may leave it. Cell 2 is empty for good.
+        fs::write(set.cells.0.file(cell(1)), b"").unwrap();
+        set.again();
+        assert_eq!(set.ask(&[0, 1, 2, 4]), State::Ready);
+        assert_eq!(set.file(1), Some(body("one")));
+        assert_eq!(set.file(2), Some(Vec::new()));
+        assert_eq!(set.asked().len(), 1);
+        // The directories are in the cache: no request for what is empty.
+        set.again();
+        assert_eq!(set.ask(&[2, 4]), State::Ready);
+        assert!(set.asked().is_empty());
+        // Without a way to the host nothing better can come.
+        fs::write(set.cells.0.file(cell(1)), b"").unwrap();
+        let build = index(&set.web.files);
+        set.cells = Cells::with_clock(&set.temp.0, build, None, set.clock.clone());
+        assert_eq!(set.ask(&[1]), State::Ready);
+        // Another process may delete files.
+        fs::remove_file(set.cells.0.file(cell(1))).unwrap();
+        set.again();
+        assert_eq!(set.ask(&[1]), State::Ready);
+        fs::remove_file(set.cells.0.file(cell(1))).unwrap();
+        assert_eq!(set.ask(&[1]), State::Ready);
+        assert_eq!(set.file(1), Some(body("one")));
+    }
+
+    #[test]
+    fn too_large_a_cell_is_not_asked_for() {
+        let a = [
+            (0, 1, body("zero")),
+            (1, 1, vec![0; (32 << 20) + 1]),
+            (3, 1, body("three")),
+        ];
+        let b = files(0).remove(1);
+        let set = Set::of("large", vec![("a", made(0, &a, 0)), b]);
+        assert_eq!(set.ask(&[0, 1, 3]), failed("a damaged cell", true));
+        assert_eq!(set.ask(&[0, 3]), State::Ready);
+        // The head, two directories and the two others: too far apart for one.
+        assert_eq!(set.asked().len(), 5);
+        assert_eq!((set.kept().1, set.file(1)), (2, None));
+    }
+
+    #[test]
+    fn what_will_hardly_come_is_asked_for_less_and_less_often() {
+        let set = Set::new("less");
+        let gone: Change = |_, _, _| {
+            Ok(Answered {
+                answer: answer("404")?,
+                etag: None,
+                content_range: None,
+            })
+        };
+        let later = |seconds: f64| *set.clock.0.lock().unwrap() += seconds;
+        let tries = |change: Change, waits: &[f64]| {
+            set.change(change);
+            for wait in waits {
+                assert!(matches!(set.ask(&[0]), State::Failed { .. }));
+                assert_eq!(set.asked().len(), 1);
+                later(wait - 0.5);
+                assert!(matches!(set.ask(&[0]), State::Failed { .. }));
+                assert_eq!(set.asked().len(), 0);
+                later(0.5);
+            }
+        };
+        tries(gone, &[10., 20., 40., 80., 160., 320., 640., 640.]);
+        set.change(|_, _, part| Ok(part));
+        assert_eq!(set.ask(&[0]), State::Ready);
+        assert!(set.cells.0.board().failures.is_empty());
     }
 
     #[test]
