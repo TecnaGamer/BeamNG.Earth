@@ -14038,6 +14038,8 @@ class Connection:
                         # that candidate when it finishes, even if the swap's connection is gone.
                         def discard(fut, key=key, old=old, was=listed[key]):
                             if fut.cancelled() or fut.exception() is not None:
+                                # (its photo may have been done before it failed, and have taken the block off the list)
+                                Server._base_shown(s, key, old, was)
                                 return
                             result = fut.result()
                             if s.hm.get(key) is result:
