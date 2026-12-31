@@ -215,7 +215,7 @@ impl Supply for ForJobs {
         let taken = build.as_str() == Some(own);
         self.no_tags.store(!taken, Ordering::Relaxed);
         // Without the cells it does not matter yet.
-        if taken || self.refused() || self.tags_said.swap(true, Ordering::Relaxed) {
+        if self.refused() || self.tags_said.swap(!taken, Ordering::Relaxed) || taken {
             return;
         }
         let _ = writeln!(

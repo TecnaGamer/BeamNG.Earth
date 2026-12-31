@@ -22,6 +22,7 @@ nothing is unpickled. The host names the files and removes them; this side only 
 session's folder. Offline only so far: a start with "offline": false is refused.
 """
 import errno
+import itertools
 import json
 import math
 import os
@@ -425,13 +426,12 @@ def _leave_no_marks():
             pass
         raise netfetch.Offline(f"offline: {url}")
     rangeread.pinned_version = pinned
-    said = []
+    said = itertools.count()
 
     def once(record):
         if not str(record.msg).startswith("mapdata: OSM road tags of") or "Offline" not in record.args:
             return True
-        said.append(1)
-        return len(said) == 1
+        return next(said) == 0
     logging.getLogger("earthd.mapdata").addFilter(once)
 
 
@@ -509,7 +509,6 @@ def _ask_for_cells():
 
     cip.Reader._read_squares, cip.Reader._cell_bytes, cip.Reader.has_section = read, cell_bytes, has_section
     cip.decode_cell = decode_cell
-    _note_cut_roads()
     _keep_nothing_short()
     _ask_for_tiles()
     _ask_for_cover()
@@ -527,7 +526,7 @@ def _note_cut_roads():
         if layer == "roads":
             k = mapdata._key(key)
             whole = got[1] or isinstance(got[0], mapdata.StandIn) or maps._good(k, layer, got[0])
-            (_cut.discard if whole else _cut.add)(str(k))
+            (_cut.discard if whole else _cut.add)(k)
         return got
     mapdata.MapData.layer_arrays = layer_arrays
 
@@ -733,45 +732,49 @@ def _tags(maps):
     return shards.build_in_use(network=False) or None if shards is not None else None
 
 
+def _keys_under(lat, lon, cx, cy, half):
+    """The map cells under a block. The paint reads the land cover up to 11 m beside its points (surface.WARP_OCTAVES)."""
+    import dmath
+    import geodesy
+    import mapcells
+    import numpy as np
+    along = np.linspace(-half, half, 65)
+    x, y = np.meshgrid(cx + along, cy + along)
+    la, lo, _ = geodesy.EnuFrame(lat, lon).enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
+    pad = 16.0 / 111_000.0
+    pad_lon = pad / max(0.01, dmath.cos(math.radians(float(np.abs(la).max()))))
+    return list(mapcells.cells_for_points(la, lo, pad, pad_lon))
+
+
 def _cells_under(lat, lon, cx, cy, half):
     """The map cells under a block, whole and here before it is begun. The ground's paint only takes the cells that are
     there, and leaves a missing or damaged one to a later refresh that no block of this process gets. Without the second
-    archives, what the build leaves out stays missing. -> the cells' names."""
+    archives, what the build leaves out stays missing."""
     import logging
 
     import blockworker
     import bnwt
     import cip
-    import dmath
-    import geodesy
-    import mapcells
-    import numpy as np
     import pools
     r = cip.any_reader()
     if r is None:
-        return ()
+        return
     try:
         arch = r.archive().open("demand")
     except bnwt.Unavailable:            # (the build is refused, as the hello has said: what is on disk)
-        return ()
-    along = np.linspace(-half, half, 65)
-    x, y = np.meshgrid(cx + along, cy + along)
-    la, lo, _ = geodesy.EnuFrame(lat, lon).enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
-    # (the paint reads the land cover up to 11 m beside its points: surface.WARP_OCTAVES)
-    pad = 16.0 / 111_000.0
-    pad_lon = pad / max(0.01, dmath.cos(math.radians(float(np.abs(la).max()))))
-    keys = list(mapcells.cells_for_points(la, lo, pad, pad_lon))
+        return
+    keys = _keys_under(lat, lon, cx, cy, half)
     own = [k for k in keys if arch.covers_xy((k.z, k.x, k.y))]
     r.fetch_squares(arch, [(k.z, k.x, k.y) for k in own], "demand")
     for k in own:
         r._cell_bytes(k, "demand")
     ground = getattr(blockworker._s, "surface", None)
     if ground is None:
-        return ()
+        return
     layers = ("landcover", "land_use", "infrastructure", "roads")
     if not bnwt.ENV_OFF:
         ground.md.cells(keys, layers=layers, kind="demand")
-        return [str(k) for k in keys]
+        return
     # Without the second archives nobody brings what the build leaves out, nor what a road there needs of it: the block
     # goes on without it, as it did before, and is not kept (surfaceComplete, roadsComplete).
     for k in keys:
@@ -784,7 +787,6 @@ def _cells_under(lat, lon, cx, cy, half):
                 if _no_memory(e) or _disk_full(e):
                     raise
                 logging.getLogger("earthd.jobworker").debug("%s of %s: %s", layer, k, e)
-    return [str(k) for k in keys]
 
 
 def start(a):
@@ -822,6 +824,7 @@ def start(a):
     earthd.raise_open_files()
     import blockworker
     _leave_no_marks()
+    _note_cut_roads()
     asks = os.environ.get("BNGEARTH_ASK_CELLS") == "1"
     if asks:
         _ask_for_cells()
@@ -881,16 +884,17 @@ def build(args, session):
     import blockworker
     import heightmap
     aid, lat, lon, zoom, q, cx, cy, size, name, ter_name, provisional, ground_at = _request(args, session["places"])
-    under = ()
+    half = size * heightmap.SQUARE / 2
     if _bring_cells is not None:
         with blockworker._abandon_check(session["out_dir"], aid):
-            under = _bring_cells(lat, lon, cx, cy, size * heightmap.SQUARE / 2)
+            _bring_cells(lat, lon, cx, cy, half)
     info = blockworker.build(aid, lat, lon, zoom, q, cx, cy, size, session["out_dir"], name, ter_name,
                              fuel_pads=[], provisional=provisional, ground_at=ground_at)
     # (the deck seat, for a quicker rebuild of the same block: bytes and arrays, which no frame carries; without it the
     # seat is solved again, with the same result)
     info.pop("seatKept", None)
-    if not _cut.isdisjoint(under):
+    cut = list(_cut)
+    if cut and any(abs(c.x - k.x) <= 1 and abs(c.y - k.y) <= 1 for k in _keys_under(lat, lon, cx, cy, half) for c in cut):
         info["roadsComplete"] = False       # (the host's log says that map data was missing)
     return info
 

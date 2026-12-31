@@ -1167,11 +1167,11 @@ def pinned(a, s):
     return {"pin": rangeread.pinned_version(None, "u", a["folder"], "demand", 1.0, 1.0, "t")}
 jobworker.KINDS.update(again=again, pinned=pinned)""", start=True)
 
-    def cut_worker(self, cut):
-        self.place(index={**self.index, "layers": sorted(x.split(".")[0] for x in self.index["layers"])})
+    def cut_worker(self, cut, there=(), **over):
+        self.place(there, index={**self.index, "layers": sorted(x.split(".")[0] for x in self.index["layers"])})
         tagged = self.TAGGED[2].split("import jobworker\n")[1].rsplit("\n", 1)[0]
         code = self.CUT[2].replace("exec(TAGGED)", tagged).replace("CUT", repr(set(cut)))
-        return self.next_worker(cmd=[*self.CUT[:2], code])
+        return self.next_worker(cmd=[*self.CUT[:2], code], **over)
 
     def test_a_block_with_a_road_cut_short_says_so_and_is_not_kept(self):
         w = self.cut_worker(())
@@ -1184,6 +1184,15 @@ jobworker.KINDS.update(again=again, pinned=pinned)""", start=True)
         got, _ = self.answered(w)
         self.assertIs(got["ok"]["roadsComplete"], False, got)
         self.assertEqual(self.kept(), [])
+
+    def test_so_does_one_from_the_disk_alone(self):
+        w = self.cut_worker((), self.cells)             # (what the build leaves out and the ground cover come first)
+        w.ask("build", **job(0))
+        self.assertTrue(self.answered(w)[0]["ok"]["roadsComplete"])
+        with mock.patch.object(self, "place", lambda *_, **__: None):
+            w = self.cut_worker((k for k in self.cells if k != self.middle), asks="0")
+        got = w.call("build", **job(1, 256.0))
+        self.assertIs(got["ok"]["roadsComplete"], False, got)
 
     def test_the_same_cell_again_is_no_error(self):
         w = self.cut_worker(k for k in self.cells if k != self.middle)
