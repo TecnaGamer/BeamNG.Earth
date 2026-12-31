@@ -1933,7 +1933,7 @@ class MapData:
                 self.osmfuel = osmfuel.OsmFuel(self.raw_dir, self.fetcher)
         self.osmfuel.warm(kind)
 
-    def layer_arrays(self, key, layer, kind="demand"):
+    def layer_arrays(self, key, layer, kind="demand", together=()):
         """(arrays, hit) of one cell's layer: from the cache, or built and cached. A StandIn (a dict) when the tiles
         failed and these are the parquet cell's, stored or built now, with or without a provenance record
         (_decoded_layer marks the layer); that fallback's outcome, its arrays or its error, kept STAND_IN_S
@@ -1951,7 +1951,7 @@ class MapData:
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             # (CIP on: the cell's arrays from its CIP cell as they are, ~ms; no cell file, no mirror: the CIP cell is
             # the copy on disk)
-            got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
+            got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind, together)
             if self._good(key, layer, got):     # (a CIP built with LidarBC's blend: from the sources)
                 return got, True
             if got is not None and _mode_ok(layer, got):
@@ -2165,7 +2165,7 @@ class MapData:
         with self._mem_lock:
             return dict(self._cell_stats)
 
-    def _decoded_layer(self, key, layer, kind, frame, token=None, remember=True, v0=None):
+    def _decoded_layer(self, key, layer, kind, frame, token=None, remember=True, v0=None, together=()):
         """Load and publish one decoded layer for all its callers. No neighbor discovery is run here:
         hooks are attached only, and no cache lock is held across I/O, decoding or tag joins. v0: the versions() of
         the reader it is decoded for (a roads layer, _cell_submit): one whose join builds (_joins) are not the run's
@@ -2181,7 +2181,10 @@ class MapData:
             t0 = time.perf_counter()
             read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
             st0 = self.layer_stamp(key, layer) if layer in STAMPED_LAYERS else None
-            arrays, hit = self.layer_arrays(key, layer, kind)
+            if together:
+                arrays, hit = self.layer_arrays(key, layer, kind, together)
+            else:
+                arrays, hit = self.layer_arrays(key, layer, kind)
             t1 = time.perf_counter()
             fallback = isinstance(arrays, StandIn)
             since = getattr(arrays, "since", None) if fallback else None    # (a kept fallback's: when it ended)
@@ -2374,7 +2377,21 @@ class MapData:
         cd = CellData(key, key.bounds(), (lat_c, lon_c), frame, self.versions())
         gen = _joins(cd.versions)
         mem, futs = {}, []
+        batch = cip.BATCH and getattr(self, "cip", None) is not None
+        if batch:
+            layers = tuple(layers)
         with self._mem_lock:
+            # Only hint layers requested together and missing in memory. Keep the original
+            # per-layer workers, priorities, local file precedence and fallback paths.
+            groups = {}
+            if batch:
+                wanted = [ly for ly in layers if _cip_layer(ly) and (str(key), ly) not in self._mem
+                          and ly != "places"]  # a wide places section can expand to > 90 MB
+                for i in range(0, len(wanted), 4):
+                    group = wanted[i:i+4]
+                    if len(group) > 1:
+                        names = tuple(f"m:{self.layer_name(ly)}" for ly in group)
+                        groups.update(dict.fromkeys(group, names))
             for layer in layers:
                 k = (str(key), layer)
                 got = self._mem.get(k)
@@ -2409,7 +2426,8 @@ class MapData:
                     else:
                         token = object()
                         fut = self.pool.submit(self._decoded_layer, key, layer, kind, frame, token, True,
-                                               cd.versions if g is not None else None)
+                                               cd.versions if g is not None else None,
+                                               **({"together": groups[layer]} if layer in groups else {}))
                         self._loading[k] = (fut, rank, token, g)
                         self._cell_stats["loads"] += 1
                         if cur is not None:
@@ -2754,8 +2772,8 @@ class _Measuring(MapData):
     def measuring(self):
         return self
 
-    def layer_arrays(self, key, layer, kind="demand"):
-        return self._base.layer_arrays(key, layer, kind)
+    def layer_arrays(self, key, layer, kind="demand", together=()):
+        return self._base.layer_arrays(key, layer, kind, together)
 
     def osm_tags_build(self, network=True):
         return self._base.osm_tags_build(network)
