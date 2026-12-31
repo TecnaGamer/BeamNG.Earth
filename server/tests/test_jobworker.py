@@ -111,6 +111,7 @@ class Case(unittest.TestCase):
     def folders(self):
         import shutil
         top = tempfile.mkdtemp(dir=_top["dir"].name)
+        self.addCleanup(shutil.rmtree, top, ignore_errors=True)     # (after the worker's end: 2.4 GB of copies else)
         cache, user = os.path.join(top, "cache"), os.path.join(top, "game")
         shutil.copytree(_top["cache"], cache)
         out = os.path.join(user, "temp", "beamngEarth", "s1")
@@ -886,13 +887,6 @@ jobworker.start = start""", start=True)
 
     def setUp(self):
         self.sea = False
-
-    def folders(self):
-        """Away again after the test: each has the whole picture."""
-        import shutil
-        at = super().folders()
-        self.addCleanup(shutil.rmtree, os.path.dirname(at[0]), ignore_errors=True)
-        return at
 
     def raw(self, *names):
         return Path(self.at[0], "mapdata", "raw", *names)
