@@ -1772,7 +1772,7 @@ position; vehicles see water they drive into, but not water that appears around 
   whole are listed; while the part stays away nothing is drawn again. A version swap (`Connection.stale_swap`) builds a
   second photo of a block beside the one shown, and what is kept by the block's key alone (`base_stale`, `base_pending`)
   is changed by both: whichever photo is shown after it, the old one (given up, or its block came out the same) or the new
-  one, gets its own place on the list back and is judged by its own record for the changes meanwhile (`Server._base_shown`).
+  one, gets its own place on the list back and is judged by its own record for the changes since it was drawn (`Server._base_shown`).
   `test_snow_flap.DrawnFromTest` checks the invariant, and that nothing more is listed, over random orders of failures,
   renders, changes and swaps.
   **One rule** (`pack_water`, `water_split`): a texel is asked once how far it is water, and its body how far it is still;

@@ -6441,7 +6441,7 @@ class Server:
         """(stale_swap, event loop) Of the two versions' photos of block key that of hm's entry info is the one shown from
         here on, other the entry that is not. Its place in base_stale as it was (was: _base_by_key, while the entry was
         last in hm; its record of what it was drawn from is on the entry), unless it was painted again since; listed too
-        when its snow changed since then, by its own record; and a mark that was the other photo's snow's alone goes."""
+        when its snow changed since it was drawn, by its own record; and a mark that was the other photo's snow's alone goes."""
         stale = getattr(self, "base_stale", None)
         if stale is None or key[0] not in getattr(self, "anchors", ()) or self.hm.get(key) is not info:
             return
