@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::Write,
-    sync::{Arc, Mutex},
+    sync::{atomic::Ordering::Relaxed, Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -296,6 +296,13 @@ fn a_worker_with_other_tags_is_known() {
     supply.tags(&json!(null));
     assert!(!supply.no_tags(), "none are brought");
     let supply = supply.and_tags(BUILT.into(), cells);
+    // Neither the cells nor the tags: the log speaks of the tags later.
+    supply.hello(&json!({"refused": "a passing reason"}));
+    supply.tags(&json!(null));
+    assert!(supply.no_tags() && !supply.tags_said.load(Relaxed));
+    supply.hello(&json!({"build": ""}));
+    supply.tags(&json!(null));
+    assert!(supply.no_tags() && supply.tags_said.load(Relaxed));
     for (said, other) in [
         (json!(BUILT), false),
         (json!("2027-01-03T22:00:00Z"), true),

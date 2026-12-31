@@ -144,10 +144,11 @@ class Questions:
         self.f, self.turn = f, threading.Condition()
         self.n, self.count, self.open = None, 0, {}     # open: {number: [its answer or None]}, as the host counts them
         self.lost = None
+        self.short = None       # what ran out of memory in this job, though something may have gone on without it
 
     def begin(self, n):
         with self.turn:
-            self.n = n
+            self.n, self.short = n, None
             self.turn.notify_all()
 
     def end(self, data):
@@ -671,6 +672,7 @@ def _ask_for_tags():
         """(mapdata goes on without tags after any error: not when the job is lost, or for lack of memory)"""
         if shards.NAME == osmtagshards.NAME:
             if _no_memory(e):
+                _questions.short = e            # (mapdata takes a neighbour cell without its tags after any error)
                 raise e
             if _questions.lost is not None:
                 raise pools.Abandoned() from e
@@ -925,6 +927,8 @@ def _job(head, session):
         raise Lost(_questions.lost) from e
     if _questions.lost is not None:         # (whatever went on without it)
         raise Lost(_questions.lost)
+    if _questions.short is not None:
+        raise _questions.short
     return done
 
 

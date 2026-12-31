@@ -1156,7 +1156,16 @@ def start(a):
     from dem import Dem
     Dem._coverage = lambda _self, field="index": {(33, 22): 14} if field == "index" else None
     return done
-jobworker.start = start""", start=True)
+jobworker.start = start
+def short(a, s):
+    import blockworker, mapcells, osmtagshards
+    maps, key = blockworker._s.surface.md, mapcells.cell_of(a["lat"], a["lon"])
+    with mock.patch.object(osmtagshards.TagShards, "tile", side_effect=MemoryError("made up")):
+        try:
+            maps._osm_tile(key, "demand")
+        except MemoryError:                     # (as mapdata does for a neighbour cell)
+            return {}
+jobworker.KINDS["short"] = short""", start=True)
 
     @classmethod
     def setUpClass(cls):
@@ -1277,6 +1286,14 @@ jobworker.start = start""", start=True)
                 self.assertEqual(got.get("fault", {}).get("text"), said, got)
                 self.assertEqual(self.kept(), [])
 
+    def test_a_job_short_of_memory_goes_not_on_without_tags(self):
+        self.place()
+        w = self.next_worker()
+        fault = w.call("short", lat=LAT, lon=LON)["fault"]
+        self.assertEqual((fault["kind"], fault["text"]), ("memory", "made up"))
+        w.ask("build", **job(0))                # (it is that job's alone)
+        self.whole(w, self.answered(w)[0])
+
     def test_only_the_hosts_build_is_asked_for(self):
         """None, or another one than the worker has pinned: the block comes without tags, and is not kept."""
         for tags in ("", "2027-01-03T22:00:00Z"):
@@ -1289,6 +1306,16 @@ jobworker.start = start""", start=True)
                 self.assertIn("ok", got)
                 self.assertNotIn("osmtags", asked)
                 self.assertEqual(self.kept(), [])
+        with self.subTest("columns that this worker does not know"), \
+                mock.patch.object(self, "manifest", {**self.manifest, "schema": "other"}):
+            self.place()
+            w = self.next_worker()
+            self.assertIsNone(w.hello["ok"]["tags"])
+            w.ask("build", **job(0))
+            got, asked = self.answered(w)
+            self.assertIn("ok", got)
+            self.assertNotIn("osmtags", asked)
+            self.assertEqual(self.kept(), [])
 
 
 for _name in [n for n in dir(RestTest) if n.startswith("test_") and n not in vars(TagTest)]:

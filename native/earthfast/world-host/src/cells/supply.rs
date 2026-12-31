@@ -88,6 +88,8 @@ pub struct ForJobs {
     /// The build of the road tags, if they are brought.
     tags: Option<String>,
     no_tags: AtomicBool,
+    /// The log has said so.
+    pub(super) tags_said: AtomicBool,
 }
 
 impl ForJobs {
@@ -106,6 +108,7 @@ impl ForJobs {
             refused: AtomicBool::new(false),
             tags: None,
             no_tags: AtomicBool::new(false),
+            tags_said: AtomicBool::new(false),
         }
     }
 
@@ -210,7 +213,9 @@ impl Supply for ForJobs {
             return;
         };
         let taken = build.as_str() == Some(own);
-        if self.no_tags.swap(!taken, Ordering::Relaxed) || taken || self.refused() {
+        self.no_tags.store(!taken, Ordering::Relaxed);
+        // Without the cells it does not matter yet.
+        if taken || self.refused() || self.tags_said.swap(true, Ordering::Relaxed) {
             return;
         }
         let _ = writeln!(
