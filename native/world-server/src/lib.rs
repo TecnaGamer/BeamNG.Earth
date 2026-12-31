@@ -21,6 +21,7 @@ pub mod guide_ink;
 pub mod gravity;
 pub mod highway_routes;
 pub mod host;
+pub mod job_request;
 pub mod guide_mesh;
 pub mod membudget;
 pub mod colour;

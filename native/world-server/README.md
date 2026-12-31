@@ -10,6 +10,7 @@ This library supplies the shared server code for the Rust migration in [#1809](h
 | `worker_init` | Validate the offline worker handshake and plan ordered environment updates | Decoded fields, platform path facts and inherited environment flags |
 | `cpu_detection`, `cpu_split`, `placement`, `membudget` | Plan worker placement, cache budgets and memory pressure responses | Hardware and memory observations |
 | `host` | Classify frames, track stream and block ownership, plan queue and retirement work | Socket and worker events, leases, session timers |
+| `job_request` | Validate offline surveys, terrain block names and anchor reuse before dispatch | Decoded BNJ1 fields, active block sizes and height steps, prior anchor coordinates |
 | `geodesy`, `terrain` | Local coordinate frames, elevation levels, relief surveys, lattice axes and chunk keys, height sampling, quantization and terrain bytes | A validated layout, elevation tiles or tile sources, cancellation and output buffers |
 | `late_areas` | Group connected road changes and select affected blocks and tiles before publishing new terrain | Cell keys, links, degree boxes, projected block bounds and geotile extents |
 | `staging` | Publish completed files and sweep stale staging files | Trusted application paths and a writer |
