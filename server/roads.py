@@ -12598,6 +12598,19 @@ class TunnelProfiles(BridgeProfiles):
                 # (the first sample alone, the open one of every portal: a section without length, and the next one's end
                 # then no mouth: the ground stood uncut 5.6 m high across the lanes before the next tunnel)
                 lows[0], kinds[0], cut[0] = np.nan, kinds[1], False
+            if bare_ is not None and cut.any() and not cut.all():
+                # (nor is a lid's piece at an end shorter than a mouth's own flat band, LOW_HOLE_M, with the tube going on
+                # behind it: the tube's section had no mouth there either, and its ground rose across the lanes inside the
+                # portal's band, uncut: 2 m of lid at a trunk road's portal, the tunnel shut behind them. Its samples as
+                # without the lid: open where they were, the tube's where they were not)
+                kinds = np.array(kinds)
+                a = int(np.argmin(cut))                         # (the first sample past a low piece at the start)
+                if a > 0 and kinds[a] != 0 and s[a - 1] - s[0] < LOW_HOLE_M:
+                    kinds[:a], lows[:a] = np.where(bare_[:a], 0, kinds[a]), np.nan
+                b = len(cut) - int(np.argmin(cut[::-1]))        # (the first sample of a low piece at the end)
+                if b < len(cut) and kinds[b - 1] != 0 and s[-1] - s[b - 1] < LOW_HOLE_M:
+                    kinds[b:], lows[b:] = np.where(bare_[b:], 0, kinds[b - 1]), np.nan
+                cut = np.isfinite(lows)
 
             def runs(kinds, cut):
                 """[(first, last sample, kind)] of the sections of one kind (and one side of cut)."""
