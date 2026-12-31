@@ -6,7 +6,8 @@
 //! lanes, and the portal stands shut: 2 m of lid at a city's trunk road, 1.8 m at a slip road that comes up beside a
 //! street. So such a piece is no section, by one rule for every end:
 //!
-//! - an end inside the hill (joined to another part) has no mouth: its piece stays as it is;
+//! - an end inside the hill (joined to another part that is covered there) has no mouth: its piece stays as it is;
+//! - one joined to a part that lies open there is as without the lid, whatever the tunnel's length;
 //! - a low tunnel that is short itself takes the lid's height all along, no more than its own ground has room for: one
 //!   tube, its mouth at its end, the road held;
 //! - any other tunnel is there as without the lid: open where it was open, the tube's kind where not.
@@ -29,8 +30,11 @@ struct Sizes {
 }
 
 /// kinds (0 open, 1 low, 2 full) and lows (the lid's height, NaN: none) per sample of a tunnel (arc s; bare: open without
-/// the lid; room: the tallest tube its own ground covers), changed in place. pinned: which ends lie inside the hill. Pure.
-fn end_lids(kinds: &mut [i64], lows: &mut [f64], bare: &[bool], s: &[f64], room: &[f64], pinned: [bool; 2], z: &Sizes) {
+/// the lid; room: the tallest tube its own ground covers), changed in place. inside: which ends lie inside the hill;
+/// joined: which go on in another part, open there or not. Pure.
+#[allow(clippy::too_many_arguments)]
+fn end_lids(kinds: &mut [i64], lows: &mut [f64], bare: &[bool], s: &[f64], room: &[f64], inside: [bool; 2],
+            joined: [bool; 2], z: &Sizes) {
     let n = kinds.len();
     for at_end in [false, true] {
         // (the piece: i0..i1; tube: the sample behind it)
@@ -44,13 +48,13 @@ fn end_lids(kinds: &mut [i64], lows: &mut [f64], bare: &[bool], s: &[f64], room:
         // begins at the tube's)
         let len = if at_end { s[n - 1] - s[tube] } else { s[m - 1] - s[0] };
         let k = kinds[tube];
-        if k != 0 && len < z.band && !pinned[at_end as usize] {
+        if k != 0 && len < z.band && !inside[at_end as usize] {
             // (the covered stretch the piece belongs to, as long as it is built)
             let (mut a, mut b) = (i0, i1);
             while a > 0 && kinds[a - 1] != 0 { a -= 1; }
             while b < n && kinds[b] != 0 { b += 1; }
             let (s0, s1) = (s[a.saturating_sub(1)], s[b - 1]);
-            if s1 - s0 <= z.short && kinds[a..b].iter().all(|&k| k == 1) {
+            if !joined[at_end as usize] && s1 - s0 <= z.short && kinds[a..b].iter().all(|&k| k == 1) {
                 // (the smallest lid; and where the tunnel is covered anyway its own ground: a higher tube stood up to
                 // 2.9 m out of it; not at its mouths, where the ground rises over it, unless there is nothing else, or one
                 // bank made all of it low. NaN: no part of either)
@@ -68,7 +72,7 @@ fn end_lids(kinds: &mut [i64], lows: &mut [f64], bare: &[bool], s: &[f64], room:
         if len <= 0.0 {
             kinds[i0..i1].fill(k);
             lows[i0..i1].fill(f64::NAN);
-        } else if k != 0 && len < z.band && !pinned[at_end as usize] {
+        } else if k != 0 && len < z.band && !inside[at_end as usize] {
             for i in i0..i1 {
                 kinds[i] = if bare[i] { 0 } else { k };
                 lows[i] = f64::NAN;
@@ -82,14 +86,15 @@ fn end_lids(kinds: &mut [i64], lows: &mut [f64], bare: &[bool], s: &[f64], room:
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_end_lids<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, lows: PyReadonlyArray1<'py, f64>,
                             bare: PyReadonlyArray1<'py, bool>, s: PyReadonlyArray1<'py, f64>, room: PyReadonlyArray1<'py, f64>,
-                            pinned: (bool, bool), band: f64, short: f64, lowest: f64, skip: f64)
+                            inside: (bool, bool), joined: (bool, bool), band: f64, short: f64, lowest: f64,
+                            skip: f64)
                             -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f64>>)> {
     let (mut k, mut l) = (kinds.as_array().to_vec(), lows.as_array().to_vec());
     let (b, s, r) = (bare.as_array().to_vec(), s.as_array().to_vec(), room.as_array().to_vec());
     if [l.len(), b.len(), s.len(), r.len()].iter().any(|&n| n != k.len()) {
         return Err(pyo3::exceptions::PyValueError::new_err("one kind, height, mark, arc length and room per sample"));
     }
-    end_lids(&mut k, &mut l, &b, &s, &r, [pinned.0, pinned.1], &Sizes { band, short, lowest, skip });
+    end_lids(&mut k, &mut l, &b, &s, &r, [inside.0, inside.1], [joined.0, joined.1], &Sizes { band, short, lowest, skip });
     Ok((k.into_pyarray(py), l.into_pyarray(py)))
 }
 
@@ -100,13 +105,13 @@ mod tests {
     const N: f64 = f64::NAN;
 
     /// Samples 2 m apart, a lid 4.5 m high over the first (head) and last (tail) ones, open there without it.
-    fn run(n: usize, tube: i64, head: usize, tail: usize, pinned: [bool; 2]) -> (Vec<i64>, Vec<f64>) {
+    fn run(n: usize, tube: i64, head: usize, tail: usize, inside: [bool; 2]) -> (Vec<i64>, Vec<f64>) {
         let lid = |i: usize| i < head || i >= n - tail;
         let s: Vec<f64> = (0..n).map(|i| 2.0 * i as f64).collect();
         let bare: Vec<bool> = (0..n).map(lid).collect();
         let mut k: Vec<i64> = bare.iter().map(|&b| if b { 1 } else { tube }).collect();
         let mut l: Vec<f64> = bare.iter().map(|&b| if b { 4.5 } else { N }).collect();
-        end_lids(&mut k, &mut l, &bare, &s, &vec![6.0; n], pinned, &Z);
+        end_lids(&mut k, &mut l, &bare, &s, &vec![6.0; n], inside, inside, &Z);
         (k, l)
     }
 
@@ -140,6 +145,20 @@ mod tests {
         }
     }
 
+    /// The part it goes on in lies open: a mouth at the joint, as without the lid, a short low tunnel too.
+    #[test]
+    fn a_joint_with_an_open_part_is_no_place_inside_the_hill() {
+        for n in [8, 60] {
+            let s: Vec<f64> = (0..n).map(|i| 2.0 * i as f64).collect();
+            let bare: Vec<bool> = (0..n).map(|i| i < 2).collect();
+            let (mut k, mut l) = (vec![1; n], vec![N; n]);
+            l[..2].fill(4.5);
+            end_lids(&mut k, &mut l, &bare, &s, &vec![6.0; n], [false; 2], [true, false], &Z);
+            assert_eq!(&k[..3], &[0, 0, 1]);
+            assert!(l.iter().all(|v| v.is_nan()));
+        }
+    }
+
     #[test]
     fn a_short_tunnel_grows_no_higher_than_its_own_ground_covers() {
         // (6.5 m of lid over the last sample of a tunnel with room for 5 m, then for 3 m: the lowest tube)
@@ -150,7 +169,7 @@ mod tests {
             let mut own = vec![room; 8];
             own[7] = 0.0;       // (open there: no measure)
             let s: Vec<f64> = (0..8).map(|i| 2.0 * i as f64).collect();
-            end_lids(&mut k, &mut l, &bare, &s, &own, [false; 2], &Z);
+            end_lids(&mut k, &mut l, &bare, &s, &own, [false; 2], [false; 2], &Z);
             assert_eq!((k, l), (vec![1; 8], vec![high; 8]));
         }
         // (a bank at its far mouth, 3 m and 4 m of room: no measure; in a tunnel of 8 m there is nothing else)
@@ -160,15 +179,15 @@ mod tests {
             let bare: Vec<bool> = (0..n).map(|i| i == n - 1).collect();
             let own: Vec<f64> = (0..n).map(|i| [3.0, 4.0, 5.0].get(i).copied().unwrap_or(6.0)).collect();
             let s: Vec<f64> = (0..n).map(|i| 2.0 * i as f64).collect();
-            end_lids(&mut k, &mut l, &bare, &s, &own, [false; 2], &Z);
+            end_lids(&mut k, &mut l, &bare, &s, &own, [false; 2], [false; 2], &Z);
             assert_eq!((k, l), (vec![1; n], vec![high; n]));
         }
     }
 
     #[test]
     fn a_piece_without_length_is_the_tubes() {
-        for pinned in [false, true] {
-            let (k, l) = run(60, 2, 1, 0, [pinned; 2]);
+        for inside in [false, true] {
+            let (k, l) = run(60, 2, 1, 0, [inside; 2]);
             assert!(k[0] == 2 && l[0].is_nan());
         }
         assert!(run(8, 1, 1, 0, [true; 2]).1[0].is_nan());

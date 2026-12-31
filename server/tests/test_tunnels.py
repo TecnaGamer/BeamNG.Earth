@@ -2136,6 +2136,24 @@ class RampInTheLanes(unittest.TestCase):
         self.assertAlmostEqual(sum(v[0] for v in got), sum(v[0] for v in plain), delta=0.1, msg=got)     # (covered all along)
         self.assertEqual((got[0][1][0], got[-1][1][1]), (False, True), got)      # (its one mouth is the far one)
 
+    def test_a_short_lid_at_a_joint_with_an_open_part_keeps_the_mouth(self):
+        """The first tunnel lies open up to the joint, the second one's first 2 m under a lid: it has its mouth there as
+        without the lid (a wall 4.2 m high stood across the lanes), a short low one too."""
+        for far, roof in ((250, 12.0), (24, 5.2)):
+            lines = [[(-60, 0), (0, 0)], [(0, 0), (2, 0), (far - 2, 0), (far, 0)]]
+            ground = lambda x: 30.0 + roof * ((x > 2.5) & (x < far - 1.0))      # noqa: E731, B023
+            seen = []
+
+            def at(k, x):
+                on = (k == "id001") & (x < 2.5)
+                seen.append(int(on.sum()))      # noqa: B023
+                return on
+            plain = self._lidded(lines, ground, lambda _k, x: x > 1e9)
+            got = self._lidded(lines, ground, at)
+            self.assertGreater(max(seen), 1)
+            self.assertEqual(got, plain)
+            self.assertTrue(got["id001"][0][1][0], got)
+
 
 class PortalsUnderALid(unittest.TestCase):
     """A tunnel whose mapped end lies under its lid in the elevation, at joints and under crossing streets (Perth's

@@ -12599,11 +12599,13 @@ class TunnelProfiles(BridgeProfiles):
                 # no mouth, and its ground stood uncut across the lanes. One rule for every end: tunnellid.rs)
                 import fast
                 fast.require(0, "tunnel_end_lids")
+                inside = tuple(bool(pinned[e]) and self._goes_on_covered(k, e, jends, kept, begun, pool, comp, ground)
+                               for e in (0, 1))
                 kinds, lows = (np.asarray(v) for v in fast._ef.tunnel_end_lids(
                     np.ascontiguousarray(kinds, np.int64), np.ascontiguousarray(lows, np.float64),
                     np.ascontiguousarray(bare_, bool), np.ascontiguousarray(s, np.float64),
                     np.ascontiguousarray((g if gc is None else gc) - floor - TUNNEL_SOIL_M, np.float64),
-                    (bool(pinned[0]), bool(pinned[1])), float(LOW_HOLE_M), float(LID_STREET_MAX_M), float(TUNNEL_LOW_H),
+                    inside, (bool(pinned[0]), bool(pinned[1])), float(LOW_HOLE_M), float(LID_STREET_MAX_M), float(TUNNEL_LOW_H),
                     float(ARCH_SIZE_SKIP_M)))
                 cut = np.isfinite(lows)
 
@@ -13422,6 +13424,29 @@ class TunnelProfiles(BridgeProfiles):
         s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(pool[k][1], np.float64)[:, :2], axis=0).T))]
         out = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
         return np.where((s <= bare[k][0]) | (s[-1] - s <= bare[k][1]), kinds, out) if k in bare else out
+
+    def _goes_on_covered(self, k, e, jends, laid, begun, pool, comp, ground):
+        """Is every part joined to end e (0, 1) of part k covered there, by its own ground or a road's lid? Then the joint
+        lies inside the hill; else the way out there is open and k has a mouth at it. Open is one with a stretch as long
+        as a mouth's flat band (LOW_HOLE_M; or to its far end) that begins no further than that from the joint: less is
+        a dip in the ground over the joint. A part with no sections of its own (begun) counts as covered."""
+        for q in sorted((q for q in jends if q != k and q in begun), key=str):
+            for f in (0, 1):
+                if jends[q][f] != jends[k][e]:
+                    continue
+                g, gc, _pinned, floor, _kinds, _buried = laid[q]
+                xy = np.asarray(pool[q][1], np.float64)
+                s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+                over = self._room_over(pool[q][0], floor, beside=self._open_in_lanes(q, xy, floor, laid, begun, pool, comp))
+                kinds = np.asarray(self._cover_roads(xy, s, np.array(begun[q]), ground, (g if gc is None else gc) - floor,
+                                                     float(pool[q][0].width) / 2, over))
+                way, kinds = (s, kinds) if f == 0 else (s[-1] - s[::-1], kinds[::-1])       # (from the joint on)
+                gaps = np.flatnonzero(np.diff(np.r_[False, kinds == 0, False]))
+                # (from the last covered sample on: the samples lie up to 4 m apart)
+                if any(way[max(i - 1, 0)] < LOW_HOLE_M and (way[j - 1] - way[max(i - 1, 0)] >= LOW_HOLE_M or j == len(way))
+                       for i, j in gaps.reshape(-1, 2)):
+                    return False
+        return True
 
     @staticmethod
     def _open_in_lanes(k, xy, floor, laid, begun, pool, comp):
