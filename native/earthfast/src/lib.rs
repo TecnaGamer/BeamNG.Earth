@@ -96,6 +96,7 @@ mod netstate;
 mod netstats;
 mod countrymap;
 mod mirrorpaths;
+mod trafficjson;
 mod sr16;
 mod carriageway_solver;
 mod carriageways;
@@ -6634,6 +6635,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(countrymap::country_codes, m)?)?;
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;
     mirrorpaths::register(m)?;
+    trafficjson::register(m)?;
     m.add("SR16_ABI", 1)?;                  // (sr16_groups: norway_sr16.ABI)
     m.add_function(wrap_pyfunction!(sr16::sr16_groups, m)?)?;
     m.add("SHOP_WALLS_ABI", 1)?;            // (wall_kerb_gaps: buildings.SHOP_WALLS_ABI)

@@ -105,8 +105,9 @@ def generate(archive, root, diagnostic):
                          i.filename.endswith(('.jbeam', '.pc', '.dae', '.materials.json')))
         if len(members) > 3000 or sum(s for _, s, _ in members) > 1_500_000_000:
             raise ValueError('unexpected Agent Traffic archive size')
-        stamp = stock.sha(json.dumps([RECIPE, stock.RECIPE, earthfast.VERSION, cdae.VERSION_WORD,
-                                      GROUPS, members]).encode())
+        native_json = stock._traffic_json()
+        stamp = stock.sha(native_json.traffic_agent_stamp(
+            RECIPE, stock.RECIPE, earthfast.VERSION, cdae.VERSION_WORD, list(GROUPS.items()), members))
         keys = [k for group in GROUPS.values() for k in group]
         if marker.is_file() and marker.stat().st_size <= 64_000:
             try:
@@ -128,7 +129,7 @@ def generate(archive, root, diagnostic):
         count = len(manifest['cars'])
         if not count:
             return 'unavailable'
-        stock.atomic(marker, json.dumps(manifest, sort_keys=True).encode())
+        stock.atomic(marker, native_json.traffic_manifest(manifest, stock=False))
         diagnostic(f'Earth traffic: {count} Agent Traffic models ready.')
         return 'built'
 
