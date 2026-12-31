@@ -3,8 +3,8 @@
 //! .claude/work/road_semantics_rust_plan.md).
 //!
 //! Kinds: 1 bridge, 2 tunnel (so (start, end, kind) tuples sort as Python's ("bridge" < "tunnel")).
-mod ranges;
-pub(crate) use ranges::{cmp_r, level_rule, level_spans, np_pairwise, np_sum, R};
+pub(crate) mod ranges;
+pub(crate) use ranges::{level_rule, level_spans, np_pairwise, np_sum, R};
 
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
