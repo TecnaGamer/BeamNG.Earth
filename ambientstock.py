@@ -173,65 +173,53 @@ def collect(z, db, key, libs):
     return assemble(rows, hubs, [libs[f] for f in sources])
 
 
+def _vehicle_kernel():
+    import fast
+    fast.require_abi("VEHICLE_PARTS_ABI", 1, "traffic vehicle parts")
+    return fast._ef
+
+
 def assemble(rows, hubs, sources):
+    """Read meshes in configuration order and attach their original material and UV data."""
     import numpy as np
-    body, wheel = [], {'F':[], 'R':[]}
+    native = _vehicle_kernel()
+    groups = {None: [], 'F': [], 'R': []}
+    channels = {key: [] for key in groups}
     for name, axle, line in rows:
         if name.startswith('traffic_common_'):
             continue
         model = next((lib for lib in sources if name in lib.nodes), None)
         if model is None:
             raise ValueError('missing mesh '+name)
-        offset = np.array(vector(line,'pos'))
-        scale = np.array(vector(line,'scale',1.0))
-        rx,ry,rz = vector(line,'rot')
-        if rx or ry or rz not in (0,180,-180):
+        pose = native.vehicle_pose(vector(line,'pos'), vector(line,'scale',1.0),
+                                   vector(line,'rot'), hubs.get(axle))
+        if pose is None:
             raise ValueError('unsupported stock rotation '+name)
-        if axle:
-            x, y, height = hubs[axle]
-            offset += [np.sign(offset[0])*x,y,height]
-        # BeamNG vehicles face -Y, the Earth renderer points local +Y forward.
-        rot = np.array([-1,-1,1] if not rz else [1,1,1])
-        bucket = wheel[axle] if axle else body
-        for material,p,n,uv in model.mesh(name):
-            bucket.append((material,p*scale*rot + offset*[-1,-1,1],n*rot,uv))
-    if not body or not all(wheel.values()):
-        raise ValueError('incomplete body')
-    bounds = np.concatenate([p for _,p,_,_ in body])
-    lo,hi = bounds.min(0),bounds.max(0)
-    length, width = hi[1]-lo[1], hi[0]-lo[0]
-    if not (3 < length < 7 and 1.3 < width < 3 and hi[2] < 4):
-        raise ValueError('implausible dimensions '+str(hi-lo))
-    centre = np.array([0,(hi[1]+lo[1])/2,0])
-    info = dict(length=round(float(length),3),width=round(float(width),3))
-    def shifted(pieces, shift):
-        return [(m,p-shift,n,t) for m,p,n,t in pieces]
-    body = shifted(body,centre)
-    complete = list(body)
-    axles = {}
-    for end,pieces in wheel.items():
-        vertices = np.concatenate([p for _,p,_,_ in pieces])
-        radius = float(np.ptp(vertices[:,2])/2)
-        if not (.2 < radius < .55 and 1.1 < np.ptp(vertices[:,0]) < 2.6):
-            raise ValueError('wheel geometry out of range')
-        hub = np.array([0,-hubs[end][1],hubs[end][2]])
-        axles[end] = shifted(pieces,hub)
-        info[end] = [round(float(hub[1]-centre[1]),4),round(radius,4)]
-        complete.extend(shifted(axles[end],[0,-info[end][0],-radius]))
-    return complete,body,axles,info
+        if axle and axle not in hubs:
+            raise KeyError(axle)
+        for label, p, n, uv in model.mesh(name):
+            groups[axle].append((pose, np.require(p, float, "CA"), np.require(n, float, "CA")))
+            channels[axle].append((label, uv))
+    try:
+        meshes, length, width, wheels = native.vehicle_assemble(
+            groups[None], groups['F'], groups['R'], (hubs.get('F'), hubs.get('R')))
+    except ValueError as exc:
+        if len(exc.args) == 2 and exc.args[0] == 'implausible dimensions':
+            raise ValueError('implausible dimensions '+str(np.asarray(exc.args[1]))) from None
+        raise
+    complete = []
+    pieces = {key: [] for key in groups}
+    for key, group in zip(groups, meshes):
+        for (label, uv), (p, n, mounted) in zip(channels[key], group):
+            part = (label, p, n, uv)
+            pieces[key].append(part)
+            complete.append(part if mounted is None else (label, mounted, n, uv))
+    body = pieces.pop(None)
+    return complete, body, pieces, dict(length=length, width=width, F=wheels[0], R=wheels[1])
 
 
 def material(name, known):
-    # TSStatic has no vehicle paint palettes or electrics glow-map bindings.
-    if name in ('traffic_paint','traffic_paint_trim','am5eu2','am5eunew1','am5jp2'):
-        return 'bne_auto_body'
-    if name in known:
-        return name
-    if any(w in name for w in ('tail', 'brake', 'chmsl', 'rearlights')):
-        return 'bne_auto_tail'
-    if any(w in name for w in ('beam', 'headlight', 'drl', 'frontlights')):
-        return 'bne_auto_white'
-    return 'bne_auto_trim'
+    return _vehicle_kernel().vehicle_material(name, name in known)
 
 
 def simplify(xyz, cell):

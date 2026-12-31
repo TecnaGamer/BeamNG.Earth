@@ -112,6 +112,7 @@ mod textureplan;
 mod texturestamp;
 mod installfiles;
 mod installerplan;
+mod vehicleparts;
 mod stockassets;
 mod clearance;
 mod riverindex;
@@ -7460,6 +7461,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     texturestamp::register(m)?;
     installfiles::register(m)?;
     installerplan::register(m)?;
+    vehicleparts::register(m)?;
     stockassets::register(m)?;
     // 287 (on 285; 286 is the stage-sharing branch's, 284 the governor branch's): the per-sample kernels on threads
     // under one cap per process (par: set_native_threads, native_threads; grade_points_binned's bins, the mip levels,

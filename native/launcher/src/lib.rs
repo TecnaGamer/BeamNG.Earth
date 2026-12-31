@@ -4,6 +4,7 @@ pub mod app_paths;
 #[cfg(all(unix, feature = "shader-stamp"))] // (only the native Linux start asks)
 pub mod shader_stamp;
 pub mod steam;
+pub mod vehicle;
 pub mod approvals;
 
 #[cfg(feature = "app")]
