@@ -2110,6 +2110,14 @@ class RampInTheLanes(unittest.TestCase):
             self.assertEqual([(m, h) for _l, m, h in got], [((True, True), roads.TUNNEL_LOW_H)], got)
             self.assertAlmostEqual(got[0][0], long, delta=0.2)
 
+    def test_a_bank_at_its_far_mouth_does_not_lower_a_short_tunnel(self):
+        """The ground slopes up over the first 6 m of a tunnel that has 7.5 m of it further in, its last metres under a street
+        7 m up: as high as that street and the ground inside leave room for, not 3.6 m all along for the bank."""
+        ground = lambda x: 30.0 + np.where(np.abs(x) < 15.2, np.clip(2.0 + 5.5 * (x + 16.0) / 6.0, 2.0, 7.5), 0.0)      # noqa: E731
+        got = self._lidded([[(x, 0) for x in range(-16, 17, 2)]], ground, lambda _k, x: x > 15.5, 7.0)["id000"]
+        self.assertEqual(len(got), 1, got)
+        self.assertGreater(got[0][2], 6.0, got)
+
     def test_a_short_lid_at_a_joint_inside_the_hill_opens_nothing(self):
         """Two tunnels that go on in each other: the second one's first metres under a lid. There is no portal there, so
         nothing is opened (it stood open in the hill, its ground uncut)."""

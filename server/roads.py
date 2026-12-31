@@ -12603,7 +12603,8 @@ class TunnelProfiles(BridgeProfiles):
                     np.ascontiguousarray(kinds, np.int64), np.ascontiguousarray(lows, np.float64),
                     np.ascontiguousarray(bare_, bool), np.ascontiguousarray(s, np.float64),
                     np.ascontiguousarray((g if gc is None else gc) - floor - TUNNEL_SOIL_M, np.float64),
-                    (bool(pinned[0]), bool(pinned[1])), float(LOW_HOLE_M), float(LID_STREET_MAX_M), float(TUNNEL_LOW_H)))
+                    (bool(pinned[0]), bool(pinned[1])), float(LOW_HOLE_M), float(LID_STREET_MAX_M), float(TUNNEL_LOW_H),
+                    float(ARCH_SIZE_SKIP_M)))
                 cut = np.isfinite(lows)
 
             def runs(kinds, cut):
