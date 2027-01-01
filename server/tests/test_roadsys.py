@@ -362,6 +362,106 @@ class SquareTest(unittest.TestCase):
         self.assertEqual(a, b)
 
 
+class MissingLidarCellTest(unittest.TestCase):
+    """GitHub #1584: a square whose bridge passes a cell without lidar takes the measured heights of the other cells
+    (roadz.observed, partial), and is neither kept: its asker is faulted, and no memo or disk has it."""
+
+    def setUp(self):
+        import geodesy
+        import mapcells
+        import roadsys
+        import roadz
+        self.rs, self.rz = roadsys, roadz
+        self.gone = mapcells.CellKey(14, 4779, 6206)
+        lon0, lat0, _lon1, _lat1 = self.gone.bounds()
+        self.fid, self.frame = roadsys.region(lat0 + 1e-4, lon0 + 1e-4)
+        self.assertIsInstance(self.frame, geodesy.EnuFrame)
+        x, y, _ = self.frame.geodetic_to_enu(lat0, lon0, 0.0)
+        # (a motorway north over the cells' border, its bridge 360 m long, half of it in either cell)
+        x, y = float(x) + 600.0, float(y)
+        self.sq = (int(np.floor(x / 2000.0)), int(np.floor(y / 2000.0)))
+        rows = [seg("m", [[x, y - 600.0], [x, y + 600.0]], cls=1, oneway=1, kmh=100.0, bridge=(0.35, 0.65)),
+                seg("s", [[x - 300.0, y + 40.0], [x + 300.0, y + 40.0]])]
+        ll = []
+        for r in rows:
+            la, lo, _ = self.frame.enu_to_geodetic(r[5][:, 0], r[5][:, 1], 0.0)
+            ll.append(np.column_stack((np.asarray(lo), np.asarray(la))))
+        tab = dict(ids=[r[0] for r in rows], texts=[r[2] for r in rows], nums=[r[3] for r in rows],
+                   ints=[r[4] for r in rows], ll=ll, cons=[[] for _ in rows], rng=[r[7] for r in rows])
+        self.cc = roadsys._Cells(cell_fn=lambda k: None)
+        self.cc.entry = lambda key, snapshot=None: (None, dict(tab, cell=str(key)))
+        yy = np.linspace(y - 180.0, y + 180.0, 91)
+        la, lo, _ = self.frame.enu_to_geodetic(np.full(91, x), yy, 0.0)
+        lines = roadz.Lines.build([(np.column_stack((np.asarray(lo), np.asarray(la))), np.full(91, 21.5), 1, "", "")])
+        self.near = sorted({mapcells.cell_of(float(a), float(o)) for a, o in zip(np.asarray(la), np.asarray(lo))},
+                           key=str)
+        self.assertEqual(len(self.near), 2)
+        self.assertIn(self.gone, self.near)
+        self.kept = {}
+        prov = self.prov = roadz.RoadZ(None, object(), type("Dem", (), {
+            "sample": lambda s, a, o, z=None: np.full(len(np.atleast_1d(a)), 10.0)})())
+        prov.enabled = True
+        prov._rail_topped = lambda key, ln: None
+        for k in self.near:                 # (both cells' lidar read, the run's answer for each given)
+            prov._mem[("lidar", str(k))] = lines
+            prov._off[("gapans", "lidar", str(k))] = []
+        for p in (mock.patch.object(roadz, "PROVIDER", prov),
+                  mock.patch.object(roadz, "sources_at", lambda la, lo, lidar=None: ["lidar"]),
+                  mock.patch.object(roadsys, "DISK", (self.kept.get, self.kept.__setitem__))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.clear)
+        self.clear()
+
+    def clear(self):
+        self.rs._squares.clear()
+        self.rs._short_sq.clear()
+
+    def solve(self):
+        n0 = self.rs.STATS["obs_measured"]
+        with revisit.scope() as reads:
+            got = self.rs.square(self.fid, self.frame, self.sq, self.cc,
+                                 lambda la, lo: np.full(len(np.atleast_1d(la)), 10.0))
+        self.assertIsNotNone(got)
+        self.assertGreater(self.rs.STATS["obs_measured"], n0, "the other cell's measured heights are taken")
+        return got.to_bytes(), reads
+
+    def missing(self):
+        """A square solved now is short; once the cell's lidar is there it is solved again, and that one kept."""
+        short, reads = self.solve()
+        self.assertGreater(reads.lidar + reads.n, 0)
+        self.assertFalse(reads.complete)
+        self.assertFalse(reads.kept_until()[0], "what is made from it (a tile, a plan) is not kept")
+        self.assertEqual((self.kept, dict(self.rs._squares)), ({}, {}))
+        return short
+
+    def there(self):
+        self.clear()
+        whole, reads = self.solve()
+        self.assertTrue(reads.complete)
+        self.assertEqual((len(self.kept), len(self.rs._squares)), (1, 1))
+        return whole
+
+    def test_kept_with_every_cell(self):
+        self.there()
+
+    def test_its_file_not_to_be_had(self):
+        lines = self.prov._mem.pop(("lidar", str(self.gone)))
+        for why in (OSError("offline"), self.rz._NoProduct(str(self.gone))):    # (the latter: left to the prefetch)
+            with self.subTest(why=type(why).__name__), \
+                    mock.patch.object(self.prov, "_lidar", side_effect=why):
+                self.clear()
+                short = self.missing()
+        self.prov._mem[("lidar", str(self.gone))] = lines
+        self.assertNotEqual(self.there(), short)
+
+    def test_the_runs_decision_to_go_without_it(self):
+        self.prov._off[("gapans", "lidar", str(self.gone))] = None
+        short = self.missing()
+        self.prov._off[("gapans", "lidar", str(self.gone))] = []
+        self.assertNotEqual(self.there(), short)
+
+
 class CellsShortTableTest(unittest.TestCase):
     def test_stand_in_layer_cannot_supply_the_final_table(self):
         import lanegraph
@@ -2261,13 +2361,13 @@ class SkewTest(unittest.TestCase):
 
 
 class KernelVersionTest(unittest.TestCase):
-    """(740: the ninth bridge batch, the formats stay; 729: QP_FORMAT 18, SQ_FORMAT 15; 717: QP_FORMAT 17; 711: QP_FORMAT 16, SQ_FORMAT 14; 710 after the road train's pictures, 709 after its drives: SQ_FORMAT 13; 708 the road train: QP_FORMAT 15, SQ_FORMAT 12; before it 694, Codex r252r; 697 after the tq265 friday merge with roads-worse-fix's 695) the heights and surface kernels need the native module of QP_FORMAT 11 (the landing's knot
+    """(748: handover.rs, the formats stay; 747: QP_FORMAT 19, SQ_FORMAT 16; 740: the ninth bridge batch, the formats stay; 729: QP_FORMAT 18, SQ_FORMAT 15; 717: QP_FORMAT 17; 711: QP_FORMAT 16, SQ_FORMAT 14; 710 after the road train's pictures, 709 after its drives: SQ_FORMAT 13; 708 the road train: QP_FORMAT 15, SQ_FORMAT 12; before it 694, Codex r252r; 697 after the tq265 friday merge with roads-worse-fix's 695) the heights and surface kernels need the native module of QP_FORMAT 11 (the landing's knot
     bounds) and R1: an R1-only build claimed 690. (tq259 r15: R2's qtaper, PIN_TAPER_KERNEL, cut.)"""
 
-    def test_the_kernels_name_740(self):
+    def test_the_kernels_name_748(self):
         import grading
         import roadsys
-        self.assertEqual((roadsys.HEIGHTS_KERNEL, roadsys.SURFACE_KERNEL), (740, 740))
+        self.assertEqual((roadsys.HEIGHTS_KERNEL, roadsys.SURFACE_KERNEL, roadsys.STRUCTURES_KERNEL), (748, 748, 748))
         self.assertFalse(hasattr(grading, "PIN_TAPER_KERNEL"))
         self.assertFalse(hasattr(roadsys, "dig_taper"))
 
@@ -2488,16 +2588,33 @@ class SquarePinsTest(unittest.TestCase):
         return env, (lat0, lon0, fid, frame, sq)
 
     def test_square_pins_are_the_plain_lines(self):
-        """The plain line: 10 items, no extra (no tunnel ranges, no keep cases), nothing raised (fill), and no
+        """The plain line: 11 items, no extra (no tunnel ranges, no keep cases), nothing raised (fill), and no
         exception (551fccf91 read an unbound keeps here: 62 of 65 gate places graded without pins)."""
         import roadsys
         env, (lat0, lon0, fid, frame, sq) = self._square_env()
         with env():
             got = roadsys._square_pins(fid, frame, sq, None, None)
         self.assertEqual(len(got), 1)
-        self.assertEqual(len(got[0]), 10)
+        self.assertEqual(len(got[0]), 11)
         np.testing.assert_allclose(got[0][8], [0.2, 0.2])
         np.testing.assert_allclose(got[0][9], [0.0, 0.0])
+        np.testing.assert_allclose(got[0][10], [0.0, 0.0])
+
+    def test_a_deck_end_under_other_decks_has_its_say(self):
+        """A road onto its own deck that passes under other decks too (low 0.2) carries that on its own line, weight and
+        all (profile_pin_field's qhold): a target a centimetre off its ground is still its ground's. Without it the
+        street dug beside a deck's end near Pittsburgh ran 0.8 m deep across the lanes."""
+        import roadsys
+        env, (lat0, lon0, fid, frame, sq) = self._square_env()
+        with env():
+            kind = type(roadsys.square(fid, frame, sq))
+            with mock.patch.object(kind, "ontos", lambda q: [np.array([1.0, 0.25]) for _ in q.pins()], create=True):
+                got = roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+                                        lambda a, b: np.full(np.shape(a), 0.05))
+        self.assertEqual(len(got), 1)
+        np.testing.assert_allclose(got[0][2], [-0.01, -0.01])
+        np.testing.assert_allclose(got[0][5], [1.0, 1.0])
+        np.testing.assert_allclose(got[0][8], [1.0, 0.5])
 
     def test_pins_near_through_the_squares(self):
         """pins_near over _square_pins for real: the line's own low (0.2 against a 5 m today: dz -1), no other
@@ -2672,7 +2789,7 @@ class SquarePinsTest(unittest.TestCase):
             xy = np.array([x, y], np.float64).T + [x0, y0]
             la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
             one = np.ones(len(xy))
-            return (xy, np.asarray(la), np.asarray(lo), z * one, 4.0, one, one, 0.0 * one, 0.0 * one, fill * one)
+            return (xy, np.asarray(la), np.asarray(lo), z * one, 4.0, one, one, 0.0 * one, 0.0 * one, fill * one, 0.0 * one)
         ramp = line([0.0, 50.0, 100.0], [0.0, 0.0, 0.0], 13.0, 1.0)
         beside = line([-50.0, 50.0, 150.0], [11.0, 11.0, 11.0], 10.0, 0.0)
         across = line([50.0, 50.0], [4.0, 60.0], 10.0, 0.0)
@@ -2717,7 +2834,7 @@ class SquarePinsTest(unittest.TestCase):
             xy = np.column_stack((x + x0, np.full(len(x), y + y0)))
             la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
             one = np.ones(len(x))
-            return (xy, np.asarray(la), np.asarray(lo), z * one, half, one, one, 0.0 * one, low * one, fill * one)
+            return (xy, np.asarray(la), np.asarray(lo), z * one, half, one, one, 0.0 * one, low * one, fill * one, 0.0 * one)
         lines = [line(0.0, 8.0, 5.0, 1.0, 0.0), line(16.0, np.where(x > 120.0, 12.0, 10.0), 8.0, 0.0, 1.0)]
         n = np.arange(-4.0, 24.0, 2.0) + y0
         e = np.full(len(n), x0)

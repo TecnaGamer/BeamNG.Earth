@@ -3,7 +3,7 @@
 //! server starts, from the cache or from their hosts, and kept in the cache
 //! where the Python server looks for them.
 use super::{
-    index::{self, Index, Refused, Wanted},
+    index::{self, Index, Refused, Second, Wanted, SECOND},
     switch::{self, Choice, Env},
 };
 use crate::elevation::fetch::{
@@ -26,6 +26,8 @@ const FRESH: f64 = 3600.;
 const SHORT: Duration = Duration::from_secs(5);
 /// And for the index, 3 MB: nothing is built without it.
 const LONG: Duration = Duration::from_secs(60);
+/// And for the indexes of all second archives together, 0.7 MB.
+const OTHERS: Duration = Duration::from_secs(20);
 const LATEST_LIMIT: usize = 4096;
 
 /// One request, and none again for ten seconds (netfetch's policy).
@@ -78,6 +80,8 @@ fn ago(seconds: f64) -> String {
 
 type Check<T> = Box<dyn Fn(&[u8]) -> Result<T, String> + Send>;
 
+type Answer<T> = mpsc::Receiver<Result<T, String>>;
+
 /// One of the files.
 struct Wants<T> {
     name: &'static str,
@@ -98,22 +102,44 @@ impl<T: Send + 'static> Wants<T> {
 
     /// The file from its host. What is not whole or not right is not kept.
     fn ask(self, client: &Arc<Client>, url: String) -> Result<T, String> {
-        let (client, patience) = (Arc::clone(client), self.patience);
+        // Without a copy, the next start asks again.
+        self.wait(client, url, false)
+    }
+
+    /// The same for a file that the Python worker reads from the cache: it is
+    /// of no use if it cannot be kept there.
+    fn need(self, client: &Arc<Client>, url: String) -> Result<T, String> {
+        self.wait(client, url, true)
+    }
+
+    fn wait(self, client: &Arc<Client>, url: String, needed: bool) -> Result<T, String> {
+        let patience = self.patience;
+        let told = self.begin(client, url, needed)?;
+        told.recv_timeout(patience)
+            .unwrap_or_else(|_| Err("no answer in time".into()))
+    }
+
+    /// The same, but the answer comes later.
+    fn begin(self, client: &Arc<Client>, url: String, needed: bool) -> Result<Answer<T>, String> {
+        let client = Arc::clone(client);
         let (tell, told) = mpsc::channel();
         let ask = move || {
             let got = client.get(&url, self.limit, &AtomicBool::new(false));
             let got = got.and_then(|body| {
                 let got = (self.check)(&body)?;
-                // Without a copy, the next start asks again.
-                let _ = store::put(&self.path, &body, |_| false);
-                Ok(got)
+                match store::put(&self.path, &body, |_| false) {
+                    // Another program may have put it there meanwhile.
+                    Err(e) if needed && self.copy(0.).is_none() => {
+                        Err(format!("it cannot be kept in the cache: {e}"))
+                    }
+                    _ => Ok(got),
+                }
             });
             let _ = tell.send(got);
         };
         let named = thread::Builder::new().name("cells-start".into());
         named.spawn(ask).map_err(|_| "no thread")?;
-        told.recv_timeout(patience)
-            .unwrap_or_else(|_| Err("no answer in time".into()))
+        Ok(told)
     }
 }
 
@@ -273,7 +299,7 @@ impl Source {
                     check: Box::new(move |data| read(data).map_err(|why| why.to_string())),
                 };
                 let url = format!("{}/cip1/{overture}/{name}/cells.index.json", host.base);
-                wants.ask(&host.client, url)?
+                wants.need(&host.client, url)?
             }
         };
         Ok(Build {
@@ -281,6 +307,55 @@ impl Source {
             name,
             index,
         })
+    }
+
+    /// The indexes of the second archives (bnwt.py): all four or none, and why.
+    /// Their content never changes under one address.
+    pub fn second(
+        &mut self,
+        way: Option<&(String, Arc<dyn Transport>)>,
+        overture: &str,
+    ) -> Result<Vec<(&'static str, Index)>, String> {
+        let folder = self.cache.join("mapdata/raw/bnwt").join(overture);
+        let client = way.map(|(base, transport)| {
+            let (transport, clock) = (Arc::clone(transport), Arc::clone(&self.clock));
+            let client = Arc::new(Client::with_rules(transport, clock, CELLS));
+            (base.trim_end_matches('/'), client)
+        });
+        let ask = |archive: Second| {
+            let release = overture.to_owned();
+            let check = move |data: &[u8]| {
+                Index::second(data, &archive, &release).map_err(|why| why.to_string())
+            };
+            let wants = Wants {
+                name: archive.name,
+                path: folder.join(archive.name).join("index.json"),
+                limit: index::LIMIT,
+                patience: OTHERS,
+                check: Box::new(check),
+            };
+            if let Some((index, _)) = wants.copy(0.) {
+                return Ok((archive.name, Ok(index)));
+            }
+            let (base, client) = client.as_ref().ok_or("not in the cache")?;
+            // bnwt.index_url: the versions of the format and of the content.
+            let url = format!("{base}/bnwt2/{overture}/{}.c1.index.json", archive.name);
+            Ok((archive.name, Err(wants.begin(client, url, true)?)))
+        };
+        // Asked for at the same time.
+        let asked: Vec<Result<_, String>> = SECOND.into_iter().map(ask).collect();
+        let end = Instant::now() + OTHERS;
+        let index = |asked| {
+            let (name, index): (_, Result<Index, Answer<Index>>) = asked?;
+            let index = index.or_else(|answer| {
+                let left = end.saturating_duration_since(Instant::now());
+                let late = |_| Err("no answer in time".into());
+                answer.recv_timeout(left).unwrap_or_else(late)
+            });
+            let index = index.map_err(|why| format!("{name}: {why}"))?;
+            Ok((name, index))
+        };
+        asked.into_iter().map(index).collect()
     }
 }
 
@@ -519,6 +594,30 @@ mod tests {
             assert!(build(&mut source(&temp, &web), &named, elevation).is_err());
             assert_eq!((temp.files().len(), web.asked().len()), (0, asked));
         }
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_kept_is_none() {
+        let (temp, web) = (Temp::new("full"), Arc::new(Web::default()));
+        let on = json!({"cip": {"enabled": true, "release": RELEASE}});
+        web.has(
+            &format!("t/cip1/{RELEASE}/latest.json"),
+            json!({"build": BUILD}).to_string(),
+        );
+        web.has(
+            &format!("t/cip1/{RELEASE}/{BUILD}/cells.index.json"),
+            index(),
+        );
+        // Files where the folders should be: nothing can be written there.
+        old(&temp, "cdn", "", 0.);
+        old(&temp, "mapdata/raw/cip", "", 0.);
+        let why = build(&mut source(&temp, &web), &on, "0.0.13").unwrap_err();
+        assert!(why.starts_with("it cannot be kept in the cache: "), "{why}");
+        // latest.json is only for this server: it was used without a copy.
+        assert_eq!(web.asked().len(), 2);
+        fs::remove_file(temp.0.join("mapdata/raw/cip")).unwrap();
+        let got = build(&mut source(&temp, &web), &on, "0.0.13");
+        assert_eq!(got.unwrap(), BUILD);
     }
 
     #[test]

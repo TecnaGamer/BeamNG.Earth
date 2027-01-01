@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 18;           // 18: a tram or bus road's deck that ends down a slope begins at the slope's top (banks.rs, level_banks by class); 17: no road dug under the sea (off_sea, PR 2137); 16: a fork's nose moves towards its node where the trunk's bridge begins just past it (net.rs nose_past, GitHub #514); 15: a junction inside tunnels is not held at the hill over it (bore_node), nor is a tunnel's end or a bridge at its mouth drawn to that (bore_at, chord); 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551), a ramp gives way before the road it joins (add_spans, GitHub #1785); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 19;           // 19: twin decks measured at two heights are not held together where measurements are missing on one or both (TWIN_OBS_NEAR_M); 18: a tram or bus road's deck that ends down a slope begins at the slope's top (banks.rs, level_banks by class); 17: no road dug under the sea (off_sea, PR 2137); 16: a fork's nose moves towards its node where the trunk's bridge begins just past it (net.rs nose_past, GitHub #514); 15: a junction inside tunnels is not held at the hill over it (bore_node), nor is a tunnel's end or a bridge at its mouth drawn to that (bore_at, chord); 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551), a ramp gives way before the road it joins (add_spans, GitHub #1785); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -61,6 +61,8 @@ const W_RAMP: f64 = 1e3;            // W_GRADE and W_COMFORT of a ramp solved wi
 const RAMP_OVER: f64 = 0.04;        // such a ramp's grade past its limit before the full W_GRADE holds it (add_spans)
 const W_TWIN: f64 = 1e6;            // (M5) a twin deck's knot to its neighbour's height (per knot)
 const TWIN_OBS_DZ_M: f64 = 0.5;     // (M5) m two twins' measured heights may differ before they are not held together
+const TWIN_OBS_NEAR_M: f64 = 30.0;  // m along two twins from a pair's own place their measured heights are looked for (past UNDER_OBS_M)
+const TWIN_OBS_GAP_M: f64 = 120.0;  // the longest stretch without them between two such places that agree (two bridges over the twins)
 const A_MAX: f64 = 0.3;
 const DECK_OVER_GROUND: f64 = 1.5;
 const TUNNEL_COVER: f64 = 8.0;
@@ -1910,9 +1912,31 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                 3 => {
                     let (a, ia, b, sb) = pl.twins[c.idx];
                     // (both measured there, more than TWIN_OBS_DZ_M apart: decks at two heights, the measurements kept)
-                    let oa = ob[a].get(ia).copied().unwrap_or(f64::NAN);
-                    let obk = if ob[b].is_empty() { f64::NAN } else { ob[b][((sb / h[b]).round() as usize).min(ob[b].len() - 1)] };
-                    if oa.is_finite() && obk.is_finite() && absf(oa - obk) > TWIN_OBS_DZ_M { continue; }
+                    // (at the nearest place beside this one where both are measured: one deck's measurements begin at its own
+                    // first knot, some metres past the other's, and none is taken under a bridge over them, UNDER_OBS_M. A
+                    // pair there was held together: a ramp 1.4 m over its measurement. The lesser of two knots on each
+                    // side, so one stray measurement parts nothing; farther than TWIN_OBS_NEAR_M both sides must agree)
+                    let pa = (ia as f64 * h[a]).min(net.strokes[a].len());
+                    let way = if dot(net.strokes[a].line.at(pa).1, net.strokes[b].line.at(sb).1) < 0.0 { -1.0 } else { 1.0 };
+                    let both = |d: i64| -> Option<f64> {
+                        let i = ia as i64 + d;
+                        let j = ((sb + way * d as f64 * h[a]) / h[b]).round();
+                        if i < 0 || j < 0.0 { return None; }
+                        let (x, y) = (ob[a].get(i as usize)?, ob[b].get(j as usize)?);
+                        if x.is_finite() && y.is_finite() { Some(absf(x - y)) } else { None }
+                    };
+                    let (near, gap) = ((TWIN_OBS_NEAR_M / h[a]).ceil() as i64, (TWIN_OBS_GAP_M / h[a]).ceil() as i64);
+                    let side = |e: i64| -> Option<(i64, f64)> {
+                        let d = (1..=gap).find(|&d| both(e * d).is_some())?;
+                        Some((d, both(e * d)?.min(both(e * (d + 1)).unwrap_or(f64::INFINITY))))
+                    };
+                    let apart = both(0).or_else(|| match (side(1), side(-1)) {
+                        (Some((d, x)), Some((e, y))) if (d == e && d <= near) || (d.min(e) > near && d + e <= gap) => Some(x.min(y)),
+                        (Some((d, x)), Some((e, y))) if d.min(e) <= near => Some(if d < e { x } else { y }),
+                        (Some((d, x)), None) | (None, Some((d, x))) if d <= near => Some(x),
+                        _ => None,
+                    });
+                    if apart.map(|v| v > TWIN_OBS_DZ_M).unwrap_or(false) { continue; }
                     let spa = spans.iter().find(|sp| sp.si == a && ia >= sp.i0 && ia <= sp.i1).copied();
                     let spb = spans.iter().find(|sp| sp.si == b && sb >= sp.i0 as f64 * h[b] - 1e-6 && sb <= sp.i1 as f64 * h[b] + 1e-6).copied();
                     let (Some(spa), Some(spb)) = (spa, spb) else { continue };
@@ -2345,6 +2369,56 @@ mod tests {
         let (a, b, n) = solve_pair(20.0);
         assert_eq!(n, 0);
         assert!(absf(a - b) > 1.0, "{a} {b}");
+    }
+
+    /// Twin decks measured at two heights keep them, whichever of the two the pairs are taken from and in both
+    /// directions: where one's measurements begin some metres after the other's (the pair there was held together, a ramp
+    /// 1.4 m over its measurement), or are missing on one or both under a bridge over them. One stray measurement beside
+    /// such a gap parts no level pair.
+    #[test]
+    fn twins_measured_apart_are_not_held_where_measurements_are_missing() {
+        // (one deck measured at 20 m, the one beside it at `other`, each where its own `has` says: both decks' heights by x)
+        let heights = |p: &str, q: &str, back: bool, one: &dyn Fn(f64) -> f64, other: &dyn Fn(f64) -> f64| -> [Vec<(f64, f64)>; 4] {
+            let qx = if back { [[600.0, -4.5], [-600.0, -4.5]] } else { [[-600.0, -4.5], [600.0, -4.5]] };
+            let segs = vec![seg(p, &[[-600.0, 4.5], [600.0, 4.5]], Some((0.3, 0.7))), seg(q, &qx, Some((0.3, 0.7)))];
+            let g = |p: &[P2]| -> Vec<f64> { vec![14.0; p.len()] };
+            let obs = |runs: &[ObsRun]| -> Vec<Vec<f64>> {
+                runs.iter().map(|r| r.pts.iter().map(|w| if w[1] > 0.0 { one(w[0]) } else { other(w[0]) }).collect()).collect()
+            };
+            let of = |segs: Vec<crate::io::Seg>, up: bool| -> Vec<(f64, f64)> {
+                let k: Vec<usize> = (0..segs.len()).collect();
+                let net = crate::net::build(&crate::io::Place { segs, ..Default::default() }, &k);
+                store_clear();
+                let pr = solve_obs(&net, &g, Some(&obs), None, None);
+                let si = (0..net.strokes.len()).find(|&si| (net.strokes[si].line.at(0.0).0[1] > 0.0) == up).unwrap();
+                let l = net.strokes[si].len();
+                pr.z[si].iter().enumerate().map(|(i, &z)| (net.strokes[si].line.at((i as f64 * pr.h[si]).min(l)).0[0], z)).collect()
+            };
+            // (each deck beside the other, and built alone: what its own measurements give)
+            [of(segs.clone(), true), of(segs.clone(), false), of(vec![segs[0].clone()], true), of(vec![segs[1].clone()], false)]
+        };
+        let most = |got: &[(f64, f64)], want: &[(f64, f64)]| got.iter().zip(want).fold(0.0f64, |m, (v, w)| m.max(absf(v.1 - w.1)));
+        let gap = |z: f64, a: f64, b: f64| move |x: f64| if x > a && x < b { f64::NAN } else { z };
+        for (p, q) in [("p", "q"), ("q", "p")] {
+            for back in [true, false] {
+                for from in [-236.0, -232.0, -228.0, -215.0] {
+                    let [u, v, lu, lv] = heights(p, q, back, &|_| 20.0, &gap(22.2, -1e9, from));
+                    assert!(most(&u, &lu) < 0.05 && most(&v, &lv) < 0.05, "{p} {q} {back} from {from}: {} {}", most(&u, &lu), most(&v, &lv));
+                }
+                for w in [25.0, 40.0, 55.0] {
+                    for one in [20.0, f64::NAN] {
+                        let [u, v, lu, lv] = heights(p, q, back, &|x| if absf(x) < w { one } else { 20.0 }, &gap(22.2, -w, w));
+                        assert!(most(&u, &lu) < 0.05 && most(&v, &lv) < 0.05, "{p} {q} {back} gap {w} {one}: {} {}", most(&u, &lu), most(&v, &lv));
+                    }
+                }
+                // (level twins, one stray reading at the gap's edge: the two stay together in the gap)
+                let [u, v, ..] = heights(p, q, back, &|_| 20.0, &|x| if absf(x) < 25.0 { f64::NAN } else if x >= 25.0 && x < 30.0 { 21.0 } else { 20.0 });
+                // (the decks' difference at one place, all along the gap: nearest the stray one knot of each would part them)
+                let at = |w: &[(f64, f64)], x: f64| w.iter().min_by(|a, b| absf(a.0 - x).total_cmp(&absf(b.0 - x))).unwrap().1;
+                let apart = (-22..=22).fold(0.0f64, |m, x| m.max(absf(at(&u, x as f64) - at(&v, x as f64))));
+                assert!(apart < 0.02, "{p} {q} {back} stray: {apart}");
+            }
+        }
     }
 
     /// (#1785) A motorway on level ground keeps its height where a ramp comes down to it from a bridge just before its

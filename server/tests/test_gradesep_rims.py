@@ -216,6 +216,31 @@ class RimToRimTest(unittest.TestCase):
         (_, _, b, _), = self.spans(bench, sp, streets=((41.0, 2.0),))
         self.assertAlmostEqual(b - 80.0, 41.0 - 2.0 - gradesep.RIM_CLEAR_M, places=6)
 
+    def test_only_the_lines_near_an_end_are_measured(self):
+        """The lines whose box is out of reach (_within) could change nothing: among streets at random the span is the
+        same as with every line measured, to the last bit."""
+        rng, moved = np.random.default_rng(5), 0
+        for n in range(80):
+            others = []
+            for _ in range(14):
+                steps = rng.uniform(-9.0, 9.0, (int(rng.integers(1, 7)), 2))
+                others.append((rng.uniform((-75.0, -45.0), (75.0, 45.0)) + np.cumsum(steps, axis=0),
+                               float(rng.choice([0.0, 2.0, 3.0, 5.5]))))
+            for sp in ((0, 61.0, 91.5, 1), (0, 70.0, 91.5, 1)):
+                got = self.among(others, sp=sp)
+                with mock.patch.object(gradesep, "_within", lambda pts, starts, q, reach: np.ones(len(starts) - 1, bool)):
+                    self.assertEqual(got, self.among(others, sp=sp), f"{n}")
+                moved += got != sp
+        self.assertGreater(moved, 20)
+
+    def test_the_reach_is_a_line_s_own_and_its_edge_counts(self):
+        # a line at x 0, one without points, one of a single point at x 5, one from x 30 on
+        pts, starts = np.array([[0.0, 0.0], [0.0, 10.0], [5.0, 0.0], [30.0, 0.0], [40.0, 0.0]]), np.array([0, 2, 2, 3, 5])
+        q = np.array([[2.0, 3.0], [3.0, 3.0]])
+        self.assertEqual(gradesep._within(pts, starts, q, 2.0).tolist(), [True, False, True, False])
+        self.assertEqual(gradesep._within(pts, starts, q, [0.5, 9.0, 0.5, 27.0]).tolist(), [False, False, False, True])
+        self.assertEqual(gradesep._within(np.zeros((0, 2)), np.array([0]), q, 2.0).tolist(), [])
+
     def test_a_one_way_pair_is_the_street_a_ring_past_a_stub_is_not(self):
         # the street splits at its end (x 40) into a one-way pair, one arm drawn each way: both are the street
         rim = self.among([])[2]

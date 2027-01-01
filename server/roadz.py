@@ -2907,6 +2907,14 @@ class RoadZ:
             log.debug("roadz lidar decision %s: %s: %s", keys, type(e).__name__, e)
             return False
 
+    def _lidar_away(self, keys, src):
+        """The cells of keys this server run goes without src for (_lidar_skipped's decision, per cell)."""
+        try:
+            return {k for k, v in self.gap_answers(keys, src).items() if v is None}
+        except Exception as e:
+            log.debug("roadz lidar decision %s: %s: %s", keys, type(e).__name__, e)
+            return set()
+
     # ---- heights for a map road ----
     def _dem_raw(self, la, lo):
         """Our DEM's heights at (la, lo) (DEM_ZOOM). Every call is logged while this thread's _tl.dem_log is a list
@@ -3023,11 +3031,13 @@ class RoadZ:
         return bool(self.enabled and self.fetcher is not None
                     and any(s in APPROACH_BESIDE for s in sources_at(lat, lon, self.lidar)))
 
-    def observed(self, frame, xy, half, level, name="", info=None, lidar_ground=False):
+    def observed(self, frame, xy, half, level, name="", info=None, lidar_ground=False, partial=False):
         """Heights (m, geodetic like dem.sample: on our DEM's datum) at the points xy (k, 2) of a map road part in the
         anchor frame, its carriageway half width `half`, level > 0 a bridge, 0 ground, < 0 a tunnel, `name` its map
         name: NaN where no source knows; None when none covers MIN_COVER of it (or it is off). info: a dict the
-        caller may pass for what was used (source, coverage, datum offset)."""
+        caller may pass for what was used (source, coverage, datum offset). partial: a cell whose lidar is not there
+        leaves the points in reach of it unknown (NaN), not the whole part (a road system's run is up to 3.4 km:
+        #1584, one cell's lidar missing at its far end took a bridge's every height); its fault is said either way."""
         if not self.enabled or self.fetcher is None:
             return None
         xy = np.asarray(xy, np.float64)[:, :2]
@@ -3049,8 +3059,15 @@ class RoadZ:
         d = np.gradient(xy, axis=0)
         qdir = np.ascontiguousarray(d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None])
         for src in srcs:
-            if src in DEFERRED and self._lidar_skipped(keys, src):
-                return None                 # (this run goes without a cell's lidar: the inference, every process)
+            away = set()                    # (partial: the cells whose lidar is not there)
+            some = partial and src == "lidar"
+            if src in DEFERRED:             # (this run goes without a cell's lidar: the inference, every process)
+                if some:
+                    away = self._lidar_away(keys, src)
+                    if len(away) == len(keys):
+                        return None
+                elif self._lidar_skipped(keys, src):
+                    return None
             # (Hong Kong's approaches are kept beside its lines, whose ground lines are the government's on the DTM)
             beside = lidar_ground and src in APPROACH_BESIDE
             # (and its own rows, the bridge parts' measured lines, beside them: one surface with the government's)
@@ -3060,8 +3077,13 @@ class RoadZ:
             sets, cells, ground_ends = {kind: ([], [], [], []) for kind in kinds}, [], []
             missing = False
             for k in keys:
-                whole = self.lines(src, k)
+                whole = self.lines(src, k) if k not in away else None
                 if whole is None:
+                    if some:
+                        import revisit      # (said here too: a cell left to the server's prefetch says nothing itself)
+                        revisit.fault(lidar=True)
+                        away.add(k)
+                        continue
                     if src == "tlm":        # (Switzerland's cells not to be had now: the next source, BD TOPO at
                         missing = True      # the French border, else the inference)
                         break
@@ -3127,6 +3149,13 @@ class RoadZ:
                 z, zo = roadzhk.one_surface(s, z, dist, zo)
                 taken = np.isfinite(zo)
                 z = np.where(taken, zo, z)
+            near = np.zeros(len(z), bool)   # (the points a missing cell's lines could be the nearest of)
+            if away:
+                pad_lon = pad / max(0.05, dmath.cos(math.radians(la[mid])))
+                for k in sorted(away, key=str):
+                    w, so, e, n = k.bounds()
+                    near |= (lo >= w - pad_lon) & (lo <= e + pad_lon) & (la >= so - pad) & (la <= n + pad)
+                z = np.where(near, np.nan, z)
             if not np.isfinite(z).any():
                 continue
             off = 0.0
@@ -3149,7 +3178,8 @@ class RoadZ:
                                          np.nan, z)
             zc = np.asarray(fast._ef.profile_clean(s, np.ascontiguousarray(z - off), CLEAN_GRADE, CLEAN_SPIKE_M,
                                                    CLEAN_WIN_M, CLEAN_GAP_M, CLEAN_SIGMA_M), np.float64)
-            cover = float(np.isfinite(zc).mean())
+            zc[near] = np.nan               # (nor a height drawn over the gap)
+            cover = float(np.isfinite(zc[~near]).mean())
             if info is not None:
                 info.update(source=src, cover=cover, offset=off, matched=float(np.isfinite(z).mean()))
                 if rows:

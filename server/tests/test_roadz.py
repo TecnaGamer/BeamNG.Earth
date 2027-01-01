@@ -490,6 +490,32 @@ class ObservedTest(unittest.TestCase):
         z = rz.observed(FRAME, np.c_[q, np.zeros(201)], 4.0, 1)
         np.testing.assert_allclose(z, np.interp(q, np.concatenate(xs), np.concatenate(zs)), atol=0.05)
 
+    def test_a_cell_without_lidar_leaves_the_rest_of_a_long_bridge(self):
+        """GitHub #1584: a road system's run of kilometres keeps its heights where one cell's lidar is missing (asked
+        with partial), but for the points in reach of that cell; without partial the whole part is the inference's."""
+        roadz.sources_at = lambda lat, lon, lidar=None: ["lidar"]
+        x = np.linspace(-3000, 3000, 1501)
+        deck = roadz.Lines.build([self.src_line(x, np.zeros(1501), np.full(1501, FLAT + 9.0), 1)])
+        q = np.linspace(-2900, 2900, 1451)
+        xy = np.c_[q, np.zeros(1451)]
+        la, lo, _ = FRAME.enu_to_geodetic(q, np.zeros(1451), 0.0)
+        own = [mapcells.cell_of(float(a), float(o)) for a, o in zip(la, lo)]
+        gone = own[-1]
+        self.assertGreater(len(set(own)), 2)
+        for skipped in (False, True):           # (its file not to be had; this run's decision to go without it)
+            rz = provider_with(deck)
+            rz._rail_topped = lambda key, ln: None
+            rz.lines = lambda s, key: None if key == gone else deck
+            rz.gap_answers = lambda keys, src="lidar": {k: None if skipped and k == gone else [] for k in keys}
+            self.assertIsNone(rz.observed(FRAME, xy, 4.0, 1))
+            z = rz.observed(FRAME, xy, 4.0, 1, partial=True)
+            out = np.array([k == gone for k in own])
+            self.assertTrue(np.isnan(z[out]).all())
+            self.assertGreater(np.isfinite(z[~out]).mean(), 0.98)
+            np.testing.assert_allclose(z[np.isfinite(z)], FLAT + 9.0, atol=1e-6)
+            rz.lines = lambda s, key: None
+            self.assertIsNone(rz.observed(FRAME, xy, 4.0, 1, partial=True))
+
     def test_off(self):
         bridge = self.src_line(np.linspace(-35, 35, 15), np.zeros(15), np.full(15, 20.0), 1)
         rz = provider_with(roadz.Lines.build([bridge]))

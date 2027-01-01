@@ -54,7 +54,8 @@ pub struct Pin {
     pub sh: Vec<f64>,       // (its share along it: 1 at its abutment, less away from it, 523)
     pub half: f64,
     pub flat: Vec<f64>,     // (per knot, or empty: 0) 1 where the ground takes the road's height over its whole width
-    pub hold: Vec<f64>,     // (per knot, or empty: 0) 1 where the road runs onto its own deck: no other road's dig there
+    pub hold: Vec<f64>,     // (per knot, or empty: 0) 1 where the road runs onto its own deck: no other road's dig there (a line
+                            // of weight 0); on a line with a weight of its own: it has its say there however little it changes
     pub lo: [f64; 2],
     pub hi: [f64; 2],
 }
@@ -107,7 +108,7 @@ impl<'a> Lines<'a> {
                 b
             }).collect()
         }).collect();
-        let holds = (0..pins.len()).filter(|&i| !pins[i].hold.is_empty()).collect();
+        let holds = (0..pins.len()).filter(|&i| !pins[i].hold.is_empty() && !pins[i].w.iter().any(|&w| w > 0.0)).collect();
         let changes = pins.iter().map(changing).collect();
         Lines { pins, boxes, holds, changes, apart: RefCell::default(), ends: RefCell::default() }
     }
@@ -243,7 +244,20 @@ fn abutment(p: &[f64; 2], z: f64, lines: &Lines, prm: &[f64]) -> Option<f64> {
 /// One line's part in a point's change, before its fade: its own change dz, its weights (w over its road, share between
 /// the lines, and that along it), its fade, its foot there and the direction; full: its change before the ground's own form there is taken off; chg: how near a change of its own is along it (changing); flat: how far its ground is made to its road; up: how far it raises its ground to its road; the distance
 /// from it (d) and to its side (side: past its end from where it would go on), its road's half width; pin: which line.
-struct Near { pin: usize, full: f64, chg: f64, flat: f64, dz: f64, w: f64, share: f64, along: f64, fade: f64, foot: [f64; 2], dir: [f64; 2], up: f64, d: f64, side: f64, half: f64 }
+struct Near { pin: usize, full: f64, chg: f64, flat: f64, dz: f64, w: f64, share: f64, along: f64, fade: f64, say: f64, foot: [f64; 2], dir: [f64; 2], up: f64, d: f64, side: f64, half: f64 }
+
+/// How far (0 - 1) line i has its say because it runs onto its own deck here (hold), however little it changes: a target 1 cm
+/// under its ground instead of 2 cm took its say away, and the street dug beside it had its slope 0.8 m deep across the end
+/// of its deck. Not where it meets a raised road at an angle and joins it, as in stands: that cut a notch into the ramp.
+fn onto_deck(i: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> f64 {
+    let n = &near[i];
+    if !(n.say > 0.0) { return 0.0; }
+    let mut up = 0.0f64;
+    for (k, m) in near.iter().enumerate() {
+        if k != i { up = up.max(m.up * (4.0 * m.w).min(1.0) * (1.0 - runs_along(n, m))); }
+    }
+    if up > 0.0 { n.say * (1.0 - up * (1.0 - apart(i, near, p, lines))) } else { n.say }
+}
 
 /// How far (0 - 1) two lines run in one direction at the point (ALONG_COS).
 fn runs_along(a: &Near, b: &Near) -> f64 {
@@ -493,7 +507,7 @@ fn pin_changes(pts: &[[f64; 2]], z: &[f64], lines: &Lines, prm: &[f64]) -> Vec<f
             }
             let m = q.xy.len();
             let (mut best, mut bdz, mut bh, mut bw, mut bs, mut bf) = (f64::INFINITY, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
-            let mut bc = 0.0f64;
+            let (mut bc, mut say) = (0.0f64, 0.0f64);
             let (mut foot, mut dir, mut side) = ([0.0f64; 2], [0.0f64; 2], f64::INFINITY);
             for j in 0..m.saturating_sub(1) {
                 if lines.past(pin, j / BOX_SEGS, p, best.min(reach)) { continue; }
@@ -519,6 +533,7 @@ fn pin_changes(pts: &[[f64; 2]], z: &[f64], lines: &Lines, prm: &[f64]) -> Vec<f
                     // (between two knots at least by the change there: one that runs out along the road is all its own)
                     bc = (lines.changes[pin][j] + t * (lines.changes[pin][j + 1] - lines.changes[pin][j])).max((bdz.abs() / UNCHANGED_M).min(1.0));
                     if !q.flat.is_empty() { bf = q.flat[j] + t * (q.flat[j + 1] - q.flat[j]); }
+                    if !q.hold.is_empty() { say = q.hold[j] + t * (q.hold[j + 1] - q.hold[j]); }
                 }
             }
             if !(best < reach) {
@@ -552,7 +567,7 @@ fn pin_changes(pts: &[[f64; 2]], z: &[f64], lines: &Lines, prm: &[f64]) -> Vec<f
                 edge = edge.min(best - q.half);
             }
             near.push(Near { pin, full: dug, chg: bc, flat: flat.max(0.0).min(1.0), dz: bdz, w: wl * wg, share: smooth(1.0 - best / reach) * wg, along: bs.max(0.0).min(1.0),
-                             fade: bw.max(0.0).min(1.0), foot, dir, up, d: best, side, half: q.half });
+                             fade: bw.max(0.0).min(1.0), say: say.max(0.0).min(1.0), foot, dir, up, d: best, side, half: q.half });
         }
         let raised = near.iter().any(|n| n.up > 0.0);
         // (a road that does not change nearby along it has no say but by kept_beside: another road's change runs out over
@@ -567,8 +582,9 @@ fn pin_changes(pts: &[[f64; 2]], z: &[f64], lines: &Lines, prm: &[f64]) -> Vec<f
         let down: Vec<(f64, f64)> = (0..near.len()).map(|i| runs_down(i, &near, p, lines)).collect();
         for (n, d) in near.iter_mut().zip(down) { n.dz = d.0; n.along += (1.0 - n.along) * d.1; }
         let keeps: Vec<f64> = (0..near.len()).map(|i| stands(i, &near, p, lines)).collect();
-        for (n, k) in near.iter_mut().zip(keeps).filter(|(n, _)| !(n.up > 0.0)) {
-            n.fade *= n.flat.max(n.chg).max(k);
+        let says: Vec<f64> = (0..near.len()).map(|i| onto_deck(i, &near, p, lines)).collect();
+        for ((n, k), s) in near.iter_mut().zip(keeps).zip(says).filter(|((n, _), _)| !(n.up > 0.0)) {
+            n.fade *= n.flat.max(n.chg).max(k).max(s);
             n.along += (1.0 - n.along) * k;
         }
         for (i, n) in near.iter().enumerate() {
@@ -714,6 +730,37 @@ mod tests {
         // (a raise is no dig: left)
         let up = two([0.0, -50.0], [0.0, 50.0], 2.0, 1.0, 5.0);
         assert!(at(8.0, 0.0, &[up, over(0.0)]) > 1.0);
+    }
+
+    /// A road onto its own deck that lies under other decks too has a target of its own there, a centimetre or two off its
+    /// ground: its surface stays whole beside a street dug next to it, whichever side of UNCHANGED_M that target falls.
+    #[test]
+    fn a_road_onto_its_deck_keeps_its_say_whatever_its_own_centimetre() {
+        let line = |a: [f64; 2], b: [f64; 2], dz: f64, half: f64| pin(vec![a, b], vec![dz; 2], vec![10.0; 2], vec![1.0; 2], vec![1.0; 2], half);
+        let at = |x: f64, y: f64, dz: f64, hold: f64| {
+            let road = Pin { hold: vec![hold; 2], ..line([5.0, 0.0], [60.0, 0.0], dz, 5.2) };
+            field_core(&[[x, y]], &[10.0], &[line([0.0, -50.0], [0.0, 50.0], -0.8, 3.6), road], &PRM)[0]
+        };
+        for (x, y) in [(6.0, 0.0), (6.5, 2.0), (7.0, -2.0), (9.0, 0.0)] {
+            let whole = at(x, y, -0.02, 0.0);
+            assert!(at(x, y, -0.005, 0.0) < whole - 0.1, "{x} {y}: without it the street's slope");
+            for dz in [0.0, -0.005, -0.01, -0.019] { let v = at(x, y, dz, 1.0); assert!((v - whole).abs() < 0.03, "{x} {y} {dz}: {v} {whole}"); }
+            // (past that limit, and far from the street, it is the same line as without)
+            assert_eq!(at(x, y, -0.03, 1.0), at(x, y, -0.03, 0.0));
+        }
+        assert!((at(0.0, 0.0, -0.01, 1.0) + 0.8).abs() < 0.05, "the street itself");
+    }
+
+    /// The same road where it joins a raised ramp at an angle: no say of its own there, or it cut a notch into the ramp.
+    #[test]
+    fn a_road_onto_its_deck_cuts_no_notch_into_a_ramp_it_joins() {
+        let at = |x: f64, hold: f64| {
+            let ramp = Pin { flat: vec![1.0; 3], ..pin(vec![[0.0, -50.0], [0.0, 0.0], [0.0, 50.0]], vec![2.0; 3], vec![10.0; 3], vec![1.0; 3], vec![1.0; 3], 4.0) };
+            let side = Pin { hold: vec![hold; 2], ..pin(vec![[0.0, 0.0], [60.0, 0.0]], vec![0.0; 2], vec![10.0; 2], vec![1.0; 2], vec![1.0; 2], 4.0) };
+            field_core(&[[x, 0.0]], &[10.0], &[ramp, side], &PRM)[0]
+        };
+        assert!(at(8.0, 0.0) > 1.0 && at(3.9, 0.0) > 1.9);
+        for x in [0.0, 2.0, 3.9, 5.0, 8.0] { assert!((at(x, 1.0) - at(x, 0.0)).abs() < 1e-6, "{x}: {} {}", at(x, 1.0), at(x, 0.0)); }
     }
 
     #[test]

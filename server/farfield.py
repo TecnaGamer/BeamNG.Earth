@@ -987,8 +987,8 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
             raise ValueError(f"level {tile.level} is finer than the {cells}-cell layout's lattice level")
         # (the far field's own 2 m lattice, FAR_SQUARE: every second sample of the 1 m block, the same values)
         k0x, k0y = int(x0 // heightmap.FAR_SQUARE), int(y0 // heightmap.FAR_SQUARE)
-        lxs = (k0x + np.arange(n, dtype=np.int64)).astype(np.float64) * heightmap.FAR_SQUARE
-        lys = (k0y + np.arange(n, dtype=np.int64)).astype(np.float64) * heightmap.FAR_SQUARE
+        lxs = fast._ef.terrain_axis(k0x, n, heightmap.FAR_SQUARE)
+        lys = fast._ef.terrain_axis(k0y, n, heightmap.FAR_SQUARE)
         rxs = rys = None
         if step == 1:                   # the exact level: the vertices are the lattice; reference at 1 m
             rxs, rys = x0 + np.arange(2 * cells + 1) * (sp / 2), y0 + np.arange(2 * cells + 1) * (sp / 2)
@@ -1000,7 +1000,7 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
         else:
             lelev, lu = heightmap.surface(frame, elev_fn, lxs, lys)
             ref = None if step >= 2 else heightmap.surface_u(frame, elev_fn, rxs, rys)
-        lq = lu if q is None else heightmap.quantise(lu, q) * q
+        lq = lu if q is None else heightmap.quantise(lu, q, metres=True)
         xs, ys = lxs[::step], lys[::step]
         elev, U = lelev[::step, ::step], lq[::step, ::step]
         if step >= 2:

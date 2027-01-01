@@ -605,6 +605,20 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
     return rows
 
 
+def _within(pts, starts, q, reach):
+    """(n,) bool: the lines that may come within reach m (one, or one for each) of the points or the line q: those whose
+    box does, a metre more than asked, so that rounding leaves none out. A map cell in the middle of Tokyo has thousands
+    of lines and a few of them near one end of a span: measuring to every one took 12 s there. Pure."""
+    st = np.asarray(starts, np.int64)
+    xy = np.asarray(pts, np.float64).reshape(-1, 2)[:st[-1]]
+    out, some = np.zeros(len(st) - 1, bool), np.flatnonzero(np.diff(st) > 0)
+    if len(some):
+        r = (np.broadcast_to(np.asarray(reach, np.float64), len(out))[some] + 1.0)[:, None]
+        lo, hi = np.minimum.reduceat(xy, st[some], axis=0), np.maximum.reduceat(xy, st[some], axis=0)
+        out[some] = ((lo - r <= q.max(axis=0)) & (hi + r >= q.min(axis=0))).all(axis=1)
+    return out
+
+
 def _open_road_by(pts, starts, ground, row, side, rim, out, tube=()):
     """Whether another line drawn on the ground (_short_of's: a road or railway of another feature, not the street's own
     next way; or a kept tunnel of another feature, tube's (line, half width): its open lanes are drawn on the ground
@@ -623,8 +637,9 @@ def _open_road_by(pts, starts, ground, row, side, rim, out, tube=()):
     at = np.concatenate([[a], cum[(cum > a) & (cum < b)], [b]])
     strip = np.stack([dnp.interp(at, cum, p[:, 0]), dnp.interp(at, cum, p[:, 1])], axis=1)
     own = _goes_on(pts, starts, kinds, halves, ln, side == 1)
+    by = _within(pts, starts, strip, TOUCH_M)
     lines = [np.asarray(pts[starts[j]:starts[j + 1]], np.float64).reshape(-1, 2)
-             for j in np.flatnonzero(np.isin(kinds, (0, 1)) & (groups != groups[ln])).tolist() if j not in own]
+             for j in np.flatnonzero(np.isin(kinds, (0, 1)) & (groups != groups[ln]) & by).tolist() if j not in own]
     lines = [g for g in lines + [np.asarray(t, np.float64).reshape(-1, 2) for t, _half in tube] if len(g) >= 2]
     if not lines:
         return False
@@ -710,8 +725,9 @@ def _short_of(pts, starts, ground, tube, row, side, new, out):
     at = np.concatenate([[s0 if side == 0 else s1], arcs])          # (the old end, the steps to the rim, to the reach)
     q = np.stack([dnp.interp(at, cum, p[:, 0]), dnp.interp(at, cum, p[:, 1])], axis=1)
     own = _goes_on(pts, starts, kinds, halves, ln, side == 1)       # (the street's next ways: no carriageway it crosses)
+    by = _within(pts, starts, q[:k + 1], np.asarray(halves, np.float64) + RIM_CLEAR_M)
     lines = [(np.asarray(pts[starts[j]:starts[j + 1]], np.float64).reshape(-1, 2), float(halves[j]))
-             for j in np.flatnonzero(np.isin(kinds, (0, 1)) & (groups != groups[ln])).tolist() if j not in own]
+             for j in np.flatnonzero(np.isin(kinds, (0, 1)) & (groups != groups[ln]) & by).tolist() if j not in own]
     best = None                         # (the first step reached, how far before it the clear arc lies: 0..1)
     for g, half in lines + list(tube):
         if len(g) < 2:
