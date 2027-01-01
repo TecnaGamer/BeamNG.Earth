@@ -2666,6 +2666,27 @@ do
   cmds[7003] = {}
 end
 
+-- calibrated US stop positions are resent to already-hooked cars when the road graph reloads
+do
+  local gWas = ng.currentGraph
+  ng.currentGraph = function() return { signals = {
+    { j = 'old', kind = 'stop', calibrated = true, app = { { 'n0', 1.0, 2.0, 3.0, 0, 1, 0 } } } } } end
+  cmds = {}
+  check('reload: guest hooked with the old calibrated stop', M.api.equip(7005, { style = 'normal' }) == true
+    and table.concat(cmds[7005] or {}, '\n'):find('1.00,2.00,3.00', 1, true) ~= nil)
+  cmds[7005] = {}
+  ng.currentGraph = function() return { signals = {
+    { j = 'new', kind = 'stop', calibrated = true, app = { { 'n1', 11.5, 22.25, 0.0, 0, 1, 0 } } } } } end
+  M.onNavgraphReloaded()
+  local sent = table.concat(cmds[7005] or {}, '\n')
+  check('reload: already-hooked car gets the new calibrated US stop position',
+    sent:find('11.50,22.25,0.00', 1, true) ~= nil and sent:find('1.00,2.00,3.00', 1, true) == nil, sent)
+  check('reload: the update is the calibration list assignment', sent:find('_tdsCalibrated=', 1, true) ~= nil, sent)
+  M.api.unequip(7005)
+  cmds[7005] = nil
+  ng.currentGraph = gWas
+end
+
 -- the exit on its route: over to its lane in time, no move away from it
 do
   st.on, st.lanes = true, true
@@ -2941,6 +2962,24 @@ do
   check('flash: first on sent now, the rest later', #sent == 1 and sent[1][2] == M.FLASH_ON and #M.flashQ == 3, #sent)
   getObjectByID = og
   M.flashQ, M.flashCue = {}, {}
+end
+
+-- calibrated US stop entries (navgraph's graph.signals[].calibrated) are passed to the car's sighook by position;
+-- a non-US stop or a traffic light is not marked
+do
+  local gWas = ng.currentGraph
+  ng.currentGraph = function() return { signals = {
+    { j = 's1', kind = 'stop', calibrated = true, app = { { 'n1', 10.5, 20.25, 0.0, 0, 1, 0 } } },
+    { j = 's2', kind = 'stop', app = { { 'n2', 30.0, 40.0, 0.0, 0, 1, 0 } } },
+    { j = 's3', kind = 'signal', calibrated = true, app = { { 'n3', 50.0, 60.0, 0.0, 0, 1, 0 } } } } } end
+  local keys = M._calibratedStopKeys()
+  local code = M._calibratedStopCode()
+  check('calibrated US stop: its position marked, non-US stop and traffic light not',
+    keys['10.50,20.25,0.00'] == true and keys['30.00,40.00,0.00'] == nil and keys['50.00,60.00,0.00'] == nil)
+  check('calibrated US stop: the car code lists only that position',
+    code:find('"10.50,20.25,0.00"=true', 1, true) ~= nil and code:find('30.00,40.00,0.00', 1, true) == nil
+      and code:find('50.00,60.00,0.00', 1, true) == nil, code)
+  ng.currentGraph = gWas
 end
 
 check('unload: earth tuning undone', ng.HALO_M == 0 and ng.RESPAWN_M == ngOwnRespawn)
