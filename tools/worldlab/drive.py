@@ -99,7 +99,7 @@ NO_COLLIDE = frozenset((    # trees.lua: the placed items a car drives through (
 def solid_part(what, parts):
     """Does the mod give this part of a road tile a collision, the tile having these parts? (roads.lua: a collision mesh of
     its own, where there is one, takes the drawn shape's place)"""
-    if (what in ("road", "puddle", "bank", "wire") or scenemod.part_kind(what) in ("sign", "hedge")
+    if (what in scenemod.DRAWN_ROADS + ("puddle", "bank", "wire") or scenemod.part_kind(what) in ("sign", "hedge")
             or CLIFF_DRAWN.fullmatch(what)):
         return False
     if what == "deck":
@@ -782,7 +782,7 @@ class Run:
         """The road as it is drawn, over the wheels and with nothing solid at it: a bridge one sees and falls through, where
         the way down is gentle enough for the wheels to follow."""
         there = {o.id for o in solids(self.sc)}
-        drawn = [o for o in self.sc.objs if o.id.startswith(("roads:", "skin:")) and o.what in ("road", "deck") and o.id not in there]
+        drawn = [o for o in self.sc.objs if o.id.startswith(("roads:", "skin:")) and o.what in scenemod.DRAWN_ROADS + ("deck",) and o.id not in there]
         x, y, mid, g, told = (np.concatenate([ln[k] for ln in self.lanes]) for k in ("x", "y", "mid", "graph_z", "told_z"))
         some = np.nonzero((np.abs(mid - g) > FLOORS_M) | (np.abs(mid - told) > FLOORS_M))[0]
         if not drawn or not len(some):

@@ -55,7 +55,7 @@ class Side:
         self.sc, self.first, self.names = sc, first, ["terrain"]
         self.move = None if sc.origin == first.origin else scenemod.placement(sc.origin, first.origin)
         self.objs = [(o, _floors(o), False) for o in drive.solids(sc)]
-        self.objs += [(o, False, True) for o in sc.objs if o.what == "road" and o.id.startswith(("roads:", "skin:"))]
+        self.objs += [(o, False, True) for o in sc.objs if o.what in scenemod.DRAWN_ROADS and o.id.startswith(("roads:", "skin:"))]
         self.come = {k for k, r in sc.road.items() if r["skin"]}
         self.loading = not sc.cap.meta.get("settled") or checks._still_loading(sc.cap, sc) is not None
 
