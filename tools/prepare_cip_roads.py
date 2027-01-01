@@ -1,0 +1,147 @@
+"""Extract early forecourt instructions from a dedicated offline road prebuild.
+
+Only bake/cip-forecourts.cipf contains transferable map instructions. Optional
+local reuse creates an ordinary revisit folder for a NEW cache on this same
+machine. It contains game meshes and private, platform-specific working files.
+Never distribute that folder, use an untrusted source or point at player data.
+"""
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+import npyfirst  # noqa: F401
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+import bakepack
+import cippads
+import geotiles
+import revisit
+import revisitpack
+import roadassets
+import surface
+
+
+def records(root, kind):
+    """Use the current, complete copy of each key, including verified asset neighbours."""
+    seen = set()
+    for index in sorted((root / "revisit" / "packs").glob("*.rix")):
+        for raw, tag, *_ in revisitpack.entries_of(root, index.stem):
+            if tag != revisitpack.kind_tag(kind) or raw in seen:
+                continue
+            seen.add(raw)
+            key = raw.hex()
+            item = revisit.load(root, kind, key)
+            if not item:
+                continue
+            blobs, extra = item
+            if not isinstance(extra, dict) or revisit.UNTIL_KEY in extra:
+                continue
+            if not blobs or any(not re.fullmatch(r"[a-zA-Z0-9_@.-]{1,200}", name) or name in (".", "..")
+                                for name in blobs):
+                raise ValueError("unsafe local road file name")
+            prefix = "rg_" if kind == "roadsg" else "rs_@A@_"
+            manifests = [n for n in blobs if n.startswith(prefix) and n.endswith(".json")]
+            if len(manifests) != 1:
+                raise ValueError("expected one tile manifest")
+            tile = manifests[0][len(prefix):-5]
+            if not re.fullmatch(r"g[0-9]+_[0-9]+_[0-9]+", tile) or geotiles.parse(tile)[0] != geotiles.Z:
+                raise ValueError("bad tile key")
+            if kind == "roadsg":
+                info = extra.get("info") or {}
+                if (not info.get("h") or info.get("complete") is False or info.get("photo_pending")
+                        or info.get("picnic_pending") or f"rg_{tile}.skin.pkl" not in blobs):
+                    continue
+                doc = json.loads(blobs[manifests[0]])
+                if doc["key"] != tile or doc["h"] != info["h"]:
+                    raise ValueError("wrong content manifest")
+            elif not extra.get("h"):
+                continue
+            yield tile, key, blobs, extra
+
+
+def local_copy(stage, kind, key, blobs, extra, row=None):
+    """Write metadata once. Existing verified assets can be linked on the same volume."""
+    sources = {n: b.path for n, b in blobs.items() if isinstance(b, roadassets.Asset)}
+    where, code = (None, None) if row is None else ((*row[4:], row[1]), row[0])
+    if not revisit.store(stage, kind, key, dict(blobs), extra, where=where, code=code, sources=sources):
+        raise OSError("could not keep local road files")
+    got = revisit.load(stage, kind, key)
+    if not got or got != (blobs, extra):
+        raise ValueError("local road copy did not verify")
+
+
+def prepare(source, stage, local):
+    rows = {}
+    for path in sorted((source / "revisit" / "where").glob("*.tsv")):
+        with path.open(encoding="utf-8") as f:
+            for line in f:
+                row = revisit.parse_where(line)
+                if row and row[2] == "roadsg":
+                    rows[row[3]] = row
+    data = {}
+    selected = set()
+    counts = Counter()
+    for tile, key, blobs, extra in records(source, "roadsg"):
+        if key not in rows:
+            continue
+        if tile in selected:
+            raise ValueError(f"mixed road variants for {tile}, use a single clean prebuild")
+        selected.add(tile)
+        pads = [[sid, rings] for sid, rings in extra.get("pads", [])
+                if rings and not sid.startswith(("bus:", surface.FRONTAGE_PAD_PREFIX))]
+        if pads:
+            data[tile] = (key, pads)
+            counts["forecourts"] += len(pads)
+        if local:
+            local_copy(stage, "roadsg", key, blobs, extra, rows[key])
+        counts["content"] += 1
+    if not selected:
+        raise ValueError("no complete road content")
+    if local:
+        for tile, key, blobs, extra in records(source, "rskin"):
+            if tile in selected:
+                local_copy(stage, "rskin", key, blobs, extra)
+                counts["skins"] += 1
+        counts["local_bytes"] = sum(f.stat().st_size for f in (stage / "revisit").rglob("*") if f.is_file())
+    dest = stage / bakepack.SUBDIR / cippads.FILE
+    dest.parent.mkdir()
+    writer = bakepack.Writer(str(dest))
+    try:
+        for tile, (key, pads) in sorted(data.items()):
+            writer.add(tile, cippads.encode(tile, key, pads))
+        writer.close(cippads.META)
+    finally:
+        writer.body.close()
+    size = dest.stat().st_size
+    pack = bakepack.Pack(str(dest), max_index=4 << 20)
+    for tile, (key, pads) in data.items():
+        if cippads.read(pack, size, tile, key) != pads:
+            raise ValueError("forecourt verification failed")
+    return dict(counts, tiles=len(data), bytes=size, sha256=hashlib.sha256(dest.read_bytes()).hexdigest())
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("source", type=Path, help="completed, trusted prebuild cache")
+    p.add_argument("output", type=Path, help="new directory")
+    p.add_argument("--local-reuse", action="store_true", help="also seed local road files, never for distribution")
+    args = p.parse_args()
+    if args.output.exists() or args.source.resolve() in args.output.resolve().parents:
+        p.error("choose a new directory outside the source")
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as d:
+        stage = Path(d) / "region"
+        stage.mkdir()
+        try:
+            report = prepare(args.source, stage, args.local_reuse)
+        finally:
+            revisitpack.reset()
+        stage.rename(args.output)
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

@@ -202,6 +202,38 @@ class Lanes:
         return out
 
 
+class StartupLanes(Lanes):
+    """Compact adaptive pool. Give the initial pair of road jobs first use
+    of the two workers. Only the very first queue burst gets a grace period.
+    Once dispatched, both jobs count towards the usual trees turn. No reset
+    on teleport, starvation of an aged job or delay after the first burst.
+    """
+    grace_s = GRACE_S
+
+    def __init__(self):
+        super().__init__()
+        self.since_soon = 0
+        self.deadline = None
+
+    def put(self, item, lane, now, tag=None):
+        if self.deadline is None:
+            self.deadline = now + self.grace_s
+        super().put(item, lane, now, tag)
+
+    def due(self, now):
+        if (self.deadline is not None and now < self.deadline
+                and self.since_soon < self.soon_every and not self.empty()):
+            return self.deadline
+
+    def _choose(self, now):
+        if self.due(now) is not None:
+            normal = self._q[NORMAL]
+            return (normal, NORMAL) if normal else (None, None)
+        if self.deadline is not None:
+            self.deadline = 0.0
+        return super()._choose(now)
+
+
 class RoadsFirstLanes(Lanes):
     """tq528 D6, the roads-first pool's lanes (its own _choose: the small tier's Lanes keep dev's code and cost).
     grace_s: a low or soon job is eligible only from grace_s after its queue time (due: when the next one becomes
