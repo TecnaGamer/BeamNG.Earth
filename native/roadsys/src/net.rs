@@ -1183,6 +1183,13 @@ fn strokes(net: &mut Net) {
             merged.push(u);
         }
 
+        // (a stretch to the road's very end ends there, not a rounding of the lengths before it: the last station lay on
+        // the ground again, and the road took the height of what lies under its bridge, 5 m down at a river bank)
+        for m in merged.iter_mut() {
+            if m.s0 < SUP_END_M { m.s0 = m.s0.min(0.0); }
+            if line.len() - m.s1 < SUP_END_M { m.s1 = m.s1.max(line.len()); }
+        }
+
         let lht = TAPER[region][T_LHT] > 0.5;
         let uid = uid_of(&seg.fid, &[net.edges[first.edge].va as u64, first.fwd as u64]);
         for (k, m) in merged.iter_mut().enumerate() { m.sid = piece_of(uid_of("sup", &[uid, k as u64])); }
@@ -1199,6 +1206,9 @@ fn strokes(net: &mut Net) {
         net.stats.tunnels += s.sup.iter().filter(|u| u.kind == SUP_TUNNEL).count();
     }
 }
+
+/// m from a road's end at most where a bridge's or tunnel's stretch on it ends at the road's end.
+const SUP_END_M: f64 = 1e-3;
 
 /// m a nose moves at most, and m past the bridge's start it comes to lie.
 const NOSE_PAST_M: [f64; 2] = [8.0, 0.3];
@@ -2511,6 +2521,34 @@ mod tests {
                 assert_eq!(got, want, "{dy} m aside, {wide} and {narrow} lanes, diverge {diverge}");
             }
         }
+    }
+
+    /// A road whose last piece is a bridge to its very end is on the bridge at its last station, and one that begins with a
+    /// bridge at its first, whatever the lengths before it add up to (a rounding put it on the ground below).
+    #[test]
+    fn a_bridge_to_the_roads_end_ends_there() {
+        let mut long = 0;
+        for n in 0..60 {
+            let a = 0.1 + 0.07 * n as f64;
+            let at = |x: f64| [x * a.cos() + 1.7 * (x * 0.31).sin(), x * a.sin() + 0.9 * (x * 0.17).cos()];
+            let line = |x0: f64, x1: f64| (0..=5).map(|i| at(x0 + (x1 - x0) * i as f64 / 5.0)).collect::<Vec<P2>>();
+            let seg = |f: &str, x0: f64, x1: f64, on: bool| crate::io::Seg {
+                fid: f.into(), code: "US".into(), cls_s: "secondary".into(), pave: 7.0, drive: 7.0, inferred: 2, cls: 4, dir: 1, lanes: 2,
+                lfw: -1, lbw: -1, kmh: 60.0, lane_w: 3.5, pts: line(x0, x1),
+                bridge: if on { vec![(0.0, 1.0)] } else { vec![] }, level: if on { vec![(0.0, 1.0, 1.0)] } else { vec![] },
+                cons: vec![("m".into(), if on { 0 } else { 5 })], ..Default::default() };
+            for back in [false, true] {
+                let mut segs = vec![seg("g", 0.0, 90.0 + n as f64 * 0.37, false), seg("b", 90.0 + n as f64 * 0.37, 112.0 + n as f64 * 0.41, true)];
+                if back { for s in segs.iter_mut() { s.pts.reverse(); for c in s.cons.iter_mut() { c.1 = 5 - c.1; } } }
+                let net = build(&crate::io::Place { segs, ..Default::default() }, &[0, 1]);
+                for st in net.strokes.iter().filter(|st| st.parts.len() == 2) {
+                    long += 1;
+                    let on = [0.0, st.len()].iter().filter(|&&s| st.support_at(s).kind == SUP_STRUCT).count();
+                    assert_eq!(on, 1, "{n} {back} {:?} {}", st.sup, st.len());
+                }
+            }
+        }
+        assert!(long > 100, "{long}");
     }
 
     /// (#1749) Two pieces of a bridge whose ends lie 2 m apart in the map, either way along: one bridge over both.

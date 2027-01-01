@@ -260,6 +260,20 @@ pub(crate) fn zone_struct(net: &Net, lay: &part::Layout, cl: usize) -> bool {
     on > 0 && (on == arms.len() || (on >= 2 && on > arms.len() - on))
 }
 
+/// Does stroke si's bridge, which ends at the node, go on there on another stroke's, away from it (way: si's own
+/// direction from the node)? Then that end is no abutment, whatever the junction round it counts as: where the other
+/// bridges end on the ground inside the junction's mouth it was the ground's, and the deck was brought down onto the
+/// ground under the next one, a step of 0.45 m across the lanes.
+fn deck_goes_on(net: &Net, lay: &part::Layout, cl: usize, si: usize, node: usize, way: P2) -> bool {
+    lay.arms[cl].iter().any(|a| {
+        let st = &net.strokes[a.stroke];
+        if a.stroke == si || (if a.start { st.n0 } else { st.n1 }) != node { return false; }
+        let s = if a.start { END_PAST_M } else { st.len() - END_PAST_M };
+        let t = st.line.at(s).1;
+        st.support_at(s).kind == SUP_STRUCT && dot(way, scale(t, if a.start { 1.0 } else { -1.0 })) < 0.0
+    })
+}
+
 /// m between the rows of a bridge drawn on into a junction's mouth, and m its ground may lie under the deck there with
 /// nothing more to draw (the hand-over's own tolerance)
 const MOUTH_STEP_M: f64 = 1.0;
@@ -495,7 +509,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     // the ground ends: the deck's first metres brought onto the ground just past each end (the physics ground the
     // terrain blocks are made of) over a vertical curve of the comfort limit's length, so the hand-over meets the
     // terrain with no mismatch left to fade over its few metres
-    let mut ends: Vec<(usize, f64, f64, f64)> = Vec::new();      // (stroke, end station, direction into the deck, other end)
+    // (stroke, end station, direction into the deck, other end, whether the bridge goes on there on another stroke)
+    let mut ends: Vec<(usize, f64, f64, f64, bool)> = Vec::new();
     let mut qs: Vec<P2> = Vec::new();
     for si in 0..ns {
         if !d[si] || pr.z[si].is_empty() { continue; }
@@ -504,11 +519,15 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             for (e, dir, other) in [(u.s0, 1.0, u.s1), (u.s1, -1.0, u.s0)] {
                 let out_s = e - dir * END_PAST_M;
                 let (p, tg) = st.line.at(e);
+                let mut on = false;
                 let q = if out_s < st.cut0 || out_s > st.len() - st.cut1 {
                     // (the stroke ends here: at a junction, on the ground unless every arm there is on a structure)
                     let node = if dir > 0.0 { st.n0 } else { st.n1 };
                     let cl = lay.cluster_of.get(node).copied().unwrap_or(usize::MAX);
                     if cl == usize::MAX || zone_struct(&net, &lay, cl) { continue; }
+                    // (this bridge itself up to the node, not one that ends before it in the junction's mouth)
+                    let at_end = if dir > 0.0 { e <= END_PAST_M } else { e >= st.len() - END_PAST_M };
+                    on = at_end && deck_goes_on(&net, &lay, cl, si, node, scale(tg, dir));
                     sub(p, scale(tg, dir * END_PAST_M))
                 } else {
                     if st.support_at(out_s).kind != net::SUP_GROUND { continue; }
@@ -517,7 +536,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
                 if !inside(near, p) { continue; }
                 let i = ((e / pr.h[si]).round() as i64).clamp(0, pr.z[si].len() as i64 - 1) as usize;
                 if !fixed[si][i] { continue; }
-                ends.push((si, e, dir, other));
+                ends.push((si, e, dir, other, on));
                 qs.push(q);
             }
         }
@@ -526,10 +545,11 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     let mut blend_max_mm = 0.0f64;
     if !qs.is_empty() {
         let gz = g_of(&qs);
-        for (k, &(si, e, dir, other)) in ends.iter().enumerate() {
+        for (k, &(si, e, dir, other, on)) in ends.iter().enumerate() {
             let Some(&g) = gz.get(k) else { continue };
             if !g.is_finite() { continue; }
             let mis = g - pr.at(si, e);
+            if on && mis < 0.0 { continue; }         // (the ground under the next bridge)
             if !(absf(mis) > 0.0005 && absf(mis) <= BLEND_MAX_M) { continue; }
             let span = absf(other - e);
             let len = clampf((5.7735 * absf(mis) / BLEND_A).sqrt(), BLEND_MIN_M, BLEND_LEN_MAX_M).min(span * 0.5);
@@ -1408,6 +1428,41 @@ mod tests {
         };
         assert!(far(0.05) < -2.0, "{}", far(0.05));
         assert!(absf(far(4.0)) < 0.01, "{}", far(4.0));
+    }
+
+    /// Where a bridge goes on as a short one past a junction, the junction counts as the ground's, and its ground lies lower
+    /// than the decks: the first one stays at its height up to the next, no step between them.
+    #[test]
+    fn a_deck_that_goes_on_past_a_junction_has_no_step() {
+        // (ground: under the decks between their outer ends; until: where the first bridge ends)
+        let heights = |ground: f64, until: f64| -> Vec<[f64; 3]> {
+            let segs = vec![
+                seg("a", &[[-400.0, 0.0], [-60.0, 0.0]], &[("n1", 1)], None),
+                seg("b", &[[-60.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0 + until / 60.0))),
+                seg("c", &[[0.0, 0.0], [8.0, 2.0]], &[("n2", 0), ("n3", 1)], Some((0.0, 1.0))),
+                seg("d", &[[8.0, 2.0], [80.0, 20.0]], &[("n3", 0)], None),
+                seg("t", &[[0.0, 0.0], [0.0, 100.0]], &[("n2", 0)], None),
+                seg("u", &[[0.0, 0.0], [0.0, -100.0]], &[("n2", 0)], None),
+            ];
+            let ls = vec![DeckLine { feat: "b".into(), p: vec![[-60.0, 0.0, 16.0], [until, 0.0, 16.0]] },
+                          DeckLine { feat: "c".into(), p: vec![[0.0, 0.0, 16.0], [8.0, 2.0, 16.0]] }];
+            let gr = move |q: &[P2]| -> Vec<f64> { q.iter().map(|p| if p[0] > 7.0 || p[0] < -58.0 { 16.0 } else { ground }).collect() };
+            let o = build(&Place { segs, ..Default::default() }, Q, &gr, &ls, Opts::default());
+            o.t.iter().zip(&o.kind).filter(|(_, &k)| k < K_STRIP).flat_map(|(t, _)| t.map(|i| o.v[i as usize])).collect()
+        };
+        let low = heights(15.5, 0.0).iter().filter(|v| v[0] > -50.0 && v[0] < 6.0).map(|v| v[2]).fold(f64::INFINITY, f64::min);
+        assert!(low > 15.95, "{low}");
+        // (the first one is drawn up to the node, where the next one begins)
+        let to = heights(15.5, 0.0).iter().map(|v| v[0]).fold(f64::NEG_INFINITY, f64::max);
+        assert!(to > -0.05, "{to}");
+        // (the junction's ground over them: both come up to it, as at any end)
+        let top = heights(16.5, 0.0).iter().filter(|v| v[0] > -50.0 && v[0] < 6.0).map(|v| v[2]).fold(0.0, f64::max);
+        assert!(absf(top - 16.5) < 0.05, "{top}");
+        // (a bridge that ends 3 m before the node stands on its own abutment there, in the junction's mouth or not)
+        let v = heights(15.5, -3.0);
+        let x = v.iter().map(|v| v[0]).filter(|&x| x < -2.5).fold(f64::NEG_INFINITY, f64::max);
+        let end = v.iter().filter(|v| absf(v[0] - x) < 0.01).map(|v| v[2]).fold(0.0, f64::max);
+        assert!(end < 15.9, "{x} {end}");
     }
 
     /// (627) A skewed end (the hand-over's decision at x = -40, its end line at 60 degrees): the deck's end edge runs
