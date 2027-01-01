@@ -5,6 +5,9 @@ mod blocks;
 #[cfg(test)]
 #[path = "cells/tests/others.rs"]
 mod others;
+#[cfg(test)]
+#[path = "cells/tests/tags.rs"]
+mod tags;
 pub mod fetch;
 pub mod index;
 pub mod near;

@@ -1584,6 +1584,25 @@ function M.onGeoTile(msg, currentAnchor, a)
   return true
 end
 
+-- Receipt requests belong to the exact skin object. Failed or parked parts keep
+-- pending above zero, so the server's ordinary recovery sends remain available.
+function M.skinReceipts(aid)
+  if not M._skinReceipts then return end
+  local out
+  for t, skin in pairs(M._skinReceipts) do
+    if t.skin ~= skin or skin.anchor ~= aid or tiles[geoKey(t.gkey)] ~= t or swapState then
+      M._skinReceipts[t] = nil
+    elseif skin.pending == 0 and t.queued == 0 then
+      out = out or {}
+      out[#out + 1] = skin.receipt
+      M._skinReceipts[t] = nil
+      if #out == 128 then break end
+    end
+  end
+  if not next(M._skinReceipts) then M._skinReceipts = nil end
+  return out
+end
+
 -- Server message `roads_skin` {anchorId, key, data / path, slots}: the draped surfaces of a geotile for this anchor.
 -- The old skin's objects stay until the new ones are made (per part; what the new skin lacks: with its road mesh).
 function M.onSkin(msg, currentAnchor)
@@ -1688,6 +1707,11 @@ function M.onSkin(msg, currentAnchor)
     t.queued = #data.chunks
   end
   if t.skin.pending == 0 and not stage then M.dropOldSkin(t) end
+  if type(msg.skinReceipt) == 'string' and t.queued == 0 and not stage then
+    t.skin.receipt = msg.skinReceipt
+    M._skinReceipts = M._skinReceipts or setmetatable({}, { __mode = 'k' })
+    M._skinReceipts[t] = t.skin
+  end
   if M.onKeepupTile then M.onKeepupTile(t, true) end
   M.geoStats.skins = M.geoStats.skins + 1
   sinceChange = stopwatch.new()

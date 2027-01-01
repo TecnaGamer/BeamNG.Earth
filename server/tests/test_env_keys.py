@@ -38,6 +38,7 @@ OUTPUT_MODULES = (
 
 # BNGE_* reads of those modules that change no output, and why.
 NO_OUTPUT = {
+    "BNGE_CIP_PLANS": "complete plan arrays restored byte for byte under the same planning inputs",
     "BNGE_FACTS_LOG": "a log line per cell's facts",
     "BNGE_DEC_STATS": "tq557 D3 S10: the decision archive's counters as a log line (decisions, mapdata's decode "
                       "counts, railtags' token counts); nothing made, kept or keyed reads it",
@@ -304,6 +305,17 @@ ENV_INVENTORY = {
     "BNGE_WARM_READ": (ROUTE, "staging: files read ahead to warm the OS cache"),
     "BNGE_WIN_TRIM": (ROUTE, "budget: Windows working-set trim"),
     # --- route-only: new on this branch (NEW_ROUTE); none is set by any server start ---
+    "BNGE_CIP_BATCH": (ROUTE, "cip: grouping reads of the same compressed sections"),
+    "BNGE_CIP_PACKS": (ROUTE, "cip: grouping local files containing original records"),
+    "BNGE_CIP_DIRECT": (ROUTE, "cip: read original sections in place instead of writing mirrors"),
+    "BNGE_CIP_OUTPUT": (ROUTE, "terraincache: lossless storage and publication after the block is built"),
+    "BNGE_CIP_REUSE": (ROUTE, "staging: matching delivered bytes, retry and repaint scheduling"),
+    "BNGE_CIP_GROUND": (ROUTE, "staging: ordered road reads and photo correction after block caching"),
+    "BNGE_CIP_DEFER_PHOTO": (ROUTE, "staging: scheduling the initial full photo"),
+    "BNGE_CIP_PLANS": (ROUTE, "plancache: restore the identical complete planning inputs"),
+    "BNGE_CIP_ELEVATION": (ROUTE, "dem: use complete, lossless packed DEM mirror records"),
+    "BNGE_CIP_ADAPTIVE": (ROUTE, "staging: cache admission and final photo material replay"),
+    "BNGE_CIP_DRIVE": (ROUTE, "staging: distant mesh retention and retry timing only"),
     "BNGE_RANGE_MAP": (ROUTE, "rangeread: a worker keeps its blocks as their files' mappings or as copies, the same bytes"),
     "BNGE_LIVE_LATE": (ROUTE, "earthd build_roads_geo: which pool runs a live road rebuild (same job, same args)"),
     "BNGE_LATE_PROCS": (ROUTE, "latework.processes: the late pool's process count (which process runs a job)"),
@@ -454,7 +466,10 @@ IGNORED_UNREAD = {
 # only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), BNGE_DEM_LEDGER_KEY in a tokened
 # session, and BNGE_PAGES_SESSION and BNGE_GPU_OWNER, whose values are new at every start (keyed, no start found a
 # block of an earlier one); none of the others.
-NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
+NEW_ROUTE = frozenset({"BNGE_CIP_BATCH", "BNGE_CIP_PACKS", "BNGE_CIP_DIRECT", "BNGE_CIP_OUTPUT",
+                       "BNGE_CIP_REUSE", "BNGE_CIP_GROUND", "BNGE_CIP_DEFER_PHOTO", "BNGE_CIP_PLANS", "BNGE_CIP_DRIVE",
+                       "BNGE_CIP_ADAPTIVE", "BNGE_CIP_ELEVATION",
+                       "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_XPROC_WAITS",
                        "BNGE_DEC_STATS", "BNGE_CACHE_WALK_BACKGROUND", "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
@@ -623,6 +638,22 @@ class MapdataMbServerEnvTest(unittest.TestCase):
             self.assertNotEqual(other, unset)
             with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "BNGE_MAPDATA_MB=384 MALLOC_CONF=prof:true"}):
                 self.assertEqual(blockcache.env_key(), other)
+
+
+class CipSwitchesServerEnvTest(unittest.TestCase):
+    def test_inside_server_env_key_as_unset(self):
+        """PR #2544: the CIP local store's switches through BNGE_SERVER_ENV key as unset, as when set directly."""
+        import blockcache
+        names = sorted(n for n in blockcache._ENV_IGNORED if n.startswith("BNGE_CIP_"))
+        self.assertEqual(len(names), 11)
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+            for text in [n + "=1" for n in names] + [" ".join(n + "=1" for n in names)]:
+                with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
+                    self.assertEqual(blockcache.env_key(), unset)
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "BNGE_CIP_PLANS=1 MALLOC_CONF=prof:true"}):
+                self.assertNotEqual(blockcache.env_key(), unset)
 
 
 class JobTraceKeyTest(unittest.TestCase):

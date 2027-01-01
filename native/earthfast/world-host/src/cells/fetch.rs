@@ -3,8 +3,8 @@
 //! waits here: an order gives a ticket, and the ticket says how far it is.
 use super::{
     blocks::{self, Blocks},
-    index::{Index, ZOOM},
-    part::{copy, path, Cell, Copy, Fault, Format, Part, Way, BNWT, CIP},
+    index::{Index, Tags},
+    part::{copy, path, Cell, Copy, Fault, Format, Part, Way, BNWT, CIP, OTG},
     source::{Build, CELLS},
 };
 use crate::elevation::fetch::{
@@ -197,6 +197,26 @@ impl Cells {
         archives.into_iter().map(one).collect()
     }
 
+    /// The road tags, where osmtagshards.py looks for them. Their cells are those
+    /// of the zoom 12. `way` leads to the folder of their files.
+    pub fn tags(cache: &Path, tags: Tags, way: Arc<dyn Transport>) -> Self {
+        Self::tags_with(cache, tags, way, Arc::new(System(Instant::now())))
+    }
+
+    pub(super) fn tags_with(
+        cache: &Path,
+        tags: Tags,
+        way: Arc<dyn Transport>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let way = Way::new(way, &clock, CELLS);
+        Self(Arc::new(Inner {
+            folder: tags.folder(cache),
+            url: tags.url,
+            ..Inner::new(&OTG, tags.index, Some(way), clock)
+        }))
+    }
+
     /// The ground cover. Its cells are blocks (blocks.rs).
     pub fn cover(cache: &Path, (base, transport): (&str, Arc<dyn Transport>)) -> Self {
         Self::cover_with(cache, (base, transport), Arc::new(System(Instant::now())))
@@ -345,11 +365,7 @@ impl Inner {
     fn file(&self, cell: Cell) -> PathBuf {
         match &self.blocks {
             Some(blocks) => blocks.file(cell),
-            None => path(
-                &self.folder.join("tiles").join(ZOOM.to_string()),
-                cell,
-                self.format,
-            ),
+            None => path(&self.folder, self.index.zoom(), cell, self.format),
         }
     }
 
@@ -535,8 +551,8 @@ impl Inner {
         } else {
             let way = self.way.clone();
             let way = way.ok_or(Fault::Lasting("not in the cache".into()))?;
-            let own = &self.index.parts()[i];
-            Arc::new(Part::new(way, self.format, &self.url, &self.folder, own))
+            let (url, folder) = (&self.url, &self.folder);
+            Arc::new(Part::new(way, self.format, url, folder, &self.index, i))
         };
         parts.push((i, Arc::clone(&part)));
         if parts.len() > PARTS {
@@ -568,7 +584,7 @@ impl Inner {
 pub(super) mod tests {
     use super::*;
     use crate::{
-        cells::index::{self, tests::doc},
+        cells::index::{self, tests::doc, ZOOM},
         elevation::fetch::{
             client::tests::{answer, Manual},
             store::tests::Temp,

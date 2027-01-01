@@ -10,7 +10,7 @@ and origin rebases) and keeps everything in one folder, a "capture":
                    names the bytes every file path in the message had when it came (the pooled shape files are rewritten
                    later), a JSON file's own paths followed; a null blob: the message named a file that was not there
   blobs/           those files by content (<sha256><ext>)
-  usage.jsonl      the server's CPU seconds and memory, all its processes, once a second (Linux)
+  usage.jsonl      the server's CPU seconds, memory and write counters, all its processes, once a second (Linux)
   jobtrace/        the server's job trace (BNGE_JOBTRACE; tools/jobtrace_report.py reads it too)
   server.log
 """
@@ -300,6 +300,14 @@ def follow_target(x, y, vx=0.0, vy=0.0, big=False):
     return centre_near(x + vx * k, y + vy * k, x, y, big)
 
 
+def centre_ahead(x, y, vx, vy, cx, cy, big=False):
+    """follow.lua centreAhead. After a commit the new centre can still be in front of the car."""
+    grid, _, _, _, ahead, least = FOLLOW[big]
+    v2 = vx * vx + vy * vy
+    return (least > 0 and v2 > 4 and v2 * ahead * ahead < least * least
+            and (cx - x) * vx + (cy - y) * vy > 0 and max(abs(cx - x), abs(cy - y)) <= least + grid)
+
+
 def centre_near(tx, ty, x, y, big=False):
     """The block centre nearest to (tx, ty) that a car at (x, y) is within reach of (follow.lua centreNear)."""
     grid, reach = FOLLOW[big][0], FOLLOW[big][3]
@@ -386,6 +394,7 @@ class Recorder:
             rec["f"] = files
         self.f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
         self.n += 1
+        return bool(files) and all(files.values())
 
     def close(self):
         self.f.close()
@@ -432,10 +441,26 @@ class Usage(threading.Thread):
             rss, n = rss + mem, n + 1
         out = {"t": round(self.clock(), 2), "cpu_s": round(sum(self.ours.values()), 2), "rss_mb": round(rss / 2 ** 20, 1),
                "procs": n}
+        # /proc/PID/io already includes waited-for children. Only sum live
+        # entries, otherwise the same worker's writes count again at exit.
+        # These counters cover all server activity, including logs and IPC.
+        writes = [self.io(p) for p in seen]
+        if writes and all(w is not None for w in writes):
+            for key in ("syscw", "wchar", "write_bytes", "cancelled_write_bytes"):
+                out[key] = sum(w[key] for w in writes)
         if self.samples % self.PSS_EVERY == 0:
             out["pss_mb"] = round(sum(self.pss(p) for p in seen) / 1024, 1)
         self.samples += 1
         return out
+
+    @staticmethod
+    def io(pid):
+        try:
+            with open(f"/proc/{pid}/io") as f:
+                stats = dict(line.split(":") for line in f)
+            return {k: int(stats[k]) for k in ("syscw", "wchar", "write_bytes", "cancelled_write_bytes")}
+        except (OSError, ValueError, KeyError):
+            return None
 
     @staticmethod
     def pss(pid):
@@ -504,6 +529,7 @@ class Player:
         self.x = self.y = self.z = 0.0
         self.block, self.asked = None, None         # the committed block (cx, cy, span); the terrain request out
         self.rebasing, self.slots, self.gone = None, {}, []
+        self.skin_receipts = {}
         self.ready, self.rebase_sent, self.retry_at, self.latency = None, 0.0, 0.0, 1.0     # (rebase.lua LATENCY_S)
         self.held = {}                              # previous anchors kept until their tiles go: aid -> expiry
         self.progress, self.graded, self.far_done = None, None, None
@@ -514,7 +540,10 @@ class Player:
 
     def recv(self, timeout):
         m = self.c.recv(timeout)
-        self.rec.add(m)
+        recorded = self.rec.add(m)
+        # Stand in for successful installation only after recording every file.
+        if m.get("type") == "roads_skin" and m.get("skinReceipt") and recorded and m.get("swap") is None:
+            self.skin_receipts[(m["anchorId"], m["key"])] = m["skinReceipt"]
         return m
 
     def wait(self, types, timeout, what):
@@ -654,9 +683,9 @@ class Player:
         away = max(abs(self.x - cx), abs(self.y - cy))
         _grid, ask, show = FOLLOW[self._big()][:3]
         if self.next is not None:
-            if away >= show:
+            if away > show:
                 self.commit_block(self.next)
-        elif away >= ask:
+        elif away > ask and not centre_ahead(self.x, self.y, vx, vy, cx, cy, self._big()):
             tx, ty = follow_target(self.x, self.y, vx, vy, self._big())
             if (tx, ty) != (cx, cy):
                 self.req += 1
@@ -672,7 +701,10 @@ class Player:
         fx, fy = (vx / v, vy / v) if v > 0.1 else (0.0, 1.0)
         now = time.monotonic()
         self.held = {k: e for k, e in self.held.items() if e > now}
-        self.send({"type": "pose", "anchorId": self.aid, "x": self.x, "y": self.y, "z": self.z + 1.0, "vx": vx,
+        receipts = [t for (aid, _), t in self.skin_receipts.items() if aid == self.aid]
+        self.skin_receipts.clear()
+        self.send({"type": "pose", **({"skinReceipts": receipts} if receipts else {}), "anchorId": self.aid,
+                   "x": self.x, "y": self.y, "z": self.z + 1.0, "vx": vx,
                    "vy": vy, "lat": float(lat), "lon": float(lon), "speed": v, "follow": True,
                    "held": sorted(self.held), "sessions": [], "slotsGone": self.gone or None,
                    "cam": {"x": self.x - 6 * fx, "y": self.y - 6 * fy, "z": self.z + 3.0, "fx": 0.995 * fx,
@@ -694,6 +726,7 @@ class Player:
                 if ready and not a.drive_s:
                     return self.far_done is not None and loaded(self.progress)
                 if ready or (a.drive_s and a.drive_at is not None and self.now() >= a.drive_at):
+                    self.drive_started_s = self.now()
                     drive0 = now
                     h = math.radians(a.heading)
                     vx, vy = a.speed * math.sin(h), a.speed * math.cos(h)
@@ -817,6 +850,8 @@ def capture(a):
             meta["settled"] = player.run()
         except (TimeoutError, RuntimeError, ConnectionError) as exc:      # (what came is kept: it shows the failure)
             meta["error"] = f"{type(exc).__name__}: {exc}"
+        if hasattr(player, "drive_started_s"):
+            meta["drive"]["started_s"] = _r(player.drive_started_s)
         meta.update(seconds=round(player.now(), 1), graded_s=_r(player.graded), far_done_s=_r(player.far_done),
                     messages=rec.n, missing_files=rec.missing, progress=player.progress)
     except RuntimeError as exc:         # (the server never listened: server.log says why)

@@ -861,16 +861,22 @@ class Lines:
     @classmethod
     def load(cls, path):
         with np.load(path, allow_pickle=False) as d:
-            got = cls(d["lonlat"], d["z"], d["off"], d["level"], d["ref"], d["name"], bool(d["corrected"]))
-            if "lidarz" in d.files:     # (a CDN cell: its identity, lidarz.kept_ok)
-                got.lidarz = lidarz.identity_of(d["lidarz"].tobytes())
-            if "hkid" in d.files:       # (a Hong Kong cell: its identity, RoadZ._hk_kept_ok)
-                got.hkid = d["hkid"].tobytes().decode("ascii", "replace")
-            for attr, pre, level in (("approaches", "appr", 0), ("own", "own", 1)):
-                if pre + "_off" in d.files:
-                    n = len(d[pre + "_off"]) - 1
-                    setattr(got, attr, cls(d[pre + "_lonlat"], d[pre + "_z"], d[pre + "_off"],
-                                           np.full(n, level, np.int8), [""] * n, [""] * n))
+            return cls.from_arrays(d)
+
+    @classmethod
+    def from_arrays(cls, d):
+        """Same validation and optional identities for NPZ and native CIP arrays."""
+        names = getattr(d, "files", d)
+        got = cls(d["lonlat"], d["z"], d["off"], d["level"], d["ref"], d["name"], bool(d["corrected"]))
+        if "lidarz" in names:     # (a CDN cell: its identity, lidarz.kept_ok)
+            got.lidarz = lidarz.identity_of(d["lidarz"].tobytes())
+        if "hkid" in names:       # (a Hong Kong cell: its identity, RoadZ._hk_kept_ok)
+            got.hkid = d["hkid"].tobytes().decode("ascii", "replace")
+        for attr, pre, level in (("approaches", "appr", 0), ("own", "own", 1)):
+            if pre + "_off" in names:
+                n = len(d[pre + "_off"]) - 1
+                setattr(got, attr, cls(d[pre + "_lonlat"], d[pre + "_z"], d[pre + "_off"],
+                                       np.full(n, level, np.int8), [""] * n, [""] * n))
         return got
 
 
@@ -1179,10 +1185,41 @@ class RoadZ:
         return bool(self.lidar_sources(key))
 
     def lidar_on_disk(self, key):
-        """Is this cell's LiDAR kept on disk already (or in its CIP cell: written out now)? No network."""
+        """Is this cell's LiDAR kept on disk already, including in a local CIP record?"""
         k = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
-        return all(p and (os.path.exists(p) or self._cip_fill(s, k, p))
+        return all(p and self._available(s, k, p, materialize=True)
                    for p, s in ((self._path(s, k, network=False), s) for s in self.lidar_sources(k)))
+
+    @staticmethod
+    def _section_source(path):
+        # Includes the gap mode and any regional source identity in _path.
+        return os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))
+
+    def _reader(self):
+        import cip
+        return self.md.cip if hasattr(self.md, "cip") else cip.any_reader()
+
+    def _available(self, src, key, path, materialize=False, fetch=False):
+        """A direct read still needs both sections. Local probes must see
+        eviction even when the reader has already cached the section list."""
+        if os.path.isfile(path):
+            return True
+        import cip
+        if not cip.DIRECT:
+            return materialize and self._cip_fill(src, key, path)
+        import revisit
+        if revisit.endpoint_session():
+            return False
+        reader = self._reader()
+        if reader is None:
+            return False
+        name = "z:" + self._section_source(path)
+        if fetch:
+            names = reader.names(key)
+            return bool(names and name in names and (src not in ("lidar", "hk") or name + ".gaps" in names))
+        arch = reader.opened()
+        return (arch is not None and arch.cached((key.z, key.x, key.y)) and reader.has_section(key, name)
+                and (src not in ("lidar", "hk") or reader.has_section(key, name + ".gaps")))
 
     def _cip_fill(self, src, key, p):
         """Cell key's answer file of source src written from its CIP cell (cip.py: the builder's own measurement of
@@ -1191,7 +1228,7 @@ class RoadZ:
         r = cip.any_reader()
         if r is None or not p:
             return False
-        got = cip.roadz_files(r, os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p)))), key)
+        got = cip.roadz_files(r, self._section_source(p), key)
         if got is None:
             return False
         npz, gaps = got
@@ -1278,12 +1315,26 @@ class RoadZ:
             if jobtrace.ON and src == "lidar":      # (BNGE_JOBTRACE: this cell's "lidar" record, at each exit below)
                 jobtrace.lz_begin(key)
             p = self._path(src, key)
-            if p and (os.path.exists(p) or self._cip_fill(src, key, p)):
+            import cip
+            direct = None
+            stored = p and os.path.isfile(p)
+            if p and not stored:
+                if cip.DIRECT:
+                    direct = cip.roadz_sections(self._reader(), self._section_source(p), key)
+                else:
+                    stored = self._cip_fill(src, key, p)
+            if stored or direct is not None:
                 try:
-                    got = Lines.load(p)
-                    if src in ("lidar", "hk"):      # (its elevated ground stretches: written before the lines)
-                        with open(p + ".gaps.json", encoding="utf-8") as fh:
-                            got.gaps = [(str(f), tuple(a), tuple(b)) for f, a, b in json.load(fh)]
+                    got = Lines.load(p) if stored else Lines.from_arrays(direct[0])
+                    if direct is not None and jobtrace.ON:
+                        jobtrace.lz_note(cip=True)
+                    if src in ("lidar", "hk"):
+                        if stored:
+                            with open(p + ".gaps.json", encoding="utf-8") as fh:
+                                gaps = json.load(fh)
+                        else:
+                            gaps = json.loads(direct[1])
+                        got.gaps = [(str(f), tuple(a), tuple(b)) for f, a, b in gaps]
                         # (a cell the CDN's product gave (its identity inside the file, Lines.load): taken again
                         # only while this server's map, DEM and lkey still make the builder's measurement, else made
                         # anew; Codex reviews of 206afb6f and 866ebb97. Hong Kong's the same way, on the inputs its
@@ -1294,11 +1345,12 @@ class RoadZ:
                         elif src == "hk" and not self._hk_kept_ok(key, got):
                             stale = "a Hong Kong cell measured on other inputs than this server's map gives"
                         if stale:
-                            for q in (p + ".gaps.json", p):
-                                try:
-                                    os.remove(q)
-                                except OSError:
-                                    pass
+                            if stored:
+                                for q in (p + ".gaps.json", p):
+                                    try:
+                                        os.remove(q)
+                                    except OSError:
+                                        pass
                             if prefetched() and not getattr(_tl, "prefetch", False):
                                 # (a planning process of a server run reads no point clouds and measures no Hong
                                 # Kong cell, gap_answers: the CDN, else None and the rule, the server's prefetch
@@ -1310,10 +1362,11 @@ class RoadZ:
                     # own process did not read it, and these are read in the workers; a cell read on every visit was
                     # as old as its download, among the first evicted when the disk ran short of its reserve, and
                     # the next visit read its ~5 MB again and planned on the rule meanwhile: Windows PC, 2026-11-14)
-                    import cache as cachemod
-                    cachemod.touch_once(p)
-                    if src in ("lidar", "hk"):  # (Hong Kong's too: read back with the lines above, or made again)
-                        cachemod.touch_once(p + ".gaps.json")
+                    if stored:
+                        import cache as cachemod
+                        cachemod.touch_once(p)
+                        if src in ("lidar", "hk"):
+                            cachemod.touch_once(p + ".gaps.json")
                 except Exception as e:
                     log.debug("roadz read %s: %s", p, e)
                     got = None
@@ -2705,7 +2758,7 @@ class RoadZ:
                 if p != self._decision(src, key) or self._committed(src, key) is not None:
                     continue
                 f = None if every else self._path(src, key, network=False)
-                if every or (f and os.path.isfile(f)):
+                if every or (f and self._available(src, key, f)):
                     os.remove(p)
             except (OSError, ValueError):
                 continue
@@ -2745,7 +2798,7 @@ class RoadZ:
                     import deckseat
                     if deckseat.active():
                         path = self._path(src, key, network=False)
-                        if path and os.path.isfile(path):
+                        if path and self._available(src, key, path):
                             try:
                                 lines = self.lines(src, key, cdn_only=True)
                             except OSError:
@@ -2809,7 +2862,7 @@ class RoadZ:
                     continue
                 if pre:
                     f = self._path(src, key)
-                    if f and (os.path.exists(f) or self._cip_fill(src, key, f)):     # (or its CIP cell's: CIP on)
+                    if f and self._available(src, key, f, materialize=True, fetch=True):
                         if src == "lidar" and lidarz.enabled():
                             # (a kept CDN cell is checked first, lidarz.kept_ok: its DEM reads may download tiles and a
                             # dropped one asks the CDN again, so on a thread with the same wait as a CDN read, the rule

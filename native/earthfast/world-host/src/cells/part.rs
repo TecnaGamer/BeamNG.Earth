@@ -1,6 +1,6 @@
 //! One file of an archive, a PMTiles archive of cells. Its head and directories
 //! are kept in the cache as the Python server keeps them (bnwt.Part).
-use super::index::{self, ZOOM};
+use super::index;
 use crate::{
     elevation::fetch::{
         client::{Client, Clock, Rules},
@@ -31,6 +31,9 @@ const GAP: u64 = 64 << 10;
 const CHUNK: u64 = 8 << 20;
 /// A cell of Manhattan has 3 MB.
 const CELL_LIMIT: u64 = 32 << 20;
+/// The most that is unpacked of a cell to see whether it is whole. The road tags of
+/// inner London have 1 MB.
+const UNPACKED: u64 = 64 << 20;
 const TABLE_LIMIT: usize = 16 << 20;
 /// Decoded directories of one part, in memory.
 const LEAVES: usize = 1 << 20;
@@ -38,13 +41,14 @@ const LEAVES: usize = 1 << 20;
 /// What the files of the cells look like.
 #[derive(Debug)]
 pub(super) struct Format {
-    magic: &'static [u8; 4],
+    /// How each one begins. Empty: it does not say.
+    magic: &'static [u8],
     ending: &'static str,
-    /// The version, before the number of layers.
-    version: [u8; 2],
-    /// Bytes behind the name of a layer: a letter for the codec (only CIP), the
-    /// offset and the length.
-    after: usize,
+    /// Python keeps all cells in one folder and numbers the parts
+    /// (osmtagshards.py), instead of a folder for each column and names.
+    flat: bool,
+    /// Is this a cell? Not every damage is found.
+    sound: fn(&[u8]) -> bool,
     /// Another process may hold the cell there.
     stored: fn(&Path) -> bool,
 }
@@ -53,8 +57,8 @@ pub(super) struct Format {
 pub(super) static CIP: Format = Format {
     magic: b"BCIP",
     ending: "cip",
-    version: [1, 0],
-    after: 9,
+    flat: false,
+    sound: |data| table_ok(data, b"BCIP\x01\x00", 9),
     stored: |path| copy(path, &CIP) != Copy::None,
 };
 
@@ -62,9 +66,18 @@ pub(super) static CIP: Format = Format {
 pub(super) static BNWT: Format = Format {
     magic: b"BNWT",
     ending: "bnwt",
-    version: [2, 0],
-    after: 8,
+    flat: false,
+    sound: |data| table_ok(data, b"BNWT\x02\x00", 8),
     stored: |path| copy(path, &BNWT) != Copy::None,
+};
+
+/// The road tags (native/earthfast/src/osmtagshards.rs).
+pub(super) static OTG: Format = Format {
+    magic: b"",
+    ending: "otg",
+    flat: true,
+    sound: unpacks,
+    stored: |path| copy(path, &OTG) == Copy::Whole,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,21 +287,34 @@ pub(super) fn unwritten(e: io::Error) -> Fault {
     }
 }
 
-/// Is this a cell? Only its table is read: a damaged body is found by the
-/// reader, who has to unpack it.
-fn cell_ok(data: &[u8], format: &Format) -> bool {
+/// Does a cell begin so, with its version? Only its table is read: a damaged body
+/// is found by the reader, who has to unpack it. `after`: the bytes behind the name
+/// of a layer, which are a letter for the codec (only CIP), the offset and the length.
+fn table_ok(data: &[u8], start: &[u8], after: usize) -> bool {
     let table = || {
-        let body = data.strip_prefix(format.magic)?;
-        let body = body.strip_prefix(&format.version)?;
+        let body = data.strip_prefix(start)?;
         let (count, mut rest) = body.split_first_chunk::<2>()?;
         let count = u16::from_le_bytes(*count);
         for _ in 0..count {
             let (length, tail) = rest.split_first()?;
-            rest = tail.get(usize::from(*length) + format.after..)?;
+            rest = tail.get(usize::from(*length) + after..)?;
         }
         Some(count > 0 && rest.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]))
     };
-    data.len() as u64 <= CELL_LIMIT && table().unwrap_or(false)
+    table().unwrap_or(false)
+}
+
+/// Road tags are packed without a sign of their own: only unpacking tells whether
+/// they are whole.
+fn unpacks(data: &[u8]) -> bool {
+    use io::Read;
+    let mut body = flate2::read::DeflateDecoder::new(data);
+    let mut start = [0; 4];
+    let rest = |body: &mut dyn Read| io::copy(&mut body.take(UNPACKED), &mut io::sink());
+    body.read_exact(&mut start).is_ok()
+        && &start == b"OTG1"
+        && rest(&mut body).is_ok_and(|n| n < UNPACKED)
+        && body.total_in() == data.len() as u64
 }
 
 /// What the cache has of a cell.
@@ -307,18 +333,21 @@ pub(super) fn copy(path: &Path, format: &Format) -> Copy {
         fs::File::open(path)?.take(4).read_to_end(&mut start)?;
         io::Result::Ok(match &start[..] {
             b"" => Copy::Empty,
-            start if start == format.magic => Copy::Whole,
+            start if start.starts_with(format.magic) => Copy::Whole,
             _ => Copy::None,
         })
     };
     read().unwrap_or(Copy::None)
 }
 
-/// The folder of the cells, and each cell's file in it.
-pub(super) fn path(tiles: &Path, (x, y): Cell, format: &Format) -> PathBuf {
-    tiles
-        .join(x.to_string())
-        .join(format!("{y}.{}", format.ending))
+/// Each cell's file in the folder of its archive.
+pub(super) fn path(cells: &Path, zoom: u8, (x, y): Cell, format: &Format) -> PathBuf {
+    let (tiles, ending) = (cells.join("tiles"), format.ending);
+    if format.flat {
+        return tiles.join(format!("{x}_{y}.{ending}"));
+    }
+    let tiles = tiles.join(zoom.to_string());
+    tiles.join(x.to_string()).join(format!("{y}.{ending}"))
 }
 
 #[derive(Default)]
@@ -336,30 +365,39 @@ pub(super) struct Part {
     dir: PathBuf,
     /// 0: not known.
     size: u64,
-    /// `cells/tiles/14`.
-    tiles: PathBuf,
+    /// The folder of the archive.
+    cells: PathBuf,
+    zoom: u8,
     archive: Mutex<Opened>,
     /// The host has another file than the build.
     bad: AtomicBool,
 }
 
 impl Part {
-    /// `cells` is the folder of the build's cells, `url` where its files are.
+    /// `cells` is the folder of the build's cells, `url` where its files are, `i`
+    /// the number of this one in the `index`.
     pub(super) fn new(
         way: Way,
         format: &'static Format,
         url: &str,
         cells: &Path,
-        p: &index::Part,
+        index: &index::Index,
+        i: usize,
     ) -> Self {
+        let p = &index.parts()[i];
         let name = p.file.strip_suffix(".pmtiles").unwrap_or(&p.file);
+        let dir = match format.flat {
+            true => cells.join(format!("p{i}")),
+            false => cells.join("parts").join(name),
+        };
         Self {
             way,
             format,
             url: format!("{url}/{}", p.file),
-            dir: cells.join("parts").join(name),
+            dir,
             size: p.bytes.into(),
-            tiles: cells.join("tiles").join(ZOOM.to_string()),
+            cells: cells.to_owned(),
+            zoom: index.zoom(),
             archive: Mutex::default(),
             bad: AtomicBool::new(false),
         }
@@ -407,7 +445,9 @@ impl Part {
     }
 
     /// Not if another thread has done so and reads a newer version by now.
-    /// Python leaves the leaves, which are named by their place alone.
+    /// Python leaves the leaves, which are named by their place alone. Of the
+    /// road tags it drops the tiles, too. Here they stay, as cells do: the files
+    /// of a build are not changed once they are published.
     pub(super) fn forget(&self, version: u64) {
         let mut opened = self.archive();
         if opened.version != version {
@@ -429,7 +469,7 @@ impl Part {
         version: &mut u64,
     ) -> Result<(), Fault> {
         let keys: Vec<_> = (cells.iter())
-            .map(|&(x, y)| (ZOOM.into(), x.into(), y.into()))
+            .map(|&(x, y)| (self.zoom.into(), x.into(), y.into()))
             .collect();
         let mut opened = self.archive();
         *version = opened.version;
@@ -469,7 +509,7 @@ impl Part {
                 let (at, length) = spans[i].expect("a planned span");
                 let start = (at - from) as usize;
                 let data = &body[start..start + length as usize];
-                if cell_ok(data, self.format) {
+                if data.len() as u64 <= CELL_LIMIT && (self.format.sound)(data) {
                     self.put(cells[i], data)?;
                     done(cells[i]);
                 } else {
@@ -489,7 +529,7 @@ impl Part {
     }
 
     fn put(&self, cell: Cell, data: &[u8]) -> Result<(), Fault> {
-        let path = path(&self.tiles, cell, self.format);
+        let path = path(&self.cells, self.zoom, cell, self.format);
         store::put_safely(&path, data, self.format.stored).map_err(unwritten)
     }
 }

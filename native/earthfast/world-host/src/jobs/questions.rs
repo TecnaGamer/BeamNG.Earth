@@ -32,6 +32,8 @@ pub trait Supply: Send + Sync {
     fn order(&self, archive: &str, keys: &[Key]) -> Box<dyn Order>;
     /// What a new worker says of its map cells: {"build": ..}, {"refused": why} or null.
     fn hello(&self, _cells: &Value) {}
+    /// And the name of the road tags' build that it reads, or null.
+    fn tags(&self, _build: &Value) {}
 }
 
 /// Without a source.
