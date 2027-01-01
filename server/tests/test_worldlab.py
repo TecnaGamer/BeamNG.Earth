@@ -1464,7 +1464,8 @@ class ReportTest(Base):
             with open(os.path.join(tmp, "server.log"), "w") as f:
                 f.write("dem.DemUnavailable: DEM tile 5/12/3: offline\n" * 2)
                 f.write("DemUnavailable: DEM tile 5/32/3: invalid\n")
-            self.assertEqual(report.missing_elevation(tmp), {"5/12/3": 2})
+                f.write("INFO earthd.dem: offline elevation input 16/14890/25065\n")
+            self.assertEqual(report.missing_elevation(tmp), {"5/12/3": 2, "16/14890/25065": 1})
 
     def test_ground_materials_use_names_and_skip_holes(self):
         a = SimpleNamespace(ground=np.array([[0, 1, 255, 0]], np.uint8), materials=["grass", "dirt"])

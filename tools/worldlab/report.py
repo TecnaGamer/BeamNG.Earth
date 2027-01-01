@@ -163,7 +163,7 @@ def write_counts(usage, drive):
 def missing_elevation(path):
     """Distinct XYZs needed to repair a test fixture. Counts are log
     mentions, including retries, not counts of failed network requests."""
-    pattern = re.compile(r"DemUnavailable.*?DEM tile (\d{1,2})/(\d{1,8})/(\d{1,8}):")
+    pattern = re.compile(r"(?:DemUnavailable.*?DEM tile |offline elevation input )(\d{1,2})/(\d{1,8})/(\d{1,8})(?=:|$)")
     missing = collections.Counter()
     try:
         with open(os.path.join(path, "server.log"), encoding="utf-8", errors="replace") as f:

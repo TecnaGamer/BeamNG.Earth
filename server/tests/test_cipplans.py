@@ -18,6 +18,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "server"))
 import bakepack
 import build_cip_plans
+import build_cip_region
+import cipelevation
+import dem
+import fast
 import cipplans
 import grading
 import plancache
@@ -61,6 +65,67 @@ class InstructionsTest(unittest.TestCase):
 
     def export(self):
         return build_cip_plans.build(self.run, self.dest)
+
+    def mirror(self):
+        source = dem.Dem(str(self.source / "dem"))
+        source.cdn_release = "0.0.13"
+        source.ground_filter = True
+        source.hkdtm = source.lidarbc = None
+        source.hrdem_near = False
+        path = Path(source._mirror_path(KEY)).with_suffix(".f32z")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        heights = np.arange(dem.TILE**2, dtype=np.float32)
+        heights[:3] = [-0., 0., np.nextafter(np.float32(1), np.float32(2))]
+        path.write_bytes(fast._ef.f32_pack(heights))
+        return source, path, heights
+
+    def test_region_serves_exact_heights_without_creating_a_mirror(self):
+        source, path, heights = self.mirror()
+        folder = self.source.parent / "region"
+        result = build_cip_region.build([self.run], folder, source.cdn_release)
+        self.assertEqual(result["coverage"]["missing"], [])
+        info = result["elevation"]
+        self.assertEqual(info["tiles"], 1)
+        pack = folder / bakepack.SUBDIR / info["file"]
+        entry, = info["ranges"].values()
+        start = entry["offset"]
+        raw = pack.read_bytes()
+        self.assertEqual(hashlib.sha256(raw[start:start + entry["length"]]).hexdigest(), entry["sha256"])
+        source.cache_dir = str(folder / "dem")
+        with patch.object(cipelevation, "ENABLED", True), patch.object(source, "_make_tile", side_effect=AssertionError):
+            self.assertTrue(source._packed_elevation(KEY, probe=True))
+            got = source._load_tile(KEY)
+            self.assertEqual(got.tobytes(), heights.tobytes())
+            self.assertFalse((folder / "dem").exists())
+        with patch.object(revisit, "endpoint_session", return_value=True):
+            self.assertIsNone(source._packed_elevation(KEY))
+        with patch.object(revisit, "namespace", return_value=("dec", "test")):
+            self.assertIsNone(source._packed_elevation(KEY))
+        for attr, value in (("ground_filter", False), ("cdn_release", "0.0.14"), ("cdn_release", None),
+                            ("hrdem_near", True)):
+            with patch.object(source, attr, value):
+                self.assertIsNone(source._packed_elevation(KEY))
+        with patch.object(dem, "MIRROR_MAX_AGE_S", -1):
+            self.assertIsNone(source._packed_elevation(KEY))
+        pack.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+        self.assertIsNone(source._packed_elevation(KEY))
+        pack.write_bytes(raw[:start])
+        self.assertIsNone(source._packed_elevation(KEY))
+
+    def test_region_rejects_stale_and_bad_tiles_and_uncovered_area(self):
+        source, path, _ = self.mirror()
+        folder = self.source.parent / "region"
+        def export(**kw):
+            with self.assertRaises(ValueError):
+                build_cip_region.build([self.run], folder, source.cdn_release, **kw)
+            self.assertFalse(folder.exists())
+        export(bbox=(0., 0., 0.001, 0.001), require_complete=True)
+        os.utime(path, (1., 1.))
+        export()
+        path.write_bytes(fast._ef.f32_pack(np.zeros(100, np.float32)))
+        export()
+        path.write_bytes(b"x" * (cipelevation.MAX_TILE + 1))
+        export()
 
     def test_read_only_pack_restores_writable_plans_no_extra_files(self):
         snapshot = self.pack.read_bytes()

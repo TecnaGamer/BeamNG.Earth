@@ -616,7 +616,7 @@ def global_edge(z, x, y):
 BASE_PHOTO_VERSION = 7
 # Extra format part only for adaptive JPEGs. An unclassified hit would
 # otherwise hide the original RGB forever when switching retention modes.
-BASE_CLASSES_VERSION = 1
+BASE_CLASSES_VERSION = 2  # 2: optional digest for a linkable game DDS
 # The road paint's compatibility part of a kept base photo's key (tq340, Codex r340dry P2 #3): the ordinary key already
 # changes with the code (code_key: surface.py, paintlist.py, the native module), but the opt-in stale revisit
 # (BNE_STALE_REVISIT=on) looks up an older generation's photo under its code and the SAME other parts, and could show a
@@ -1195,7 +1195,11 @@ class Anchor:
 
 def _return_tile(anchor, tile):
     """A repeat visit near this tile. Never infer the whole route from a warm spawn."""
-    return any(tile.distance(x, y) <= 1024. for x, y in tuple(getattr(anchor, "returns", ())))
+    restored = tuple(getattr(anchor, "returns", ()))
+    # Extend the window only after two distinct restores confirm a corridor.
+    # On a repeat drive the far field can be several blocks ahead of photos.
+    radius = 2048. if restored and any(p != restored[-1] for p in restored) else 1024.
+    return any(tile.distance(x, y) <= radius for x, y in reversed(restored))
 
 
 class CanopyLater:
@@ -6697,7 +6701,10 @@ class Server:
                 b = blobs["base.dds"]
                 os.makedirs(terraincache.cache_dir(self.user_dir), exist_ok=True)
                 Server._record_pack(self, name)
-                revisitmod.place(b.read() if isinstance(b, revisitmod.Side) else b, self._base_pack_path(name))
+                if "dds.sha256" in blobs and isinstance(b, revisitmod.Side):
+                    terraincache.restore_side(b, blobs["dds.sha256"], self._base_pack_path(name), path, self.base_px)
+                else:
+                    revisitmod.place(b.read() if isinstance(b, revisitmod.Side) else b, self._base_pack_path(name))
         except Exception as e:          # (painted again rather than no photo)
             log.info("revisit: base photo %s not taken: %s: %s", (anchor.id, cx, cy), type(e).__name__, e)
             return None
@@ -6756,16 +6763,19 @@ class Server:
         size = self.layout.block * heightmap.SQUARE
         if not self._photo_data_cached(anchor, cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M, size):
             return
-        # (bytes: files of their own in the revisit cache, never links. A load dates the kept files anew, their age in
-        # the cache; through a link the photo on screen got that time too, newer than its pack: the game packed it
-        # again on its main thread, 7.9 s, 2026-12-15)
+        # Keep the photo private. Cache hits touch side files, and a newer
+        # source photo would trigger a main-thread repack (7.9 s, 2026-12-15).
+        # Only the already packed texture can safely get a newer timestamp.
         blobs = {}
         try:
             with open(os.path.join(self.out_dir, name), "rb") as f:
                 blobs["photo"] = f.read()
             if not terraincache.NO_PACK:
-                with open(self._base_pack_path(name), "rb") as f:
-                    terraincache.keep_pack(blobs, f.read(), self.base_px)
+                pack = self._base_pack_path(name)
+                if not (staging.ADAPTIVE and rgb is not None and terraincache.PHOTO_EXT == ".jpg"
+                        and terraincache.keep_side(blobs, pack, self.base_px, self.cache_dir)):
+                    with open(pack, "rb") as f:
+                        terraincache.keep_pack(blobs, f.read(), self.base_px)
         except OSError:             # (gone with its block meanwhile, or held by another program: not kept)
             return
         if canopy is not None and np.shape(canopy[0]) == np.shape(canopy[1]):

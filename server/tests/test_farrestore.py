@@ -213,6 +213,11 @@ class FarRestoreTest(unittest.TestCase):
         self.assertFalse(earthd._return_tile(a, tile))
         a.returns.append((0., 0.))
         self.assertTrue(earthd._return_tile(a, tile))
+        a.returns.append((0., 0.))
+        ahead = ff.Tile(-1, 0, 12)
+        self.assertFalse(earthd._return_tile(a, ahead))
+        a.returns.append((0., 384.))
+        self.assertTrue(earthd._return_tile(a, ahead))
         for i in range(20):
             a.returns.append((5000., i * 384.))
         self.assertFalse(earthd._return_tile(a, tile))

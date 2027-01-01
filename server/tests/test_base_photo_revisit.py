@@ -121,6 +121,47 @@ class BasePhotoRevisitTest(unittest.TestCase):
             self.assertIsNotNone(srv._base_revisited(a, 0., 384., bk, legacy, rev=2))
             np.testing.assert_array_equal(legacy[0], restored.rgb)
 
+    @mock.patch.object(earthd.staging, "ADAPTIVE", True)
+    @mock.patch.object(terraincache, "PHOTO_EXT", ".jpg")
+    @mock.patch.object(terraincache, "PHOTO_PNG", False)
+    def test_verified_pack_reuse_never_touches_the_shown_source(self):
+        from pathlib import Path
+        srv = fake_server(self.tmp.name, 1024)
+        a = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        rgb = np.zeros((1024, 1024, 3), np.uint8)
+        name = painted(srv, a, 0., 384., rgb)
+        data = bytearray(terraincache._bc7_bytes(1024))
+        data[:4], data[84:88] = b"DDS ", b"DX10"
+        pack = Path(srv._base_pack_path(name))
+        pack.write_bytes(data)
+        Path(srv.cache_dir).mkdir(exist_ok=True)
+        bk = srv.base_revisit_key(a, 0., 384.)
+        srv._base_kept(a, 0., 384., ())
+        srv._base_keep(a, 0., 384., bk, name, (revisit.Build(),), rgb=rgb)
+        blobs, _ = revisit.load(srv.cache_dir, "basephoto", bk)
+        side = Path(blobs["base.dds"].path)
+        self.assertNotIn("base.bc7x16", blobs)
+        self.assertIn("dds.sha256", blobs)
+        shown = Path(srv.out_dir, name)
+        old = shown.stat().st_mtime_ns
+        for rev in (1, 2):
+            with contextlib.ExitStack() as cm:
+                if rev == 2:
+                    cm.enter_context(mock.patch.object(os, "link", side_effect=OSError("different drive")))
+                got = srv._base_revisited(a, 0., 384., bk, [], rev=rev)
+            target = Path(srv._base_pack_path(got))
+            self.assertEqual(target.read_bytes(), data)
+            self.assertLess(Path(srv.out_dir, got).stat().st_mtime_ns, target.stat().st_mtime_ns)
+            if rev == 2:
+                self.assertFalse(target.samefile(side))
+            elif side.samefile(pack):
+                self.assertTrue(target.samefile(side))
+        self.assertEqual(shown.stat().st_mtime_ns, old)
+        self.assertFalse(shown.samefile(blobs["photo"].path))
+        data[-1] = 1
+        side.write_bytes(data)
+        self.assertIsNone(srv._base_revisited(a, 0., 384., bk, [], rev=3))
+
     def test_compact_pack_restores_the_exact_dds_after_opt_out(self):
         from pathlib import Path
         srv = fake_server(self.tmp.name, 1024)

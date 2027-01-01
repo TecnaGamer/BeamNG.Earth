@@ -59,11 +59,62 @@ def session(root):
     return root / "BeamNG.drive" / "current" / "temp" / "beamngEarth" / "s1"
 
 
+def repeat_textures(root, sources, runs):
+    """Measure a new session restoring the same already-cached DDS files.
+    The original files are never linked into the benchmark."""
+    rows = {"compact": [], "adaptive": []}
+    cache = root / "cache"
+    cache.mkdir()
+    origin = session(root / "source")
+    origin.mkdir(parents=True)
+    for i, (px, data) in enumerate(sources):
+        path = origin / f"{i}.dds"
+        path.write_bytes(data)
+        blobs = {}
+        if not terraincache.keep_side(blobs, str(path), px, str(cache)):
+            raise RuntimeError("expected a valid DDS and same-volume staging")
+        if not revisit.store(str(cache), "basephoto", f"{i:040x}", blobs):
+            raise RuntimeError("could not store adaptive texture")
+    compact = root / "compact"
+    with mock.patch.object(terraincache, "COMPACT_OUTPUT", True):
+        texture_case(compact, sources)
+    revisitpack.reset()
+    for run in range(runs):
+        for kind in (list(rows) if run % 2 == 0 else list(reversed(rows))):
+            folder = session(root / f"{kind}-{run}")
+            folder.mkdir(parents=True)
+            photo = folder / "source.jpg"
+            photo.touch()
+            adaptive = kind == "adaptive"
+
+            def restore():
+                for i, (px, _) in enumerate(sources):
+                    hit = revisit.load(str(cache if adaptive else compact), "basephoto", f"{i:040x}")
+                    blobs = hit[0]
+                    dst = str(folder / f"{i}.dds")
+                    if adaptive:
+                        terraincache.restore_side(blobs["base.dds"], blobs["dds.sha256"], dst, photo, px)
+                    else:
+                        revisit.place(terraincache.unpack_base(blobs["base.bc7x16"], px), dst)
+
+            stats = measure(restore)
+            stats["linked"] = 0
+            for i, (_, expected) in enumerate(sources):
+                path = folder / f"{i}.dds"
+                if path.read_bytes() != expected:
+                    raise ValueError(f"restored DDS {i} differs")
+                stats["linked"] += int(path.samefile(origin / path.name))
+                path.unlink()
+            rows[kind].append(stats)
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cache", type=Path)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--limit", type=int, default=8)
+    parser.add_argument("--repeat", action="store_true", help="compare only compact and adaptive DDS restoration")
     args = parser.parse_args()
     if args.runs < 1 or args.limit < 1:
         parser.error("runs and limit must be positive")
@@ -77,6 +128,13 @@ def main():
             break
     if not sources:
         parser.error("no 1024 or 2048 px control DDS files under revisit/basephoto")
+    if args.repeat:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as cleanup:
+            cleanup.callback(revisitpack.reset)
+            rows = repeat_textures(Path(tmp), sources, args.runs)
+        summary = {k: {n: round(median(row[n] for row in v), 3) for n in v[0]} for k, v in rows.items()}
+        print(json.dumps(dict(runs=args.runs, textures=len(sources), verified=True, medians=summary), indent=2))
+        return
     grid = np.arange(1024 ** 2, dtype=np.uint16).reshape(1024, 1024)
     idx = np.full(grid.shape, surface.LAWN, np.uint8)
     idx[200:230, :] = surface.ASPHALT

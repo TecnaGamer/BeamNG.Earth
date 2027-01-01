@@ -19,6 +19,7 @@ ground material at the server's start.
 base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value) writes that cache file for a photo (BC7 sRGB with its
 mips, as the game's own: DXGI 99, bc7.py), after the photo itself exists. Returns its path.
 """
+import hashlib
 import os
 import struct
 
@@ -121,6 +122,61 @@ def _bc7_bytes(px):
     # DX10 DDS, one 16-byte block per 4x4 pixels, including the two smallest mips.
     sides = (max(1, (px >> i) // 4) for i in range(px.bit_length()))
     return 148 + 16 * sum(side * side for side in sides)
+
+
+def keep_side(blobs, path, px, cache_dir):
+    """Keep a reusable DDS on the same volume. Never link the source JPEG:
+    a later cache hit must not make a displayed photo newer than its DDS."""
+    import revisit
+    if px not in (1024, 2048) or not staging.staging_dir(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            if st.st_size != _bc7_bytes(px) or st.st_dev != os.stat(cache_dir).st_dev:
+                return False
+            header = f.read(88)
+            if not header.startswith(b"DDS ") or header[84:] != b"DX10":
+                return False
+            f.seek(0)
+            digest = hashlib.file_digest(f, "sha256").digest()
+    except OSError:
+        return False
+    blobs["base.dds"] = revisit.Side(path)
+    blobs["dds.sha256"] = digest
+    return True
+
+
+def restore_side(side, digest, path, photo, px):
+    """Check the staged inode, including on copy fallback. The engine may
+    have replaced or modified a linked file since the previous visit."""
+    import shutil
+    if px not in (1024, 2048):
+        raise ValueError("invalid DDS size")
+    with staging.staged_write(path) as tmp:
+        linked = False
+        if tmp != path + ".tmp":
+            try:
+                os.link(side.path, tmp)
+                linked = True
+            except OSError:
+                pass
+        if not linked:
+            # Never truncate a stale temporary link.
+            with open(side.path, "rb") as src, open(tmp, "xb") as dst:
+                if os.fstat(src.fileno()).st_size != _bc7_bytes(px):
+                    raise ValueError("invalid DDS size")
+                shutil.copyfileobj(src, dst)
+        with open(tmp, "rb") as f:
+            if (os.fstat(f.fileno()).st_size != _bc7_bytes(px)
+                    or hashlib.file_digest(f, "sha256").digest() != digest):
+                raise ValueError("changed terrain DDS")
+        # The photo was just published. Only the pack's timestamp can move.
+        os.utime(tmp, None)
+        if os.stat(tmp).st_mtime_ns <= os.stat(photo).st_mtime_ns:
+            # Coarse file times. Move only this session's private photo back.
+            st = os.stat(photo)
+            os.utime(photo, ns=(st.st_atime_ns, os.stat(tmp).st_mtime_ns - 2_000_000_000))
 
 
 def keep_pack(blobs, data, px):
