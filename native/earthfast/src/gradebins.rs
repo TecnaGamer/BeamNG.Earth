@@ -752,14 +752,14 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
             // (nor for the road at the mouth itself onto one a level over it, which runs on over the tunnel: where that one's
             // shoulder reached over the lanes just before the mouth, a strip of them as wide as the shoulder was eased a
             // quarter of the way up to it, a bank 1.1 to 1.5 m high across the outer lane, GitHub #450)
-            // (that one only where it crosses, within 30 degrees of square, fading out by 60, and high enough for a tube under
-            // it, TUBE_UNDER_M: one that runs along beside the trench, or lies lower, is no road over the tunnel, and the trench's
-            // side under its edge fell away up to 1.9 m, Madrid's Plaza de Castilla)
+            // (that one only where it crosses, from 45 degrees on, none within 30, and high enough for a tube under it,
+            // TUBE_UNDER_M: one that runs along beside the trench, or lies lower, is no road over the tunnel, and the trench's
+            // side under its edge fell away up to 1.9 m, Madrid's Plaza de Castilla. Malaga's ramp crosses at 48 degrees)
             let covered = if st.hcar { 0.0 } else if target >= hz {
                 st.mouth * smooth((target - hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6))
             } else {
                 let c = ((g.abx * hdx + g.aby * hdy) / g.len.max(1e-9)).abs();
-                st.mouth * smooth((hz - target - TUBE_UNDER_M) / 1.0) * (1.0 - smooth((c - 0.5) / (0.866 - 0.5)))
+                st.mouth * smooth((hz - target - TUBE_UNDER_M) / 1.0) * (1.0 - smooth((c - 0.707) / (0.866 - 0.707)))
             };
             hyield * rf * align * cross * (1.0 - covered)
         };
@@ -1702,8 +1702,16 @@ mod tests {
     /// m over it that crosses over the tunnel, its ground ending at its shoulder's edge (a wall there, no top): the
     /// ground at the points. flag: the floor flagged TUNNEL_MOUTH.
     fn under_a_shoulder(flag: bool, up: f64, pts: &[[f64; 2]]) -> Vec<f64> {
+        under_a_crossing(flag, up, 90.0, pts)
+    }
+
+    /// The same with the motorway at deg degrees to the street, its edge as far past the mouth on the street's line.
+    fn under_a_crossing(flag: bool, up: f64, deg: f64, pts: &[[f64; 2]]) -> Vec<f64> {
         let nan = f64::NAN;
-        let (a, b) = (arr2(&[[0.0, -60.0], [0.0, 0.0], [-60.0, 5.5]]), arr2(&[[0.0, 0.0], [0.0, 4.0], [60.0, 5.5]]));
+        let (dx, dy) = (deg.to_radians().sin(), deg.to_radians().cos());
+        let y = 6.7 / dx - 1.2;
+        let (a, b) = (arr2(&[[0.0, -60.0], [0.0, 0.0], [-60.0 * dx, y - 60.0 * dy]]),
+                      arr2(&[[0.0, 0.0], [0.0, 4.0], [60.0 * dx, y + 60.0 * dy]]));
         let z = arr1(&[0.0, 0.0, up]);
         let (h, rh) = (arr1(&[9.0, 7.0, 7.7]), arr1(&[4.0, 7.0, 6.7]));
         let (rid, rk) = (arr1(&[0i64, 1, 2]), arr1(&[RANK_HOLD_MAX - 2, -1, RANK_HOLD_MAX + 4]));
@@ -1739,6 +1747,20 @@ mod tests {
         for up in [0.5, 2.0, 2.9, 4.0, TUBE_UNDER_M] {
             assert!(under_a_shoulder(true, up, &lanes) == under_a_shoulder(false, up, &lanes), "{up}");
         }
+    }
+
+    /// (#450) The same where the motorway crosses at a slant, as at Malaga (48 degrees, 7 m up): none before its painted edge.
+    #[test]
+    fn a_road_over_a_tunnel_at_a_slant_raises_no_bank_either() {
+        let (dx, dy) = (48f64.to_radians().sin(), 48f64.to_radians().cos());
+        let off = |p: &[f64; 2]| (p[0] * dy - (p[1] - (6.7 / dx - 1.2)) * dx).abs();
+        let lanes: Vec<[f64; 2]> = (0..16).flat_map(|i| (0..5).map(move |j| [f64::from(j) * 1.9 - 3.8, f64::from(i) * -0.25 - 1.25]))
+            .filter(|p| off(p) > 6.75).collect();
+        let top = |z: Vec<f64>| z.into_iter().fold(0.0f64, f64::max);
+        let was = top(under_a_crossing(false, 7.0, 48.0, &lanes));
+        assert!(was > 1.0, "without the mouth the shoulder pulls the lanes up: {was}");
+        let now = top(under_a_crossing(true, 7.0, 48.0, &lanes));
+        assert!(now < 0.05, "{now}");
     }
 
     /// The same road before its mouth, and a street up m over it that runs along beside the trench, not over the tunnel: its
