@@ -16567,6 +16567,9 @@ def run(ap, args):
                 log.info("server priority: %s", how)
         except (OSError, AttributeError) as e:
             log.warning("could not lower the process priority: %s", e)
+    speed = budget.full_speed()
+    if speed:
+        log.info("server speed on Windows: %s (%s=0: as Windows decides)", speed, budget.FULL_SPEED_ENV)
     if args.sched == "auto":
         # Idle scheduling keeps the server off the game's CPU time when they share cores; with cores of its own (the
         # split below) it only made every server process equal: the workers' niceness (the ground under the car

@@ -262,6 +262,13 @@ class NameTest(unittest.TestCase):
         pools._named_init("test", seen.append, 7)
         self.assertEqual(seen, [7])
 
+    def test_every_process_asks_for_its_full_speed(self):
+        seen = []
+        with unittest.mock.patch.object(pools.budget, "full_speed", lambda: seen.append("speed")):
+            pools._named_init("test", seen.append, "init")
+            pools._named_init("test", None)
+        self.assertEqual(seen, ["speed", "init", "speed"])
+
 
 class RespawnTest(unittest.TestCase):
     def test_a_dead_worker_is_replaced(self):
