@@ -35,6 +35,10 @@ def unpack(data, tile):
     return fast._ef.f32_unpack(data).reshape(tile, tile)
 
 
+def _fresh(data, at, max_age):
+    return 0 <= time.time() - STAMP.unpack_from(data, at)[0] / 1e9 <= max_age
+
+
 @lru_cache(maxsize=4)
 def _index(path, inode, size, mtime):
     pack = bakepack.Pack(path, max_index=MAX_INDEX)
@@ -44,7 +48,8 @@ def _index(path, inode, size, mtime):
 
 
 def lookup(cache_dir, identity, tile, max_age, *, probe=False):
-    """A bad range, replaced pack or expired tile is an ordinary miss."""
+    """A bad range, replaced pack or expired tile is an ordinary miss. probe: True or None from the index and the
+    tile's stamp alone (its digest is checked by the read)."""
     path = os.path.join(cache_dir, bakepack.SUBDIR, FILE)
     try:
         st = os.stat(path)
@@ -56,13 +61,14 @@ def lookup(cache_dir, identity, tile, max_age, *, probe=False):
         if (type(off) is not int or type(n) is not int or off < 0
                 or not 40 < n <= MAX_TILE + 40 or pack.base + off + n > st.st_size):
             return None
-        if probe:
-            return True
+        if probe:       # (its age too: a tile the read would reject must still be prefetched)
+            with open(path, "rb") as f:
+                f.seek(pack.base + off + 32)
+                return _fresh(f.read(STAMP.size), 0, max_age) or None
         record = pack.get(identity)
         if record is None or digest(identity, memoryview(record)[32:]) != record[:32]:
             return None
-        age = time.time() - STAMP.unpack_from(record, 32)[0] / 1e9
-        if not 0 <= age <= max_age:
+        if not _fresh(record, 32, max_age):
             return None
 
         def make():
