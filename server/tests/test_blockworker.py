@@ -482,6 +482,30 @@ class BridgeSkinTest(unittest.TestCase):
             back = plainpickle.load(f)
         self.assertEqual(blockworker._bridge_inputs_hash(back), blockworker._bridge_inputs_hash(self.BRIDGES))
 
+    def test_the_bridges_roads_come_with_the_cells_their_approaches_reach(self):
+        import buildings
+        import mapcells
+        import revisit
+        import threedmr
+        frame, ends = self.tile.frame, {7654: [(3.0, 4.0, 8.0)]}
+        own = [mapcells.cells_for_frame_box(frame, (2.0, 3.0, 4.0, 5.0))[0]]
+        for kernel, error, faults in ((object(), None, 0), (None, None, 1), (object(), ValueError("no roads"), 1)):
+            loaded = []
+            with mock.patch.object(blockworker, "_s", SimpleNamespace(widths=None)), \
+                    mock.patch.object(threedmr, "BRIDGE_APPROACH_MAX_M", 5000.0), \
+                    mock.patch.object(threedmr, "bridge_approach_kernel", return_value=kernel), \
+                    mock.patch.object(buildings, "bridge_approach_roads", side_effect=error,
+                                      return_value=({7654: "road"}, {7654: "paint"})) as roads, \
+                    mock.patch.object(revisit, "fault") as fault:
+                got = blockworker._model_bridge_roads(frame, ["own"], own, lambda key: loaded.append(key) or key, ends,
+                                                      None, False, None)
+            self.assertEqual(got, ({}, {}) if faults else ({7654: "road"}, {7654: "paint"}))
+            self.assertEqual(fault.call_count, faults)
+            if kernel is not None:
+                self.assertGreater(len(loaded), 0)
+                self.assertNotIn(own[0], loaded)
+                self.assertEqual(roads.call_args.args[1], ["own", *loaded])
+
     def test_an_approach_that_does_not_fit_keeps_the_standard_collider(self):
         import revisit
         import threedmr

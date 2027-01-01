@@ -2272,6 +2272,33 @@ def _dem_warm(frame, box, zoom):
     _dem_warm_ex.submit(fetch, keys)
 
 
+def _model_bridge_roads(frame, cells, cell_keys, load, ends, urban, left_hand, country):
+    """The roads the tile's model bridges hand over to (buildings.bridge_approach_roads), with the map cells their
+    approaches reach past the tile's own (cells, cell_keys; load: a further cell's roads). ({}, {}), and the tile not
+    kept: the standard deck."""
+    import buildings as buildingsmod
+    import mapcells
+    import revisit
+    import threedmr
+    try:
+        if threedmr.bridge_approach_kernel() is None:
+            revisit.fault()     # (the standard deck, not kept: made again with a module that has it)
+            return {}, {}
+        tips = [row for rows in ends.values() for row in rows]
+        xy = np.asarray([row[:2] for row in tips])
+        reach = threedmr.BRIDGE_APPROACH_MAX_M + max(row[2] for row in tips) / 2
+        bound = tuple(np.r_[xy.min(axis=0) - reach, xy.max(axis=0) + reach])
+        more = sorted(set(mapcells.cells_for_frame_box(frame, bound)) - set(cell_keys))
+        return buildingsmod.bridge_approach_roads(frame, cells + [load(key) for key in more], ends, urban, _s.widths,
+                                                  left_hand, country)
+    except pools.Abandoned:
+        raise
+    except Exception:
+        revisit.fault()
+        log.warning("3dmr bridge approaches unavailable: the standard deck", exc_info=True)
+        return {}, {}
+
+
 @profile_step('Road tile assembly')
 def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                 q, rkey, centre, skin_margin=0.0, walks_raw=None, cache_dir=None, out_dir=None, vfs_dir=None, pole_profile=None,
@@ -2786,25 +2813,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         if _custom and out_dir and vfs_dir:
             approaches, approach_paint = {}, {}
             if _bridge_approaches and hasattr(tile, "box"):     # (an anchor's own tile has no skin: the whole deck)
-                import revisit
-                import threedmr
-                try:
-                    if threedmr.bridge_approach_kernel() is None:
-                        revisit.fault()     # (the standard deck, not kept: made again with a module that has it)
-                    else:
-                        tips = [row for ends in _bridge_approaches.values() for row in ends]
-                        xy = np.asarray([row[:2] for row in tips])
-                        reach = threedmr.BRIDGE_APPROACH_MAX_M + max(row[2] for row in tips) / 2
-                        bound = tuple(np.r_[xy.min(axis=0) - reach, xy.max(axis=0) + reach])
-                        more = sorted(set(mapcells.cells_for_frame_box(frame, bound)) - set(cell_keys))
-                        approaches, approach_paint = buildingsmod.bridge_approach_roads(
-                            frame, cells + [road_cell(key) for key in more], _bridge_approaches, urban, _s.widths,
-                            left_hand, country)
-                except pools.Abandoned:
-                    raise
-                except Exception:
-                    revisit.fault()
-                    log.warning("3dmr bridge approaches unavailable: the standard deck", exc_info=True)
+                approaches, approach_paint = _model_bridge_roads(frame, cells, cell_keys, road_cell, _bridge_approaches,
+                                                                 urban, left_hand, country)
             _entries, _radii, _boxes = buildingsmod.custom_models(frame, _custom, elev, out_dir, vfs_dir,
                                                                   road_ends=_bridge_ends, items=items,
                                                                   origin=(x0, y0),
