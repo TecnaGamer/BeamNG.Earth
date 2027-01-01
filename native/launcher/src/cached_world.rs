@@ -412,7 +412,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         0
     };
     // The raw builder beside the Python worker reads as many tiles as any other.
-    let rules = program.as_ref().map(|_| worker::rules(plan, &vars));
+    let rules = program.as_ref().map(|_| worker::raw_first_rules(plan, &vars));
     let rules = rules.transpose()?;
     let beside = usize::from(rules.is_some_and(|r| r.doubles(Purpose::First)));
     let tile_mib = tiles / (workers + beside + ground);

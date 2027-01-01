@@ -53,7 +53,7 @@ fn fits(plan: &Plan, cells: bool) -> io::Result<bool> {
 }
 
 /// When the game gets a raw block first: the Python server's settings for its provisional ones.
-pub(super) fn rules(plan: &Plan, vars: &Environment) -> io::Result<Rules> {
+pub(super) fn raw_first_rules(plan: &Plan, vars: &Environment) -> io::Result<Rules> {
     let get = |name| vars.get(OsStr::new(name)).map(|v| v.to_string_lossy());
     let follow = "BNGE_PROVISIONAL_FOLLOW_S";
     let grading = text(plan, "--grading")? == "on";
