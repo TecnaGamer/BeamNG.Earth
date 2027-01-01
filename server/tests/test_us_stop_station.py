@@ -575,6 +575,27 @@ class UsStopBendTest(unittest.TestCase):
         self.assertAlmostEqual(float(sign[4]), float(furniture.approach_pose(_arc_pose(BEND_STEM, S + 0.5)[1],
                                                                             furniture.G_STOP, False)[1]), delta=0.2)
 
+    def test_bending_approach_line_follows_the_street(self):
+        """The stop line moved on the bent stem: at its station along the street, square to it, on the side coming in
+        and on the pavement, for a half line and for one across the whole road, drawn either way round."""
+        roads_list, arm, _, _ = _bend_scene()
+        half = arm[1].width / 2
+        for S in (8.8, 13.4):                                   # (the default, and the 30 ft clamp)
+            at, t = _arc_pose(BEND_STEM, S)
+            for inner, outer in ((0.2, half - 0.3), (-(half - 0.3), half - 0.3)):
+                for flip in (False, True):
+                    with self.subTest(station=S, inner=inner, flip=flip):
+                        a, b = np.array([inner, -6.4, 0.0]), np.array([outer, -6.4, 0.0])
+                        row = {"a": b if flip else a, "b": a if flip else b, "w": 0.45, "stop": True}
+                        out, stats = furniture.us_align_stop_lines([row], roads_list,
+                                                                   {furniture.us_stop_arm_key(arm): S})
+                        self.assertEqual(stats["moved"], 1)
+                        ends = [np.asarray(out[0][k], float)[:2] for k in ("a", "b")]
+                        right = np.array([-t[1], t[0]])          # of the traffic coming in, along -t
+                        got = [float((e - at) @ right) for e in ends]
+                        self.assertTrue(np.allclose([(e - at) @ t for e in ends], 0.0, atol=1e-6), "square, at S")
+                        self.assertTrue(np.allclose(got[::-1] if flip else got, [inner, outer], atol=1e-6), got)
+
     def test_straight_approach_sign_and_ai_stop_keep_their_coordinates(self):
         """Straight T with its painted crosswalk: sign and AI stop coordinates are exactly the straight-ray ones."""
         roads_list, arms, wide, pri, _ = _scene(stop_s=None)
