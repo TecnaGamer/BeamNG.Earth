@@ -95,8 +95,28 @@ def record_facts(run, md, inputs):
         yield
 
 
+def profile(args):
+    """Early release/setting check only. Each reader still checks its own source keys."""
+    import plancache
+    import revisit
+    return dict(build=args.build, map_release=args.map_release, elevation_release=args.release,
+                plans=revisit.format_marker("plans", plancache.plans_format()), code=revisit.code_key())
+
+
 def prepare(args):
     configure(args)
+    if getattr(args, "check_manifest", None) is not None:
+        with args.check_manifest.open(encoding="utf-8") as f:
+            expected = json.load(f).get("profile")
+        if not isinstance(expected, dict):
+            raise ValueError("manifest lacks a preparation profile")
+        current = profile(args)
+        mismatch = [k for k in current if expected.get(k) != current[k]]
+        if mismatch:
+            raise ValueError(f"regional profile mismatch: {', '.join(mismatch)}")
+        return dict(profile=current, matches=True)
+    if args.bbox is None:
+        raise ValueError("--bbox is required for preparation")
     import blockworker
     import mapcells
     import pagesdata
@@ -116,7 +136,10 @@ def prepare(args):
     if state.dem.cdn_release != args.release:
         raise ValueError("worker and requested elevation releases differ")
     with record_facts(run, state.md, args.road_inputs):
-        return generate(args, state, run, cells)
+        result = generate(args, state, run, cells)
+    result["profile"] = profile(args)
+    (run / "cip-profile.json").write_text(json.dumps(result["profile"], sort_keys=True), encoding="utf-8")
+    return result
 
 
 def generate(args, state, run, cells):
@@ -168,7 +191,9 @@ if __name__ == "__main__":
     parser.add_argument("--map-release", required=True)
     parser.add_argument("--build", required=True)
     parser.add_argument("--release", required=True, help="pinned Mapterhorn release")
-    parser.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), required=True, help="S,W,N,E")
+    parser.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), help="S,W,N,E")
+    parser.add_argument("--check-manifest", type=Path,
+                        help="check the intended build and settings against this local manifest without preparing")
     parser.add_argument("--road-inputs", action="store_true",
                         help="also capture newly built joined roads and building walls (use a fresh seed)")
     parser.add_argument("--elevation-zoom", type=int, choices=range(6, 17), action="append", default=[],

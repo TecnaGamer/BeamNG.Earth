@@ -65,6 +65,30 @@ class RegionalGeoTest(unittest.TestCase):
         return bw._geo_content(self.gx, self.gy, 15, str(folder), '/test', True,
                                False, False, False, 0., None, 'FR', profile)
 
+    def test_buffered_content_matches_files_and_repeated_build_skips_writes(self):
+        # Force two live builds. A revisit hit would bypass the private writer.
+        out = self.root / 'live'
+        pos = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
+        mesh = (pos, pos[:, :2].copy(), np.array([[0, 1, 2]]), np.array([0]), ['wall'], None)
+        parts = SimpleNamespace(chunks=[], dmesh=None, tmesh=None, rmesh=None, bld=([mesh, mesh], [], mesh),
+                                props=None, wires=None, park=None, fuel=None, guardrail_rows=None,
+                                garage_sound=[], wells=[], ctx=[], walks_raw=[], fuel_pads=[])
+        with patch.object(bw, '_tile_parts', return_value=parts), patch.object(revisit, 'ON', False):
+            with patch.object(bw.staging, 'REUSE', False):
+                first = self.content(out, self.profile)
+            files = {f.name: f.read_bytes() for f in out.iterdir()}
+            names = bw.geo_names(self.tile.key)
+            self.assertEqual(set(files), {names[k] for k in ('bld', 'bld2', 'bldcol', 'inputs', 'json')})
+            with patch.object(bw.staging, 'REUSE', True):
+                fresh = self.root / 'fresh'
+                self.assertEqual(first, self.content(fresh, self.profile))
+                self.assertEqual(files, {f.name: f.read_bytes() for f in fresh.iterdir()})
+                with patch.object(bw.staging, 'replace', side_effect=AssertionError('unexpected publication')):
+                    self.assertEqual(first, self.content(fresh, self.profile))
+                (fresh / names['bld']).write_bytes(b'x' * len(files[names['bld']]))
+                self.content(fresh, self.profile)
+                self.assertEqual(files, {f.name: f.read_bytes() for f in fresh.iterdir()})
+
     def test_live_content_keeps_signs_and_palette_across_rebase(self):
         out = self.root / 'live'
         _, n, info, _ = self.content(out, self.profile)

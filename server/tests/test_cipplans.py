@@ -24,6 +24,7 @@ import dem
 import fast
 import cipplans
 import grading
+import mapcells
 import plancache
 import revisit
 
@@ -214,6 +215,100 @@ class InstructionsTest(unittest.TestCase):
         self.assertIsNone(source._packed_elevation(KEY))
         pack.write_bytes(raw[:start])
         self.assertIsNone(source._packed_elevation(KEY))
+
+    def test_independent_windows_limit_payloads_and_keep_plan_bytes(self):
+        src, path, _ = self.mirror()
+        other = path.with_name("6001.f32z")
+        shutil.copyfile(path, other)
+        a = self.fact_file("specs", "a"*64, b'{}')
+        shutil.copyfile(a, a.with_name(a.name.replace("6000", "6001", 1).replace("a"*64, "b"*64)))
+        folder = self.source.parent
+        full = build_cip_region.build([self.run], folder / "full", src.cdn_release)
+        def bounds(y):
+            lat, lon = mapcells.CellKey(14, 4000, y).center()
+            return lat, lon, lat, lon
+        cut = build_cip_region.build([self.run], folder / "cut", src.cdn_release, bbox=bounds(6000),
+                                     elevation_bbox=bounds(6000), road_input_bbox=bounds(6001),
+                                     require_complete=True, ground_filter=1, zooms=[14])
+        self.assertEqual(full["plans"], cut["plans"])
+        self.assertEqual(cut["input_bounds"]["facts"], bounds(6001))
+        for part in ("facts", "elevation"):
+            self.assertEqual(len(full[part]["ranges"]), 2)
+            key, = cut[part]["ranges"]
+            self.assertEqual(cut[part]["ranges"][key]["sha256"], full[part]["ranges"][key]["sha256"])
+            if part == "facts":
+                self.assertEqual(key, "b"*64)
+            else:
+                self.assertTrue(key.endswith("/6000"))
+        with self.assertRaisesRegex(ValueError, "elevation coverage incomplete"):
+            build_cip_region.build([self.run], folder / "reject", src.cdn_release, bbox=bounds(6000),
+                                   elevation_bbox=bounds(6001), require_complete=True, ground_filter=1, zooms=[14])
+        self.assertFalse((folder / "reject").exists())
+
+    def test_input_windows_validate_ranges_and_wrap_longitude(self):
+        for bounds in ((0, 1, 2), (2, 0, 1, 0), (0, -181, 2, 3), (0, 0, float("nan"), 4)):
+            with self.assertRaises(ValueError):
+                build_cip_region._window(bounds)
+        includes = build_cip_region._window((-0.01, 179.99, 0.01, -179.99))
+        for z in (14, 16):
+            self.assertTrue(includes(mapcells.cell_of(0., 179.999, z)))
+            self.assertTrue(includes(mapcells.cell_of(0., -179.999, z)))
+            self.assertFalse(includes(mapcells.cell_of(0., 0., z)))
+
+    def test_replay_includes_only_matching_prepared_grids(self):
+        src, path, _ = self.mirror()
+        outside = path.with_name("6001.f32z")
+        shutil.copyfile(path, outside)
+        folder = self.source.parent
+        replay = folder / "replay"
+        mirror = replay / outside.relative_to(self.source)
+        mirror.parent.mkdir(parents=True)
+        # No data, timestamps or digests may come from the drive.
+        mirror.write_bytes(b"invalid")
+        mirror.with_name("6002.f32z").write_bytes(b"unavailable")
+        mirror.with_name("6003.f32z").write_bytes(b"wrong filter")
+        alternate = Path(str(path.with_name("6003.f32z")).replace(f"{os.sep}g1{os.sep}", f"{os.sep}g0{os.sep}"))
+        alternate.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, alternate)
+        lat, lon = mapcells.CellKey(*KEY).center()
+        bounds = (lat, lon, lat, lon)
+        full = build_cip_region.build([self.run], folder / "full", src.cdn_release)
+        replayed = build_cip_region.build([self.run], folder / "included", src.cdn_release,
+                                          elevation_bbox=bounds, elevation_replay=replay)
+        info = replayed["elevation"]
+        self.assertEqual(info["replay"], dict(requested=3, added=1, unavailable=2))
+        self.assertEqual(info["tiles"], 2)
+        for k, record in info["ranges"].items():
+            self.assertEqual(record["sha256"], full["elevation"]["ranges"][k]["sha256"])
+        with self.assertRaisesRegex(ValueError, "requires --elevation-bbox"):
+            build_cip_region.build([self.run], folder / "reject", src.cdn_release, elevation_replay=replay)
+        self.assertFalse((folder / "reject").exists())
+
+    def test_profiles_prevent_false_coverage_from_different_settings(self):
+        import prepare_cip_region
+        src, _, _ = self.mirror()
+        folder = self.source.parent
+        profile = dict(build="cip", map_release="map", elevation_release=src.cdn_release,
+                       plans="marker", code="source")
+        (self.run / "cip-profile.json").write_text(json.dumps(profile))
+        out = folder / "prepared"
+        manifest = build_cip_region.build([self.run], out, src.cdn_release)
+        self.assertEqual(manifest["profile"], profile)
+        args = SimpleNamespace(check_manifest=out / "manifest.json")
+        with patch.object(prepare_cip_region, "configure"), patch.object(prepare_cip_region, "profile") as current:
+            current.return_value = profile
+            self.assertTrue(prepare_cip_region.prepare(args)["matches"])
+            current.return_value = dict(profile, plans="other")
+            with self.assertRaisesRegex(ValueError, "profile mismatch: plans"):
+                prepare_cip_region.prepare(args)
+        other = self.run.with_name("other")
+        other.mkdir()
+        for setting in (None, "code", "build", "map_release", "elevation_release", "plans"):
+            if setting:
+                (other / "cip-profile.json").write_text(json.dumps(dict(profile, **{setting: "other"})))
+            with self.assertRaisesRegex(ValueError, "profile"):
+                build_cip_region.build([self.run, other], folder / "bad", src.cdn_release)
+            self.assertFalse((folder / "bad").exists())
 
     def test_region_rejects_stale_and_bad_tiles_and_uncovered_area(self):
         source, path, _ = self.mirror()

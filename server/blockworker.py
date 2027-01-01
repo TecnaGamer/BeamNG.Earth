@@ -3109,7 +3109,7 @@ def _profiled_deck_slabs():
 
 
 @profile_step('Geometry serialization')
-def _write_geo_content(out_dir, vfs_dir, tile, P):
+def _write_geo_content(out_dir, vfs_dir, tile, P, captured=None):
     """A geotile's content written to the session folder: its shapes (rg_<key>_<what>.cdae, each with its pivot and
     relief), its rows (props, guard rails, parking, stations, wells, turbines, sound) and colliders in its own frame, and the
     skin's inputs (rg_<key>.skin.pkl: the chunks, their deck context and the sidewalk pieces). Returns (vfs path of
@@ -3127,6 +3127,7 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
     os.makedirs(tmpdir, exist_ok=True)
     try:
         # (roads.write_tile writes the shapes and the rows; its names are the anchor tile's: written aside, renamed)
+        memory = {} if captured is not None else None
         _, n = roadsmod.write_tile(tmpdir, vfs_dir, 0, tile, None, P.chunks, None, None, P.dmesh, P.bld, P.props,
                                    P.wires, P.park, tunnel_mesh=P.tmesh, fuel=P.fuel, rail_mesh=P.rmesh,
                                    guardrail_rows=P.guardrail_rows, garage_sound=P.garage_sound,
@@ -3137,9 +3138,13 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
                                    speed_traps=getattr(P, "speed_traps", ()), bus_col=getattr(P, "bus_col", None),
                                    cliff_mesh=getattr(P, "cliff", None),
                                    boundary_meshes=getattr(P, "boundary_meshes", None),
-                                   hedge_props=getattr(P, "hedge_props", None))
-        with open(os.path.join(tmpdir, f"roads_0_{tile}_None.json"), encoding="utf-8") as f:
-            data = json.loads(f.read())
+                                   hedge_props=getattr(P, "hedge_props", None), capture=memory)
+        document = f"roads_0_{tile}_None.json"
+        if memory is not None:
+            data = json.loads(memory.pop(document))
+        else:
+            with open(os.path.join(tmpdir, document), encoding="utf-8") as f:
+                data = json.loads(f.read())
         files = roadsmod.shape_files(0, tile, None)
         if getattr(P, "sheer", None) is not None:
             import sheerrock
@@ -3153,18 +3158,25 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         for what, fname in files.items():
             e = data.get(what)
             src = os.path.join(tmpdir, fname)
-            if not isinstance(e, dict) or not os.path.exists(src):
+            if not isinstance(e, dict):
                 continue
             dst = names[what]
-            with open(src, "rb") as fh:
-                shape = fh.read()
+            if memory is not None and fname in memory:
+                shape = memory.pop(fname)
+                captured[dst] = shape
+            elif os.path.exists(src):
+                with open(src, "rb") as fh:
+                    shape = fh.read()
+            else:
+                continue
             # Pieces follow the drawn deck's rigid placement. Their own z range
             # determines whether that placement needs an exact variant.
             # (a rail's pieces the mod turns on and off stand in line with the track's own collider)
             pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else (
                 parts["railcol"]["pivot"] if what in railways.GATES and "railcol" in parts else None)
             info = _shape_info(src, e["pos"], what, shape, pivot)
-            _publish_road_file(os.path.join(out_dir, dst), shape, src)
+            if captured is None or dst not in captured:
+                _publish_road_file(os.path.join(out_dir, dst), shape, src)
             e["shape"] = f"{vfs_dir}/{dst}"
             e.update(info)
             parts[what] = dict(info)
@@ -3199,7 +3211,6 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         h = _content_hash(text, vfs_dir)
         data["h"] = h
         text = json.dumps(data, separators=(",", ":"), sort_keys=True)
-        _write_bytes(os.path.join(out_dir, names["json"]), text.encode("utf-8"))
         inputs = {"chunks": P.chunks, "ctx": P.ctx, "walks": P.walks_raw, "h": h}
         if getattr(P, "cliff", None) is not None:
             inputs["cliff_strips"] = P.cliff.strip_inputs
@@ -3208,7 +3219,11 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         if getattr(P, "surface_short", False):
             # A skin may be built later, in another process. Carry the content fault with its inputs.
             inputs["surface_short"] = True
-        _write_bytes(os.path.join(out_dir, names["inputs"]), pickle.dumps(inputs, protocol=4))
+        for name, blob in ((names["json"], text.encode("utf-8")), (names["inputs"], pickle.dumps(inputs, protocol=4))):
+            if captured is not None:
+                captured[name] = blob
+            else:
+                _write_bytes(os.path.join(out_dir, name), blob)
         return f"{vfs_dir}/{names['json']}", n, {"h": h, "parts": parts}
     finally:
         import shutil
@@ -3426,7 +3441,10 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             pf, ph = getattr(P, "picnic_faults", 0), getattr(P, "photo_faults", 0)
             P.surface_short = getattr(P, "surface_short", False) or bool((f0.n - pf - ph) or f0.lidar)
             P.surface_until = f0.until
-            path, n, info = _write_geo_content(private, vfs_dir, tile, P)
+            # Keep the largest private files in this invocation. The session
+            # still gets ordinary file bytes, with its manifest published last.
+            captured = {}
+            path, n, info = _write_geo_content(private, vfs_dir, tile, P, captured if staging.REUSE else None)
         info = dict(info or {}, fuel_tried=[list(t) for t in getattr(P, "fuel_tried", ())])     # (the station finder)
         mark("write")
         _geo_stats["content_built"] += 1
@@ -3439,12 +3457,12 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         # Every file here belongs to this invocation, including referenced models and town faces.
         # Capture the inputs before publishing any session filename that another build can replace.
         from pathlib import Path
-        document = Path(private, names["json"]).read_bytes()
+        document = captured.get(names["json"]) or Path(private, names["json"]).read_bytes()
         manifest = {names["inputs"], *revisit.shapes_in(document.decode("utf-8"), vfs_dir)}
         blobs = {}
         for name in sorted(manifest):
             try:
-                blobs[name] = Path(private, name).read_bytes()
+                blobs[name] = captured[name] if name in captured else Path(private, name).read_bytes()
             except FileNotFoundError:
                 # An optional model or texture failed to materialize. Keep the live tile retryable.
                 keep = False
@@ -3472,7 +3490,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         # The manifest was inserted last. Keep shared models and textures in
         # their original location, even when the tile references them.
         for name, data in blobs.items():
-            src = os.path.join(private, name) if name in names.values() else None
+            src = os.path.join(private, name) if name not in captured and name in names.values() else None
             _publish_road_file(os.path.join(out_dir, name), data, src)
         if pf + ph and f0.n == pf + ph and not f0.lidar and not P.surface_short and info.get("complete") is not False:
             # (short of its picnic cells or its rock's photo alone, tq532 B: not kept (the fault is in f0), but whole for
