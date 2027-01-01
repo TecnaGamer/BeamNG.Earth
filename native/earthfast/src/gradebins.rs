@@ -1708,7 +1708,7 @@ mod tests {
     /// The same with the motorway at deg degrees to the street, its edge as far past the mouth on the street's line.
     fn under_a_crossing(flag: bool, up: f64, deg: f64, pts: &[[f64; 2]]) -> Vec<f64> {
         let nan = f64::NAN;
-        let (dx, dy) = (deg.to_radians().sin(), deg.to_radians().cos());
+        let (dx, dy) = crate::dm::Dm::dsin_cos(deg.to_radians());
         let y = 6.7 / dx - 1.2;
         let (a, b) = (arr2(&[[0.0, -60.0], [0.0, 0.0], [-60.0 * dx, y - 60.0 * dy]]),
                       arr2(&[[0.0, 0.0], [0.0, 4.0], [60.0 * dx, y + 60.0 * dy]]));
@@ -1752,7 +1752,7 @@ mod tests {
     /// (#450) The same where the motorway crosses at a slant, as at Malaga (48 degrees, 7 m up): none before its painted edge.
     #[test]
     fn a_road_over_a_tunnel_at_a_slant_raises_no_bank_either() {
-        let (dx, dy) = (48f64.to_radians().sin(), 48f64.to_radians().cos());
+        let (dx, dy) = crate::dm::Dm::dsin_cos(48f64.to_radians());
         let off = |p: &[f64; 2]| (p[0] * dy - (p[1] - (6.7 / dx - 1.2)) * dx).abs();
         let lanes: Vec<[f64; 2]> = (0..16).flat_map(|i| (0..5).map(move |j| [f64::from(j) * 1.9 - 3.8, f64::from(i) * -0.25 - 1.25]))
             .filter(|p| off(p) > 6.75).collect();
