@@ -63,8 +63,20 @@ pub const TUNNEL_MOUTH: u8 = 16;
 /// m a road lies over another at a tunnel's mouth, at the least, to be the road over that tunnel: the lowest tube
 /// (roads.TUNNEL_LOW_H, 3.6 m) and the soil on it (roads.TUNNEL_SOIL_M, 1 m). Whole from 1 m more.
 const TUBE_UNDER_M: f64 = 4.6;
+/// m past its painted edge over which a road beside a cutting under it takes the side ease onto that road's ground again.
+const LANES_FADE_M: f64 = 2.0;
 /// m past wall_cut over a ramp's lanes where a road gives way whole.
 const RAMP_FADE_M: f64 = 0.5;
+
+/// m under TUBE_UNDER_M over which that fades in (over_tube).
+const TUBE_FADE_M: f64 = 1.0;
+
+/// How much a road dz m over a tunnel's floor lies over that tunnel: whole from TUBE_UNDER_M, the least room a tube has, and
+/// not at all TUBE_FADE_M lower.
+#[inline(always)]
+fn over_tube(dz: f64) -> f64 {
+    smooth((dz - TUBE_UNDER_M) / TUBE_FADE_M + 1.0)
+}
 /// The highest rank that gives way so: an unclassified road's (grading.grade_rank).
 const RAMP_MINOR: i64 = RANK_BUILT + 8;
 /// the steepest a segment's line is carried on past its end (extrap): steeper than any road's grade; a steeper
@@ -163,6 +175,11 @@ pub struct Pt {
     bs: f64, beff: f64,
     // the carriageway the point is deepest in (d - rh, most negative) and its height there
     cdeep: f64, carz: f64, carid: i64,
+    // the same of the tunnel mouths' plans (TUNNEL_MOUTH) alone, until between() joins the two
+    mdeep: f64, mz: f64, mid: i64,
+    // the direction of carid's road there, whether hid's is a tunnel's open section (TUNNEL_RAMP), and how much carid's street,
+    // running along over that section, keeps the point from it (between())
+    cdx: f64, cdy: f64, hramp: bool, keeps: f64,
     // the cutting band the point is deepest in (d - its far edge) and its road and height
     bdeep: f64, bz: f64, bid: i64,
     // (rank) the highest-ranked road whose core the point lies in (d - its core half width, negative inside), its
@@ -207,6 +224,7 @@ impl Pt {
         Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
+            mdeep: 0.0, mz: f64::NAN, mid: -1, cdx: 0.0, cdy: 0.0, hramp: false, keeps: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
             h2deep: f64::INFINITY, h2id: -1, h2z: f64::NAN, h2yield: 0.0, h2dx: 0.0, h2dy: 0.0, h2open: false,
             hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, mouth: 0.0, rampz: f64::NAN, ramprk: -1, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
@@ -218,6 +236,16 @@ impl Pt {
     /// Between the passes: a cutting's top raises the ground the blend starts from (sharp: any cut among the segments)
     #[inline(always)]
     fn between(&mut self, sharp: bool) {
+        // (a tunnel's floor behind its mouth is no carriageway on the ground where a road lies over the tube: over_tube)
+        if self.mid >= 0 && (self.mdeep < self.cdeep || self.carz.is_nan()) && !(self.carid >= 0 && over_tube(self.carz - self.mz) > 0.0) {
+            (self.cdeep, self.carz, self.carid) = (self.mdeep, self.mz, self.mid);
+        }
+        // (a street along the top of a tunnel's open section, its edge over the section's: a wall between them, each keeps what
+        // lies deeper in it)
+        if self.hramp && self.hcar && self.carid >= 0 && self.carid != self.hid && self.carid != self.mid {
+            let c = (self.cdx * self.hdx + self.cdy * self.hdy).abs();
+            self.keeps = over_tube(self.carz - self.hz) * smooth((c - 0.707) / (0.866 - 0.707));
+        }
         // (the road the point is held to leads onto a bridge itself and its approach is the nearer part of it: held at
         // the approach's height. The approach's last metres are left out of the highest road's search, so the next piece
         // of the same road held the lanes half its width back toward the bridge at its own line carried on: where the
@@ -245,6 +273,10 @@ impl Pt {
         let cut_off = self.arank >= self.hrank && (self.hid & LEG_ROAD_MASK) >= PIECES_RID
             && self.az - self.hz > ARANK_DZ_M && self.az - self.hz < ARANK_LEVEL_M;
         if self.hcar && self.hrank > self.hrank2 && !cut_off && self.hrank <= RANK_HOLD_MAX {
+            if self.keeps > 0.0 && self.den > 0.0 {
+                let own = self.beff + self.wmax * (self.num / self.den - self.beff + lift);
+                return self.hz + lift + (own - self.hz - lift) * self.keeps;
+            }
             self.hz + lift
         } else if self.den > 0.0 {
             self.beff + self.wmax * (self.num / self.den - self.beff + lift)
@@ -475,10 +507,15 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
             st.az = target;
         }
     }
-    if car && (d - cr < st.cdeep || (d <= cr && st.carz.is_nan())) {
+    if car && g.mouth {
+        if d - cr < st.mdeep || (d <= cr && st.mz.is_nan()) {
+            (st.mdeep, st.mz, st.mid) = (d - cr, target, g.rid);
+        }
+    } else if car && (d - cr < st.cdeep || (d <= cr && st.carz.is_nan())) {
         st.cdeep = d - cr;
         st.carz = target;
         st.carid = g.rid;
+        (st.cdx, st.cdy) = (g.abx / g.len.max(1e-9), g.aby / g.len.max(1e-9));
     }
     if g.ramp && car && d <= q.rh && (g.rk > st.ramprk || (g.rk == st.ramprk && !(st.rampz <= target))) {
         st.rampz = target;
@@ -513,6 +550,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.hyield = rank_yield(d, hs0, q.rh, p);
         st.hcar = d <= q.rh;
         st.hopen = g.open;
+        st.hramp = g.ramp;
         st.hdx = g.abx / g.len.max(1e-9);       // (its direction there: the side ease below)
         st.hdy = g.aby / g.len.max(1e-9);
         st.hlat = qx * st.hdy - qy * st.hdx;    // (and how far beside its line the point lies, signed: pair1's end_clear)
@@ -688,6 +726,15 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         over
     };
     yf *= smooth((d - q.rh + over) / ramp);
+    // (the floor behind a tunnel's mouth, past the open road's end: a road a tube's height over it runs over the tunnel and
+    // keeps its whole carriageway, however deep in the tube's width it lies: the last 4 m before the mouth of a slip road that
+    // comes up between two carriageways took half of both streets down, a pit 10 m deep, GitHub #201)
+    if g.mouth && st.carid >= 0 && st.carid != g.rid {
+        yf = yf.max(over_tube(st.carz - target));
+    }
+    if st.keeps > 0.0 && g.rid != st.carid {
+        yf = yf.max(st.keeps * apart(target - st.carz));
+    }
     // (past its own abutment end a road is over the deck: its round end gives way whole to the core of a road at grade
     // lower down, that road's shoulder too, not only its carriageway: the fill under a street's bridge end stood 3 m
     // high on the shoulder of I-70/71 in Columbus, GitHub #1753. Only where the abutment itself stands clear of that
@@ -755,17 +802,25 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
             // (that one only where it crosses, from 45 degrees on, none within 30, and high enough for a tube under it,
             // TUBE_UNDER_M: one that runs along beside the trench, or lies lower, is no road over the tunnel, and the trench's
             // side under its edge fell away up to 1.9 m, Madrid's Plaza de Castilla. Malaga's ramp crosses at 48 degrees)
+            // (and a built road that runs along a cutting with room for a tube under it, over_tube, within 30 degrees, none from
+            // 45 degrees on, keeps its own painted lanes along the whole cutting, not only near a mouth: a primary street
+            // beside 28 m of open motorway between two tunnels, 7 m under it, had a hollow 1.2 m deep and 14 m long in its
+            // outer lane. One lower over the cutting slopes down to it as before: no wall there where their edges meet)
             let covered = if st.hcar { 0.0 } else if target >= hz {
-                st.mouth * smooth((target - hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6))
+                let c = ((g.abx * hdx + g.aby * hdy) / g.len.max(1e-9)).abs();
+                let lanes = if g.rk < RANK_BUILT { 0.0 } else {
+                    smooth((c - 0.707) / (0.866 - 0.707)) * (1.0 - smooth((d - q.rh) / LANES_FADE_M)) * over_tube(target - hz)
+                };
+                lanes.max(st.mouth * smooth((target - hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6)))
             } else {
                 let c = ((g.abx * hdx + g.aby * hdy) / g.len.max(1e-9)).abs();
-                st.mouth * smooth((hz - target - TUBE_UNDER_M) / 1.0) * (1.0 - smooth((c - 0.707) / (0.866 - 0.707)))
+                st.mouth * over_tube(hz - target) * (1.0 - smooth((c - 0.707) / (0.866 - 0.707)))
             };
             hyield * rf * align * cross * (1.0 - covered)
         };
         let raise = ease(st.hz, st.hyield, st.hdx, st.hdy);
         if st.hcar {
-            yf = yf.max(raise);
+            yf = yf.max(raise * if g.rid == st.carid { 1.0 - st.keeps } else { 1.0 });
         } else if ranked && !st.hopen && !st.h2open && st.h2id >= 0 && st.h2id != g.rid && st.h2yield > 0.0 {
             // (between two higher roads: by how near each is, whole the one whose painted edge the point comes to. Onto
             // the nearer one alone the side road's ground jumped where they are equally near: a slip road between the two
@@ -1669,17 +1724,17 @@ mod tests {
     #[test]
     fn a_street_at_a_tunnels_mouth_takes_no_side_ease_onto_the_road_below() {
         // (the street over the Harbor Tunnel's lid, 7 m over I-895: its two outer lanes up to 1.9 m down for 38 m)
-        let mut sag = 0.0f64;
+        // (it runs along the cut, so with room for a tube under it its lanes keep their height without the mouth too)
         for i in 0..7 {
             let y = -4.0 + 2.0 * i as f64;
             for off in [0.0, 3.0, 6.0, 7.5] {
                 let z = beside_a_mouth(true, 7.0, off, y);
                 assert!(z > 6.95, "{off} {y}: {z}");
-                sag = sag.max(7.0 - beside_a_mouth(false, 7.0, off, y));
+                let z = beside_a_mouth(false, 7.0, off, y);
+                assert!(z > 6.95, "{off} {y}: {z} without the mouth");
             }
         }
-        assert!(sag > 1.3, "without the mouth the open road's rank eases the street down: {sag}");
-        // (past the mouth's reach along the open cut as before, and in between never lower than before)
+        // (past the mouth's reach along the open cut the same, and in between never lower than without the mouth)
         for off in [3.0, 6.0, 7.5] {
             assert!(beside_a_mouth(true, 7.0, off, -30.0).to_bits() == beside_a_mouth(false, 7.0, off, -30.0).to_bits());
             for i in 0..12 {
@@ -1687,7 +1742,9 @@ mod tests {
                 assert!(beside_a_mouth(true, 7.0, off, y) >= beside_a_mouth(false, 7.0, off, y), "{off} {y}");
             }
         }
-        assert!(beside_a_mouth(true, 7.0, 6.0, -30.0) < 6.0);
+        assert!(beside_a_mouth(true, 7.0, 6.0, -30.0) > 6.95);
+        // (3.6 m over it, no room for a tube: down to the cut as before)
+        assert!(beside_a_mouth(true, 3.6, 6.0, -30.0) < 2.9);
         // (a road at the motorway's level beside it, under sep_from up, eases onto it as before; a level up, sep_full,
         // it keeps its height)
         for up in [0.0, 0.8, 1.4, 2.0] {
@@ -1695,7 +1752,7 @@ mod tests {
                 assert!(beside_a_mouth(true, up, off, 0.0).to_bits() == beside_a_mouth(false, up, off, 0.0).to_bits(), "{up} {off}");
             }
         }
-        assert!(beside_a_mouth(true, 4.0, 6.0, 0.0) > 3.95 && beside_a_mouth(false, 4.0, 6.0, 0.0) < 3.0);
+        assert!(beside_a_mouth(true, 4.0, 6.0, 0.0) > 3.95 && beside_a_mouth(false, 4.0, 6.0, 0.0) < 3.5);
     }
 
     /// A street (0 m, rank 112) along -y to its tunnel's mouth at (0, 0), the tunnel's floor on from it, and a motorway up
@@ -1744,8 +1801,19 @@ mod tests {
         assert!(now < 0.05, "{now}");
         // (one at the road's own level, up to sep_from over it, has its say as before; and one too low over it for a tube
         // under it: no road over the tunnel, a street the trench comes up through, Madrid)
-        for up in [0.5, 2.0, 2.9, 4.0, TUBE_UNDER_M] {
+        for up in [0.5, 2.0, 2.9, TUBE_UNDER_M - TUBE_FADE_M] {
             assert!(under_a_shoulder(true, up, &lanes) == under_a_shoulder(false, up, &lanes), "{up}");
+        }
+        // (from TUBE_UNDER_M it is a road over the tunnel whole, and between the two in part: no jump)
+        for up in [TUBE_UNDER_M, 5.1, 5.6] {
+            let (was, now) = (top(under_a_shoulder(false, up, &lanes)), top(under_a_shoulder(true, up, &lanes)));
+            assert!(was > 0.5 && now < 0.05, "{up}: {was} {now}");
+        }
+        let mut last = top(under_a_shoulder(true, 3.6, &lanes));
+        for i in 1..=20 {
+            let now = top(under_a_shoulder(true, 3.6 + 0.05 * f64::from(i), &lanes));
+            assert!((now - last).abs() < 0.15, "a step at {i}: {last} {now}");
+            last = now;
         }
     }
 
@@ -1788,6 +1856,56 @@ mod tests {
         assert!(ground(false, 5.0).iter().any(|z| *z > 0.5 && *z < 4.5), "nothing of the slope is looked at");
         for up in [3.0, 5.0, 7.0] {
             assert!(ground(true, up) == ground(false, up), "{up}");
+        }
+    }
+
+    /// Heights along x = -12..12 at y of a tunnel's road up the y axis (its floor at 0, half 4, shoulder to 7): its open section
+    /// to y = 0, the mouth's plan 4 m on; and a street up m over it along deg degrees to it, its line through (x0, y0), half 4.
+    fn slip_road(up: f64, deg: f64, at: [f64; 2], y: f64) -> Vec<f64> {
+        let nan = f64::NAN;
+        let (dx, dy) = crate::dm::Dm::dsin_cos(deg.to_radians());
+        let (a, b) = (arr2(&[[0.0, -60.0], [0.0, 0.0], [at[0] - 60.0 * dx, at[1] - 60.0 * dy]]),
+                      arr2(&[[0.0, 0.0], [0.0, 4.0], [at[0] + 60.0 * dx, at[1] + 60.0 * dy]]));
+        let z = arr1(&[0.0, 0.0, up]);
+        let (h, rh) = (arr1(&[7.0, 7.0, 7.0]), arr1(&[4.0, 4.0, 4.0]));
+        let (rid, rk) = (arr1(&[0i64, 1, 2]), arr1(&[RANK_HOLD_MAX + 4, -1, RANK_HOLD_MAX - 2]));
+        let (zero, flat) = (arr1(&[0u8, 0, 0]), arr1(&[0.0, 0.0, 0.0]));
+        let st = arr1(&[TUNNEL_RAMP, TUNNEL_MOUTH, 0]);
+        let (cut, abut_d) = (arr2(&[[nan; 6], [nan; 6], [nan; 6]]), arr2(&[[nan, nan], [nan, nan], [nan, nan]]));
+        let s = Segs { a: a.view(), b: b.view(), za: z.view(), zb: z.view(), width_delta: None, h: h.view(), rh: rh.view(),
+                       rid: rid.view(), rk: rk.view(), abut: zero.view(), cut: cut.view(), ba: flat.view(), bb: flat.view(),
+                       steep: st.view(), link: zero.view(), abut_d: abut_d.view() };
+        let px = Array1::from_iter((-24..=24).map(|i| f64::from(i) * 0.5));
+        let py = Array1::from_elem(px.len(), y);
+        let base = Array1::from_elem(px.len(), up);
+        let got = bucketed(px.view(), py.view(), base.view(), &s, &prm(), None);
+        let bins = binned(px.view(), py.view(), base.view(), &s, &prm(), None, 8.0);
+        assert!(got.iter().zip(&bins).all(|(u, v)| u.to_bits() == v.to_bits()));
+        got.to_vec()
+    }
+
+    /// (#201) The floor behind a tunnel's mouth takes nothing off the lanes of a street that crosses over the tube there.
+    #[test]
+    fn a_street_over_the_mouths_floor_keeps_its_carriageway() {
+        for up in [TUBE_UNDER_M, 7.0, 12.0] {
+            for y in [5.0, 5.5, 6.5, 7.5, 9.0] {
+                let z = slip_road(up, 90.0, [0.0, 8.5], y);
+                assert!(z.iter().all(|z| (z - up).abs() < 0.05), "{up} {y}: {z:?}");
+            }
+        }
+    }
+
+    /// (#201) A street along the top of a tunnel's open section, its edge 1 m over the section's: each keeps what lies deeper
+    /// in it, with the wall between them.
+    #[test]
+    fn a_street_beside_the_open_section_keeps_its_lanes() {
+        let z = slip_road(7.0, 0.0, [7.0, 0.0], -20.0);
+        let at = |x: f64| z[((x + 12.0) * 2.0) as usize];
+        for x in [-3.0, 0.0, 2.5] {
+            assert!(at(x).abs() < 0.3, "the open section's floor at {x}: {}", at(x));
+        }
+        for x in [4.0, 4.5, 5.0, 7.0, 10.5] {
+            assert!((at(x) - 7.0).abs() < 0.3, "the street at {x}: {}", at(x));
         }
     }
 }

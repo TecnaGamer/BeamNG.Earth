@@ -2415,14 +2415,14 @@ def _portals_elsewhere(feats, idx, base):
         for (i, j, ring, m), moved in zip(found, theirs):
             was = [r for r in rows[j] if r[2] == "tunnel"]
             moved = [r for r in moved if r[2] == "tunnel"]
-            if was == moved:
-                continue
+            inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
+                            for p in (m.point(r[0]), m.point(r[1]))) for r in was]
+            if was == moved and not any(a and b and (r[0] <= 1e-9 or r[1] >= 1.0 - 1e-9) for (a, b), r in zip(inside, was)):
+                continue                # (one up to the road's end may be left out here: the tunnel it goes on in is there)
             mine = _single_ring(feats, i)
             here = [[map_ranges(ring, mine, [r]) for r in rs] for rs in (was, moved)]
             if any(len(q) != 1 for rs in here for q in rs):
                 continue                # (cut by the other extent of this copy)
-            inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
-                            for p in (m.point(r[0]), m.point(r[1]))) for r in was]
             length = max(_range_kernel().road_ring_metric(mine).length, 1.0)
             if i not in out:
                 out[i] = _level_steps(feats, [i], [raw[i]], _STEP_SKEW)[0]
@@ -11195,7 +11195,8 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
             None if street is None else np.ascontiguousarray(street, np.float64))
         if flags is not None:
             flags["buried"] = bool(buried)
-        return _short_piece(s, gc, np.asarray(f), np.array(k, np.int64), oc, fc, cover_g is not None, min_m)
+        return _from_joints(s, gc, *_short_piece(s, gc, np.asarray(f), np.array(k, np.int64), oc, fc, cover_g is not None, min_m),
+                            oc, fc, cover_g is not None, portals)
     if cover_g is None:
         fast.require(28, "tunnel_sections")
         f, k = fast._ef.tunnel_sections(s, g, float(oc), float(fc), int(min_n))
@@ -11203,7 +11204,8 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     fast.require(248, "tunnel_sections_cover")
     cover_g = np.ascontiguousarray(cover_g, np.float64)
     f, k = fast._ef.tunnel_sections_cover(s, g, cover_g, float(oc), float(fc), int(min_n))
-    return _short_piece(s, cover_g, np.asarray(f), np.array(k, np.int64), oc, fc, True, min_m)
+    return _from_joints(s, cover_g, *_short_piece(s, cover_g, np.asarray(f), np.array(k, np.int64), oc, fc, True, min_m),
+                        oc, fc, True, portals)
 
 
 def _short_piece(s, gc, f, k, oc, fc, pinned, min_m=0.0):
@@ -11217,6 +11219,18 @@ def _short_piece(s, gc, f, k, oc, fc, pinned, min_m=0.0):
             float(s[-1] - s[0]) <= min_m and 2 * int((cv >= oc).sum()) >= len(cv))):
         k[:] = 2 if (cv >= fc).any() and (cv >= oc).all() else 1
     return _shallow_full_low(s, gc, f, k)
+
+
+def _from_joints(s, gc, f, k, oc, fc, pinned, portals):
+    """(f, k) with a pinned piece's first metres from a joint inside the hill (portals: False there) covered as far as the
+    hill goes over them, however short: tunnellid.rs joint_cover. Pure."""
+    if not pinned or all(portals) or not len(k):
+        return f, k
+    import fast
+    fast.require(0, "tunnel_joint_cover")
+    return f, np.asarray(fast._ef.tunnel_joint_cover(
+        np.ascontiguousarray(k, np.int64), np.ascontiguousarray(s, np.float64), np.ascontiguousarray(gc - f, np.float64),
+        (not portals[0], not portals[1]), float(oc), float(fc), float(LOW_HOLE_M)))
 
 
 def _ground_lines_near(xy, ground):

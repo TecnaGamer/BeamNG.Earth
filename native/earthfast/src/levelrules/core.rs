@@ -38,6 +38,9 @@ const RAMP_COS: f64 = 0.94;
 const RAMP_MIN_M: f64 = 40.0;
 /// ... and this share of its length
 const RAMP_SHARE: f64 = 0.5;
+/// m from a tunnel's end within which a bridge that ends over its lanes goes on past them (Layer::past_tunnels): farther in
+/// the hill carries it
+const PORTAL_NEAR_M: f64 = 60.0;
 /// How many short tunnel pieces in a row tunnel_goes_on follows, to see whether one stays a tunnel
 const SHORT_DEEP: usize = 3;
 
@@ -457,7 +460,21 @@ pub fn tunnel_ends_elsewhere(base: Vec<R>, got: Vec<R>, theirs_base: Vec<R>, the
     let mut tun: Vec<R> = Vec::new();
     for b in base.iter().filter(|r| r.2 == TUNNEL) {
         // (its piece here; none: left out here for the lanes beside it)
-        let Some(mut now) = over(b, &got) else { continue };
+        let Some(mut now) = over(b, &got) else {
+            // (but one up to the road's own end that lies in the other cell whole: the tunnel it goes on in there, and so
+            // whether that end is a portal at all, is that cell's to know)
+            let whole = theirs_base.iter().zip(&within).find(|(t, w)| {
+                t.2 == TUNNEL && w.0 && w.1 && (t.0 - b.0).abs() <= tol && (t.1 - b.1).abs() <= tol
+                    && (b.0 <= 1e-9 || b.1 >= 1.0 - 1e-9)
+            });
+            if let Some(r) = whole.and_then(|(t, _)| over(t, &theirs)) {
+                let lo = tun.last().map_or(r.0, |p: &R| r.0.max(p.1));
+                if r.1 > lo {
+                    tun.push((lo.max(0.0), r.1.min(1.0), TUNNEL));
+                }
+            }
+            continue;
+        };
         for (t, inside) in theirs_base.iter().zip(&within).filter(|(t, _)| t.2 == TUNNEL) {
             let Some(moved) = over(t, &theirs) else { continue };
             if inside.0 && (t.0 - b.0).abs() <= tol && (moved.0 - t.0).abs() > 1e-12 {
@@ -579,6 +596,16 @@ impl<'a> Layer<'a> {
                         hi_m = pmax(hi_m, pmin(b0 * l + p.skew_max, sc + h));
                     }
                 }
+                for (end, at) in [(0usize, a0 * l), (1, b0 * l)] {
+                    let far = self.past_tunnels(i, &m, end, at, ring[0], kx, ky, up_w);
+                    // (past the road's end on into the one it goes on as, though the map's range ends short of that end)
+                    let past = if end == 0 { far - at } else { at + far - l };
+                    if past > 0.0 && far > 0.0 && !rngs.iter().any(|r| if end == 0 { r.1 <= a0 && r.0 < a0 } else { r.0 >= b0 && r.1 > b0 }) {
+                        over[end] = pmax(over[end], past);
+                    }
+                    lo_m = if end == 0 { pmin(lo_m, at - far) } else { lo_m };
+                    hi_m = if end == 1 { pmax(hi_m, at + far) } else { hi_m };
+                }
                 // (never into a neighbouring range; past the feature's ends: "over")
                 let prev = out.last().map(|r| r.1).unwrap_or(0.0);
                 let nxt = if n + 1 < rngs.len() { rngs[n + 1].0 } else { 1.0 };
@@ -594,6 +621,76 @@ impl<'a> Layer<'a> {
             out.push((a, b, k));
         }
         Ok(Reach { ranges: out, over })
+    }
+
+    /// How many m a bridge of road i (line m, m from o; half its width up_w) goes on past its end (1: the last, 0: the
+    /// first) at arc at, when it ends over the lanes of a tunnel within PORTAL_NEAR_M of one of the tunnel's ends: to the
+    /// far side of it, and of the next one it then ends over, Prm.skew_max at most; else 0. There is no wall for a bridge
+    /// to end on in a tunnel's lanes: where such a tunnel lies open (the lidar has no roof over it) the street behind the
+    /// bridge stood on a mound in it, 8 m high. The road goes on straight past its own end.
+    #[allow(clippy::too_many_arguments)]
+    fn past_tunnels(&self, i: usize, m: &[P], end: usize, at: f64, o: P, kx: f64, ky: f64, up_w: f64) -> f64 {
+        let p = self.prm;
+        // (the road from the bridge's end outward, skew_max and a lane's width long)
+        let whole: Vec<P> = if end == 1 { m.to_vec() } else { m.iter().rev().copied().collect() };
+        let s = arcs(&whole);
+        let l = s[s.len() - 1];
+        let from = if end == 1 { at } else { l - at };
+        let (xs, ys) = cols(&whole);
+        let mut line = vec![interp2(from, &s, &xs, &ys)];
+        line.extend((0..whole.len()).filter(|&v| s[v] > from + 1e-6).map(|v| whole[v]));
+        let n = whole.len();
+        let d = [whole[n - 1][0] - whole[n - 2][0], whole[n - 1][1] - whole[n - 2][1]];
+        let dl = pmax(d[0].dhypot(d[1]), 1e-9);
+        let long = p.skew_max + up_w;
+        line.push([whole[n - 1][0] + d[0] / dl * long, whole[n - 1][1] + d[1] / dl * long]);
+        let start = line[0];
+        let pad = [(long + 1.0) / kx, (long + 1.0) / ky];
+        let c = [start[0] / kx + o[0], start[1] / ky + o[1]];
+        let mut tubes: Vec<(f64, Vec<P>)> = Vec::new();        // (half width, its line within PORTAL_NEAR_M of its ends)
+        for (j, bx) in self.boxes.iter().enumerate() {
+            if j == i || self.road.spec[j] == 0 || !self.raw[j].iter().any(|r| r.2 == TUNNEL)
+                || !(bx[0] <= c[0] + pad[0] && bx[2] >= c[0] - pad[0] && bx[1] <= c[1] + pad[1] && bx[3] >= c[1] - pad[1]) {
+                continue;
+            }
+            for r in self.raw[j].iter().filter(|r| r.2 == TUNNEL) {
+                for g in cut_rings(&self.geo.rings(j), &[(r.0, r.1)], false) {
+                    let g = to_m(&g, o, kx, ky);
+                    let sg = arcs(&g);
+                    let lg = sg[sg.len() - 1];
+                    let (gx, gy) = cols(&g);
+                    let part = |u: f64, v: f64| {
+                        let mut q = vec![interp2(u, &sg, &gx, &gy)];
+                        q.extend((0..g.len()).filter(|&k| sg[k] > u && sg[k] < v).map(|k| g[k]));
+                        q.push(interp2(v, &sg, &gx, &gy));
+                        q
+                    };
+                    let half = self.road.spec_w[j] / 2.0;
+                    if lg <= 2.0 * PORTAL_NEAR_M {
+                        tubes.push((half, part(0.0, lg)));
+                    } else {
+                        tubes.push((half, part(0.0, PORTAL_NEAR_M)));
+                        tubes.push((half, part(lg - PORTAL_NEAR_M, lg)));
+                    }
+                }
+            }
+        }
+        let sl = arcs(&line);
+        let (lx, ly) = cols(&line);
+        let mut far = 0.0f64;
+        let mut left: Vec<usize> = (0..tubes.len()).collect();
+        loop {
+            let q = interp2(far, &sl, &lx, &ly);
+            // (the first of them the bridge's end, as it is now, stands over)
+            let Some(k) = left.iter().position(|&t| seg_dist_min(&[q], &tubes[t].1) < tubes[t].0) else { break };
+            let (half, tube) = &tubes[left.remove(k)];
+            let Some((_, sc, sin)) = seg_hits_core(&line, tube, &[0, tube.len()]).into_iter()
+                .filter(|h| h.1 <= far + 2.0 * half / p.skew_min_sin).max_by(|x, y| x.1.total_cmp(&y.1)) else { continue };
+            let sin = pmax(sin, p.skew_min_sin);
+            let cos = pmax(0.0, 1.0 - sin * sin).sqrt();
+            far = pmin(p.skew_max, pmax(far, sc + (half + p.skew_margin + p.skew_slope) / sin + (up_w / 2.0) * cos / sin));
+        }
+        far
     }
 
     /// Whether feature j's line has a map point (NODE_EPS_M) of the line m (m from o; arcs sm) within Prm.end_node of
@@ -1260,6 +1357,14 @@ mod elsewhere_tests {
         assert_eq!(one.unwrap(), vec![base[0], (0.3, 0.92, TUNNEL)]);
         // one left out here stays out
         assert_eq!(run(&base[..2], &all), vec![base[0], theirs[0]]);
+        // (but not one up to the road's own end, all of it in that cell: the tunnel it goes on in there is not known here)
+        let own = vec![(0.775, 1.0, TUNNEL)];
+        let last = |theirs: &[R], within: (bool, bool)| {
+            tunnel_ends_elsewhere(own.clone(), vec![], own.clone(), theirs.to_vec(), vec![within], 1e-4).unwrap()
+        };
+        assert_eq!(last(&own, (true, true)), own);
+        assert_eq!(last(&[(0.79, 1.0, TUNNEL)], (true, true)), vec![(0.79, 1.0, TUNNEL)]);
+        assert!(last(&own, (false, true)).is_empty() && last(&[], (true, true)).is_empty());
     }
 
     #[test]

@@ -102,6 +102,40 @@ pub fn tunnel_end_lids<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, 
     Ok((k.into_pyarray(py), l.into_pyarray(py)))
 }
 
+/// A tunnel part's first metres from a joint inside the hill (joints: which ends are one), covered as far as the ground over
+/// them goes (cover at least open_cover) though that is less than the shortest section: the tube behind the joint goes on
+/// in them. Opened, a slip road's 7 m up from the fork, 12 m under a street, were a pit over the fork and the tunnel
+/// beside it. Shorter than least (a mouth's own flat band) they stay as they are. kinds changed in place. Pure.
+fn joint_cover(kinds: &mut [i64], s: &[f64], cover: &[f64], joints: [bool; 2], open_cover: f64, full_cover: f64, least: f64) {
+    let n = kinds.len();
+    for e in (0..2).filter(|&e| joints[e]) {
+        let at = |i: usize| if e == 0 { i } else { n - 1 - i };
+        let m = (0..n).take_while(|&i| cover[at(i)] >= open_cover).count();
+        if m < 2 || kinds[at(0)] != 0 || (s[at(m - 1)] - s[at(0)]).abs() < least {
+            continue;
+        }
+        let kind = if (0..m).all(|i| cover[at(i)] >= full_cover) { 2 } else { 1 };
+        for i in 0..m {
+            kinds[at(i)] = kinds[at(i)].max(kind);
+        }
+    }
+}
+
+/// kinds of a tunnel part's samples with its first metres from a joint covered as joint_cover has them. See there.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_joint_cover<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, s: PyReadonlyArray1<'py, f64>,
+                               cover: PyReadonlyArray1<'py, f64>, joints: (bool, bool), open_cover: f64, full_cover: f64,
+                               least: f64) -> PyResult<Bound<'py, PyArray1<i64>>> {
+    let mut k = kinds.as_array().to_vec();
+    let (s, c) = (s.as_array().to_vec(), cover.as_array().to_vec());
+    if s.len() != k.len() || c.len() != k.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("one kind, arc length and cover per sample"));
+    }
+    joint_cover(&mut k, &s, &c, [joints.0, joints.1], open_cover, full_cover, least);
+    Ok(k.into_pyarray(py))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +255,25 @@ mod tests {
         let (k, l) = run(60, 0, 1, 0, [false; 2]);
         assert!(k[0] == 0 && l[0].is_nan());
         assert_eq!(run(8, 1, 1, 0, [false; 2]), (vec![1; 8], vec![4.5; 8]));
+    }
+
+    /// A slip road's 8 m up from a fork, 12 m under a street: covered from the joint, as far as the hill goes over them.
+    #[test]
+    fn the_first_metres_from_a_joint_in_the_hill_are_covered() {
+        let s: Vec<f64> = (0..9).map(f64::from).collect();
+        let hill = [12.0, 12.0, 11.5, 11.0, 10.0, 9.0, 8.0, 3.0, 1.0];
+        let run = |k: [i64; 9], cover: &[f64], joints: [bool; 2], least: f64| {
+            let mut k = k.to_vec();
+            joint_cover(&mut k, &s, cover, joints, 5.0, 7.5, least);
+            k
+        };
+        assert_eq!(run([0; 9], &hill, [true, false], 3.0), [2, 2, 2, 2, 2, 2, 2, 0, 0]);
+        // (no joint, covered already, no hill at the joint, shorter than a mouth's flat band: as they were)
+        assert_eq!(run([0; 9], &hill, [false, true], 3.0), [0; 9]);
+        assert_eq!(run([1; 9], &hill, [true, false], 3.0), [1; 9]);
+        assert_eq!(run([0; 9], &hill, [true, false], 7.0), [0; 9]);
+        // (too little over some of it for a whole tube: the low one; and the same from the other end)
+        let low = [1.0, 6.0, 6.0, 6.0, 9.0, 9.0, 9.0, 9.0, 9.0];
+        assert_eq!(run([0; 9], &low, [false, true], 3.0), [0, 1, 1, 1, 1, 1, 1, 1, 1]);
     }
 }

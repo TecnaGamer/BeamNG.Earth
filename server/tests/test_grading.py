@@ -351,22 +351,26 @@ class GradePointsTest(unittest.TestCase):
         self.assertGreater(float(across(False, 1.0).max()), 10.2)
 
     @staticmethod
-    def mouth_case(flag, up=7.0, off=(0.0, 3.0, 6.0, 7.5)):
+    def mouth_case(flag, up=7.0, off=(0.0, 3.0, 6.0, 7.5), deg=0.0):
         """A motorway's open cut along +y to a tunnel's mouth at (0, 0), the tunnel's floor from the mouth 4 m in as
         _mouth_plans makes it (flag: Plan.tunnel_mouth), and a primary street `up` m over the motorway along it, 16 m
         to its left (its painted edge 0.8 m clear of the tunnel's width): (the street's ground `off` m right of its
-        middle line, every 2 m from 60 m before the mouth to 24 m past it; those stations; the plans)."""
+        middle line, every 2 m from 60 m before the mouth to 24 m past it; those stations; the plans). deg: the
+        street turned by so much to the right about the point 16 m left of the mouth, its stations along it."""
         mway = grading.Plan(np.array([[0.0, -200.0], [0.0, 0.0]]), np.array([0.0, 0.0]), 7.6, road_half=6.6)
         mouth = grading.Plan(np.array([[0.0, 0.0], [0.0, 4.0]]), np.array([0.0, 0.0]), 7.6)
         mouth.rank, mouth.tunnel_mouth = grading.GRADE_RANK_NONE, flag
-        street = grading.Plan(np.array([[-16.0, -200.0], [-16.0, 200.0]]), np.array([up, up]), 10.6, road_half=7.6)
+        along = np.array([np.sin(np.radians(deg)), np.cos(np.radians(deg))])
+        right = np.array([along[1], -along[0]])
+        street = grading.Plan(np.array([[-16.0, 0.0] - 200.0 * along, [-16.0, 0.0] + 200.0 * along]), np.array([up, up]),
+                              10.6, road_half=7.6)
         mway.rank = grading.grade_rank(roads.Spec(13.2, "paved", True, "motorway"))
         street.rank = grading.grade_rank(roads.Spec(15.2, "paved", True, "primary"))
         mway.rid, mouth.rid, street.rid = 1, 2, 3
         y = np.arange(-60.0, 24.01, 2.0)
-        x = np.repeat(-16.0 + np.asarray(off), len(y))
+        xy = np.concatenate([[-16.0, 0.0] + y[:, None] * along + k * right for k in off])
         plans = [mway, mouth, street]
-        z = grading.grade_points(x, np.tile(y, len(off)), np.full(len(x), up), plans)
+        z = grading.grade_points(xy[:, 0], xy[:, 1], np.full(len(xy), up), plans)
         return z.reshape(len(off), len(y)), y, plans
 
     def test_a_street_at_a_tunnels_mouth_keeps_its_height(self):
@@ -374,17 +378,21 @@ class GradePointsTest(unittest.TestCase):
         # round its end at the mouth and from beside the cut, and the side ease took the street's two outer lanes a
         # third of the way down to it: up to 1.9 m for 38 m. Round a mouth a road a level up is on the tunnel's cover
         # or on top of the cutting's wall: no ease, within half of T_MAX of the mouth plan's core, fading out by T_MAX.
-        z, y, plans = self.mouth_case(True)
-        was = self.mouth_case(False)[0]
+        # (a street that turns over the tunnel at 50 degrees; one along the cut keeps its lanes without the flag too,
+        # test_a_street_along_a_cutting_keeps_its_lanes)
+        z, y, plans = self.mouth_case(True, deg=50.0)
+        was = self.mouth_case(False, deg=50.0)[0]
+        lanes = (slice(0, 2), y <= 6.0)    # (left of the mouth, over no lane of the motorway)
+        self.assertGreater(float(z[lanes].min()), 6.95, np.round(z, 2))
+        self.assertLess(float(was[lanes].min()), 6.1, np.round(was, 2))    # (what the flag is for)
+        self.assertTrue((z >= was - 1e-9).all())
+        # (and the ease comes back in over the mouth's fade, not at once)
+        self.assertLess(float(np.abs(np.diff(z[lanes], axis=1)).max()), 1.0, np.round(z, 2))
+        np.testing.assert_array_equal(z[:, y <= -30.0], was[:, y <= -30.0])
+        # (and along it: whole beside the mouth)
+        z, y, _plans = self.mouth_case(True)
         at = np.abs(y - 2.0) <= 6.0
         self.assertGreater(float(z[:, at].min()), 6.95, np.round(z, 2))
-        self.assertLess(float(was[2:, at].min()), 5.7, np.round(was, 2))    # (what the flag is for: 1.3 m and more)
-        self.assertTrue((z >= was).all())
-        # (far from the mouth, along the open cut, the street is graded as before, and the ease comes back in over
-        # the mouth's fade, not at once: under 1 m in 2 m of the outer lane where the whole sag is 2 m)
-        self.assertLess(float(np.abs(np.diff(z, axis=1)).max()), 1.0, np.round(z, 2))
-        np.testing.assert_array_equal(z[:, y <= -30.0], was[:, y <= -30.0])
-        self.assertLess(float(z[2:, y <= -30.0].max()), 6.2)
         # (a road at the motorway's own level, a slip road beside its lanes, eases onto it as before: under 2 m up
         # nothing changes, a full level is 4 m)
         for up in (0.0, 0.8, 1.4, 2.0):
@@ -398,6 +406,24 @@ class GradePointsTest(unittest.TestCase):
         self.assertEqual([m.get("tunnel_mouth", False) for m in meta], [True, False])
         self.assertTrue(grading._replan(plans[1], plans[1].xy, plans[1].z).tunnel_mouth)
         self.assertTrue(grading.mapped_plan(plans[1], lambda xy: xy).tunnel_mouth)
+
+    def test_a_street_along_a_cutting_keeps_its_lanes(self):
+        # A primary street beside a stretch of open motorway between two tunnels, 7 m over it: the side ease took its
+        # outer lanes up to 2 m down all along the cutting, and where the mouths' rule ended it there was a hollow 1.2 m
+        # deep and 14 m long. A road that runs along a cutting a level under it keeps its painted lanes.
+        for flag in (True, False):
+            z = self.mouth_case(flag)[0]
+            self.assertGreater(float(z.min()), 6.95, np.round(z, 2))
+            self.assertGreater(float(self.mouth_case(flag, 4.6)[0].min()), 4.55)     # (room for a tube under it)
+            self.assertGreater(float(self.mouth_case(flag, deg=24.0, off=(0.0, 3.0))[0].min()), 6.95)
+        self.assertLess(float(self.mouth_case(False, 3.6)[0].min()), 3.0)               # (none: as it was)
+        # (past its painted edge the ground eases down as before, the cutting's own lanes stay clear, and one that lies
+        # under 2 m up is a slip road beside the lanes; one that crosses at 45 degrees and more is as it was)
+        z, y, _plans = self.mouth_case(False, off=(8.5, 9.4))
+        self.assertLess(float(z[:, y < -10.0].max()), 4.0)
+        self.assertLess(float(z[1, y < -10.0].max()), 0.01)
+        self.assertLess(float(self.mouth_case(False, 1.4)[0][2].min()), 0.9)
+        self.assertLess(float(self.mouth_case(False, deg=50.0)[0][:2].min()), 5.0)
 
     def test_a_small_tunnel_at_a_larger_ones_floor_does_not_hide_it(self):
         # A service tunnel's open section level with the motorway's or just under it, a street 5 m over both: the
@@ -1518,6 +1544,23 @@ class OwnCellsTest(unittest.TestCase):
                     self.assertIn(mapcells.cell_of(la[i], lo[i]), of[i])
                     self.assertLessEqual(set(of[i]), set(grading._Planner._keys(la[i:i + 1], lo[i:i + 1], reach)))
         self.assertIsNone(grading._Planner._own_cells(np.array([85.2]), np.array([10.0])))
+
+
+class PastJointsTest(unittest.TestCase):
+    def test_the_ground_over_a_joint_of_two_covered_pieces_is_kept(self):
+        """(#201) From TUNNEL_KEEP_IN_M inside each piece's ends alone, 6 m round a fork were not kept."""
+        piece = [np.array([[-50.0, 0.0, 5.0], [0.0, 0.0, 6.0]]), np.array([[0.0, 0.0, 6.0], [40.0, 15.0, 8.0]])]
+        e = np.r_[np.arange(-45.0, 30.0, 0.5)]
+        n = np.interp(e, [0.0, 40.0], [0.0, 15.0])
+        kept = lambda lines: grading._over_lines(e, n, [(ln, 9.0) for ln in lines], grading.TUNNEL_KEEP_IN_M)   # noqa: E731
+        was = kept(piece)
+        self.assertFalse(was[np.abs(e) < 2.5].any())
+        on = [grading._past_joints(piece[0], (False, True)), grading._past_joints(piece[1], (True, False))]
+        self.assertTrue(kept(on).all())
+        # (straight on, its floor too; a portal's end and the other points as they were)
+        np.testing.assert_allclose(on[0], [[-50.0, 0.0, 5.0], [6.0, 0.0, 6.12]])
+        np.testing.assert_allclose(on[1][1:], piece[1][1:])
+        np.testing.assert_array_equal(grading._past_joints(piece[0], (False, False)), piece[0])
 
 
 class DeepTunnelTest(unittest.TestCase):
