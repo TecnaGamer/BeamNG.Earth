@@ -116,7 +116,7 @@ class Walk:
             raise RuntimeError("no render")
         return self.paint("R2" if "R" in self.made else "R", False)
 
-    def keep(self, *_a):
+    def keep(self, *_a, **_k):
         if self.event == "send raises":
             raise RuntimeError("not kept")
 
@@ -125,7 +125,7 @@ class Walk:
         await f
 
     async def run_in_executor(self, _pool, fn, *a):
-        if fn == self.keep:
+        if getattr(fn, "func", fn) == self.keep:
             await self.gate("send")
         elif isinstance(fn, functools.partial) and self.elsewhere in fn.args:
             await self.gate("render")

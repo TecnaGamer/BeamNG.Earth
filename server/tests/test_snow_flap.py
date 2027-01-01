@@ -802,20 +802,22 @@ class DrawnFromTest(unittest.TestCase):
         srv.hm_committed, srv.hm_sent = committed, sent
         return end
 
-    PARK = object()
+    @staticmethod
+    def PARK(*_a, **_k):
+        raise AssertionError("parked: never run")
 
     @staticmethod
     async def now(_pool, fn, *a):
-        if fn is DrawnFromTest.PARK:
+        if getattr(fn, "func", fn) is DrawnFromTest.PARK:
             await asyncio.sleep(0)      # (a bare yield)
             return None
         return fn(*a)
 
-    def late_photo(self, key, name=None):
+    def late_photo(self, key, name=None, **expected):
         """The real Server._base_later: block key's photo done after the block was sent without it."""
         f = Future()
         f.set_result((name or self.paint(key), [], 0.0))
-        self.S._base_later(self.srv, key, f)
+        self.S._base_later(self.srv, key, f, **expected)
 
     def block(self, key, photo=None, fails=False, no_photo=False, naip=(), done=None):
         """Block key built: its photo (its thread: _base_photo, _base_kept take the block off the list by key), then its
@@ -1505,6 +1507,23 @@ class SwapPhotoTest(unittest.TestCase):
         self.assertNotEqual(m.mod[key], name)
         end()
         self.shown_again(key, name)
+
+    def test_a_photo_for_the_new_block_alone_that_ends_within_its_swap(self):
+        """A late photo that waits for its own block (batch 7: _base_later's expected), done while the older entry is back in
+        hm: kept for the commit, for the photo's render has taken the block off the list."""
+        m, key, new, names = self.m, self.m.begin((0, 0)), [], []
+        m.weather(m.field_of(8, 0))
+
+        def staged():
+            self.assertIsNot(m.srv.hm[key], new[0])
+            names.append(m.paint(key))
+            m.late_photo(key, names[0], expected=new[0])
+            self.assertNotEqual(m.mod[key], names[0], "not on the older block")
+        m.swap(key, "committed", staged=staged, no_photo=True, done=lambda: new.append(m.srv.hm[key]))
+        self.assertIs(m.srv.hm[key], new[0])
+        for fn, a in m.later[:]:
+            fn(*a)
+        self.shown_again(key, names[0])
 
     def test_a_late_photo_while_a_refresh_is_kept_after_a_swap_given_up(self):
         m, key = self.m, self.begin()
