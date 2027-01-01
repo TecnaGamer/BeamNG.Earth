@@ -1558,7 +1558,9 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     lines = me.pins()
     # (SQ_FORMAT 8: how far each point's ground is raised to the profile; none with a module before it)
     fills = me.fills() if hasattr(me, "fills") else [np.zeros(len(x[1])) for x in lines]
-    for (feat, pts, tans, w, share, half, hand, low), fill in zip(lines, fills):
+    # (how near its own deck's end is where a line passes under another deck too; none with a module before it)
+    ontos = me.ontos() if hasattr(me, "ontos") else [np.zeros(len(x[1])) for x in lines]
+    for (feat, pts, tans, w, share, half, hand, low), fill, onto in zip(lines, fills, ontos):
         box = [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
         nb = []
         for q in fast._ef.roadsys_squares_of_box(box):
@@ -1581,7 +1583,8 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
                             np.asarray(z[run], np.float64), round(float(half), 3),
                             np.round(np.asarray(w, np.float64)[run], 4), np.round(np.asarray(share, np.float64)[run], 4),
                             np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4),
-                            np.round(np.asarray(fill, np.float64)[run], 4)))
+                            np.round(np.asarray(fill, np.float64)[run], 4),
+                            np.round(np.asarray(onto, np.float64)[run], 4)))
     entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items())), out)
     with _memo_lock:
         STATS["pins_squares"] += 1
@@ -1649,7 +1652,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                     revisit.fault(here=True)
                     missed()
                     continue
-                for xy, pla, plo, z, half, w, share, hand, low, fill in got:
+                for xy, pla, plo, z, half, w, share, hand, low, fill, onto in got:
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
                         continue
@@ -1661,7 +1664,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                     idx = np.flatnonzero(keep)
                     for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
                         if len(run) >= 2:
-                            lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run]))
+                            lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run], onto[run]))
     pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
     holding = hasattr(fast._ef, "PIN_HOLD")
     holds, still = [], []
@@ -1671,7 +1674,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
     allo = np.concatenate([x[1] for x in lines])
     today = np.asarray(today_ll(alla, allo), np.float64)
     k = 0
-    for pla, plo, z, half, w, share, hand, low, fill in lines:
+    for pla, plo, z, half, w, share, hand, low, fill, onto in lines:
         t = today[k:k + len(pla)]
         k += len(pla)
         # (M3: the plans' ground stays the plans' (their approach fills: the chains meet them, chain_heights) but round a
@@ -1710,6 +1713,10 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
             continue
         no = np.zeros(len(pla))
         entry = (pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share) + ((fill,) if fill.any() else ())
+        # (one onto its own deck that passes under other decks too has no hold: there its own target is its ground's, and it
+        # has its say however near the two are, in full over the half of the reach at the deck: pins.rs changing)
+        if holding and onto.any() and w.any():
+            entry = entry[:7] + (fill, np.minimum(2.0 * onto, 1.0))
         # (a road that stays where it is keeps its ground beside one that is raised (pins.rs kept_beside): it takes part
         # there alone, with no change and no weight of its own)
         rest = (pla, plo, no, np.round(t, 4), half, no, share, no)
