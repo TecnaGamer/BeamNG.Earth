@@ -100,8 +100,9 @@ moves the stop line `junctions.find` painted to the same station, and on a bend 
 and AI use the same painted crosswalk geometry: `roads.build_tile` computes the stations from its crosswalk and
 priority rows and passes them to `furniture.place`; `navgraph.build` derives the same painted crosswalks itself and
 passes them to `_signals`. A sidewalk's connector on the approach with no painted crosswalk moves nothing: the sign and
-the line could not follow it. A crosswalk (or stop line) only belongs to a junction when it is on that junction's half of the
-road piece (`furniture._along_arm`), so a crosswalk at the other end of a short street does not move this end's line,
+the line could not follow it. A crosswalk (or stop line) belongs to a junction when it was painted for it
+(`furniture.StopPaint`: the stop line lies just past its crosswalk), else when it is on that junction's half of the
+road piece (`furniture._paint_across`), so a crosswalk at the other end of a short street does not move this end's line,
 sign or car; and `roads.build_tile` passes its road-near box to `furniture.us_stop_stations`, so a tile does not
 compute a station from a partial set of arms for a junction outside that box (the road tiles and navgraph then agree on
 the same painted crosswalk and station). The stock `signStop` 4-way search walks 20 m from the junction (`getControlledBranches`), not
@@ -110,7 +111,9 @@ from the road edge: `furniture.us_stop_ai_station` keeps the AI point within 19.
 very wide no-crosswalk road pushes `S` past 17.3 m from the junction, the MUTCD edge minimum and the crosswalk gap
 win and the point stays at `S + 2.7` behind the line/crosswalk even if it is past 20 m (stock action 3 still stops
 there; the `getControlledBranches` 20 m search does not reach the junction's other stop legs, so all-way-stop
-coordination can be missed at those wide-road stops). US stop signal entries are marked `calibrated`, so Traffic
+coordination can be missed at those wide-road stops). On a short road piece the line stays 1 m and the AI point 3 m
+before its end, but the line never nearer than 2.5 m from the crossed road's edge, and the AI point never before the
+line; a sign with no clear place behind the line is searched from the edge as before. US stop signal entries are marked `calibrated`, so Traffic
 Driver Styles' `sighook.moved()` does not apply its 3 m `STOP_BACK_M` shift to them (no double compensation); traffic
 lights and non-US stops keep that shift. Other countries, give-way signs and traffic lights are unchanged.
 

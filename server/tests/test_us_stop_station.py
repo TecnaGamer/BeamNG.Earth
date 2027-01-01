@@ -611,6 +611,149 @@ class UsStopBendTest(unittest.TestCase):
         self.assertEqual((ap[1], ap[2]), (1.8, -17.7), "straight approach AI stop unchanged")
 
 
+def _stem_roads(stem, width=7.2, tw=8.6, z=0.0):
+    """The T at the frame origin with the stem's points given from the junction outward; z: its slope (m per m)."""
+    out = [r for r in _t_roads(tw) if r[0] != "s"]
+    p = np.array([(x, y) for x, y in stem[::-1]], float)
+    pts = np.column_stack([p, z * np.hypot(p[:, 0], p[:, 1])])
+    _la, lo, _ = FRAME.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+    return out + [("s", roads.Spec(width, "paved", True, "residential", False, 2.5, 0), pts, float(np.mean(lo)))]
+
+
+def _stem_arm(roads_list):
+    return next(a for v in furniture._arms(roads_list).values() if len(v) == 3 for a in v if a[0] == "s")
+
+
+def _across(y, half=3.6, w=3.0, stop=False, inner=None):
+    """A crosswalk (or stop line) row across a straight south stem at y."""
+    row = {"a": np.array([-half if inner is None else inner, y, 0.0]), "b": np.array([half, y, 0.0]), "w": w}
+    return dict(row, stop=True) if stop else row
+
+
+class UsStopShortAndBentTest(unittest.TestCase):
+    """The review of PR #2549: short pieces, and bends whose next vertex is far off."""
+
+    def _signs(self, roads_list, stations, **kw):
+        rows = furniture.junction_props(roads_list, (-300.0, -300.0, 300.0, 300.0), signals=NO_SIG, country="US",
+                                        priority=None, stop_stations=stations, **kw)
+        return [r for r in rows if r[0] == furniture.G_STOP]
+
+    def test_a_short_approach_keeps_its_stop_sign(self):
+        """A 9 m piece: the line's station and the sign behind it come nearer, on the piece; no lost sign."""
+        import signplacement
+        roads_list = _stem_roads([(0.0, 0.0), (0.0, -9.0)])
+        stations = furniture.us_stop_stations(roads_list, NO_SIG, "US", None, [])
+        signs = self._signs(roads_list, stations, sign_obstacles=signplacement.Context())
+        self.assertEqual(len(signs), 1, "the sign of a short approach")
+        self.assertGreaterEqual(-signs[0][2], 4.3 + 2.5 - 0.01)
+        self.assertLessEqual(-signs[0][2], 9.0)
+
+    def test_a_sign_with_no_room_behind_the_line_stands_where_it_did(self):
+        """Only the search from the crossed road's edge finds a place: that one, not none."""
+        line = np.array([[0.0, 0.0, 0.0], [0.0, -9.0, 0.0]])
+        spec = roads.Spec(7.2, "paved", True, "residential", False, 2.5, 0)
+
+        class Free:
+            def visible(self, *_a):
+                return True
+        import signplacement
+        q, _yaw, _z = furniture._visible_sign_spot(line, spec, 4.3, furniture.G_STOP, False, Free(),
+                                                   signplacement.Context(), 0.15, start=9.3)
+        self.assertIsNotNone(q)
+        self.assertAlmostEqual(-float(q[1]), 6.8, delta=0.01)
+
+    def test_a_bend_before_a_far_vertex_is_not_straight(self):
+        """The stem turns after 2 m and its next vertex is 48 m on: the station lies on the road, not on the ray."""
+        line = np.array([[0.0, 0.0], [0.0, -2.0], [-30.0, -40.0]])
+        at, t = furniture.arm_station_pose(line, 9.3, (0.0, -1.0))
+        want, wt = _arc_pose(line, 9.3)
+        self.assertTrue(np.allclose(at, want, atol=1e-6), at)
+        self.assertTrue(np.allclose(t, wt, atol=1e-9))
+        # a bend past the station + 12 m leaves the straight answer as it is, bit for bit
+        at, t = furniture.arm_station_pose(np.array([[0.0, 0.0], [0.0, -22.0], [-30.0, -60.0]]), 9.3, (0.0, -1.0))
+        self.assertEqual((at.tolist(), t.tolist()), ([0.0, -9.3], [0.0, -1.0]))
+
+    def test_the_line_clears_the_painted_crosswalk_on_a_bend(self):
+        """junctions.find paints on the chord to 10 m out: the line keeps its 1.2 m from the crosswalk there."""
+        for deg, turn in ((20.0, 2.0), (30.0, 2.0), (-30.0, 2.0), (10.0, 6.0)):
+            with self.subTest(bend=deg, after=turn):
+                r = math.radians(deg)
+                stem = [(0.0, 0.0), (0.0, -turn), (40.0 * math.sin(r), -turn - 40.0 * math.cos(r))]
+                roads_list = _stem_roads(stem)
+                arm = _stem_arm(roads_list)
+                cw = furniture.painted_crosswalks(roads_list, "US", False)
+                stations = furniture.us_stop_stations(roads_list, NO_SIG, "US", None, cw)
+                S = stations[furniture.us_stop_arm_key(arm)]
+                zebras = [c for c in cw if not c.get("stop") and 0.5 * (c["a"] + c["b"])[1] < -4.0]
+                self.assertEqual(len(zebras), 1, "fixture: one crosswalk across the stem")
+                a, b = (np.asarray(zebras[0][k], float)[:2] for k in "ab")
+                t = (b - a) / np.hypot(*(b - a))
+                n = np.array([-t[1], t[0]])
+                n = n if n[1] < 0 else -n
+                out, _stats = furniture.us_align_stop_lines(cw, roads_list, stations)
+                lines = [c for c in out if c.get("stop") and 0.5 * (c["a"] + c["b"])[1] < -4.0]
+                self.assertEqual(len(lines), 1)
+                far = min(float((np.asarray(lines[0][k], float)[:2] - a) @ n) for k in "ab")
+                self.assertGreaterEqual(far - zebras[0]["w"] / 2, 1.1, "line at least 4 ft before the crosswalk")
+                sign = self._signs(roads_list, stations)[0]
+                self.assertAlmostEqual(_arc_coords(stem, sign[1:3])[0], S + 0.5, delta=0.1)
+
+    def test_a_short_piece_s_own_crosswalk_counts_past_its_middle(self):
+        """15 m piece, crosswalk 8 m out with its stop line behind it: both are this junction's."""
+        roads_list = _stem_roads([(0.0, 0.0), (0.0, -15.0)])
+        arm = _stem_arm(roads_list)
+        rows = [_across(-8.0), _across(-10.725, half=3.3, w=0.45, stop=True, inner=0.2)]
+        stations = furniture.us_stop_stations(roads_list, NO_SIG, "US", None, rows)
+        S = stations[furniture.us_stop_arm_key(arm)]
+        self.assertAlmostEqual(S, 10.7, delta=1e-6)
+        out, _stats = furniture.us_align_stop_lines(rows, roads_list, stations)
+        self.assertAlmostEqual(float(out[1]["a"][1]), -S, delta=1e-6)
+        self.assertGreater(-self._signs(roads_list, stations)[0][2], 9.5, "the sign not beside the crosswalk")
+        ai, _sig = _ai_along(roads_list, None, crosswalks=rows)
+        self.assertGreater(ai, S)
+        self.assertLessEqual(ai, 15.0 - furniture.US_STOP_AI_END_M + 1e-6)
+
+    def test_the_other_junction_s_line_on_this_half_is_left_alone(self):
+        """The junction at the far end of the 15 m piece painted the pair: its line stays where it is."""
+        roads_list = _stem_roads([(0.0, 0.0), (0.0, -15.0)])
+        rows = [_across(-7.0), _across(-4.275, half=-0.2, w=0.45, stop=True, inner=-3.3)]
+        stations = furniture.us_stop_stations(roads_list, NO_SIG, "US", None, rows)
+        self.assertEqual(len(stations), 1)
+        out, stats = furniture.us_align_stop_lines(rows, roads_list, stations)
+        self.assertEqual(stats["moved"], 0)
+        self.assertIs(out[1], rows[1])
+
+    def test_line_and_car_stay_on_a_short_block(self):
+        """Wide crossed road, 15-16 m block: neither the line nor the AI stop point runs past the next junction."""
+        for length in (9.0, 15.0, 16.0):
+            for wide in (4.3, 8.0):
+                with self.subTest(length=length, wide=wide):
+                    S = furniture.us_stop_station(wide, length=length)
+                    ai = furniture.us_stop_ai_station(S, length=length)
+                    self.assertGreaterEqual(S, wide + 2.5)
+                    self.assertLessEqual(S, max(wide + 2.5, length - 1.0))
+                    self.assertGreaterEqual(ai, S)
+                    self.assertLessEqual(ai, max(S, length - 3.0))
+        self.assertEqual(furniture.us_stop_ai_station(furniture.us_stop_station(8.0, length=100.0), length=100.0), 15.2)
+
+    def test_the_nearest_of_two_mapped_stops_in_any_order(self):
+        roads_list = _roads()
+        arms = next(v for v in furniture._arms(roads_list).values() if len(v) == 3)
+        arm = _stop_arm(arms)
+        two = np.array([[0.0, -12.0, 1.0, 0.0, 0.0], [0.0, -8.0, 1.0, 0.0, 0.0]])
+        for rows in (two, two[::-1]):
+            self.assertAlmostEqual(furniture.us_mapped_stop_s(arms, arm, rows), 8.0, delta=1e-9)
+
+    def test_a_moved_line_takes_the_road_s_height(self):
+        roads_list = _stem_roads([(0.0, 0.0), (0.0, -60.0)], z=0.1)
+        row = _across(-6.0, half=3.3, w=0.45, stop=True, inner=0.2)
+        row["a"][2] = row["b"][2] = 0.6
+        out, _stats = furniture.us_align_stop_lines([row], roads_list,
+                                                    {furniture.us_stop_arm_key(_stem_arm(roads_list)): 9.0})
+        self.assertAlmostEqual(float(out[0]["a"][2]), 0.9, delta=1e-6)
+        self.assertAlmostEqual(float(out[0]["b"][2]), 0.9, delta=1e-6)
+
+
 class UsStopLinePassTest(unittest.TestCase):
     def test_existing_line_moves_to_the_shared_station_and_no_line_is_added(self):
         fn = getattr(furniture, "us_align_stop_lines", None)

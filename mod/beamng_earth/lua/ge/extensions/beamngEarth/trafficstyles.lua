@@ -95,6 +95,7 @@ end
 function M._calibratedStopCode()
   local keys, parts = M._calibratedStopKeys(), {}
   for k in pairs(keys) do parts[#parts + 1] = string.format('%q', k) .. '=true' end
+  if #parts == 0 then return '_tdsCalibrated=nil' end     -- (none, as everywhere outside the US: no lookup in the car)
   table.sort(parts)
   return '_tdsCalibrated={' .. table.concat(parts, ',') .. '}'
 end
