@@ -939,7 +939,7 @@ class StaleSwapWalkTest(unittest.TestCase):
         anchor = types.SimpleNamespace(id=1, frame=FRAME, stale=(), swap_gate=None, stale_fresh=set(),
                                        stale_terminal=None)
         key = (1, 0, 0)
-        s = types.SimpleNamespace(hm_committed=[key], hm_sent=[key], near_visual="", out_dir="/nonexistent-bnge-test",
+        s = types.SimpleNamespace(hm_committed=[key], hm_sent=[key], out_dir="/nonexistent-bnge-test",
                                   hm={key: {"stale": True, "heightmap": "a.png", "ter": "a.ter"}},
                                   remove_off_loop=lambda names: list(names), retire_terrain=lambda names: None,
                                   is_abandoned=lambda aid: False, ui_pool=None, mapdata=object(), anchors={1: anchor},

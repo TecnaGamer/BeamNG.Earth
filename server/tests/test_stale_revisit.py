@@ -702,7 +702,7 @@ class StaleSwapTest(unittest.TestCase):
         anchor = types.SimpleNamespace(id=7, stale=(gen,), stale_fresh=set(), stale_held=False, swap_gate=None)
         server = types.SimpleNamespace(out_dir=d, hm=collections.OrderedDict({key: {"heightmap": "hm.png", "ter": "old.ter", "stale": "old"}}),
                                        hm_committed=collections.deque([key]), hm_sent=collections.deque([key]),
-                                       ui_pool=None, near_visual="", is_abandoned=lambda aid: False,
+                                       ui_pool=None, is_abandoned=lambda aid: False,
                                        remove_off_loop=lambda paths: events.extend(("removed", os.path.basename(p)) for p in paths),
                                        retire_terrain=lambda names: events.extend(("removed", n) for n in names))
 

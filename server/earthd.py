@@ -14662,10 +14662,6 @@ class Connection:
                     # (the mod was sent another photo of the block during the swap, before its commit or after it: which of
                     # the two is shown is not known here. Owed until another is sent)
                     Server._base_snow_list(s, key, s.photo_shown[key])
-                if s.near_visual == "detail" and info.get("base") in (None, s.quick_base_name(key)):
-                    # (still a stand-in: its own photo may have been done meanwhile, its render have taken the block off the
-                    # list and _base_later have dropped it, the older entry being in hm. base_refresh brings it, mostly kept)
-                    s.base_stale.add(key)
                 s.hm_sent.append(key)
                 # (the older block's own files: once the mod no longer needs them for a rollback)
                 s.retire_terrain(block_files(old))
