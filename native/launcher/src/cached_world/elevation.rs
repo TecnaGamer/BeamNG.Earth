@@ -158,8 +158,6 @@ pub(super) fn for_worker(mode: Mode, release: &str, env: &mut Vec<(&'static str,
         let asks = if mode == Mode::Download { "1" } else { "0" };
         env.push(("BNGE_DEM_CDN", release.to_owned()));
         env.push(("BNGEARTH_ASK_ELEVATION", asks.to_owned()));
-    }
-    if mode == Mode::Download {
         // It asks this server only, and its start fails with a host that has a port.
         env.push(("BNGE_CDN_BASE", super::cells::TILES.to_owned()));
     }
@@ -493,6 +491,26 @@ mod web {
 }
 
 #[cfg(test)]
+#[test]
+fn a_worker_is_told_the_release_and_whether_to_ask() {
+    for (mode, want) in [
+        (Mode::Off, None),
+        (Mode::Disk, Some("0")),
+        (Mode::Download, Some("1")),
+    ] {
+        let mut env = Vec::new();
+        for_worker(mode, "0.0.13", &mut env);
+        let want: Vec<_> = want.map_or(vec![], |asks| {
+            vec![
+                ("BNGE_DEM_CDN", "0.0.13".to_owned()),
+                ("BNGEARTH_ASK_ELEVATION", asks.to_owned()),
+                ("BNGE_CDN_BASE", "https://tiles.tgforever.net".to_owned()),
+            ]
+        });
+        assert_eq!(env, want);
+    }
+}
+
 #[test]
 fn settings_of_the_archives_that_python_alone_follows_are_refused() {
     let set = |name: &str, value: &str| {
