@@ -2133,7 +2133,7 @@ TILE_STAGE_KIND = {"warm": "shared", "anchor": "shared", "profiles": "shared", "
                    "build_tile": "content", "rails": "content", "airports": "content", "doors_park": "content",
                    "markings": "content", "guardrails": "content", "medians": "content", "mesh": "skin",
                    "plazas": "skin", "deck_mesh": "content", "tunnel_mesh": "content", "railways": "content",
-                   "bld": "content", "powerlines": "content", "write": "skin"}
+                   "bld": "content", "powerlines": "content", "model_bridges": "skin", "write": "skin"}
 _tile_stages = threading.local()
 
 
@@ -2370,6 +2370,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     _custom, _entries = [], []      # the 3dmr.eu / local models in the tile, their baked entries (roads.write_tile)
     _bridge_fps = []                # 3dmr model bridges over the tile: no procedural bridge under them
     _bridge_ends = {}
+    _bridge_approaches = {}         # the road bridges' ends under them (buildings.bridge_road_ends)
+    P.bridge_inputs, P.models = [], []      # (the skins' approaches, _write_bridge_skin; buildings.models_digest's rows)
     box = roadsmod.tile_bbox(tx, ty)
     frontage_country = streetfront.country_at_tile(frame, box) if buildings else None
     if frontage_country == "FR" and signs is None:
@@ -2388,7 +2390,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         _custom = buildingsmod.tile_models(frame, tx, ty, cache_dir)
         _solids = []                # (the other models reaching into the tile, baked here or next door)
         _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
-            frame, tx, ty, cache_dir, solids=_solids,
+            frame, tx, ty, cache_dir, solids=_solids, reaching=P.models,
             cell_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
         mark("3dmr")
         # stock towers, containers, billboards and barns; a replaced barn's id is left out of the buildings
@@ -2419,7 +2421,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             try:            # (the tile that bakes the model: where the mapped bridge meets the roads)
                 _bridge_ends = buildingsmod.bridge_road_ends(
                     _bridge_fps, bridges, cells, frame,
-                    lambda x, y: elev(*frame.enu_to_geodetic(x, y, np.zeros(len(x)))[:2]))
+                    lambda x, y: elev(*frame.enu_to_geodetic(x, y, np.zeros(len(x)))[:2]),
+                    road_approaches=_bridge_approaches)
             except Exception as ex:
                 log.warning("3dmr: mapped bridge ends: %s: %s", type(ex).__name__, ex)
         if wrows:
@@ -2781,11 +2784,35 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         import oilwells
         _radii = []
         if _custom and out_dir and vfs_dir:
+            approaches, approach_paint = {}, {}
+            if _bridge_approaches and hasattr(tile, "box"):     # (an anchor's own tile has no skin: the whole deck)
+                import revisit
+                import threedmr
+                try:
+                    if threedmr.bridge_approach_kernel() is None:
+                        revisit.fault()     # (the standard deck, not kept: made again with a module that has it)
+                    else:
+                        tips = [row for ends in _bridge_approaches.values() for row in ends]
+                        xy = np.asarray([row[:2] for row in tips])
+                        reach = threedmr.BRIDGE_APPROACH_MAX_M + max(row[2] for row in tips) / 2
+                        bound = tuple(np.r_[xy.min(axis=0) - reach, xy.max(axis=0) + reach])
+                        more = sorted(set(mapcells.cells_for_frame_box(frame, bound)) - set(cell_keys))
+                        approaches, approach_paint = buildingsmod.bridge_approach_roads(
+                            frame, cells + [road_cell(key) for key in more], _bridge_approaches, urban, _s.widths,
+                            left_hand, country)
+                except pools.Abandoned:
+                    raise
+                except Exception:
+                    revisit.fault()
+                    log.warning("3dmr bridge approaches unavailable: the standard deck", exc_info=True)
             _entries, _radii, _boxes = buildingsmod.custom_models(frame, _custom, elev, out_dir, vfs_dir,
                                                                   road_ends=_bridge_ends, items=items,
                                                                   origin=(x0, y0),
                                                                   roads=buildingsmod.model_roads(
-                                                                      frame, _s.md, elev, urban, _s.widths, left_hand))
+                                                                      frame, _s.md, elev, urban, _s.widths, left_hand),
+                                                                  road_approaches=approaches,
+                                                                  approach_paint=approach_paint,
+                                                                  bridge_inputs=P.bridge_inputs)
         bld, _entries = buildingsmod.road_tile(frame, tx, ty, _s.md, elev, None, None, items, custom=_custom,
                                                out_dir=out_dir, vfs_dir=vfs_dir, entries=_entries, radii=_radii,
                                                solids=_solids)
@@ -3064,7 +3091,8 @@ def geo_names(key, aid=None):
                 out[what] = f"rg_{key}_{what}.cdae"
         return out
     out = {"json": f"rs_{aid}_{key}.json", "road": f"rs_{aid}_{key}_road.cdae", "walk": f"rs_{aid}_{key}_walk.cdae",
-           "walkcol": f"rs_{aid}_{key}_walkcol.cdae", "puddle": f"rs_{aid}_{key}_puddle.cdae"}
+           "walkcol": f"rs_{aid}_{key}_walkcol.cdae", "puddle": f"rs_{aid}_{key}_puddle.cdae",
+           "modelRamp": f"rs_{aid}_{key}_modelRamp.cdae", "modelRampCol": f"rs_{aid}_{key}_modelRampCol.cdae"}
     import snowroad
     if snowroad.ON:                         # (winter W3's snowbanks: only with winter's roads on)
         out["bank"] = f"rs_{aid}_{key}_bank.cdae"
@@ -3196,12 +3224,18 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
             data["scene"] = [int(_scene[0]), float(_scene[1])]
         data["frame"] = [float(tile.frame.lat0), float(tile.frame.lon0)]
         data["box"] = [round(float(v), 4) for v in tile.box]
+        bridge_inputs = getattr(P, "bridge_inputs", None)
+        if bridge_inputs:           # (the mod waits for the skin's approaches: roads.lua modelBridgePending)
+            data["bridgeInputsHash"] = _bridge_inputs_hash(bridge_inputs)
         text = json.dumps(data, separators=(",", ":"), sort_keys=True)
         h = _content_hash(text, vfs_dir)
         data["h"] = h
         text = json.dumps(data, separators=(",", ":"), sort_keys=True)
         _write_bytes(os.path.join(out_dir, names["json"]), text.encode("utf-8"))
         inputs = {"chunks": P.chunks, "ctx": P.ctx, "walks": P.walks_raw, "h": h}
+        if bridge_inputs:
+            inputs["bridge_inputs"] = bridge_inputs
+            inputs["bridge_hash"] = data["bridgeInputsHash"]
         if getattr(P, "cliff", None) is not None:
             inputs["cliff_strips"] = P.cliff.strip_inputs
         if getattr(P, "surface_until", None) is not None:
@@ -3224,11 +3258,11 @@ def _geo_lat(key):
 
 
 def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country, md=None, pole_profile=None,
-                     models_dir=None, de_junctions=False, towns_on=False, wear=None, rules=None, cache_dir=None):
+                     models_dir=None, de_junctions=False, towns_on=False, wear=None, rules=None, cache_dir=None, models=None):
     """The revisit key of a geotile's content (md: the map data's versions, when not this worker's: the server's own
     check, earthd.Server.geo_prebuilt; models_dir: the folder of the 3dmr.eu models' cache, whose local models are
     built in: threedmr.local_signature; de_junctions: the German junction signs, near Germany with the border data
-    in use, designs.cache_parts over the content's reach in its own frame)."""
+    in use, designs.cache_parts over the content's reach in its own frame; models: its _models_key, when known)."""
     import nvdb_markings
     import revisit
     import geotiles
@@ -3260,7 +3294,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        ("rules", _ground_rules() if rules is None else rules),
                        _nyc_key(tile.frame, tile.box, cache_dir) if buildings else None,
                        *_lamps_key(tile.frame, tile.box, cache_dir),
-                       *_models_key(tile.frame, tile.box, models_dir, buildings),
+                       *(_models_key(tile.frame, tile.box, models_dir, buildings) if models is None else models),
                        *deck_key, bool(de_junctions), *de, *nvdb_markings.cache_parts(country),
                        *(_india_key(tile.frame, tile.box) if buildings else ()),
                        *(threedmr.lod_cache_parts() if buildings else ()))
@@ -3310,6 +3344,10 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
         finally:
             with _geo_lock:
                 _geo_inputs.pop(tile_key, None)
+        # (a model found by this build is in the key now: _geo_content)
+        k = _geo_content_key(tile_key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
+                             pole_profile=pole_profile, models_dir=os.path.dirname(scratch),
+                             de_junctions=de_junctions, towns_on=towns_on, wear=wear)
     if revisit.has(_s.cache_dir, "roadsg", k):
         return k
     info = res[2] if isinstance(res, tuple) and len(res) > 2 and isinstance(res[2], dict) else {}
@@ -3365,8 +3403,19 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
         if isinstance(wear, dict) and wear.get("isolate_skin"):
             import scratchdir
             scratch = cleanup.enter_context(scratchdir.owned(".late-", os.path.dirname(scratch)))
+        box = geotiles.geobox(gx, gy)
+
+        def kept(ck, sk):
+            """(the content, the skin) kept? A tile with 3dmr models: the skin has the content's bridge approaches, on
+            today's ground (_bridge_skin_fits), as _geo_skin asks of it."""
+            content, skin = revisit.has(_s.cache_dir, "roadsg", ck), revisit.has(_s.cache_dir, "rskin", sk)
+            if content and skin and _models_key(box.frame, box.box, os.path.dirname(os.path.abspath(scratch)), buildings):
+                c, k = revisit.load(_s.cache_dir, "roadsg", ck), revisit.load(_s.cache_dir, "rskin", sk)
+                skin = c is not None and k is not None and _bridge_skin_fits(
+                    (k[1] or {}).get("bridge"), (c[1] or {}).get("bridge"), aid, lat, lon, zoom, q)
+            return content, skin
         ck, sk = keys()
-        if not (revisit.has(_s.cache_dir, "roadsg", ck) and revisit.has(_s.cache_dir, "rskin", sk)):
+        if not all(kept(ck, sk)):
             try:
                 roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, sidewalks, lift, buildings,
                           left_hand, mph, q, gas_stations, buried, lamp_region, country, True, True, None,
@@ -3380,7 +3429,8 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
                 with _geo_lock:
                     _geo_inputs.pop(tile_key, None)
             ck, sk = keys()
-        return {"content": revisit.has(_s.cache_dir, "roadsg", ck), "skin": revisit.has(_s.cache_dir, "rskin", sk)}
+        content, skin = kept(ck, sk)
+        return {"content": content, "skin": skin}
 
 
 @profile_step('Road geometry')
@@ -3453,8 +3503,17 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         blobs[names["json"]] = document
         # (Hong Kong's lamp records came during the build, _lamps_key: k says they were absent, the content has them.
         # Whole for the game, not kept: under k it would be served for whatever records come after an absence)
-        if revisit.ON and keep and not P.surface_short and _lamps_key(tile.frame, tile.box) == lamps \
-                and _models_key(tile.frame, tile.box, os.path.dirname(out_dir), buildings) == models:
+        now = _models_key(tile.frame, tile.box, os.path.dirname(out_dir), buildings)
+        if now != models and now == _models_found(P):
+            # (the models came on disk with this very build and are the ones in it: kept under the key that names them,
+            # if nothing else of the key moved meanwhile)
+            k0, k1 = (_geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region,
+                                       country, pole_profile=pole_profile, models_dir=os.path.dirname(out_dir),
+                                       de_junctions=de_junctions, towns_on=towns_on, wear=wear, models=m)
+                      for m in (models, now))
+            if k0 == k:
+                k, models = k1, now
+        if revisit.ON and keep and not P.surface_short and _lamps_key(tile.frame, tile.box) == lamps and now == models:
             try:
                 packed = dict(blobs)
                 packed[names["json"]] = blobs[names["json"]].replace(f"{vfs_dir}/".encode(), b"@V@/")
@@ -3466,6 +3525,8 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                                                de_junctions=bool(de_junctions), towns_on=bool(towns_on), road_wear=roadwear.tier_of(wear), md=_md_versions(), pole_profile=pole_profile))
                 revisit.store(_s.cache_dir, "roadsg", k, packed,
                               {"n": int(n), "info": info,
+                               **({"bridge": _bridge_inputs_hash(P.bridge_inputs)}
+                                  if getattr(P, "bridge_inputs", None) else {}),
                                "pads": [[sid, [[np.asarray(la).tolist(), np.asarray(lo).tolist()] for la, lo in rs]]
                                         for sid, rs in P.fuel_pads]}, where=wh, until=until)
             except Exception as ex:          # (not kept rather than no tile)
@@ -3707,12 +3768,61 @@ def _covered():
     return contextlib.nullcontext() if wait is None else wait()
 
 
-def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, ckey=None, wear=None, input_dir=None):
+def _models_found(P):
+    """_models_key of the 3dmr models a build found itself (_Parts.models)."""
+    import buildings as buildingsmod
+    return buildingsmod.models_digest(getattr(P, "models", None) or ())
+
+
+def _bridge_inputs_hash(bridges):
+    import hashlib
+    import json
+    data = json.dumps(bridges, sort_keys=True, separators=(",", ":"), default=lambda value: value.tolist())
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _bridge_ground_box(tile, frame, bridges):
+    """The box (anchor's frame) round every model bridge's ends, as far as their approaches read the ground."""
+    import geotiles
+    import threedmr
+    ends = np.asarray([(x + pos[0], y + pos[1], width) for _mid, pos, _surf, _tilt, approaches, _paint in bridges
+                       for x, y, width, _material, _path in approaches], np.float64)
+    xy = geotiles.world_xy_map(tile.frame, frame, ends[:, :2])
+    m = (threedmr.BRIDGE_APPROACH_MAX_M + threedmr.BRIDGE_APPROACH_END_TOL_M + float(ends[:, 2].max()) / 2 + 8.0)
+    return [float(v) for v in np.r_[xy.min(axis=0) - m, xy.max(axis=0) + m]]
+
+
+def _bridge_ground(aid, lat, lon, zoom, box, q):
+    """(drawn, seat) of anchor aid's ground over box with a seat of that box (None: no seats): the bridge approaches'
+    own, as the road's is its tile's (_tile_seat)."""
+    frame, drawn, cell_fn, pre, tunnels = _anchor_drawn(aid, lat, lon, zoom, tuple(box))
+    pre.elev.seat = seat = _seat_for(frame, cell_fn, tunnels, pre.elev, tuple(box), q)
+    return drawn, seat
+
+
+def _seat_mark(seat):
+    return None if seat is None or seat.key is None else [str(v) for v in seat.key]
+
+
+def _bridge_skin_fits(mark, want, aid, lat, lon, zoom, q):
+    """May a kept skin be shown? mark: its "bridge" ([bridge inputs' hash, ground box, seat key], None: no approaches);
+    want: its content's hash (None: no approaches, False: not asked)."""
+    if want is not False and (mark[0] if mark else None) != want:
+        return False
+    if not mark:
+        return True
+    _drawn, seat = _bridge_ground(aid, lat, lon, zoom, mark[1], q)
+    return (seat is None or seat.key is not None) and _seat_mark(seat) == mark[2]
+
+
+def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, ckey=None, wear=None, input_dir=None,
+              models=False):
     """_geo_skin_build, kept in the revisit cache (kind "rskin", since 2026-11-13: keyed by its content's key ckey, the
     anchor and the skin's own settings; teleport anchors are snapped, so a place visited again asks for the same
     skins): a revisit no longer drapes every tile again, and an older generation's skin is shown with the content and
     block of that generation (revisit.stale). Its info has "h": the digest of its files (the server sends a skin
-    again only when it changed)."""
+    again only when it changed). models: 3dmr models reach into the tile: a kept skin must have the content's bridge
+    approaches (_bridge_skin_fits), else it is built again and kept in its place."""
     import hashlib
     import json
     import geotiles
@@ -3727,6 +3837,17 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
     if use_cache:
         k = _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear, seat)
         got = revisit.load(_s.cache_dir, "rskin", k)
+        mark = (got[1] or {}).get("bridge") if got is not None else None
+        if mark or (got is not None and models):
+            want = False
+            if not revisit.stale_only():    # (an older generation's: its content is not this session's file)
+                with revisit.scope():       # (only asked what it holds: its faults are the content's own)
+                    inputs = _skin_inputs(tile.key, input_dir or out_dir, content)
+                want = inputs.get("bridge_hash") if inputs is not None else None
+            if not _bridge_skin_fits(mark, want, aid, lat, lon, zoom, q):
+                got = None
+                if revisit.stale_only():
+                    raise revisit.StaleMiss("rskin")
     elif revisit.stale_only():
         raise revisit.StaleMiss("rskin")
     if got is not None:
@@ -3751,6 +3872,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
                                   seat=seat, input_dir=input_dir or out_dir)
         if res is None:
             return None
+        bridge = res[1].pop("bridge", None)
         try:
             with open(os.path.join(private, names["json"]), encoding="utf-8") as f:
                 d = json.loads(f.read())
@@ -3767,7 +3889,8 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
             res[1]["h"] = dg.hexdigest()[:16]
             keep, until = f0.kept_until()
             if use_cache and keep and (seat is None or seat.cacheable):
-                revisit.store(_s.cache_dir, "rskin", k, blobs, {"h": res[1]["h"]}, until=until)
+                revisit.store(_s.cache_dir, "rskin", k, blobs,
+                              {"h": res[1]["h"], **({"bridge": bridge} if bridge else {})}, until=until)
         except pools.Abandoned:
             raise
         except Exception as ex:
@@ -3806,6 +3929,77 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
     surf = getattr(_s, "surface", None)
     return snowroad.road_lines(feats, frame, getattr(surf, "urban", None), getattr(_s, "widths", None), ground_only,
                                (x0 - m, y0 - m, x1 + m, y1 + m), bridges, whole=not ground_only or bridges)
+
+
+def _write_bridge_skin(data, names, out_dir, vfs_dir, tile, frame, bridges, origin, drawn, q):
+    """The approaches of the tile's model bridges (bridges: _tile_parts' bridge_inputs) on the anchor's ground (drawn):
+    their collision and their road with its paint, where the mod places the model itself (roads.lua b3dmr "bridge")."""
+    import cdae
+    import geotiles
+    import revisit
+    import roadmesh
+    import threedmr
+
+    rotation, translation, _ = geotiles.placement(tile.frame, frame, (0., 0., 0.))
+    collisions = []
+    vertices, faces, uvs, materials, face_materials = [], [], [], [], []
+    visual_base = 0
+    for mid, pos, surf, tilt, approaches, paint in bridges:
+        def place(xyz):
+            return dnp.matmul(xyz + pos, rotation.T) + translation
+
+        def ground(x, y):
+            base = place(np.c_[x, y, np.zeros_like(x)])
+            height = np.zeros(len(base))
+            for _ in range(2):
+                xy = base[:, :2] + height[:, None] * rotation[:2, 2]
+                z = roadmesh.drawn_ground(frame, drawn, xy, q)
+                height = (z - base[:, 2]) / rotation[2, 2]
+            return height
+
+        try:
+            plate = threedmr.write_bridge_deck(None, mid, surf, tilt, approaches, ground, paint, part="approach")
+        except pools.Abandoned:
+            raise
+        except Exception:
+            log.warning("3dmr model %s: fitted bridge approach failed; using its standard deck", mid, exc_info=True)
+            revisit.fault()
+            plate = None
+        if plate is None:
+            plate = threedmr.write_bridge_deck(None, mid, surf, tilt, part="approach")
+            if plate is None:       # (the content leaves approaches only to a bridge that has the standard ones)
+                revisit.fault()
+                log.warning("3dmr model %s: no approach to its deck", mid)
+                continue
+        collisions.append((place(plate["verts"]) - origin, plate["tris"], None))
+        if "visual" in plate:
+            p, t, uv, mats, tm = plate["visual"]
+            for m in mats:
+                if m not in materials:
+                    materials.append(m)
+            remap = np.asarray([materials.index(m) for m in mats])
+            vertices.append(place(p) - origin)
+            faces.append(t + visual_base)
+            uvs.append(uv)
+            face_materials.append(remap[tm])
+            visual_base += len(p)
+    if collisions:
+        what = "modelRampCol"
+        path = os.path.join(out_dir, names[what])
+        if len(collisions) == 1:
+            p, t, _ = collisions[0]
+            cdae.write(path, p, t, collision_only=True, close=False)
+        else:
+            # Several model decks can exceed one mesh's 16-bit vertex limit. The drawn detail has zero area.
+            p = np.repeat(collisions[0][0][:1], 3, axis=0)
+            cdae.write(path, p, np.array([[0, 1, 2]]), collisions=collisions, close=False)
+        data[what] = {"shape": f"{vfs_dir}/{names[what]}", "pos": list(origin)}
+    if vertices:
+        what = "modelRamp"
+        cdae.write(os.path.join(out_dir, names[what]), np.concatenate(vertices), np.concatenate(faces),
+                   uvs=np.concatenate(uvs), material=materials, tri_materials=np.concatenate(face_materials),
+                   close=False, split_drawn=True)
+        data[what] = {"shape": f"{vfs_dir}/{names[what]}", "pos": list(origin)}
 
 
 def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None, seat=None, input_dir=None):
@@ -3866,6 +4060,17 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     names = geo_names(tile.key, aid)
     data = {"v": roadsmod.VERSION, "key": tile.key, "anchorId": aid, "lift": round(float(lift), 3),
             "q": float(q) if q else 0.0}
+    info = {"lift": float(lift)}
+    bridges = inputs.get("bridge_inputs")
+    if bridges:
+        import revisit
+        box = _bridge_ground_box(tile, frame, bridges)
+        bridge_drawn, bridge_seat = _bridge_ground(aid, lat, lon, zoom, box, q)
+        if bridge_seat is not None and (bridge_seat.key is None or not bridge_seat.cacheable):
+            revisit.fault()
+        _write_bridge_skin(data, names, out_dir, vfs_dir, tile, frame, bridges, origin, bridge_drawn, q)
+        info["bridge"] = [inputs["bridge_hash"], box, _seat_mark(bridge_seat)]
+        mark("model_bridges")
     if snow is not None and snowroad.rs_of(snow) is not None:
         data["rs"] = snowroad.RS_VERSION        # (the local road state's level materials: the mod makes them first)
     if snow is not None:
@@ -3950,7 +4155,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     mark("write")
     _write_bytes(os.path.join(out_dir, names["json"]), json.dumps(data, separators=(",", ":")).encode("utf-8"))
     _geo_stats["skins"] += 1
-    return f"{vfs_dir}/{names['json']}", {"lift": float(lift)}
+    return f"{vfs_dir}/{names['json']}", info
 
 
 _geo_stats = {"content_built": 0, "content_hits": 0, "skins": 0, "skin_hits": 0, "exact": 0}
@@ -4474,7 +4679,9 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
                     raise revisit.StaleMiss("rskin")
                 skin_wear, ckey = dict(wear, snow=wear["display_snow"]), None
             out["skin"] = _geo_skin(aid, lat, lon, zoom, gx, gy, private, vfs_dir, sidewalks, lift, q, build_content,
-                                    ckey, skin_wear, input_dir=out_dir)
+                                    ckey, skin_wear, input_dir=out_dir,
+                                    models=bool(_models_key(geotiles.geobox(gx, gy).frame, geotiles.geobox(gx, gy).box,
+                                                            os.path.dirname(out_dir), buildings)))
             if out["skin"] is not None and isolated and wear.get("road_state_complete") is False:
                 out["skin"][1]["complete"] = False
             out["stages"]["skin"] = last_tile_stages()

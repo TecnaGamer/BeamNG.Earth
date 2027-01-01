@@ -664,6 +664,19 @@ class NextDoorTest(unittest.TestCase):
         with mock.patch.object(bld, "_model_mesh", return_value=(pos, None, tris, None, [], None)):
             self.assertEqual(self.solids(os.path.join(self.root, "a"), 1), [])
 
+    def test_a_build_s_own_finds_give_the_key(self):
+        for bridge in (False, True):
+            cache = os.path.join(self.root, "b" if bridge else "a")
+            fp = {"bridge": True, "ax": 0, "u0": -20.0, "du": 2.0, "cols": [[-4.0, 4.0]] * 21}
+            with mock.patch("threedmr.bridge_footprint", return_value=fp if bridge else {"bridge": False}):
+                found, solids = [], []
+                bld.bridge_footprints(self.f, 0, 0, cache, solids=solids, reaching=found)
+            key = bld.models_key(self.f, roads.tile_bbox(0, 0), cache)
+            self.assertEqual(key[0], "3dmr")
+            self.assertEqual(bld.models_digest(found), key)
+            self.assertEqual(len(solids), 0 if bridge else 1, "a bridge hides no buildings")
+        self.assertEqual(bld.models_digest([]), ())
+
     def test_the_tile_s_key_names_the_model(self):
         cache = os.path.join(self.root, "a")
         key = lambda tx: bld.models_key(self.f, roads.tile_bbox(tx, 0), cache)
