@@ -640,6 +640,22 @@ class MapdataMbServerEnvTest(unittest.TestCase):
                 self.assertEqual(blockcache.env_key(), other)
 
 
+class CipSwitchesServerEnvTest(unittest.TestCase):
+    def test_inside_server_env_key_as_unset(self):
+        """PR #2544: the CIP local store's switches through BNGE_SERVER_ENV key as unset, as when set directly."""
+        import blockcache
+        names = sorted(n for n in blockcache._ENV_IGNORED if n.startswith("BNGE_CIP_"))
+        self.assertEqual(len(names), 11)
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+            for text in [n + "=1" for n in names] + [" ".join(n + "=1" for n in names)]:
+                with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
+                    self.assertEqual(blockcache.env_key(), unset)
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "BNGE_CIP_PLANS=1 MALLOC_CONF=prof:true"}):
+                self.assertNotEqual(blockcache.env_key(), unset)
+
+
 class JobTraceKeyTest(unittest.TestCase):
     """BNGE_JOBTRACE (tq384 stage 0's opt-in trace) keys as unset: set directly, and set through the launcher's
     BNGE_SERVER_ENV (keyed as its items otherwise: Codex r366 P1 #2), whose other items still key. Only env_key is

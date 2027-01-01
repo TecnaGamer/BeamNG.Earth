@@ -201,7 +201,11 @@ _ENV_UNSET_AT = {"BNGE_DEC_NS": "off"}
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
 _SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB",
                                 # (xproc: where lock files go, never what is made; earthd sets the last two itself)
-                                "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT"})
+                                "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT",
+                                # (the CIP local store's switches, all of _ENV_IGNORED's BNGE_CIP_ names: the same blocks)
+                                "BNGE_CIP_BATCH", "BNGE_CIP_PACKS", "BNGE_CIP_DIRECT", "BNGE_CIP_OUTPUT",
+                                "BNGE_CIP_REUSE", "BNGE_CIP_GROUND", "BNGE_CIP_DEFER_PHOTO", "BNGE_CIP_PLANS",
+                                "BNGE_CIP_DRIVE", "BNGE_CIP_ADAPTIVE", "BNGE_CIP_ELEVATION"})
 
 _code = []
 _lock = threading.Lock()
