@@ -926,7 +926,7 @@ def lower_priority(nice, worker=False):
     return fast.allocator_api().worker_lower(sys.platform, nice, worker)
 
 
-FULL_SPEED_ENV = "BNGE_FULL_SPEED"      # 0: Windows decides, as before
+FULL_SPEED_ENV = "BNGE_FULL_SPEED"      # 1: ask for it; else Windows decides, as before
 
 
 def full_speed():
@@ -935,8 +935,9 @@ def full_speed():
     wants; the lower ones may mean a slower clock and the slow cores of a CPU with two kinds. On an i7-12700 the
     server's processes mostly ran on the slow cores of their own CPU set while its fast ones were free (2026-12-31).
     The server and each worker of its pools ask for themselves (earthd.run, pools._named_init). The priority class and
-    the CPU split stay as they are. What happened, for the log; None: not Windows, or switched off. Never raises."""
-    if sys.platform != "win32" or os.environ.get(FULL_SPEED_ENV, "").strip().lower() in ("0", "off", "no", "false"):
+    the CPU split stay as they are. Off unless BNGE_FULL_SPEED=1: what it costs the game's frames is not measured yet.
+    What happened, for the log; None: not Windows, or off. Never raises."""
+    if sys.platform != "win32" or os.environ.get(FULL_SPEED_ENV, "").strip().lower() not in ("1", "on", "yes", "true"):
         return None
     try:
         import ctypes
