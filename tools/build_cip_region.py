@@ -4,20 +4,24 @@ must be new. Publish only after checking coverage, sources and redistribution
 rights. Nothing is uploaded by this tool.
 """
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
 
+import npyfirst  # noqa: F401
 import build_cip_plans
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import bakepack
 import cipelevation
 import cipplans
+import cipfacts
 import dem
 import fast
 import mapcells
@@ -96,10 +100,73 @@ def elevation(sources, dest, release, level=5):
                 index_bytes=pack.base, ranges=details)
 
 
-def build(runs, output, release, *, level=5, bbox=None, require_complete=False):
-    """Stage the whole pair. A failed verification leaves no published bundle."""
+
+def facts(runs, dest, level):
+    """Combine complete facts without admitting conflicting duplicate identities."""
+    todo = sorted(f for run in runs for f in (run / "cip-facts").glob("*.bin"))
+    if not todo:
+        return None
+    path = dest / bakepack.SUBDIR / cipfacts.FILE
+    writer = bakepack.Writer(str(path))
+    details = {}
+    cells = set()
+    raw = 0
+    try:
+        for file in todo:
+            cell, kind, key, checksum, _ = file.name.split(".")
+            mapcells.parse(cell)
+            if kind not in ("ranges", "specs", "walls", "layer") or not re.fullmatch("[a-f0-9]{64}", key):
+                raise ValueError("invalid road fact name")
+            with file.open("rb") as f:
+                data = f.read(cipfacts.MAX_FACT + 1)
+            if hashlib.sha256(data).hexdigest() != checksum:
+                raise ValueError("road fact checksum mismatch")
+            if key in details:
+                if (details[key]["source_sha256"], details[key]["cell"], details[key]["kind"]) != (checksum, cell, kind):
+                    raise ValueError("conflicting road facts")
+                continue
+            record = cipfacts.encode(key, data, level)
+            if cipfacts.decode(key, record) != data:
+                raise ValueError("lossy road facts")
+            writer.add(key, record)
+            raw += len(data)
+            cells.add(cell)
+            details[key] = dict(cell=cell, kind=kind, source_sha256=checksum, sha256=hashlib.sha256(record).hexdigest())
+        writer.close(cipfacts.META)
+    finally:
+        writer.body.close()
+    pack = bakepack.Pack(str(path), max_index=cipfacts.MAX_INDEX)
+    for key, (off, size) in pack.items.items():
+        details[key].update(offset=pack.base + off, length=size)
+        if hashlib.sha256(pack.get(key)).hexdigest() != details[key]["sha256"]:
+            raise ValueError("road fact range verification failed")
+    return dict(file=cipfacts.FILE, cells=len(cells), records=len(details), sha256=_sha(path),
+                kinds=dict(Counter(item["kind"] for item in details.values())),
+                raw_bytes=raw, packed_bytes=path.stat().st_size, index_bytes=pack.base, ranges=details)
+
+
+def check_grids(heights, bbox, zooms, ground_filter):
+    """Only the actual requested XYZs count, never parent tiles or another filter."""
+    if not bbox or ground_filter not in (0, 1):
+        raise ValueError("grid coverage requires --bbox and --ground-filter 0 or 1")
+    prefix = f"g{ground_filter}/"
+    present = {k.split("/", 2)[2] for k in heights["ranges"]}
+    coverage = {}
+    for z in sorted(set(zooms)):
+        if not 6 <= z <= 16:
+            raise ValueError("invalid elevation zoom")
+        wanted = mapcells.cells_for_bbox(*bbox, z=z, max_cells=4096)
+        missing = [str(k) for k in wanted if prefix + str(k) not in present]
+        coverage[str(z)] = dict(requested=len(wanted), missing=missing)
+    return dict(ground_filter=ground_filter, zooms=coverage)
+
+
+def build(runs, output, release, *, level=5, bbox=None, require_complete=False, zooms=(), ground_filter=None):
+    """Stage the whole bundle. A failed verification leaves no published bundle."""
     if output.exists():
         raise FileExistsError(output)
+    if bbox is not None and len(bbox) != 4:
+        raise ValueError("expected S,W,N,E")
     if require_complete and not bbox:
         raise ValueError("--require-complete needs --bbox")
     if not runs or any(r.parent.name != "plans" for r in runs):
@@ -126,6 +193,14 @@ def build(runs, output, release, *, level=5, bbox=None, require_complete=False):
         heights = elevation(caches, stage, release, level)
         result = dict(format=1, plans=plans, elevation=heights,
                       coverage=dict(requested=len(wanted), missing=missing, skipped_cells=sorted(attempted - complete)))
+        if zooms:
+            grids = check_grids(heights, bbox, zooms, ground_filter)
+            result["coverage"]["elevation"] = grids
+            if require_complete and any(v["missing"] or not v["requested"] for v in grids["zooms"].values()):
+                raise ValueError("elevation coverage incomplete")
+        info = facts(runs, stage, level)
+        if info is not None:
+            result["facts"] = info
         (stage / "manifest.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         stage.rename(output)
     return result
@@ -138,10 +213,16 @@ if __name__ == "__main__":
     ap.add_argument("--release", required=True, help="pinned Mapterhorn release")
     ap.add_argument("--level", type=int, choices=range(1, 20), default=5)
     ap.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), help="road coverage S,W,N,E")
-    ap.add_argument("--require-complete", action="store_true", help="fail if the requested area lacks a road plan")
+    ap.add_argument("--elevation-zoom", action="append", type=int, choices=range(6, 17), default=[],
+                    help="also check XYZ coverage at this zoom (repeatable)")
+    ap.add_argument("--ground-filter", type=int, choices=(0, 1), help="filter to check with --elevation-zoom")
+    ap.add_argument("--require-complete", action="store_true", help="require plans and any requested elevation grids")
     args = ap.parse_args()
     result = build(args.runs, args.output, args.release, level=args.level,
-                   bbox=args.bbox, require_complete=args.require_complete)
+                   bbox=args.bbox, require_complete=args.require_complete,
+                   zooms=args.elevation_zoom, ground_filter=args.ground_filter)
     for part in ("plans", "elevation"):
         result[part].pop("ranges")
+    if "facts" in result:
+        result["facts"].pop("ranges")
     print(json.dumps(result, indent=2))

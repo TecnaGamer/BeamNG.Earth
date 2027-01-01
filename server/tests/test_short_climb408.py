@@ -116,6 +116,20 @@ class Base(unittest.TestCase):
 class RuleTest(Base):
     """T2: the base case climbs at the 3rd identical short result; each rule of A1 alone keeps the stock deadline."""
 
+    def test_adaptive_wait_needs_matching_installed_skin_and_two_identical_results(self):
+        with mock.patch.object(roads.staging, "ADAPTIVE", True), mock.patch.object(roads.staging, "REUSE", True):
+            for ack, same in ((True, True), (False, True), (True, False)):
+                tr = tracker()
+                self.deliver(tr, result(content_short=True, skin_short=True), on=False)
+                if ack:
+                    tr.confirm_skins(1, [tr.skin_receipts[self.key]])
+                self.clock.t += 5
+                self.deliver(tr, result(content_short=True, skin_short=True, skin_h="s1" if same else "s2"), on=False)
+                self.assertEqual(self.climbed(tr, self.clock.t), ack and same)
+                if ack and same:
+                    tr.reskin([self.key])
+                    self.assertEqual(tr.retry[self.key], self.stock_after(tr, self.clock.t))
+
     def test_third_identical_short_result_climbs(self):
         tr = tracker()
         t = self.three(tr, n=2)
@@ -127,6 +141,7 @@ class RuleTest(Base):
         t = self.three(tr, n=1)
         self.assertTrue(self.climbed(tr, t), "4th: still 120 s from its own result, never more")
 
+    @mock.patch.object(roads.staging, "ADAPTIVE", False)
     def test_off_never_climbs_and_keeps_no_state(self):
         """T6: off is base: every deadline short_retry_s(n) from its result, no ident."""
         tr = tracker()

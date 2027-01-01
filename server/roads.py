@@ -1086,6 +1086,11 @@ def _facts_load(feats, kind, extra):
     got = revisit.load(revisit.CACHE_DIR, "cellfacts", k)
     data = got[0].get("facts.json") if got is not None else None
     if data is None:
+        if getattr(feats, "_bnge_cip_stamp", None) and "cellfacts" not in revisit.SKIP:
+            import cipfacts
+            facts = cipfacts.lookup(revisit.CACHE_DIR, feats, k)
+            if facts is not None:
+                return facts
         data = _facts_baked(feats, kind, extra)
     if data is None:
         return None
@@ -20158,6 +20163,9 @@ class GeoTracker:
                 self.swap_deferred.update(keys)
             return
         if keys is None:
+            if staging.ADAPTIVE:
+                for k in list(self.__dict__.get("ident", {})):
+                    self._short_unclimb(k)
             self.reskinning |= self.skins
             self.skins = set()
             self.skin_kept = set()
@@ -20167,6 +20175,8 @@ class GeoTracker:
         keys = set(keys)
         self.skin_kept -= keys
         for k in keys:
+            if staging.ADAPTIVE:
+                self._short_unclimb(k)
             self.skin_receipts.pop(k, None)
         due = (self.skins | self.building | self.reskinning) & keys
         if not due:
@@ -20329,6 +20339,8 @@ class GeoTracker:
             self.swap_abort_redo.update(keys)
             return
         for k in keys:
+            if staging.ADAPTIVE:
+                self._short_unclimb(k)
             self.sent.discard(k)
             self.skins.discard(k)
             self.skin_kept.discard(k)
@@ -20405,7 +20417,7 @@ class GeoTracker:
         # fail_retry_s's 5 min; once per tile until it builds or the anchor changes, Codex stallfix #10)
         retried = self.__dict__.setdefault("deck_retried", set())
         for k in getattr(self, "deck_first", None) or ():
-            if SHORT_CLIMB:
+            if SHORT_CLIMB or staging.ADAPTIVE:
                 self._short_unclimb(k)
             if k not in retried and self.retry.get(k, 0.) > now:
                 self.retry.pop(k, None)
@@ -20515,9 +20527,14 @@ class GeoTracker:
         count = prev[1] + 1 if prev is not None and prev[0] == me else 1
         ident = self.__dict__.setdefault("ident", {})
         ident[key] = (me, count, None, None)
-        if count < SHORT_CLIMB_N or not plain:
+        # With an installation receipt the client already has this exact
+        # skin. Leave the first retry prompt for late inputs, then yield to
+        # unseen roads. A different result starts again at one.
+        confirmed = (staging.ADAPTIVE and skin_short and self.skin_receipts.get(key) is True
+                     and not res.get("exact_short"))
+        if not plain or not (confirmed and count >= 2 or SHORT_CLIMB and count >= SHORT_CLIMB_N):
             return
-        if skin_short and self.skin_same.get(key, 0) < SKIN_SAME_RESENDS:
+        if skin_short and not confirmed and self.skin_same.get(key, 0) < SKIN_SAME_RESENDS:
             return
         stock = short_wait[0]
         n = self.__dict__.get("shorts", {}).get(key, 1)
@@ -20587,7 +20604,7 @@ class GeoTracker:
             return
         # (SHORT_CLIMB: the tile's identity count taken out; only _short_climb, at the end, puts one back: every early
         # return below (a failure, None, a stale result under a swap, a local swap's short result) drops it)
-        climb_prev = self.__dict__.get("ident", {}).pop(key, None) if SHORT_CLIMB else None
+        climb_prev = self.__dict__.get("ident", {}).pop(key, None) if SHORT_CLIMB or staging.ADAPTIVE else None
         s = getattr(conn, "s", None)
         local_swap =self.swap is not None and getattr(conn, "road_patch", False)
         managed = getattr(conn, "road_patch", False) or getattr(s, "roadstate", None) is not None
@@ -20887,7 +20904,7 @@ class GeoTracker:
                     conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
         if make and c is None:
             self.need[(key, aid)] = {w: v for w, v in (self.need.get((key, aid)) or {}).items() if w not in ex}
-        if SHORT_CLIMB:
+        if SHORT_CLIMB or staging.ADAPTIVE:
             plain = (not res.get("stale") and self.swap is None and not obsolete_skin and make in (None, "auto")
                      and bool(content or skin) and key not in (getattr(self, "deck_first", None) or ()))
             self._short_climb(key, climb_prev, res, content, skin, make, short_wait, skin_short, plain)

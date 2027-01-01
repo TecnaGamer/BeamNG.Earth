@@ -1703,7 +1703,7 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb, *, remember=None):
     return _write_changes(out_dir, path, mask_names_, data, off, lay, changes)
 
 
-def photo_revision(out_dir, info, names, rgb):
+def photo_revision(out_dir, info, names, rgb, *, fuel=None):
     """Classify an already delivered block under new names. Return only the
     replacements. Unchanged masks and the height PNG keep their existing leases."""
     data, _, off, lay, to_local = _read_ter(os.path.join(out_dir, info["ter"]))
@@ -1712,6 +1712,22 @@ def photo_revision(out_dir, info, names, rgb):
     for i, packed in info["_photo_sources"].items():
         mask = np.unpackbits(np.frombuffer(packed, np.uint8), count=lay.size).reshape(lay.shape)
         lay[mask.view(bool)] = i
+    if fuel is not None:
+        # Forecourts are paint only. Use the same lattice, affine transform
+        # and painter as the build worker. Bus yards can change the heights.
+        frame, cx, cy, rings = fuel
+        if to_local[ASPHALT] == heightmap.TER_HOLE:
+            raise ValueError("a new asphalt layer needs a full terrain build")
+        xs, ys = heightmap.sample_coords(cx, cy, lay.shape[0])
+        lat, lon = fast._ef.block_coordinates(xs, ys, frame.origin, frame.rot)
+        painted = paint_pads(lay, lat, lon, rings)
+        mask = (painted == ASPHALT) & (lay != heightmap.TER_HOLE)
+        lay[mask] = ASPHALT
+        # A later, greener image cannot restore grass inside the forecourt.
+        keep = np.packbits(~mask)
+        info["_photo_sources"] = {i: (np.frombuffer(bits, np.uint8) & keep).tobytes()
+                                  for i, bits in info["_photo_sources"].items()}
+        info["_fuel_revised"] = True
     applied = _photo_changes(lay, to_local, rgb)
     # Compare against the published revision, including restorations for which
     # the native classifier itself made zero changes to the original candidates.
@@ -1721,7 +1737,9 @@ def photo_revision(out_dir, info, names, rgb):
         return None
     touched = sorted(set(np.unique(previous[diff])) | set(np.unique(lay[diff])))
     _remember_photo_masks(out_dir, info, applied)
-    redraw = applied[2] if applied is not None else ()
+    # Original PNGs predate the pad. Redraw changed layers on subsequent
+    # photo replacements too, so the terrain and the masks stay together.
+    redraw = touched if info.get("_fuel_revised") else (applied[2] if applied is not None else ())
     changes = count, to_local[lay].tobytes(), [i for i in touched if i in redraw]
     masks = mask_names(os.path.splitext(names[0])[0])
     layers = list(info["layers"])

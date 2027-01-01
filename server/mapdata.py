@@ -884,7 +884,13 @@ class MapData:
 
     def _dec_load(self, key, layer, dec):
         import roadlayercache
-        return roadlayercache.load(self._dec_dir(key, layer), dec, lambda c: self._dec_stamp(layer, c))
+        local = roadlayercache.load(self._dec_dir(key, layer), dec, lambda c: self._dec_stamp(layer, c))
+        if local is None and getattr(self, "cip", None) is not None:
+            import plancache
+            if plancache.CIP_PLANS:
+                import cipfacts
+                return cipfacts.layer(self, key, dec)
+        return local
 
     # --- what a product made from decoded roads layers (roadsurf3's lane graphs) keys and checks its reads by ----------
     def roads_product_dir(self, key, name):
@@ -2203,6 +2209,11 @@ class MapData:
             t0 = time.perf_counter()
             read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
             st0 = self.layer_stamp(key, layer) if layer in STAMPED_LAYERS else None
+            cip_stamp = None
+            if layer == "roads" and getattr(self, "cip", None) is not None:
+                import plancache
+                if plancache.CIP_PLANS:
+                    cip_stamp = self._dec_stamp(layer, str(key))
             if together:
                 arrays, hit = self.layer_arrays(key, layer, kind, together)
             else:
@@ -2288,6 +2299,9 @@ class MapData:
                     f.__dict__["_bnge_wit"] = joinwit.end(wc, "_bnge_fallback" not in f.__dict__)
                     wc = None
                 if layer == "roads":
+                    if (cip_stamp and cip_stamp.startswith("cip ") and "_bnge_fallback" not in f.__dict__
+                            and cip_stamp == self._dec_stamp(layer, str(key))):
+                        f.__dict__["_bnge_cip_stamp"] = cip_stamp
                     f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     # (the join builds it was decoded with, of the same versions as its cid: never joined again once
                     # published; a reader of others decodes it again: _cell_submit, rule G of tq503)

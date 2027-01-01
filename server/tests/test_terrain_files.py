@@ -244,6 +244,38 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sent), 2)
         self.assertEqual(len(info["_photo_sources"][surface.LAWN]), 64 * 64 // 8)
 
+    async def test_late_forecourt_matches_fresh_paint_and_survives_photo_replacement(self):
+        import numpy as np
+        import geodesy
+        import heightmap
+        import surface
+        s = self.s
+        _, key, info, sent, rgb = self.late_photo()
+        frame = s.anchors[1].frame = geodesy.EnuFrame(40., -80.)
+        s.layout.block = 64
+        s.near_visual = "detail"
+        s.gas_stations = True
+        s.pads_why, s.pads_changed_at = {key: {"gas station pad"}}, 2.
+        s.pads_rebuild, s.base_stale = {key}, set()
+        la, lo, _ = frame.enu_to_geodetic(np.array([-4., 4., 4., -4.]), np.array([-4., -4., 4., 4.]), 0.)
+        s.block_fuel_pads = lambda *args: [("pump", [(la, lo)])]
+        original = surface._read_ter(str(Path(s.out_dir, info["ter"])))[3]
+        xs, ys = heightmap.sample_coords(0, 0, 64)
+        lat, lon = fast._ef.block_coordinates(xs, ys, frame.origin, frame.rot)
+        expected = surface.paint_pads(original, lat, lon, [(la, lo)])
+        with mock.patch.object(earthd.staging, "ADAPTIVE", True), mock.patch.object(earthd.snowcovermod, "ON", False):
+            await s._photo_revision(key, info, rgb)
+            await asyncio.sleep(0)
+            self.assertNotIn(key, s.pads_rebuild)
+            rgb[:, :, 1] = 200
+            await s._photo_revision(key, info, rgb)
+            await asyncio.sleep(0)
+        self.assertEqual(len(sent), 2)
+        actual = surface._read_ter(str(Path(s.out_dir, info["ter"])))[3]
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(actual[32, 32], surface.ASPHALT)
+        self.assertEqual(actual[0, 0], heightmap.TER_HOLE)
+
     async def test_old_photo_callback_cannot_replace_current_base(self):
         _, key, info, sent, rgb = self.late_photo()
         future = Future()

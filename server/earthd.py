@@ -2035,7 +2035,7 @@ class Server:
         self.traffic = bool(traffic) and mapdata is not None   # the AI road graph around the player (navgraph.py)
         self.road_widths = (roadwidthmod.RoadWidths(
             lambda key: mapdata.cell(key, layers=("buildings",), kind="demand").layers.get("buildings"),
-            roadwidthmod.store_dir(cache_dir, mapdata)).get
+            roadwidthmod.store_dir(cache_dir, mapdata), md=mapdata).get
             if road_widths and mapdata is not None else None)
         if vegetation is not None:      # trees kept off the roads' drawn widths (vegetation._mask_roads)
             vegetation.surface, vegetation.widths = surface, self.road_widths
@@ -7103,6 +7103,14 @@ class Server:
         except RuntimeError:
             pass                                # (the loop has closed)
 
+    def _fuel_revision(self, key, info):
+        """Only additive gas station paint. A height, switch, frontage or
+        winter change still needs the regular rebuild."""
+        return (staging.ADAPTIVE and getattr(self, "pads_why", {}).get(key) == {"gas station pad"}
+                and key in self.pads_rebuild and self.near_visual == "detail"
+                and not info.get("provisional") and surfacemod.ASPHALT in (info.get("mats") or ())
+                and not snowcovermod.ON and getattr(self, "gas_stations", False))
+
     def _photo_revision(self, key, info, rgb):
         """Event loop. Never patch a file BeamNG may already have opened.
         Keep the previous block available until all replacements are ready."""
@@ -7118,10 +7126,16 @@ class Server:
         if not current():
             return
         snapshot = dict(info)
+        fuel = None
+        if self._fuel_revision(key, info) and key not in self.base_stale:
+            changed_at = self.pads_changed_at
+            pads = self.block_fuel_pads(anchor, key[1], key[2], self.layout.block * heightmap.SQUARE)
+            if pads and all(Server.pad_kind(sid) == "gas station pad" for sid, rings in pads):
+                fuel = anchor.frame, key[1], key[2], [r for sid, rings in pads for r in rings]
 
         def prepare():
             with self.writing_block(key) as names:
-                return surfacemod.photo_revision(self.out_dir, snapshot, names, rgb)
+                return surfacemod.photo_revision(self.out_dir, snapshot, names, rgb, fuel=fuel)
 
         def publish(f):
             try:
@@ -7129,6 +7143,10 @@ class Server:
             except Exception as e:
                 log.info("photo revision %s: %s", key, e)
                 return
+            if (fuel and current() and self.pads_changed_at == changed_at and self._fuel_revision(key, info)):
+                self.pads_rebuild.discard(key)
+                self.pads_why.pop(key, None)
+                log.info("forecourt paint %s updated with photo", key)
             if result is None:
                 return
             ter, layers, count = result
@@ -7137,6 +7155,8 @@ class Server:
             if not current():
                 self.retire_terrain(new - old)
                 return
+            if snapshot.get("_fuel_revised"):
+                info["_fuel_revised"] = True
             info.update(ter=ter, layers=layers, _photo_sources=snapshot["_photo_sources"],
                         _photo_masks=snapshot["_photo_masks"])
             self.retire_terrain(old - new)
@@ -14626,6 +14646,10 @@ class Connection:
             return                          # (its last repaint failed: cooling down, repaint_failed; or one under way)
         if getattr(s, "late_switching", None) is not None:
             return                          # (its cells may be told of now: late_switch)
+        # Let the already requested replacement photo carry the asphalt
+        # revision. Bound the delay if imagery fails or never finishes.
+        if now - s.pads_changed_at < 15.0 and Server._fuel_revision(s, key, s.hm.get(key) or {}):
+            return
         self.pads_busy, self.pads_key = True, key
         s.pads_rebuild.discard(key)
         why = "new pads on it (%s)" % (", ".join(sorted(getattr(s, "pads_why", {}).pop(key, ()))) or "kind unknown")

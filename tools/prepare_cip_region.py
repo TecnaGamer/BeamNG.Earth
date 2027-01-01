@@ -5,11 +5,16 @@ local CIP archive. Run again after adding missing inputs. Pass the resulting
 run directories to build_cip_region.py. This tool never publishes a pack.
 """
 import argparse
+from contextlib import contextmanager, ExitStack
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
 import sys
+from unittest.mock import patch
+
+import npyfirst  # noqa: F401
 
 SERVER = Path(__file__).resolve().parents[1] / "server"
 sys.path.insert(0, str(SERVER))
@@ -34,16 +39,70 @@ def configure(args):
                       BNE_REVISIT_SKIP="plans,cellfacts,portaldecks", BNE_LIDAR_GAPS_WAIT="120")
 
 
+@contextmanager
+def record_facts(run, md, inputs):
+    """Capture only the normal producers' completed products. Like bake_area,
+    run in a dedicated process with no other clients of the patched stores."""
+    import cipfacts
+    import mapcells
+    import numpy as np
+    import roadlayercache
+    import roads
+    import roadwidth
+    original = roads._facts_store
+    prepare = roadlayercache._prepare
+    polygon = roadwidth.polygon_walls
+    folder = run / "cip-facts"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def save(cell, kind, key, data):
+        if key and 0 < len(data) <= cipfacts.MAX_FACT:
+            # Keep conflicting duplicate identities visible to the exporter.
+            name = str(cell).replace("/", "_")
+            path = folder / f"{name}.{kind}.{key}.{hashlib.sha256(data).hexdigest()}.bin"
+            path.write_bytes(data)
+
+    def store(feats, kind, extra, data):
+        key = cipfacts.identity(feats, roads._facts_key(feats, kind, extra))
+        if key:
+            save(feats._bnge_cell[0], kind, key, json.dumps(data).encode("utf-8"))
+        return original(feats, kind, extra, data)
+
+    def walls(feats, frame):
+        result = polygon(feats, frame)
+        stamp = getattr(feats, "_bnge_stamp", None)
+        if stamp and stamp.startswith("cip ") and "_bnge_fallback" not in feats.__dict__:
+            cell = mapcells.parse(feats._bnge_cell[0])
+            save(cell, "walls", cipfacts.walls_key(md, cell, stamp), np.asarray(result, "<f4").tobytes())
+        return result
+
+    def layer(d, want, f, ctx):
+        result = prepare(d, want, f, ctx)
+        stamp = json.loads(want)[2]
+        if result and stamp.startswith("cip ") and all(s.startswith("cip ") for _, s in ctx):
+            cell = mapcells.parse(stamp.split()[-1])
+            if cipfacts.allowed(cell):
+                _, _, table, raw, meta = result
+                head = json.dumps(dict(arrays=table, size=len(raw), meta=meta)).encode("utf-8")
+                save(cell, "layer", cipfacts.layer_key(want), cipfacts.SIZE.pack(len(head)) + head + raw)
+        return result
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(roads, "_facts_store", store))
+        if inputs:
+            stack.enter_context(patch.object(roadwidth, "polygon_walls", walls))
+            stack.enter_context(patch.object(roadlayercache, "_prepare", layer))
+        yield
+
+
 def prepare(args):
     configure(args)
-    import npyguard  # noqa: F401
-    import numpy as np
     import blockworker
     import mapcells
     import pagesdata
     import plancache
-    import build_cip_plans
-
+    if len(args.bbox) != 4:
+        raise ValueError("expected S,W,N,E")
     cells = mapcells.cells_for_bbox(*args.bbox, max_cells=4096)
     if not cells:
         raise ValueError("empty region")
@@ -56,6 +115,16 @@ def prepare(args):
     state = blockworker._s
     if state.dem.cdn_release != args.release:
         raise ValueError("worker and requested elevation releases differ")
+    with record_facts(run, state.md, args.road_inputs):
+        return generate(args, state, run, cells)
+
+
+def generate(args, state, run, cells):
+    import build_cip_plans
+    import mapcells
+    import numpy as np
+    import plancache
+    import roads
     grader, _ = state.anchor(1, *cells[0].center())
     failed = {}
     for key in cells:
@@ -64,14 +133,31 @@ def prepare(args):
         lat, lon = np.meshgrid(np.linspace(s, n, 3), np.linspace(w, e, 3))
         try:
             grader.prepare(lat.ravel(), lon.ravel())
+            layer = state.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+            if layer is not None and len(layer):
+                for i in range(len(layer)):
+                    roads.level_ranges(layer, i)
+                for left in (False, True):
+                    roads.road_specs(layer, None, state.widths, left)
+                    roads.road_specs(layer, None, None, left)
         except Exception as exc:
             failed[str(key)] = type(exc).__name__
+    # Ask for entire grids through the normal decoder. Only the mirror's
+    # successful complete results can be exported, including at the edges.
+    for zoom in sorted(set(args.elevation_zoom)):
+        for xyz in mapcells.cells_for_bbox(*args.bbox, z=zoom, max_cells=4096):
+            try:
+                state.dem._load_marked(tuple(xyz))
+            except Exception as exc:
+                failed[f"dem/{xyz}"] = type(exc).__name__
     complete = sorted(p.stem for p in Path(plancache.frames_dir(str(run))).glob("*/*.npz")
                       if build_cip_plans.candidate(p) is not None)
     requested = {"%d_%d_%d" % tuple(k) for k in cells}
     with state.dem._lock:
         gaps = sorted(state.dem._missing_elevation)
-    return dict(run=str(run), requested=len(cells), complete=complete, missing=sorted(requested - set(complete)),
+    return dict(run=str(run), ground_filter=int(state.dem.ground_filter),
+                facts=len(list((run / "cip-facts").glob("*.bin"))),
+                requested=len(cells), complete=complete, missing=sorted(requested - set(complete)),
                 errors=failed, missing_elevation=["%d/%d/%d" % k for k in gaps], capped=len(gaps) == 4096)
 
 
@@ -83,4 +169,8 @@ if __name__ == "__main__":
     parser.add_argument("--build", required=True)
     parser.add_argument("--release", required=True, help="pinned Mapterhorn release")
     parser.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), required=True, help="S,W,N,E")
+    parser.add_argument("--road-inputs", action="store_true",
+                        help="also capture newly built joined roads and building walls (use a fresh seed)")
+    parser.add_argument("--elevation-zoom", type=int, choices=range(6, 17), action="append", default=[],
+                        help="also prepare all elevation grids at this zoom in the box (repeatable)")
     print(json.dumps(prepare(parser.parse_args()), indent=2))

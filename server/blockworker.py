@@ -182,7 +182,7 @@ class _State:
                      if self.grading and tunnellids.ON else None)
         self.widths = (roadwidthmod.RoadWidths(
             lambda key: md.cell(key, layers=("buildings",), kind="demand").layers.get("buildings"),
-            roadwidthmod.store_dir(cache_dir, md)).get
+            roadwidthmod.store_dir(cache_dir, md), md=md).get
             if road_widths and self.md is not None else None)
         self.surface = surfacemod.Surface(md) if surface else None
         if self.surface is not None:    # gas station forecourts painted asphalt (--gas-stations on)

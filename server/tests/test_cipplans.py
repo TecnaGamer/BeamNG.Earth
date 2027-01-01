@@ -79,6 +79,109 @@ class InstructionsTest(unittest.TestCase):
         path.write_bytes(fast._ef.f32_pack(heights))
         return source, path, heights
 
+    def fact_file(self, kind, key, data):
+        folder = self.run / "cip-facts"
+        folder.mkdir(exist_ok=True)
+        p = folder / f"14_4000_6000.{kind}.{key}.{hashlib.sha256(data).hexdigest()}.bin"
+        p.write_bytes(data)
+        return p
+
+    def test_facts_use_cell_build_and_original_key_and_reject_damage(self):
+        import cipfacts
+        import roads
+        src, _, _ = self.mirror()
+        folder = self.source.parent / "region"
+        f = SimpleNamespace(_bnge_cell=("14/4000/6000", "roads", "{}"),
+                            _bnge_cip_stamp="cip one 14/4000/6000")
+        with patch.object(revisit, "CACHE_DIR", str(folder)), patch.object(revisit, "ON", True):
+            key = roads._facts_key(f, "ranges", None)
+            identity = cipfacts.identity(f, key)
+            self.fact_file("ranges", identity, b'{"raw": [], "lvl": []}')
+            summary = build_cip_region.build([self.run], folder, src.cdn_release)
+            self.assertEqual(summary["facts"]["records"], 1)
+            self.assertEqual(roads._facts_load(f, "ranges", None), dict(raw=[], lvl=[]))
+            self.assertIsNone(cipfacts.lookup(str(folder), f, "different"))
+            f._bnge_cip_stamp = "cip two 14/4000/6000"
+            self.assertIsNone(cipfacts.lookup(str(folder), f, key))
+            f._bnge_cip_stamp = "cip one 14/4000/6000"
+            with patch.object(revisit, "namespace", return_value=("dec", 1)):
+                self.assertIsNone(cipfacts.lookup(str(folder), f, key))
+            path = folder / bakepack.SUBDIR / cipfacts.FILE
+            raw = path.read_bytes()
+            path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+            self.assertIsNone(cipfacts.lookup(str(folder), f, key))
+            self.assertFalse((folder / "revisit" / "packs").exists())
+
+    def test_packed_walls_replace_files_only_for_matching_source(self):
+        import cipfacts
+        import mapcells
+        import roadwidth
+        folder = self.source.parent / "region"
+        md = SimpleNamespace(cip=self.reader, release="2026", cache_dir=str(folder),
+                             layer_stamp=lambda key, layer: "cip one 14/4000/6000")
+        cell = mapcells.CellKey(*KEY)
+        key = cipfacts.walls_key(md, cell, md.layer_stamp(cell, "buildings"))
+        segs = np.array([[1, 2, 3, 4], [4, 5, 6, 7]], dtype="<f4")
+        self.fact_file("walls", key, segs.tobytes())
+        src, _, _ = self.mirror()
+        build_cip_region.build([self.run], folder, src.cdn_release)
+        width = roadwidth.RoadWidths(lambda c: self.fail("should be packed"),
+                                     roadwidth.store_dir(str(folder), md), md=md)
+        _, walls = width._walls(cell)
+        self.assertEqual(walls.segs.tobytes(), segs.tobytes())
+        self.assertFalse((folder / "roadwidth").exists())
+        md.release = "different"
+        self.assertIsNone(width._packed_walls(cell))
+
+    def test_layer_requires_neighbour_and_restores_fresh_arrays(self):
+        import cipfacts
+        import mapcells
+        import roadlayercache as rc
+        from test_roadlayercache import layer
+        folder = self.source.parent / "region"
+        want = "decoder-key"
+        md = SimpleNamespace(cache_dir=str(folder), _dec_stamp=lambda layer, cell: "cip one 14/4000/6001")
+        f = layer()
+        _, _, table, raw, meta = rc._prepare("", want, f, [("14/4000/6001", "cip one 14/4000/6001")])
+        head = json.dumps(dict(arrays=table, size=len(raw), meta=meta)).encode()
+        self.fact_file("layer", cipfacts.layer_key(want), cipfacts.SIZE.pack(len(head)) + head + raw)
+        src, _, _ = self.mirror()
+        build_cip_region.build([self.run], folder, src.cdn_release)
+        cell = mapcells.CellKey(*KEY)
+        got = cipfacts.layer(md, cell, want)
+        self.assertEqual(list(got.ids), list(f.ids))
+        got.ids[0] = "X"
+        self.assertEqual(list(cipfacts.layer(md, cell, want).ids), list(f.ids))
+        self.assertIsNone(cipfacts.layer(md, cell, "old"))
+        md._dec_stamp = lambda layer, cell: "changed"
+        self.assertIsNone(cipfacts.layer(md, cell, want))
+
+    def test_fact_conflict_fails_the_entire_export(self):
+        src, _, _ = self.mirror()
+        folder = self.source.parent / "region"
+        for data in (b"[]", b"{}"):
+            self.fact_file("specs", "a" * 64, data)
+        with self.assertRaisesRegex(ValueError, "conflicting road facts"):
+            build_cip_region.build([self.run], folder, src.cdn_release)
+        self.assertFalse(folder.exists())
+
+    def test_grid_coverage_requires_exact_zoom_and_ground_filter(self):
+        import mapcells
+        src, _, _ = self.mirror()
+        folder = self.source.parent / "region"
+        lat, lon = mapcells.CellKey(*KEY).center()
+        bbox = lat, lon, lat + .00001, lon + .00001
+        def build(z, filt):
+            return build_cip_region.build([self.run], folder, src.cdn_release, bbox=bbox,
+                                          require_complete=True, zooms=[z], ground_filter=filt)
+        for zoom, filt in ((14, 0), (15, 1)):
+            with self.assertRaisesRegex(ValueError, "elevation coverage incomplete"):
+                build(zoom, filt)
+            self.assertFalse(folder.exists())
+        result = build(14, 1)
+        check = result["coverage"]["elevation"]["zooms"]["14"]
+        self.assertEqual(check, dict(requested=1, missing=[]))
+
     def test_region_serves_exact_heights_without_creating_a_mirror(self):
         source, path, heights = self.mirror()
         folder = self.source.parent / "region"
