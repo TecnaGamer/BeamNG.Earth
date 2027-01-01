@@ -28,6 +28,13 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
    `--env NAME=VALUE` tries a server setting. `compare` says where floor, road or headroom was lost, gained or moved; for a
    change of the roads add `--drive`. [`pr`](#checking-a-pull-request) does all of it for a branch, from a map data pack.
 
+For drive captures with server counters, `report --json` includes process CPU seconds alongside the drive's writes
+when both endpoints were sampled. `missing_elevation` lists XYZ tiles from missing DEM errors in the server log.
+Counts include repeated mentions. Use the IDs to check offline coverage before interpreting missing roads or steps.
+For aligned active blocks, `compare` matches ground materials by name so a reordered palette is harmless.
+Holes and out-of-range IDs are excluded from the material count. Check for incomplete loads and late photo or pad
+revisions before attributing a difference to a cache change.
+
 **The world is a new player's.** The server gets the settings a player has who changed none: `start.py`'s own code puts
 the switches that are on by default into its environment and picks the map data's release, and the view distance (to the
 horizon), terrain and building detail, signs and road wear are read from `settings.lua`. The teleport's origin is on the
