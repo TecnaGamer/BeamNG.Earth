@@ -1510,20 +1510,22 @@ class SwapPhotoTest(unittest.TestCase):
 
     def test_a_photo_for_the_new_block_alone_that_ends_within_its_swap(self):
         """A late photo that waits for its own block (batch 7: _base_later's expected), done while the older entry is back in
-        hm: kept for the commit, for the photo's render has taken the block off the list."""
+        hm: it is dropped, but its render has taken the block off the list, so it is listed again."""
         m, key, new, names = self.m, self.m.begin((0, 0)), [], []
         m.weather(m.field_of(8, 0))
 
         def staged():
             self.assertIsNot(m.srv.hm[key], new[0])
             names.append(m.paint(key))
+            self.assertNotIn(key, m.srv.base_stale)
             m.late_photo(key, names[0], expected=new[0])
             self.assertNotEqual(m.mod[key], names[0], "not on the older block")
         m.swap(key, "committed", staged=staged, no_photo=True, done=lambda: new.append(m.srv.hm[key]))
         self.assertIs(m.srv.hm[key], new[0])
-        for fn, a in m.later[:]:
-            fn(*a)
-        self.shown_again(key, names[0])
+        self.assertEqual(m.later, [], "nothing that could come after a newer photo")
+        self.assertTrue(m.listed(key))
+        m.refresh(key)
+        self.shown_again(key, m.srv.hm[key]["base"])
 
     def test_a_late_photo_while_a_refresh_is_kept_after_a_swap_given_up(self):
         m, key = self.m, self.begin()

@@ -7350,10 +7350,9 @@ class Server:
                     if info is not None:       # the graded block has taken over
                         return
                 elif getattr(getattr(self, "anchors", {}).get(key[0]), "swap_gate", None) is not None:
-                    # (a version swap has the older entry back in hm until the mod's commit: then this photo's block is
-                    # there, or the swap was given up. Dropped here, the block kept its stand-in: its render has taken it
-                    # off base_stale)
-                    loop.call_later(0.25, apply, left)
+                    # (a version swap has the older entry back in hm until the mod's commit, and this photo's render has
+                    # taken the block off the list: on it again, so that base_refresh brings the photo then, in its order)
+                    self.base_stale.add(key)
                     return
                 elif left > 0 and key in self.hm_inflight:
                     loop.call_later(0.25, apply, left - 1)
