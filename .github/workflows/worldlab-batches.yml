@@ -1,0 +1,93 @@
+# The road drives of a landing without the game's PC: tools/worldlab on two commits at the places the batch's pull requests
+# name. It runs only on a push to this branch that changes this file or trial.py, reads the repository and writes nothing
+# to it. Green means "pass" alone: "could not judge" (exit status 2) is red like a new fault (1); the job's summary says which.
+name: worldlab batches
+
+on:
+  push:
+    branches: [claude/optimistic-ptolemy-3opsic]
+    paths: [.github/workflows/worldlab-batches.yml, tools/worldlab/trial.py]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worldlab-batches
+  cancel-in-progress: false
+
+env:
+  BNE_TELEMETRY: "off"
+  BNGE_TELEMETRY: "off"
+
+jobs:
+  place:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 6           # (the project's own tests need runners)
+      matrix:
+        # dev: b6b74e09f (native 746), b5: 471c3e17d (747), b6: db95cd459 (748), b7: b11b37e54 (749, holds 5 and 6)
+        include:
+          - { name: 1125-control, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b6b74e09f99341d9b418ffa630d1e6367da989d2, lat: "40.494217", lon: "-79.943085" }
+          - { name: 1125-b5-again, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: 471c3e17d5405f081c488d5b9983581c7bc94508, lat: "40.494217", lon: "-79.943085" }
+          - { name: 1125-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.494217", lon: "-79.943085" }
+          - { name: cincinnati-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "39.099485", lon: "-84.504250", known: "39.09879,-84.50643" }
+          - { name: los-angeles-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "34.038190", lon: "-118.273677" }
+          - { name: pittsburgh-west-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.437906", lon: "-80.013689" }
+          - { name: pittsburgh-1457-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.44474", lon: "-80.00073" }
+          - { name: malaga-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "36.718721", lon: "-4.590340" }
+          - { name: malaga-b7-standard, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "36.718721", lon: "-4.590340", roads: "--standard" }
+          - { name: madrid-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.47511", lon: "-3.68685" }
+          - { name: madrid-b7-standard, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.47511", lon: "-3.68685", roads: "--standard" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          path: lab
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          ref: ${{ matrix.base }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          ref: ${{ matrix.head }}
+          path: head
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7
+        with:
+          python-version: "3.12"
+      - name: Dependencies
+        run: |
+          cmp base/server/requirements.txt head/server/requirements.txt
+          python -m pip install -r head/server/requirements.txt
+      - name: Capture both, and judge
+        timeout-minutes: 105    # (the steps after it still run)
+        env:
+          LAT: ${{ matrix.lat }}
+          LON: ${{ matrix.lon }}
+          KNOWN: ${{ matrix.known }}
+          ROADS: ${{ matrix.roads }}
+        run: >-
+          mkdir -p results && python lab/tools/worldlab/trial.py run "$LAT" "$LON" "--known=$KNOWN" $ROADS
+          --base base --head head --work "$RUNNER_TEMP/trial" --out results
+      # (no captures, caches or map data: those are in RUNNER_TEMP. Only these kinds of file)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7
+        if: always()
+        with:
+          name: worldlab-${{ matrix.name }}
+          path: |
+            results/**/*.json
+            results/**/*.txt
+            results/**/*.log
+            results/**/*.png
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Verdict (0 pass, 1 new fault, 2 could not judge)
+        if: always()
+        shell: bash
+        run: |
+          python lab/tools/worldlab/trial.py summary --out results | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
