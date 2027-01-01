@@ -313,6 +313,7 @@ ENV_INVENTORY = {
     "BNGE_CIP_GROUND": (ROUTE, "staging: ordered road reads and photo correction after block caching"),
     "BNGE_CIP_DEFER_PHOTO": (ROUTE, "staging: scheduling the initial full photo"),
     "BNGE_CIP_PLANS": (ROUTE, "plancache: restore the identical complete planning inputs"),
+    "BNGE_CIP_ADAPTIVE": (ROUTE, "staging: cache admission and final photo material replay"),
     "BNGE_CIP_DRIVE": (ROUTE, "staging: distant mesh retention and retry timing only"),
     "BNGE_RANGE_MAP": (ROUTE, "rangeread: a worker keeps its blocks as their files' mappings or as copies, the same bytes"),
     "BNGE_LIVE_LATE": (ROUTE, "earthd build_roads_geo: which pool runs a live road rebuild (same job, same args)"),
@@ -466,6 +467,7 @@ IGNORED_UNREAD = {
 # block of an earlier one); none of the others.
 NEW_ROUTE = frozenset({"BNGE_CIP_BATCH", "BNGE_CIP_PACKS", "BNGE_CIP_DIRECT", "BNGE_CIP_OUTPUT",
                        "BNGE_CIP_REUSE", "BNGE_CIP_GROUND", "BNGE_CIP_DEFER_PHOTO", "BNGE_CIP_PLANS", "BNGE_CIP_DRIVE",
+                       "BNGE_CIP_ADAPTIVE",
                        "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_XPROC_WAITS",

@@ -203,6 +203,44 @@ class FarRestoreTest(unittest.TestCase):
                 blockworker.far_tile(*args)
             self.assertTrue(revisit.has(self.cache, "far", "other"))
 
+    def test_admission_is_local_and_never_duplicates_a_finished_tile(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        import earthd
+        import blockworker
+        a = earthd.Anchor(12, LAT0, LON0, g.EnuFrame(LAT0, LON0))
+        tile = ff.Tile(-1, 0, 0)
+        self.assertFalse(earthd._return_tile(a, tile))
+        a.returns.append((0., 0.))
+        self.assertTrue(earthd._return_tile(a, tile))
+        for i in range(20):
+            a.returns.append((5000., i * 384.))
+        self.assertFalse(earthd._return_tile(a, tile))
+        self.assertEqual(len(a.returns), 16)
+        state = SimpleNamespace(cache_dir=self.cache, md=SimpleNamespace(cip=object(), versions=lambda: {}))
+        tex = {"path": self.tex_src, "px": self.PX, "chain": ["usgs"], "tone": 1.0,
+               "leaf_on": True, "season_mode": "auto", "keep_fin": len(self.NAME), "moving": True}
+        args = 1, LAT0, LON0, tile, 14, None, 13, False, self.LAYOUT, tex
+        with (mock.patch.object(blockworker, "_s", state),
+              mock.patch.object(blockworker, "_far_tile_key", return_value="drive"),
+              mock.patch.object(blockworker, "_far_tile", return_value=(self.built, (850, {"usgs": 3}))),
+              mock.patch.object(blockworker.staging, "ADAPTIVE", True),
+              mock.patch.object(blockworker, "_keep_fin", return_value=None) as keep,
+              mock.patch.object(blockworker, "_built_blob", side_effect=AssertionError("duplicate NPZ"))):
+            for warm, elapsed, expected in [(False, 0, 0), (False, blockworker.FAR_EXPENSIVE_NS, 1), (True, 0, 1)]:
+                tex["returning"] = warm
+                keep.reset_mock()
+                with mock.patch.object(blockworker.time, "thread_time_ns", side_effect=[0, elapsed]):
+                    self.assertIs(blockworker.far_tile(*args)[0], self.built)
+                self.assertEqual(keep.call_count, expected)
+            def short(*args):
+                revisit.fault(here=True)
+                return self.built, (850, {})
+            keep.reset_mock()
+            with mock.patch.object(blockworker, "_far_tile", side_effect=short):
+                blockworker.far_tile(*args)
+            keep.assert_not_called()
+
     def test_motion_reads_existing_tiles_without_populating_new_anchor_entries(self):
         import blockworker
         from types import SimpleNamespace

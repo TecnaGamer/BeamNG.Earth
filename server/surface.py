@@ -1735,7 +1735,42 @@ def photo_revision(out_dir, info, names, rgb):
     return names[1], layers, changes[0]
 
 
+class ClassifiedPhoto:
+    """On a revisit, the display photo and its pre-JPEG material decisions."""
+
+    def __init__(self, rgb, classes):
+        self.rgb, self.classes = rgb, classes
+
+
+def photo_classes(rgb, n):
+    """Pack two independent one-bit planes using the production Rust classifier.
+    Candidates come from the current terrain, which may have new roads or pads."""
+    local = np.arange(256, dtype=np.uint8)
+    layer = np.empty((n, n), np.uint8)
+    out = []
+    for src in (LAWN, SNOW):
+        layer.fill(src)
+        _photo_changes(layer, local, rgb)
+        out.append(np.packbits(layer != src).tobytes())
+    return b"".join(out)
+
+
 def _photo_changes(lay, to_local, rgb):
+    if isinstance(rgb, ClassifiedPhoto):
+        plane = (lay.size + 7) // 8
+        if isinstance(rgb.classes, bytes) and len(rgb.classes) == 2 * plane:
+            count = 0
+            for pos, (src, dst) in enumerate(((LAWN, DIRT), (SNOW, LOOSE))):
+                if to_local[dst] == heightmap.TER_HOLE or not np.any(lay == src):
+                    continue
+                bits = np.frombuffer(rgb.classes, np.uint8, count=plane, offset=pos * plane)
+                change = np.unpackbits(bits, count=lay.size).view(bool).reshape(lay.shape)
+                change &= lay == src
+                count += int(np.count_nonzero(change))
+                lay[change] = dst
+            return (count, to_local[lay].tobytes(), bytes((LAWN, DIRT, SNOW, LOOSE))) if count else None
+        rgb = rgb.rgb
+
     return _surface_kernel().surface_photo(lay, to_local, rgb, (LAWN, DIRT, SNOW, LOOSE), heightmap.TER_HOLE,
                                            (LAWN_GREEN, SNOW_BRIGHT, SNOW_GREY))
 

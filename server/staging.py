@@ -22,7 +22,8 @@ import fast
 _native = fast.native(557, "session file staging")
 STAGING = "beamngEarth_staging"
 REUSE = os.environ.get("BNGE_CIP_REUSE") == "1"
-DRIVE = os.environ.get("BNGE_CIP_DRIVE") == "1"
+ADAPTIVE = os.environ.get("BNGE_CIP_ADAPTIVE") == "1"
+DRIVE = ADAPTIVE or os.environ.get("BNGE_CIP_DRIVE") == "1"
 GROUND = os.environ.get("BNGE_CIP_GROUND") == "1"
 DEFER_PHOTO = os.environ.get("BNGE_CIP_DEFER_PHOTO") == "1"
 SWEEP_AGE_S = 3600

@@ -762,7 +762,7 @@ def _read_warm_board(path):
             _take_warm(*got)
 
 
-def _warm_next(want, read_only):
+def _warm_next(want, read_only, retry=None):
     """The next (grader, cell) of want for _warm_loop, or None. The cells not in this process's memory yet: one whose
     plans are in the run's plan cache is read; one that is not is planned here, unless read_only (the requested
     blocks' process while it builds a block and the prefetch lane's plans them: Server.warm_roads; idle between two
@@ -775,12 +775,17 @@ def _warm_next(want, read_only):
         sh = getattr(g, "shared", None)
         has = getattr(sh, "has", None)
         busy = getattr(sh, "busy", None)
+        # Back off only speculative generation. A plan completed by a different
+        # process can still be read immediately, as can a direct block request.
+        held = retry and retry.get((id(g), k), 0.) > time.monotonic()
         if has is None or busy is None:     # (no plan cache of a run: planned here, as before)
+            if held:
+                continue
             return g, k
         try:
             if has(k):
                 return g, k
-            if not read_only and not busy(k):
+            if not held and not read_only and not busy(k):
                 return g, k
         except Exception:
             return g, k
@@ -790,6 +795,7 @@ def _warm_next(want, read_only):
 def _warm_loop():
     # (its own cancel check: the process-wide one is the running job's, of a place a teleport may have left)
     xproc.set_thread_cancel(lambda: False)
+    retry = {}
     while True:
         with _s.cv:
             job = None
@@ -797,7 +803,7 @@ def _warm_loop():
                 # (none beside a first block's cell being planned in this process, plan_first: the two would share
                 # one interpreter lock, and the block waits for that cell)
                 job = None if _FIRST[0] > 0 else \
-                    _warm_next(_s.want, getattr(_s, "warm_read_only", False) and _BUILDING[0] > 0)
+                    _warm_next(_s.want, getattr(_s, "warm_read_only", False) and _BUILDING[0] > 0, retry)
                 if job is None:
                     # (the cells other processes are planning now are looked at again: no pose may come to say so)
                     # ... nor that this process's block is built: the cells left are planned here then)
@@ -810,7 +816,12 @@ def _warm_loop():
             log.debug("road plans ahead for %s: abandoned (a teleport left its place)", job[1])
             with _s.cv:
                 _s.want = [w for w in _s.want if w[1] != job[1]]
-        except Exception:
+        except Exception as exc:
+            if staging.ADAPTIVE and isinstance(exc, demmod.DemUnavailable):
+                # A pose can immediately requeue this cell. Keep no failure on disk.
+                if len(retry) >= 64:
+                    retry.pop(next(iter(retry)))
+                retry[id(job[0]), job[1]] = time.monotonic() + 5.
             log.exception("road plans ahead for %s", job[1])
             with _s.cv:
                 _s.want = [w for w in _s.want if w[1] != job[1]]
@@ -5657,6 +5668,11 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
     return rgb, used, pending
 
 
+# CPU on the rendering thread, excluding time blocked on downloads, other
+# workers and the scheduler. Timing affects admission only, never a cache key.
+FAR_EXPENSIVE_NS = 30_000_000
+
+
 def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     """far_geometry and the tile's texture here, written to tex["path"] (the server without its imagery analyses:
     de-shadow and colour match off, a small machine). The texture from the imagery tiles on disk alone, the server's
@@ -5684,9 +5700,13 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
         if not quick and not moving:
             _keep_fin(k, built, tex, mask_here, got, lat, lon, revisit.taken(built.revisit_faults))
         return built, got
+    adaptive = moving and staging.ADAPTIVE and not quick
+    started = time.thread_time_ns() if adaptive else 0
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         built, got = _far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask)
     mask_here = getattr(built, "road_mask", None)       # (the render's own mask: _far_tile_, put_road_mask)
+    if adaptive and (tex.get("returning") or time.thread_time_ns() - started >= FAR_EXPENSIVE_NS):
+        moving = False
     if got is not None and revisit.ON and f0.complete and not quick and not moving:
         try:
             import cip
@@ -5699,12 +5719,16 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
             # a lone tile), retain the ordinary per-tile cache for next time.
             direct = (cip.DIRECT and tex.get("keep_fin")
                       and getattr(getattr(_s, "md", None), "cip", None) is not None)
-            if direct:
+            if direct or adaptive:
                 try:
                     if _keep_fin(k, built, tex, mask_here, got, lat, lon, f0, where=where):
                         return built, got
                 except Exception as e:
                     log.debug("revisit: finished shape unavailable: %s", e)
+            if adaptive:
+                # A bulk entry may already exist (e.g. a lone tile). Never
+                # promote the same tile a second time as a per-tile NPZ.
+                return built, got
             blob, meta = _built_blob(built)
             blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}
             if mask_here is not None:

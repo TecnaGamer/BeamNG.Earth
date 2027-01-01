@@ -80,6 +80,47 @@ class BasePhotoRevisitTest(unittest.TestCase):
                 with Image.open(out) as got, Image.open(io.BytesIO(original)) as before:
                     self.assertEqual(got.tobytes(), before.tobytes())
 
+    @mock.patch.object(terraincache, "PHOTO_EXT", ".jpg")
+    @mock.patch.object(terraincache, "PHOTO_PNG", False)
+    def test_adaptive_revisit_replays_pre_jpeg_decisions_on_current_materials(self):
+        import surface
+        srv = fake_server(self.tmp.name, 128)
+        srv.layout.block = 63   # exercise padding at the end of each bit plane
+        a = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        rgb = np.random.default_rng(22).integers(135, 215, (128, 128, 3), dtype=np.uint8)
+        name = painted(srv, a, 0., 384., rgb)
+        with mock.patch.object(earthd.staging, "ADAPTIVE", False):
+            old = srv.base_revisit_key(a, 0., 384.)
+        srv._base_kept(a, 0., 384., ())
+        photo = []
+        with mock.patch.object(earthd.staging, "ADAPTIVE", True):
+            bk = srv.base_revisit_key(a, 0., 384.)
+            self.assertNotEqual(old, bk)
+            srv._base_keep(a, 0., 384., bk, name, (revisit.Build(),), rgb=rgb)
+            self.assertIsNone(revisit.load(srv.cache_dir, "basephoto", old))
+            self.assertIsNotNone(srv._base_revisited(a, 0., 384., bk, photo, rev=1))
+        restored = photo[0]
+        self.assertEqual(len(restored.classes), 2 * ((63 * 63 + 7) // 8))
+        # A different road layout on a return visit must keep its asphalt, holes
+        # and native dirt, even if the previous block had a lawn there.
+        lay = np.resize(np.array([surface.LAWN, surface.SNOW, surface.DIRT, surface.LOOSE,
+                                  surface.ASPHALT, 255], np.uint8), (63, 63))
+        def apply(source, missing=False):
+            local = np.arange(256, dtype=np.uint8)
+            if missing:
+                local[surface.DIRT] = 255
+            grid = lay.copy()
+            return surface._photo_changes(grid, local, source), grid.tobytes()
+        self.assertNotEqual(apply(rgb), apply(restored.rgb))
+        for missing in (True, False):
+            self.assertEqual(apply(rgb, missing), apply(restored, missing))
+        truncated = surface.ClassifiedPhoto(restored.rgb, restored.classes[:-1])
+        self.assertEqual(apply(truncated), apply(restored.rgb))
+        with mock.patch.object(earthd.staging, "ADAPTIVE", False):
+            legacy = []
+            self.assertIsNotNone(srv._base_revisited(a, 0., 384., bk, legacy, rev=2))
+            np.testing.assert_array_equal(legacy[0], restored.rgb)
+
     def test_compact_pack_restores_the_exact_dds_after_opt_out(self):
         from pathlib import Path
         srv = fake_server(self.tmp.name, 1024)

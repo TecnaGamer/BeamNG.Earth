@@ -1452,6 +1452,27 @@ class ReportTest(Base):
         self.assertNotIn("drive", report.write_counts([point(5, 200), point(15, 140)], drive))
         self.assertEqual(report.write_counts([{"t": 5}], drive), {})
 
+    def test_motion_cpu_and_missing_elevation(self):
+        usage = [dict(t=i, write_bytes=0, cancelled_write_bytes=0, syscw=0, wchar=0, cpu_s=i*2)
+                 for i in (1, 2, 4, 6)]
+        drive = dict(started_s=2, seconds=2)
+        self.assertEqual(report.write_counts(usage, drive)["drive"]["cpu_s"], 4)
+        usage[2]["cpu_s"] = 1
+        self.assertNotIn("cpu_s", report.write_counts(usage, drive)["drive"])
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(report.missing_elevation(tmp), {})
+            with open(os.path.join(tmp, "server.log"), "w") as f:
+                f.write("dem.DemUnavailable: DEM tile 5/12/3: offline\n" * 2)
+                f.write("DemUnavailable: DEM tile 5/32/3: invalid\n")
+            self.assertEqual(report.missing_elevation(tmp), {"5/12/3": 2})
+
+    def test_ground_materials_use_names_and_skip_holes(self):
+        a = SimpleNamespace(ground=np.array([[0, 1, 255, 0]], np.uint8), materials=["grass", "dirt"])
+        b = SimpleNamespace(ground=np.array([[1, 0, 0, 0]], np.uint8), materials=["dirt", "grass"])
+        self.assertEqual(report.material_delta(a, b), {"changed": 1, "compared": 3})
+        b.ground = None
+        self.assertIsNone(report.material_delta(a, b))
+
     def test_sent_again_unchanged(self):
         w = self.sound()
         key, skin = centre_key(), {"road": (sheet(4, material="asphalt"), (0, 0, Z + 0.02))}

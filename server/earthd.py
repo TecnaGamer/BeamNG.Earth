@@ -614,6 +614,9 @@ def global_edge(z, x, y):
 # 6: the rim colours carried inside the photo (terraincache.write_photo).
 # 7: 5 was used for two outputs (the repaired colours, and PR #2250's own, which also had 6): above both
 BASE_PHOTO_VERSION = 7
+# Extra format part only for adaptive JPEGs. An unclassified hit would
+# otherwise hide the original RGB forever when switching retention modes.
+BASE_CLASSES_VERSION = 1
 # The road paint's compatibility part of a kept base photo's key (tq340, Codex r340dry P2 #3): the ordinary key already
 # changes with the code (code_key: surface.py, paintlist.py, the native module), but the opt-in stale revisit
 # (BNE_STALE_REVISIT=on) looks up an older generation's photo under its code and the SAME other parts, and could show a
@@ -1185,6 +1188,14 @@ class Anchor:
     stale_held: bool = False                       # a swap was given up: the older version stays for this anchor
     swap_gate: object = None                       # an asyncio.Event while a swap runs: block requests wait for it
     ramp: bool = False                             # a teleport's: its far field coarse first (FIRST_RAMP)
+    # Successful photo restores, not merely requests. The photo cache carries
+    # the history across sessions. Only this small spatial window lives in RAM.
+    returns: deque = field(default_factory=lambda: deque(maxlen=16), compare=False, repr=False)
+
+
+def _return_tile(anchor, tile):
+    """A repeat visit near this tile. Never infer the whole route from a warm spawn."""
+    return any(tile.distance(x, y) <= 1024. for x, y in tuple(getattr(anchor, "returns", ())))
 
 
 class CanopyLater:
@@ -6324,7 +6335,8 @@ class Server:
             Server._base_snow_note(self, name, gen0)
         if bk is not None and name is not None:
             self._base_keep(anchor, cx, cy, bk, name, (f0,),
-                            (photo[-1], canopies[-1]) if canopies and canopies[-1] is not None and photo else None)
+                            (photo[-1], canopies[-1]) if canopies and canopies[-1] is not None and photo else None,
+                            rgb=photo[-1] if photo else None)
         return name, photo, time.perf_counter() - t1, snow
 
     # A block's finished base photo kept in the revisit cache (kind "basephoto": the photo file and the game's packed
@@ -6343,9 +6355,11 @@ class Server:
         if not revisitmod.ON or im is None or not hasattr(im, "chain") or not hasattr(anchor, "lat"):
             return None
         try:
+            classified = staging.ADAPTIVE and terraincache.PHOTO_EXT == ".jpg"
             return revisitmod.key("basephoto", *revisitmod.frame_parts(anchor.lat, anchor.lon), float(cx),
                                   float(cy), ("v", BASE_PHOTO_VERSION, BASE_SHIFT_M), self.layout.block,
                                   heightmap.SQUARE, BASE_RENDER_PX, self.base_px,
+                                  *((("classes", BASE_CLASSES_VERSION),) if classified else ()),
                                   BASE_AO, imagerymod.place_chain([s.name for s in im.chain], anchor.lat, anchor.lon,
                                                                   imagerymod.box_reach_deg(cx, cy, self.layout.block)),
                                   self.tone, im.leaf_on,
@@ -6634,6 +6648,9 @@ class Server:
                 # (its inputs changed while it was read: a road tile brought a pad near it, pads_stale's mark cleared
                 # by _base_revisited; painted again, base_refresh. The Codex review, round 2)
                 self.base_stale.add((aid, cx, cy))
+            if (staging.ADAPTIVE and name is not None and hasattr(anchor, "returns")
+                    and (aid, cx, cy) not in self.base_stale):
+                anchor.returns.append((cx, cy))
             return name, bk
 
     def base_kept(self, anchor, cx, cy):
@@ -6687,7 +6704,10 @@ class Server:
         key = (anchor.id, cx, cy)           # (final when kept: nothing to render again, base_refresh)
         self.base_pending[key] = frozenset()
         self.base_stale.discard(key)
-        photo.append(rgb)
+        # A JPEG is sufficient for previews. Classifying its decoded pixels
+        # again, however, flips samples near the green and snow thresholds.
+        classes = blobs.get("classes.v1") if staging.ADAPTIVE else None
+        photo.append(surfacemod.ClassifiedPhoto(rgb, classes) if classes is not None else rgb)
         with self.base_lock:    # (the stand-ins of the blocks after it take its overlap, as write_base's)
             self.recent_full.append((anchor.id, cx, cy, rgb, canopy))
         log.info("base photo %s from the revisit cache", (anchor.id, cx, cy))
@@ -6727,7 +6747,7 @@ class Server:
             log.debug("revisit: canopy version: %s: %s", type(e).__name__, e)
             return None
 
-    def _base_keep(self, anchor, cx, cy, bk, name, f0, canopy=None):
+    def _base_keep(self, anchor, cx, cy, bk, name, f0, canopy=None, rgb=None):
         """The block's photo just made kept in the revisit cache when it is final (see base_revisit_key); canopy:
         (its rgb, its canopy version) (write_base canopy_out), kept with it."""
         key = (anchor.id, cx, cy)
@@ -6753,6 +6773,8 @@ class Server:
                 blobs.update(Server._canopy_blobs(*canopy))
             except Exception as e:      # (kept without it: its stand-ins unfaded)
                 log.debug("revisit: canopy version of %s: %s: %s", key, type(e).__name__, e)
+        if staging.ADAPTIVE and rgb is not None and terraincache.PHOTO_EXT == ".jpg":
+            blobs["classes.v1"] = surfacemod.photo_classes(rgb, self.layout.block)
         revisitmod.store(self.cache_dir, "basephoto", bk, blobs)
 
     def _base_elsewhere(self, anchor, cx, cy, pool, photo, plain=False, rev=0, canopy_out=None, snow=SNOW_LIVE):
@@ -6954,7 +6976,7 @@ class Server:
                 info["stages"]["baseWait"] = time.perf_counter() - t1
                 info["stages"]["baseLater"] = 1.0
                 key = (anchor.id, cx, cy)
-                if (staging.GROUND or plancachemod.CIP_PLANS) and info.get("ter") and info.get("layers"):
+                if (staging.GROUND or staging.ADAPTIVE or plancachemod.CIP_PLANS) and info.get("ter") and info.get("layers"):
                     # The same first photo can serve the provisional and graded
                     # builds. Only its graded callback may correct materials.
                     base.add_done_callback(lambda f: self._base_later(key, f, expected=info))
@@ -6971,7 +6993,7 @@ class Server:
                 self.base_stale.add((anchor.id, cx, cy))
                 self.base_skipped.add((anchor.id, cx, cy))
                 self.quick_pool.submit(self._quick_later, anchor, cx, cy)
-            remember = (staging.GROUND or plancachemod.CIP_PLANS) and not info.get("provisional")
+            remember = (staging.GROUND or staging.ADAPTIVE or plancachemod.CIP_PLANS) and not info.get("provisional")
             prepared = "_terrain" in info and surfacemod.finish_terrain(
                 self.out_dir, info, photo[0] if photo else None, remember=remember)
             if photo and info.get("layers") and info.get("ter"):
@@ -8644,6 +8666,8 @@ class Server:
                     tex["keep_fin"] = self.fin_name_len()
                     if staging.DRIVE and not quick and getattr(self, "speed", 0.) > 2.0:
                         tex["moving"] = True
+                        if staging.ADAPTIVE:
+                            tex["returning"] = _return_tile(anchor, tile)
                 if raw_quick:
                     tex["quick"] = quick        # (driving: every photo, fetched first if missing; the map: what is there)
                 elif quick:     # (the 3D map: what is on disk now, the slow hosts' photos downloaded meanwhile)
@@ -14027,10 +14051,11 @@ class Connection:
                 Connection._base_backoff_after(self, key, anchor, info, not kept and ready and not snowed
                                                and after is not None and after == before, gen0, pick)
                 if bk is not None:          # (the place's final photo: a later visit's first takes it, revisit)
-                    await self.loop.run_in_executor(s.hm_pool, s._base_keep, anchor, key[1], key[2], bk, name, f0)
+                    await self.loop.run_in_executor(s.hm_pool, functools.partial(
+                        s._base_keep, anchor, key[1], key[2], bk, name, f0, rgb=photo[-1] if photo else None))
                 # The original photo may have been skipped or only a partial render.
                 # Use the final full-resolution RGB before JPEG quantisation.
-                if ((staging.GROUND or plancachemod.CIP_PLANS) and photo and snow is None and not snowed
+                if ((staging.GROUND or staging.ADAPTIVE or plancachemod.CIP_PLANS) and photo and snow is None and not snowed
                         and info is pick["info"] and info.get("ter") and info.get("layers")
                         and not info.get("provisional") and not after and info.get("base") == name):
                     s._photo_revision(key, info, photo[-1])

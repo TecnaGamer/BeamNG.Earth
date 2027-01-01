@@ -5,6 +5,7 @@ import glob
 import json
 import math
 import os
+import re
 
 import numpy as np
 
@@ -154,12 +155,35 @@ def write_counts(usage, drive):
         if (abs(a["t"] - start) <= 1.5 and abs(b["t"] - end) <= 1.5 and a["t"] < b["t"]
                 and all(b[k] >= a[k] for k in keys)):
             stats["drive"] = {"from_s": a["t"], "to_s": b["t"], **{k: b[k] - a[k] for k in keys}}
+            if "cpu_s" in a and "cpu_s" in b and b["cpu_s"] >= a["cpu_s"]:
+                stats["drive"]["cpu_s"] = _r(b["cpu_s"] - a["cpu_s"])
     return stats
+
+
+def missing_elevation(path):
+    """Distinct XYZs needed to repair a test fixture. Counts are log
+    mentions, including retries, not counts of failed network requests."""
+    pattern = re.compile(r"DemUnavailable.*?DEM tile (\d{1,2})/(\d{1,8})/(\d{1,8}):")
+    missing = collections.Counter()
+    try:
+        with open(os.path.join(path, "server.log"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                match = pattern.search(line)
+                if match:
+                    z, x, y = map(int, match.groups())
+                    if z <= 24 and max(x, y) < (1 << z):
+                        missing[f"{z}/{x}/{y}"] += 1
+    except OSError:
+        pass
+    return dict(missing.most_common())
 
 
 def server(cap):
     """The server's side: CPU, memory, its jobs by kind, waits and downloads (usage.jsonl, jobtrace/)."""
     out = {}
+    missing = missing_elevation(cap.path)
+    if missing:
+        out["missing_elevation"] = missing
     usage = _lines(os.path.join(cap.path, "usage.jsonl"))
     if usage:
         writes = write_counts(usage, cap.meta.get("drive", {}))
@@ -283,6 +307,12 @@ def text(r):
             if counts:
                 L.append(f"writes {scope}  {counts['write_bytes'] / 1e6:.2f} MB charged, "
                          f"{counts['cancelled_write_bytes'] / 1e6:.2f} MB cancelled, {counts['syscw']} write calls")
+        if "cpu_s" in w.get("drive", {}):
+            L.append(f"server CPU while driving: {w['drive']['cpu_s']} s")
+    if s.get("missing_elevation"):
+        missing = s["missing_elevation"]
+        L.append(f"missing elevation: {len(missing)} tiles (log mentions including retries): "
+                 + ", ".join(f"{k} ({n})" for k, n in list(missing.items())[:10]))
     if s.get("jobs"):
         L.append(f"{'job':<22}{'n':>5}{'median':>8}{'p95':>8}{'wall s':>9}{'cpu s':>8}{'plan wait':>10}")
         for k, v in list(s["jobs"].items())[:10]:
@@ -308,6 +338,26 @@ def objects(scene):
         if not isinstance(s, str):
             objs[o.id] = (o, s, o.box(scene))
     return objs, {r.id: r for r in scene.rows}
+
+
+def material_delta(a, b):
+    """Match material names, since a block's local palette can change order.
+    Holes and invalid IDs have no ground to compare."""
+    x, y = a.ground, b.ground
+    if (x is None or y is None or x.shape != y.shape or not a.materials or not b.materials
+            or x.dtype != np.uint8 or y.dtype != np.uint8):
+        return None
+    # Histogram of the pairs of local byte IDs. Do not expand names per sample.
+    counts = np.bincount((x.astype(np.uint16) * 256 + y).ravel(), minlength=65536).reshape(256, 256)
+    total = changed = 0
+    for i, j in zip(*np.nonzero(counts)):
+        if i >= len(a.materials) or j >= len(b.materials) or scenemod.TER_HOLE in (i, j):
+            continue
+        n = int(counts[i, j])
+        total += n
+        if a.materials[i] != b.materials[j]:
+            changed += n
+    return {"compared": total, "changed": changed}
 
 
 def compare(a, b, scenes=None):
@@ -361,6 +411,10 @@ def compare(a, b, scenes=None):
                           "mean_abs_m": _r(np.abs(d).mean(), 4)}
         ha, hb = (set(zip(*(v.tolist() for v in s.block.opened))) for s in (sa, sb))
         out["terrain"]["changed_holes"] = len(ha ^ hb)
+        if sa.block.s == sb.block.s:
+            materials = material_delta(sa.block, sb.block)
+            if materials is not None:
+                out["terrain"]["materials"] = materials
     out["unsettled"] = [n for n, c in (("a", a), ("b", b)) if not c.meta.get("settled")]
     out["settings"], out["experimental"] = ([c.meta.get(k) for c in (a, b)] for k in ("settings", "experimental"))
     out["map_release"] = [c.meta.get("map_release") for c in (a, b)]
@@ -388,6 +442,8 @@ def differences(a, b):
         out.append("the terrain block")
     elif t["changed_samples"] or t["changed_holes"]:
         out.append(f"{t['changed_samples']} heights and {t['changed_holes']} holes of the terrain block")
+    if t and t.get("materials", {}).get("changed"):
+        out.append(f"{t['materials']['changed']} ground materials")
     # and the last message of every kind and tile, with its files: the ground's photo and paint, water, the road graph, deck
     # spans, turbines, whatever else a later server sends
     la, lb = ({(r["m"].get("type"), str(r["m"].get("key"))): r for r in c.records if r["d"] == "in"} for c in (a, b))
@@ -464,6 +520,9 @@ def compare_text(d):
         t = d["terrain"]
         L.append(f"terrain block: {t['changed_samples']} samples changed, the most {t['max_m']} m at {t['at'][0]}, {t['at'][1]}; "
                  f"{t['changed_holes']} squares opened or closed")
+        if "materials" in t:
+            m = t["materials"]
+            L.append(f"ground materials: {m['changed']} changed of {m['compared']} comparable samples")
     for k, (x, y) in d["made_with"].items():
         if isinstance(x, dict) and isinstance(y, dict):
             x, y = ({n: v for n, v in p.items() if q.get(n) != v} for p, q in ((x, y), (y, x)))
