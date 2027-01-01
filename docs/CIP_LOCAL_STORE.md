@@ -822,3 +822,80 @@ All shared road surface descriptions matched. On the control first visit the blo
 At 97 s the first-visit terrain views matched across versions. At 203 s the control first visit was still missing the terrain delivery for (0, 896), so even the height render differed despite equal final heights. The return terrain views matched across versions at 87, 97 and 203 s. The new first and return arrival terrain views matched, while their full scenes differed at 60,769 of 360,000 pixels. Buildings and other streamed objects arrived at different times. WorldLab still flagged edge steps over 75 cm at 45 of 504 samples, nine low road surfaces on the new first visit and eleven on return, plus two high surfaces without a deck on each visit. There is no demonstrated improvement in surveyed road accuracy.
 
 The next performance targets are stalls during first-ground scheduling and expensive road item and marking work. Of 29 shared return tiles with detailed timings in both logs, logged content and surface CPU together fell from 251.1 to 217.8 s. On 24 shared cold tiles it rose from 303.2 to 312.3 s. These partial timings exclude other jobs. Keep this experiment opt-in. These offline results do not justify replacing live sources, deploying the pack to the CDN or assuming the same performance in BeamNG.
+
+## Road preparation, shared meshes and texture reuse
+
+### Which waits changed
+
+The event loop used to take the workers' admission lock on each road lookahead. Waiting workers contend for that lock while the first ground is being graded. Lookahead now reads its own anchor's published start time, release marker and immutable set of cells without taking the condition. The filter expires at the same deadline. A concurrent release may defer extra speculative cells to the next pose. Jobs still take the lock for admission and completion. This applies to all first-ground lookahead. A test keeps the condition locked while a second thread requests the filtered cells, then checks expiry and release.
+
+Road tile build time is a separate measurement. A 90-second tile warning includes queue time and may occur while the event loop is responding normally. The measurements below keep those warnings separate from event loop stalls over two seconds.
+
+### What the local cache now shares
+
+Enable both `BNGE_CIP_REUSE=1` and `BNGE_CIP_ADAPTIVE=1` for the following changes.
+
+* A complete, cacheable road or road surface record can keep up to twelve large generated CDAE or DDS files beside the pack. Eligible sizes run from 32 KiB through 32 MiB. The pack contains the names, lengths and SHA-256 digests instead of a second copy of the payloads. Small files, the tile manifest and draping inputs stay in the pack. The local files use numbered names based on the cache key and count against the existing eviction budget. Uncompressed files can take more retained space than their packed form.
+* On restore the reader checks every file before exposing the record. A missing, damaged or replaced asset is a miss. Publication checks the staged link against the verified bytes, including if the cache entry changed after lookup. The game keeps ordinary paths and slot leases. Updates replace files atomically, preserving existing links. A private road surface can also supply its immutable, content-named file after any deck adjustment. A volume without links falls back to ordinary writes. No path from a regional download supplies a hard link.
+* Old packed records still load. Disabling reuse leaves the reader able to restore new records through ordinary byte writes. Earlier readers look for the named side files, which are absent on numbered records, and rebuild on a miss. No change to the mod, protocol, public CDN or manual cache migration.
+* For a repeated terrain texture, a process keeps at most 32 paths and digests. The lookup includes the directory, pixels with ambient occlusion, dimensions, mip sharpening and, when applicable, canopy pixels, scale and fade distances. The staged BC7 file must still match the expected length and digest. Otherwise the encoder runs. Only the DDS timestamp moves. A game-visible source photo must never become newer than its pack. The existing persistent DDS cache and distant texture links remain separate.
+
+In adaptive mode, a request arriving while new ground masks are being computed gets the earlier photo with its terrain. A failed correction restores the previous photo and marks the block for retry. A pending full repaint can coexist with a correction of the still-visible revision. Completion checks the identity of the block and its files before changing them. A new photo can supersede a pending one without exposing the intermediate photo with stale masks.
+
+### Isolated file and texture measurements
+
+On the same Linux machine, replayed 212 actual meshes from 55 tile and surface messages from the previous Manhattan capture. Each pass read the same payloads into a fresh output directory. File reads for comparison and output cleanup fell outside timing. Checked every result against the original bytes. The new path linked 159 files (35,058,779 bytes). Median process counters over ten alternating pairs without other test jobs were as follows.
+
+| Mesh restore and publication | Packed | With sharing |
+| --- | ---: | ---: |
+| CPU ms | 158.30 | 151.54 |
+| Elapsed ms | 159.29 | 152.17 |
+| Gross write bytes | 36,433,920 | 1,028,096 |
+| Write calls | 212 | 53 |
+
+The earlier six pairs with competing jobs gave 123.64 vs 160.05 CPU ms and a similar write reduction. The CPU result varied considerably. The test isolates publication and excludes generating roads and populating the cache.
+
+A second test kept a 2048-pixel terrain texture, then requested identical pixels under different VFS names. All bytes matched. Four alternating pairs measured 555.30 vs 29.37 median CPU ms, 216.22 vs 29.37 elapsed ms and 5,595,136 vs zero gross write bytes. This measures an exact repeat. A new or changed image still needs an encode and pays for the input hash.
+
+### WorldLab with shared meshes in Lower Manhattan
+
+Used the two earlier captures at `c29d59b` as controls. Repeated the same offline high-resolution LiDAR route once per visit with the new code on the shared four-core Linux host. The first visit started with the local sources and installed pilot, then the server restarted with the generated cache. All four captures prefetched 16 LiDAR tiles. Settings were `--quick --steady --offline --setting maxRamGb=6 --setting viewDistanceKm=3 --drive-at 100 --drive 65 --speed 11 --heading 28 --timeout 360` from 40.7111, -74.0044 with pinning and 3DMR off. Enabled BATCH, PACKS, DIRECT, OUTPUT, REUSE, PLANS, ADAPTIVE and ELEVATION under BNGE_CIP. Each capture stopped at about 285 s before settling. Timings include background work and gaps in offline coverage. No test suites or pack preparation ran during these captures. To preserve disk headroom, some identical blobs from completed captures were hard-linked after byte and digest checks during the return run. The live cache was untouched. No reserve warnings occurred.
+
+Rebuilt the same regional pilot including road inputs and extended shield area. Generation took 334.74 s and export 27.45 s. The release check passed. Ten plans, 845 elevation grids and 567 optional facts occupied 183,867,616 bytes. Facts comprised 163 joined layers, 163 summaries, 31 ranges, 100 road specifications, 87 walls and 23 shield entries. The earlier export contained 574 facts. Each version used its own plans and facts with the same earlier 808-grid elevation file. Installed sizes were 180,014,374 and 179,968,615 bytes respectively. Installation and preparation are excluded from the table. This tests a local subset of the data a CDN could serve. The pilot still needs source fallbacks.
+
+| Visit | Preview s | Graded s | First road s | Terrain ready s | Driving CPU s | Driving MB | Total CPU s | Total MB | Distinct road tiles at stop / end |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous first | 12.05 | 41.11 | 71.43 | 138.64 | 244.04 | 155.28 | 1029.47 | 740.20 | 10 / 27 |
+| New first | 16.89 | 48.90 | 89.15 | 153.66 | 249.78 | 150.33 | 1026.13 | 724.73 | 9 / 29 |
+| Previous return | 16.88 | 31.59 | 22.44 | 120.86 | 215.96 | 97.96 | 885.04 | 291.34 | 22 / 45 |
+| New return | 9.42 | 20.55 | 11.76 | 117.76 | 216.76 | 87.38 | 876.37 | 258.04 | 33 / 48 |
+
+MB are gross process writes including cancelled writes, in decimal units. Write calls including logs fell from 31,014 to 25,009 and from 18,578 to 14,105. Total CPU fell slightly while CPU during motion rose on both visits. First-visit readiness regressed. Return visits delivered more roads earlier. For another comparison, sampled counters nearest the last delivery of a distinct road key common to both versions, including any unrelated work up to that point.
+
+| Shared keys | Time s, previous → new | CPU s | Gross MB |
+| --- | ---: | ---: | ---: |
+| 26 first | 278.43 → 264.37 | 1010.34 → 969.45 | 737.92 → 714.97 |
+| 45 return | 258.39 → 223.12 | 818.08 → 723.79 | 281.19 → 216.60 |
+
+The previous event loop logged two stalls over two seconds on the first visit and one on return. Neither new visit logged one. Cold road tile warnings over 90 s rose from two to three. Two included waits of 72.9 and 92.3 s in the queue. The third spent 45.5 s on items. Across the 26 shared first-visit tiles, item and marking work accounted for 108.2 and 100.5 cumulative wall seconds across workers. Neither return logged a slow tile. End-of-capture road progress changed from 25/40 to 28/40 cold and stayed at 40/40 on return. Progress counts cover a different set than all distinct keys along the route.
+
+At four-second intervals, 78 road and 97 road surface assets were seen with links on the first visit. All 175 inodes were seen linked again on return. A separate digest comparison verified 174 distinct cached mesh payloads (39,151,862 bytes) delivered on both visits. Link samples can include temporary links. The texture replay result above cannot establish how often the new DDS shortcut fired during driving. The retained revisit directory grew from 205.79 to 228.30 MB and blocks from 14.86 to 23.49 MB with more tiles delivered. The raw mirror stayed at 38.16 MB.
+
+### Ground and road comparisons
+
+All four final shared 1024 × 1024 height grids matched in every pairing, excluding the anchor preview. Shared road surface descriptions matched too. These are consistency checks, not independent measurements of geographic accuracy.
+
+* First versus return dropped from 1,320 to 47 differing final material samples out of 4,194,304. All 47 were on the starting block with different final JPEGs, 29 involving asphalt and 18 lawn or dirt. A 47-sample forecourt correction logged at about 193 s after leaving the block did not reach the client. The count alone cannot identify those pixels.
+* Across versions, cold visits differed at 1,273 samples, including 414 on the same final JPEG. Return visits matched. For intermediate revisions paired by identical photos, three cold and six return cross-version pairs matched. Comparing visits within each version gave zero differences in three previous pairs and 26 differences across five new pairs. Comparing only the last frame would miss that transient discrepancy.
+* Arrival terrain-only views at 203 s matched across all pairs. Between new visits, the early terrain appearance differed at 114,953 pixels (87 vs 97 s), and the arrival full scene differed at 79,462 of 360,000 pixels with objects still streaming. WorldLab still flagged 45 of 504 edge steps and nine then eleven low surfaces plus two high surfaces per visit. These results do not establish visual parity in BeamNG.
+
+### Kansas repeat drive
+
+Ran two offline visits on this build at 38.85, -98.2 using the local Kansas source, road plan and elevation fixture, with the same experiments and `--small --steady --offline --setting viewDistanceKm=3 --drive-at 30 --drive 55 --speed 32 --heading 0 --timeout 105`. The second reused the server cache after a restart. These are two visits on the candidate, without a previous-build control.
+
+| Visit | Preview s | Graded s | First road s | Terrain ready s | Driving CPU s | Driving MB | Total CPU s | Total MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 5.63 | 13.38 | 14.07 | 36.67 | 147.27 | 198.84 | 271.28 | 329.43 |
+| Return | 2.83 | 6.17 | 5.60 | 34.18 | 70.02 | 120.13 | 150.01 | 213.05 |
+
+Both covered 1.76 km, reached 36/36 roads and had no event loop stalls, 90-second tile warnings or disk reserve warnings. The first still had files arriving at 110.7 s. The return settled by 106.7 s. All 93 shared road surface descriptions matched. All seven shared final grids matched for both height and material samples. WorldLab terrain-only appearance, height and normal images at 96 s (800 × 450, top:445 at 38.86585, -98.2) matched pixel for pixel. Both had eight of 504 edge steps over 0.75 m.
