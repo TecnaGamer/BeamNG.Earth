@@ -1926,100 +1926,119 @@ impl SnowLook {
                 // sky, darker than the summer photo's
                 // (a road over a lake, a bridge or a causeway, is none of its ice: it is drawn as if the lake were open)
                 let frozen = if calm > 0.0 && road_zone.is_none() { ice() } else { 0.0 };
-                // (a road is told by the photo's first rule, and so is all water without a snow table; full: only by cells JRC
-                // measured, not the open sea's)
-                let more = if wmask.is_some() || self.wsh.is_none() || road_zone.is_some() || self.field.is_none() { 0.0 } else {
-                    let full = smooth(hl(13), PACK_FULL.0, PACK_FULL.1) * (1.0 - hl(14));
-                    open_more(water, lake, full, calm, frozen)
-                };
-                // (a wood in the lake is no part of it)
-                let lake = match &mut woods {
-                    Some(woods) if still * frozen > 0.0 => lake * (1.0 - woods.at(i, j, (cr, cgg, cb))),
-                    _ => lake,
-                };
-                let (ice_w, open_w) = water_split(water, lake, still, frozen);
-                // (and over the map's lake it keeps the photo's own colour, neither white nor as dark as the water)
-                let over_lake = road_zone.is_some() && wmask.is_some_and(|wm| wm[i * px + j] == WATER_STILL);
-                // (how far the further open water lies over all that is drawn below, so that the two open shares add up: it only
-                // falls as the ice grows, and what it lies over only brightens then)
-                let over = if more > 0.0 { (more / (1.0 - open_w).max(1e-9)).min(1.0) } else { 0.0 };
-                let open_w = if over_lake { 0.0 } else { open_w };
-                let is_water = water + (lake - water) * (still * frozen);
-                let mut keep_mul = if over_lake { 0.0 } else { 1.0 - open_w };
-                // a crown (green, darker than the stand round it or simply dark): an evergreen one keeps most of its
-                // colour (near black under snow); a deciduous one is a bare crown over the snow, a light grey-brown
-                // (the evergreen share: the climate's, the mountains' conifers; snow_evergreen)
-                let mut crown_k = 0.0f64;
-                let mut bare_t = 0.0f64;
-                // (the hue: the texel's own blended with the blurred one round it; the blurred one alone at coarse texels)
-                let hw = 0.5 + 0.5 * coarse_w;
-                let gr = (cgg - cr) * inv255 * (1.0 - hw) + hl(11) * hw;
-                let gb = (cgg - cb) * inv255 * (1.0 - hw) + hl(12) * hw;
-                if gr > p.canopy_green.0 && tree > 0.0 && is_water < 1.0 {
-                    let green = smooth(gr, p.canopy_green.0, p.canopy_green.1) * smooth(gb, p.canopy_gb.0, p.canopy_gb.1);
-                    if green > 0.0 {
-                        let rel = 1.0 - smooth(cv / vml, p.canopy_rel.0, p.canopy_rel.1);
-                        let dark = 1.0 - t_dark[((cv * 255.0).round() as usize).min(255)];
-                        let canopy = green * smooth(rel.max(dark), 0.15, 0.6) * tree * (1.0 - is_water);
-                        let ever = hl(10).clamp(0.0, 1.0);
-                        crown_k = canopy * p.canopy_keep * ever;
-                        bare_t = canopy * (1.0 - ever) * p.bare_k;
+                // A lake's texel has two looks, as it is open and as it is all frozen, and between them goes evenly with its ice:
+                // no step of the snow sees half a state, so the photo's seams and crowns show no more at some ice than at none
+                // or full, and no texel darkens as the ice grows unless it is darker frozen.
+                let photo = [0usize, 1, 2].map(|ch| src[q + ch] as f64);
+                let mut looks = [photo; 2];
+                let mut drawn = false;
+                for (state, look) in [0.0f64, 1.0].into_iter().zip(looks.iter_mut()) {
+                    if state != frozen && !(frozen > 0.0 && frozen < 1.0) {
+                        continue;
                     }
+                    // (a road is told by the photo's first rule, and so is all water without a snow table; full: only by cells JRC
+                    // measured, not the open sea's)
+                    let more = if wmask.is_some() || self.wsh.is_none() || road_zone.is_some() || self.field.is_none() { 0.0 } else {
+                        let full = smooth(hl(13), PACK_FULL.0, PACK_FULL.1) * (1.0 - hl(14));
+                        open_more(water, lake, full, calm, state)
+                    };
+                    // (a wood in the lake is no part of it)
+                    let lake = match &mut woods {
+                        Some(woods) if still * state > 0.0 => lake * (1.0 - woods.at(i, j, (cr, cgg, cb))),
+                        _ => lake,
+                    };
+                    let (ice_w, open_w) = water_split(water, lake, still, state);
+                    // (and over the map's lake it keeps the photo's own colour, neither white nor as dark as the water)
+                    let over_lake = road_zone.is_some() && wmask.is_some_and(|wm| wm[i * px + j] == WATER_STILL);
+                    // (how far the further open water lies over all that is drawn below, so that the two open shares add up)
+                    let over = if more > 0.0 { (more / (1.0 - open_w).max(1e-9)).min(1.0) } else { 0.0 };
+                    let open_w = if over_lake { 0.0 } else { open_w };
+                    let is_water = water + (lake - water) * (still * state);
+                    let mut keep_mul = if over_lake { 0.0 } else { 1.0 - open_w };
+                    // a crown (green, darker than the stand round it or simply dark): an evergreen one keeps most of its
+                    // colour (near black under snow); a deciduous one is a bare crown over the snow, a light grey-brown
+                    // (the evergreen share: the climate's, the mountains' conifers; snow_evergreen)
+                    let mut crown_k = 0.0f64;
+                    let mut bare_t = 0.0f64;
+                    // (the hue: the texel's own blended with the blurred one round it; the blurred one alone at coarse texels)
+                    let hw = 0.5 + 0.5 * coarse_w;
+                    let gr = (cgg - cr) * inv255 * (1.0 - hw) + hl(11) * hw;
+                    let gb = (cgg - cb) * inv255 * (1.0 - hw) + hl(12) * hw;
+                    if gr > p.canopy_green.0 && tree > 0.0 && is_water < 1.0 {
+                        let green = smooth(gr, p.canopy_green.0, p.canopy_green.1) * smooth(gb, p.canopy_gb.0, p.canopy_gb.1);
+                        if green > 0.0 {
+                            let rel = 1.0 - smooth(cv / vml, p.canopy_rel.0, p.canopy_rel.1);
+                            let dark = 1.0 - t_dark[((cv * 255.0).round() as usize).min(255)];
+                            let canopy = green * smooth(rel.max(dark), 0.15, 0.6) * tree * (1.0 - is_water);
+                            let ever = hl(10).clamp(0.0, 1.0);
+                            crown_k = canopy * p.canopy_keep * ever;
+                            bare_t = canopy * (1.0 - ever) * p.bare_k;
+                        }
+                    }
+                    // a leafless stand in a leaf-off photo (brown or grey, textured, darker than the open ground round it,
+                    // at a coarse texel): a bare crown too (a field as dark is smooth, and goes white)
+                    if coarse_w > 0.0 && tree > 0.0 && is_water < 1.0 && gb - gr > -0.01 {
+                        let stand = smooth(cvar, 0.04, 0.08) * (1.0 - smooth(v / vml, 0.75, 0.97)) * tree * coarse_w
+                            * (1.0 - is_water);
+                        bare_t = bare_t.max(stand * p.bare_k);
+                    }
+                    // the leaf pack's tree cover: in a forested cell the darker half of the texels (crowns and their
+                    // shadows, a leaf-off photo's brown stand included) are crowns, split by the evergreen share
+                    let tc = hl(16);
+                    if tc > 0.0 && tree > 0.0 && is_water < 1.0 {
+                        let prior = smooth(tc, 0.3, 0.7) * (1.0 - smooth(v / vml, 0.85, 1.1)) * tree * (1.0 - is_water)
+                            * (1.0 - t_white[mxi]);
+                        let ever = hl(10).clamp(0.0, 1.0);
+                        crown_k = crown_k.max(prior * p.canopy_keep * ever);
+                        bare_t = bare_t.max(prior * (1.0 - ever) * p.bare_k);
+                    }
+                    // a textured coarse texel's darker part (a town's streets, alleys, roofs' shaded sides) keeps some of
+                    // its colour; smooth ground (yards, parks, fields, ski runs) goes white
+                    let mut dark_k = crown_k;
+                    if coarse_w > 0.0 && tree > 0.0 {
+                        let darker = 1.0 - smooth(v / vml, 0.9, 1.15);
+                        dark_k = dark_k.max(p.struct_keep * smooth(cvar, p.struct_cv.0, p.struct_cv.1) * darker * tree
+                                            * coarse_w * (1.0 - is_water) * (1.0 - bare_t / p.bare_k.max(1e-6)));
+                    }
+                    keep_mul *= 1.0 - dark_k;
+                    if v > p.white_v.0 {
+                        keep_mul *= 1.0 - t_white[mxi] * (1.0 - smooth(sat, p.white_sat, p.white_sat * 2.0));
+                    }
+                    let amt = a * hl(2) * keep_mul;
+                    // (open water in winter: Sentinel-2 shows open rivers near black between white banks, the low sun and
+                    // the dark sky they mirror; the summer photo's is grey-brown)
+                    let water_dim = 1.0 - p.open_dark * open_w * c.min(1.0);
+                    if amt <= 0.0 && water_dim >= 1.0 && over <= 0.0 {
+                        continue;       // (the photo's own)
+                    }
+                    let lum = (lw.0 * r + lw.1 * g + lw.2 * b) * inv255;
+                    let age = (hl(3) + road_zone.map_or(0.0, |z| ROAD_AGE[z])).clamp(0.0, 3.0);
+                    let colour = p.snow_colour(age);
+                    let sh = p.snow_shade(lum, ice_w);
+                    let dim = (1.0 - p.ever_dark * crown_k * c.min(1.0)) * water_dim;
+                    let sh = sh * road_zone.map_or(1.0, |z| ROAD_DIM[z]);
+                    let amt = amt.max(0.0);
+                    let bt = bare_t * c.min(1.0);
+                    // (a bare stand keeps its texture: crowns and gaps, lighter and darker than the stand's mean)
+                    let bare_tex = (v / vml).clamp(0.5, 1.4);
+                    for (ch, part) in look.iter_mut().enumerate() {
+                        let snow = colour[ch] * sh;
+                        let col = snow + (p.bare[ch] * bare_tex - snow) * bt;
+                        let sv = photo[ch];
+                        let mut x = (sv + (col - sv) * amt) * dim;
+                        if over > 0.0 {         // (an open lake's water is never brighter than what it hides)
+                            x += ((sv * (1.0 - p.open_dark * c.min(1.0))).min(x) - x) * over;
+                        }
+                        *part = x;
+                    }
+                    drawn = true;
                 }
-                // a leafless stand in a leaf-off photo (brown or grey, textured, darker than the open ground round it,
-                // at a coarse texel): a bare crown too (a field as dark is smooth, and goes white)
-                if coarse_w > 0.0 && tree > 0.0 && is_water < 1.0 && gb - gr > -0.01 {
-                    let stand = smooth(cvar, 0.04, 0.08) * (1.0 - smooth(v / vml, 0.75, 0.97)) * tree * coarse_w
-                        * (1.0 - is_water);
-                    bare_t = bare_t.max(stand * p.bare_k);
-                }
-                // the leaf pack's tree cover: in a forested cell the darker half of the texels (crowns and their
-                // shadows, a leaf-off photo's brown stand included) are crowns, split by the evergreen share
-                let tc = hl(16);
-                if tc > 0.0 && tree > 0.0 && is_water < 1.0 {
-                    let prior = smooth(tc, 0.3, 0.7) * (1.0 - smooth(v / vml, 0.85, 1.1)) * tree * (1.0 - is_water)
-                        * (1.0 - t_white[mxi]);
-                    let ever = hl(10).clamp(0.0, 1.0);
-                    crown_k = crown_k.max(prior * p.canopy_keep * ever);
-                    bare_t = bare_t.max(prior * (1.0 - ever) * p.bare_k);
-                }
-                // a textured coarse texel's darker part (a town's streets, alleys, roofs' shaded sides) keeps some of
-                // its colour; smooth ground (yards, parks, fields, ski runs) goes white
-                let mut dark_k = crown_k;
-                if coarse_w > 0.0 && tree > 0.0 {
-                    let darker = 1.0 - smooth(v / vml, 0.9, 1.15);
-                    dark_k = dark_k.max(p.struct_keep * smooth(cvar, p.struct_cv.0, p.struct_cv.1) * darker * tree
-                                        * coarse_w * (1.0 - is_water) * (1.0 - bare_t / p.bare_k.max(1e-6)));
-                }
-                keep_mul *= 1.0 - dark_k;
-                if v > p.white_v.0 {
-                    keep_mul *= 1.0 - t_white[mxi] * (1.0 - smooth(sat, p.white_sat, p.white_sat * 2.0));
-                }
-                let amt = a * hl(2) * keep_mul;
-                // (open water in winter: Sentinel-2 shows open rivers near black between white banks, the low sun and
-                // the dark sky they mirror; the summer photo's is grey-brown)
-                let water_dim = 1.0 - p.open_dark * open_w * c.min(1.0);
-                if amt <= 0.0 && water_dim >= 1.0 && over <= 0.0 {
+                if !drawn {
                     continue;
                 }
-                let lum = (lw.0 * r + lw.1 * g + lw.2 * b) * inv255;
-                let age = (hl(3) + road_zone.map_or(0.0, |z| ROAD_AGE[z])).clamp(0.0, 3.0);
-                let colour = p.snow_colour(age);
-                let sh = p.snow_shade(lum, ice_w);
-                let dim = (1.0 - p.ever_dark * crown_k * c.min(1.0)) * water_dim;
-                let sh = sh * road_zone.map_or(1.0, |z| ROAD_DIM[z]);
-                let amt = amt.max(0.0);
-                let bt = bare_t * c.min(1.0);
-                // (a bare stand keeps its texture: crowns and gaps, lighter and darker than the stand's mean)
-                let bare_tex = (v / vml).clamp(0.5, 1.4);
                 for ch in 0..3 {
-                    let snow = colour[ch] * sh;
-                    let col = snow + (p.bare[ch] * bare_tex - snow) * bt;
-                    let sv = src[q + ch] as f64;
-                    let mut x = (sv + (col - sv) * amt) * dim;
-                    if over > 0.0 {         // (an open lake's water is never brighter than what it hides)
-                        x += ((sv * (1.0 - p.open_dark * c.min(1.0))).min(x) - x) * over;
-                    }
+                    let [open, iced] = [looks[0][ch], looks[1][ch]];
+                    let x = if frozen <= 0.0 { open } else if frozen >= 1.0 { iced } else { open + (iced - open) * frozen };
                     out[q + ch] = (x + 0.5).floor().clamp(0.0, 255.0) as u8;
                 }
                 changed = true;

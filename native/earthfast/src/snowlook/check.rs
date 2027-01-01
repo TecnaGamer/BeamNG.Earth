@@ -411,7 +411,7 @@ mod tests {
             }
         }
         // (one colour each: a wooded shore that rises out of its cells, and green water near the sea's level, no still water)
-        for (share, rise, base, colour) in [(150u8, 0.1, 300.0, [10u8, 32, 20]), (250, 0.0, 1.0, [10, 32, 27])] {
+        for (share, rise, base, colour) in [(150u8, 0.1, 300.0, [10u8, 32, 20]), (150, 0.1, 1500.0, [30, 41, 38]), (250, 0.0, 1.0, [10, 32, 27])] {
             let size = 256.0;
             let img = Array3::from_shape_fn((PX, PX, 3), |(_, _, ch)| colour[ch]);
             let height = |x: f64| base + rise * x;
@@ -426,6 +426,21 @@ mod tests {
                     assert!(x >= two[0][q], "{colour:?}, ice {ice}, {q:?}: {} to {x}", two[0][q]);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_photo_s_seam_over_a_lake_shows_no_more_under_thin_ice() {
+        // one lake, two photos: this blue is water by the first rule (pack_water), that only by the lake's, and its texels are as
+        // green as crowns
+        for ice in 0..=8 {
+            let [a, b] = [[29u8, 50, 47], [29, 50, 56]].map(|c| {
+                let img = Array3::from_shape_fn((PX, PX, 3), |(_, _, ch)| c[ch]);
+                let look = country(params(), 256.0, Array2::from_elem((N, N), 250), (ice, ice), Array2::from_elem((33, 33), 1260.0));
+                look.apply_core(img.view(), None).expect("snow")
+            });
+            let most = a.iter().zip(b.iter()).map(|(&x, &y)| x.abs_diff(y)).max().unwrap();
+            assert!(most <= 9, "ice {ice}: {most} apart, the photos 9");
         }
     }
 
