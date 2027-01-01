@@ -454,6 +454,53 @@ class Archive(unittest.TestCase):
                         self.assertEqual(getattr(got, field).tobytes(), getattr(raw, field).tobytes())
                     self.assertEqual(Path(path + ".gaps.json").read_bytes(), gaps if with_gaps else b"[]")
 
+    def test_damaged_and_short_cells_read_as_each_section_alone(self):
+        """one() and many() of a cell cut short or with a byte changed give, section by section, what that section
+        decoded alone gives, and None where that raises."""
+        import random
+        import mapdata
+        import netfetch
+        cell = {"m:" + mapdata.MapData.layer_name(n): dict(mg.empty(n).to_arrays(""), provenance="{}")
+                for n in ("water", "land_use")}
+        cell["t:rail"] = bytes(random.Random(1).randbytes(300))
+        release, build = self._build({KEY: cell})
+        reader = cip.Reader(os.path.join(self.tmp, "short"), netfetch.Fetcher(offline=True), release,
+                            base=os.path.join(self.tmp, "out"), build=build)
+        self.addCleanup(reader.close)
+        whole, names = cip.encode_cell(KEY, cell), [*cell, "absent"]
+
+        def plain(v):
+            return v if v is None or isinstance(v, bytes) else {
+                k: (np.asarray(a).dtype.str, np.shape(a), np.asarray(a).tobytes()) for k, a in v.items()}
+
+        def alone(data, name):
+            try:
+                if not data or name not in {s[0] for s in cip.cell_sections(data)}:
+                    return None
+                return plain(cip.decode_cell(KEY, data, [name])[name])
+            except ValueError:
+                return None
+        rng = random.Random(2544)
+        cases = [whole] + [whole[:n] for n in range(0, len(whole), max(1, len(whole) // 150))] + [whole[:-1]]
+        for _ in range(150):
+            at = rng.randrange(len(whole))
+            cases.append(whole[:at] + bytes([whole[at] ^ rng.randrange(1, 256)]) + whole[at + 1:])
+        seen = set()
+        with mock.patch.object(cip.log, "warning"):
+            for i, data in enumerate(cases):
+                want = {n: alone(data, n) for n in names}
+                seen.add(sum(v is not None for v in want.values()))
+                with self.subTest(case=i), mock.patch.object(reader, "_cell_bytes", return_value=data):
+                    reader.clear_memory()
+                    reader._heads.clear()
+                    self.assertEqual({n: plain(reader.one(KEY, n)) for n in names}, want)
+                    reader.clear_memory()
+                    reader._heads.clear()
+                    got = reader.many(KEY, names)
+                    self.assertEqual({n: plain(got.get(n)) for n in names}, want)
+                    self.assertFalse(reader._decoding)
+        self.assertTrue({0, 3} <= seen and seen & {1, 2}, seen)      # (whole, unreadable and partly readable cells)
+
     def test_mapdata_reads_the_build(self):
         """MapData._build gives a layer's cell file arrays from the build (no source asked), has() sees a fetched cell's
         section, and a layer the build does not hold is left to its source."""
