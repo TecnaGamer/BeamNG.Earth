@@ -1850,7 +1850,7 @@ position; vehicles see water they drive into, but not water that appears around 
   the snow would take for a wood. Open, such texels are water too (`open_more`; a teal lake such as Seneca had the land's
   patchy snow), and where the pack's cells are practically all water (`PACK_FULL`, 0.90 to 0.96) every texel is, whatever its
   colour; not under a road, nor without a snow table. No heights are asked for an open lake: a wood as dark as the lake, in
-  its cells, is drawn as the lake until it freezes; its crowns are hidden by the open water alone, so no texel darkens as
+  its cells, is drawn as the lake until it freezes; the open water is laid over the finished texel, so none darkens as
   the ice grows. A texel whose cell has next to no water itself (`LAKE_SOME`) is no lake's: it is a brook or a wood's shade.
   **Woods in a lake's cells** (`Ground::wood`): an island or a wooded shore in a cell that is part water is as dark
   and as smooth in the summer photo as the lake, but it stands out of it. A texel is wood where the ground lies more

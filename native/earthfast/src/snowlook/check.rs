@@ -394,8 +394,8 @@ mod tests {
                 last = now;
             }
         }
-        // (woods, fields and green water in cells that are all water: drawn as the open lake, then as they are. With their crowns
-        // let in by the ice, dark green ones fell by up to 8 levels)
+        // (woods, fields and green water in cells that are all water: drawn as the open lake, then as they are. With the crowns
+        // in one sum with the open water dark green ones fell by up to 8 levels)
         let colours: [[i64; 3]; 8] = [[21, 47, 25], [44, 56, 38], [30, 41, 38], [88, 78, 64], [60, 100, 96], [70, 96, 72], [30, 40, 60], [130, 128, 100]];
         let full = Array2::from_elem((N, N), 250u8);
         for size in [800.0, 4000.0, 16000.0] {
@@ -407,6 +407,23 @@ mod tests {
             for (ice, two) in states.windows(2).enumerate() {
                 for (q, &x) in two[1].indexed_iter() {
                     assert!(x >= two[0][q], "all water, {size} m, ice {ice}, {q:?}: {} to {x}, photo {}", two[0][q], img[q]);
+                }
+            }
+        }
+        // (one colour each: a wooded shore that rises out of its cells, and green water near the sea's level, no still water)
+        for (share, rise, base, colour) in [(150u8, 0.1, 300.0, [10u8, 32, 20]), (250, 0.0, 1.0, [10, 32, 27])] {
+            let size = 256.0;
+            let img = Array3::from_shape_fn((PX, PX, 3), |(_, _, ch)| colour[ch]);
+            let height = |x: f64| base + rise * x;
+            let states: Vec<_> = (0..=8).map(|ice| {
+                let u = Array2::from_shape_fn((33, 33), |(_, i)| height(i as f64 * 8.0 - 128.0));
+                let mut look = country(params(), size, Array2::from_elem((N, N), share), (ice, ice), u);
+                look.ground = Some(ground(size, 8.0, |x, _| height(x)));
+                look.apply_core(img.view(), None).expect("snow")
+            }).collect();
+            for (ice, two) in states.windows(2).enumerate() {
+                for (q, &x) in two[1].indexed_iter() {
+                    assert!(x >= two[0][q], "{colour:?}, ice {ice}, {q:?}: {} to {x}", two[0][q]);
                 }
             }
         }
