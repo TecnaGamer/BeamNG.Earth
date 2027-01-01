@@ -308,7 +308,7 @@ fn offline_first_join_publishes_and_releases_a_ticketed_revision() {
     assert!(png.is_file() && ter.is_file());
     send(&mut player, json!({"type":"terrain_release","tickets":[1]}));
     let start = Instant::now();
-    while png.try_exists().unwrap() || ter.try_exists().unwrap() {
+    while png.try_exists().unwrap_or(true) || ter.try_exists().unwrap_or(true) {
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "ticket files retained"
@@ -565,7 +565,8 @@ fn commit(s: &mut TcpStream, aid: u64) {
 fn release(s: &mut TcpStream, ticket: u64, paths: &[PathBuf]) {
     send(s, json!({"type":"terrain_release","tickets":[ticket]}));
     let start = Instant::now();
-    while paths.iter().any(|p| p.try_exists().unwrap()) {
+    // (Windows: "access denied" for a moment while the file goes: still there)
+    while paths.iter().any(|p| p.try_exists().unwrap_or(true)) {
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "ticket {ticket} retained"
