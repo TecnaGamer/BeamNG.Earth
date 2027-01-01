@@ -120,11 +120,11 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_748(self):
+    def test_lib_rs_names_species_abi_and_749(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["748"])
+                         ["749"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 

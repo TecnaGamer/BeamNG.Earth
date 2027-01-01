@@ -67,6 +67,7 @@ import netfetch
 import polardem
 import revisit
 import sharedmem
+import cipelevation
 import staging
 import xproc
 
@@ -797,6 +798,7 @@ class Dem:
         self._mem_miss = OrderedDict()  # (src name, z, x, y) -> 404s not written to disk (MEM_MISSES)
         self._standins = OrderedDict()  # memory-only endpoint answers, oldest fetched first
         self._standin_bytes = 0
+        self._missing_elevation = set()
         self._nowrite_logged = False
         self.cdn_release = mtrelease.MT_CDN_RELEASE   # the packs' release (MT_CDN_*), None: the endpoint alone
         self._cdn_idx = None            # (release, index bytes) once read
@@ -1114,7 +1116,18 @@ class Dem:
     def _download(self, src, z, x, y, kind="demand"):
         """_download0, and in an endpoint session with a start's token a Mapterhorn answer checked against the
         session's answer ledger (_bound, tq334)."""
-        data = self._download0(src, z, x, y, kind)
+        try:
+            data = self._download0(src, z, x, y, kind)
+        except netfetch.Offline:
+            # Include missing raw children even when an ancestor succeeds.
+            # Planning still reports the original fault and cannot persist it.
+            if cipelevation.ENABLED and src is MAPTERHORN:
+                key = z, x, y
+                with self._lock:
+                    if len(self._missing_elevation) < 4096 and key not in self._missing_elevation:
+                        self._missing_elevation.add(key)
+                        log.info("offline elevation input %d/%d/%d", *key)
+            raise
         if src is not MAPTERHORN:
             return data
         tok = revisit.endpoint_token()
@@ -1374,7 +1387,8 @@ class Dem:
             z, x, y = k
             if z < mtarchive.MIN_ZOOM or not self._listed(z, x, y):
                 continue
-            if os.path.exists(self._path(MAPTERHORN, z, x, y)) or os.path.exists(self._mirror_path(k)):
+            if (os.path.exists(self._path(MAPTERHORN, z, x, y)) or os.path.exists(self._mirror_path(k))
+                    or (cipelevation.ENABLED and self._packed_elevation(k, probe=True))):
                 continue
             if self._mkey(MAPTERHORN, *k) in self._mem_raw or self._known_miss(*k):
                 continue
@@ -1401,7 +1415,8 @@ class Dem:
                 if b is None and z > mtarchive.MIN_ZOOM and (z > MAX_ZOOM or self.ground_filter):
                     p = (z - 1, x >> 1, y >> 1)
                     if (self._listed(*p) and not os.path.exists(self._path(MAPTERHORN, *p))
-                            and not os.path.exists(self._mirror_path(p)) and not self._known_miss(*p)):
+                            and not os.path.exists(self._mirror_path(p)) and not self._known_miss(*p)
+                            and not (cipelevation.ENABLED and self._packed_elevation(p, probe=True))):
                         nxt.append(p)
             todo = list(dict.fromkeys(nxt))
 
@@ -1760,6 +1775,16 @@ class Dem:
                             f"g{int(self.ground_filter)}{hk}", str(z), str(x),
                             f"{y}{'.f32z' if MIRROR_ZSTD else '.npy'}")
 
+    def _packed_elevation(self, key, probe=False):
+        if (not self.cdn_release or revisit.endpoint_session() or revisit.endpoint_token()
+                or revisit.namespace()[:1] == ("dec",)):
+            return None
+        # Only the two standard ground filter modes are exportable. The
+        # mirror path already separates all optional national overlays.
+        rel = os.path.relpath(self._mirror_path(key), os.path.join(self.cache_dir, "decoded"))
+        identity = os.path.splitext(rel)[0].replace(os.sep, "/")
+        return cipelevation.lookup(os.path.dirname(self.cache_dir), identity, TILE, MIRROR_MAX_AGE_S, probe=probe)
+
     def _mirror_get(self, key, readback=False):
         """A tile from the decoded mirror (a read-only view of its memory map), or None. readback: _mirror_put's
         own read (not counted as a hit: dem:mirror counts the tiles another decode was saved for)."""
@@ -1849,6 +1874,10 @@ class Dem:
         for ~1144 tiles in a warm 8 min drive (2026-11-04: the mirror's SSD writes)."""
         # (a tokened endpoint session reads no mirror: a mirrored tile was made from answers the ledger never saw, tq334)
         got = None if revisit.endpoint_token() else self._mirror_get(key)
+        if got is None and cipelevation.ENABLED:
+            got = self._packed_elevation(key)
+            if got is not None:
+                self._count("dem:cip")
         if got is not None:
             self.served.setdefault(key, MAPTERHORN["name"])
             return got

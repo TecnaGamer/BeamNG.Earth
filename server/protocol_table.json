@@ -202,6 +202,7 @@
     "map": {"type": "bool", "optional": true, "doc": "true: the 3D map open (earthd Conn.map_open)"},
     "held": {"type": ["list", "dict"], "optional": true, "doc": "previous anchors whose tile objects the mod still has (an empty Lua table may encode as {})"},
     "sessions": {"type": ["list", "dict"], "optional": true, "doc": "the session folders in use, as in hello: an earlier run's one no longer named is released"},
+    "skinReceipts": {"type": "list", "optional": true, "doc": "Tokens for road surfaces installed on this anchor since the last pose."},
     "slotsGone": {"type": ["list", "dict"], "optional": true, "doc": "pooled far-tile slots whose far_tile's object is gone: [[slot, serial], ...] (matslots.py)"},
     "foci": {"type": ["list", "dict"], "optional": true, "doc": "other vehicles' collision foci [{x, y, r, trees}] (collisionfoci.lua; earthd parse_foci)"},
     "guardHold": {"type": "bool", "optional": true, "doc": "the edge guard holds the car for its ground (earthd Connection.hold_boost: every core meanwhile)"},
@@ -1438,6 +1439,7 @@
    "doc": "a road geotile's draped surfaces for an anchor (road mesh, plazas, sidewalks; their colliders), a JSON file",
    "fields": {
     "anchorId": {"type": "int"},
+    "skinReceipt": {"type": "str", "optional": true, "doc": "Opaque token to echo on a pose only after successful installation."},
     "key": {"type": "str"},
     "path": {"type": "str"},
     "data": {"type": "dict", "optional": true},

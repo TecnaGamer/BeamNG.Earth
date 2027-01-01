@@ -368,6 +368,39 @@ class RepaintKeepsRevisionTest(unittest.TestCase):
     """A repaint keeps the cached revision, pinned, while the replacement builds: a request for that centre meanwhile is
     answered with it at once, not made to wait on the late pool's build (Codex stallfix #8)."""
 
+    @patch.object(earthd.staging, "REUSE", True)
+    def test_only_a_fresh_road_repaint_consumes_existing_pad_work(self):
+        async def check(mode):
+            s = _server()
+            s.hm[KEY] = dict(FULL)
+            s.pads_rebuild, s.pads_why = {KEY}, {KEY: {"old"}}
+            if mode == "joining":
+                s.hm_inflight[KEY] = object()
+
+            async def build(*args, **kw):
+                self.assertEqual(KEY in s.pads_rebuild, mode == "joining")
+                if mode == "changed":
+                    s.pads_rebuild.add(KEY)
+                    s.pads_why[KEY].add("new")
+                if mode == "failed":
+                    raise RuntimeError("failed")
+                return dict(FULL)
+
+            s.terrain = build
+            job = s.repaint_terrain(None, KEY, s.roads_rebuild)
+            if mode == "failed":
+                with self.assertLogs("earthd", "ERROR"), self.assertRaises(RuntimeError):
+                    await job
+                self.assertIn(KEY, s.roads_rebuild)
+            else:
+                await job
+            self.assertEqual(KEY in s.pads_rebuild, mode != "combined")
+            self.assertEqual(KEY in s.pads_why, mode != "combined")
+
+        for mode in ("combined", "changed", "failed", "joining"):
+            with self.subTest(mode=mode):
+                asyncio.run(check(mode))
+
     def test_request_during_repaint_gets_the_old_revision(self):
         import threading
         s = _server()

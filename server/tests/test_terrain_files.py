@@ -1,6 +1,6 @@
 """The game owns delivered files independently of the server cache and of the socket's lifetime."""
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import Future
 import itertools
 import os
@@ -168,6 +168,151 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
         c.active = 1
         await asyncio.gather(*c.tasks)
         self.assertEqual([m["type"] for m in sent], ["terrain_refresh"])
+
+    def late_photo(self):
+        import numpy as np
+        import surface
+        s, c, key = self.s, self.game(), (1, 0, 0)
+        s.ter_serial = itertools.count(1)
+        s.quick_pool, s.late_switching, s.hm_inflight = None, None, {}
+        s.anchors = {1: SimpleNamespace()}
+        s.base_shown = OrderedDict()
+        s.hm_committed = deque([key])
+        s.base_px = 64
+        info, _ = self.revision(0)
+        idx = np.full((64, 64), surface.LAWN, np.uint8)
+        idx[4:12] = surface.ASPHALT
+        _, info["mats"] = surface.write_ter(s.out_dir, info["ter"], np.zeros_like(idx, dtype=np.uint16), idx)
+        info["layers"] = surface.write_masks(idx, s.out_dir, info["ter"][:-4], south_first=True)
+        s.hm = {key: info}
+        sent = []
+        c.loop, c.active, c.hm_key, c.send = asyncio.get_running_loop(), 1, key, sent.append
+        return c, key, info, sent, np.zeros((128, 128, 3), np.uint8)
+
+    async def test_late_photo_refresh_preserves_leased_revision_and_reuses_unchanged_files(self):
+        import surface
+        s = self.s
+        c, key, info, sent, rgb = self.late_photo()
+        old = dict(info)
+        ticket = c.terrain_msg(key, info)["terrainTicket"]
+        def read(name):
+            return Path(s.out_dir, name).read_bytes()
+        before = {name: read(name) for name in earthd.block_files(old)}
+        future = Future()
+        future.set_result(("base.jpg", [rgb], 1., None))
+        s._base_later(key, future, expected=info)
+        for _ in range(100):
+            if len(sent) == 2:
+                break
+            await asyncio.sleep(.01)
+        self.assertEqual([m["type"] for m in sent], ["block_base", "terrain_refresh"])
+        self.assertEqual(sent[1]["ter"], s.vfs_dir + "/" + info["ter"])
+        self.assertNotEqual(info["ter"], old["ter"])
+        self.assertEqual(info["heightmap"], old["heightmap"])
+        changed = {i for i, (a, b) in enumerate(zip(old["layers"], info["layers"])) if a != b}
+        self.assertEqual(changed, {surface.LAWN, surface.DIRT})
+        self.assertEqual(before, {name: read(name) for name in before})
+        # The ordinary before-delivery classifier is the reference.
+        expected = Path(s.out_dir, "expected.ter")
+        expected.write_bytes(before[old["ter"]])
+        masks = surface.mask_names("expected")
+        surface.photo_lawns(s.out_dir, expected.name, masks, rgb)
+        self.assertEqual(read(info["ter"]), expected.read_bytes())
+        for i in changed:
+            self.assertEqual(read(info["layers"][i]), read(masks[i]))
+        c.dispatch(dict(type="terrain_release", tickets=[ticket]))
+        s.removes_flush()
+        self.assertFalse(Path(s.out_dir, old["ter"]).exists())
+        self.assertTrue(all(Path(s.out_dir, n).exists() for n in earthd.block_files(info)))
+        self.assertIsNone(await s._photo_revision(key, info, rgb))
+        self.assertEqual(len(sent), 2)
+
+    async def test_a_replacement_photo_restores_only_original_lawn_and_masks(self):
+        import surface
+        _, key, info, sent, rgb = self.late_photo()
+        s = self.s
+        original = Path(s.out_dir, info["ter"]).read_bytes()
+        layers = [Path(s.out_dir, n).read_bytes() for n in info["layers"]]
+        await s._photo_revision(key, info, rgb)
+        await asyncio.sleep(0)
+        self.assertNotEqual(Path(s.out_dir, info["ter"]).read_bytes(), original)
+        rgb[:, :, 1] = 200
+        await s._photo_revision(key, info, rgb)
+        await asyncio.sleep(0)
+        self.assertEqual(Path(s.out_dir, info["ter"]).read_bytes(), original)
+        self.assertEqual([Path(s.out_dir, n).read_bytes() for n in info["layers"]], layers)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(len(info["_photo_sources"][surface.LAWN]), 64 * 64 // 8)
+
+    async def test_late_forecourt_matches_fresh_paint_and_survives_photo_replacement(self):
+        import numpy as np
+        import geodesy
+        import heightmap
+        import surface
+        s = self.s
+        _, key, info, sent, rgb = self.late_photo()
+        frame = s.anchors[1].frame = geodesy.EnuFrame(40., -80.)
+        s.layout.block = 64
+        s.near_visual = "detail"
+        s.gas_stations = True
+        s.pads_why, s.pads_changed_at = {key: {"gas station pad"}}, 2.
+        s.pads_rebuild, s.base_stale = {key}, set()
+        la, lo, _ = frame.enu_to_geodetic(np.array([-4., 4., 4., -4.]), np.array([-4., -4., 4., 4.]), 0.)
+        s.block_fuel_pads = lambda *args: [("pump", [(la, lo)])]
+        original = surface._read_ter(str(Path(s.out_dir, info["ter"])))[3]
+        xs, ys = heightmap.sample_coords(0, 0, 64)
+        lat, lon = fast._ef.block_coordinates(xs, ys, frame.origin, frame.rot)
+        expected = surface.paint_pads(original, lat, lon, [(la, lo)])
+        with mock.patch.object(earthd.staging, "ADAPTIVE", True), mock.patch.object(earthd.snowcovermod, "ON", False):
+            await s._photo_revision(key, info, rgb)
+            await asyncio.sleep(0)
+            self.assertNotIn(key, s.pads_rebuild)
+            rgb[:, :, 1] = 200
+            await s._photo_revision(key, info, rgb)
+            await asyncio.sleep(0)
+        self.assertEqual(len(sent), 2)
+        actual = surface._read_ter(str(Path(s.out_dir, info["ter"])))[3]
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(actual[32, 32], surface.ASPHALT)
+        self.assertEqual(actual[0, 0], heightmap.TER_HOLE)
+
+    async def test_old_photo_callback_cannot_replace_current_base(self):
+        _, key, info, sent, rgb = self.late_photo()
+        future = Future()
+        future.set_result(("old.jpg", [rgb], 0.1, None))
+        self.s._base_later(key, future, expected=dict(info))
+        await asyncio.sleep(0)
+        self.assertNotIn("base", info)
+        self.assertFalse(sent)
+
+    async def test_failed_late_mask_leaves_original_revision_intact(self):
+        import surface
+        s = self.s
+        _, key, info, sent, rgb = self.late_photo()
+        original = dict(info)
+        files = set(Path(s.out_dir).iterdir())
+        with mock.patch.object(surface, "_changed_masks", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                await s._photo_revision(key, info, rgb)
+        s.removes_flush()
+        self.assertEqual(files, set(Path(s.out_dir).iterdir()))
+        self.assertEqual(info, original)
+        self.assertFalse(sent)
+
+    async def test_late_photo_loses_to_new_revision_and_swap(self):
+        s = self.s
+        _, key, info, sent, rgb = self.late_photo()
+        old = set(Path(s.out_dir).iterdir())
+        job = s._photo_revision(key, info, rgb)
+        s.hm[key] = dict(info)
+        await job
+        await asyncio.sleep(0)
+        s.removes_flush()
+        self.assertEqual(set(Path(s.out_dir).iterdir()), old)
+        s.hm[key] = info
+        s.anchors[1].swap_gate = object()
+        self.assertIsNone(s._photo_revision(key, info, rgb))
+        self.assertEqual(sent, [])
 
     def test_release_requires_every_delivery_and_cache_retirement(self):
         a, b = self.game(), self.game()

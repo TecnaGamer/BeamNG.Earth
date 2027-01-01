@@ -22,6 +22,7 @@ nothing is unpickled. The host names the files and removes them; this side only 
 session's folder. Offline only so far: a start with "offline": false is refused.
 """
 import errno
+import itertools
 import json
 import math
 import os
@@ -144,10 +145,11 @@ class Questions:
         self.f, self.turn = f, threading.Condition()
         self.n, self.count, self.open = None, 0, {}     # open: {number: [its answer or None]}, as the host counts them
         self.lost = None
+        self.short = None       # what ran out of memory in this job, though something may have gone on without it
 
     def begin(self, n):
         with self.turn:
-            self.n = n
+            self.n, self.short = n, None
             self.turn.notify_all()
 
     def end(self, data):
@@ -405,6 +407,34 @@ def _cells():
         return {"refused": _clean(e)[-TEXT_MAX:]}
 
 
+def _leave_no_marks():
+    """OpenStreetMap's whole files (osmtags, picnicsource) are not to be had here. The attempt would leave a note in the
+    cache that they are unreachable, and a server that is online would not ask for them for an hour. So a version that is
+    pinned stays in use, and without one the answer is the same without the note. It is said once, not for each cell."""
+    import logging
+
+    import netfetch
+    import rangeread
+
+    def pinned(fetcher, url, folder, kind, ttl_s, retry_s, what):
+        try:
+            with open(os.path.join(folder, "pinned"), encoding="utf-8") as f:
+                etag, size = f.read().split("\n")[:2]
+            if etag:
+                return etag, int(size), retry_s
+        except (OSError, ValueError):
+            pass
+        raise netfetch.Offline(f"offline: {url}")
+    rangeread.pinned_version = pinned
+    said = itertools.count()
+
+    def once(record):
+        if not str(record.msg).startswith("mapdata: OSM road tags of") or "Offline" not in record.args:
+            return True
+        return next(said) == 0
+    logging.getLogger("earthd.mapdata").addFilter(once)
+
+
 def _ask_for_cells():
     """The host fetches the map cells (BNGEARTH_ASK_CELLS=1). Here a cell that is not on disk is only asked for. One of
     the build's cells that cannot be read ends the job (Questions.lose), it is never taken for land without content."""
@@ -482,6 +512,23 @@ def _ask_for_cells():
     _keep_nothing_short()
     _ask_for_tiles()
     _ask_for_cover()
+    _ask_for_tags()
+
+
+def _note_cut_roads():
+    """_cut: the cells whose roads were taken though a long one is cut short there, its bridges in the wrong place
+    (mapdata._placed), because Overture's own tiles are not to be had."""
+    import mapdata
+    plain = mapdata.MapData.layer_arrays
+
+    def layer_arrays(maps, key, layer, kind="demand"):
+        got = plain(maps, key, layer, kind)
+        if layer == "roads":
+            k = mapdata._key(key)
+            whole = got[1] or isinstance(got[0], mapdata.StandIn) or maps._good(k, layer, got[0])
+            (_cut.discard if whole else _cut.add)(k)
+        return got
+    mapdata.MapData.layer_arrays = layer_arrays
 
 
 def _keep_nothing_short():
@@ -622,6 +669,83 @@ def _ask_for_cover():
     surface.Surface._landcover = landcover
 
 
+def _ask_for_tags():
+    """The same for OpenStreetMap's road tags, of the build that the host reads (BNGEARTH_ASK_TAGS). A worker that has
+    another one pinned, or whose host has none, takes what is on disk: its roads may lack their tags, and such a block
+    is not kept."""
+    import osmtagshards
+    import pools
+    host = os.environ.get("BNGEARTH_ASK_TAGS")
+    if not host:
+        return
+    plain_tile, plain_fetch = osmtagshards.TagShards.tile, osmtagshards.TagShards._fetch
+    plain_down = osmtagshards.TagShards.down
+    brought = set()             # tiles that the host has seen to
+
+    def tile(shards, key, kind="demand"):
+        got = shards.manifest() if shards.NAME == osmtagshards.NAME else None       # (OpenStreetMap's years: another's)
+        if got is not None and got[0] == host and key.z >= got[1]["zoom"]:
+            z = got[1]["zoom"]
+            t = z, key.x >> (key.z - z), key.y >> (key.z - z)
+            path = os.path.join(shards._dir(host), "tiles", f"{t[1]}_{t[2]}.otg")
+
+            def there():
+                """An empty file only counts when the host has seen it: a power cut can leave one."""
+                try:
+                    return os.path.getsize(path) > 0 or t in brought
+                except OSError:
+                    return False
+            if not there():
+                _questions.files(osmtagshards.NAME, [t])
+                brought.add(t)
+                if not there():
+                    raise _questions.lose("the road tags are not in the cache")
+        return plain_tile(shards, key, kind)
+
+    def fetch(shards, built, m, z, x, y, kind):
+        """(a tile that is there but damaged: its file is dropped, so that the host brings it again)"""
+        if shards.NAME != osmtagshards.NAME or built != host:
+            return plain_fetch(shards, built, m, z, x, y, kind)
+        gone = _questions.lose("the road tags are damaged")     # (first: another cell's thread would ask again)
+        try:
+            os.remove(os.path.join(shards._dir(built), "tiles", f"{x}_{y}.otg"))
+        except OSError:
+            pass
+        raise gone
+
+    def down(shards, e):
+        """(mapdata goes on without tags after any error: not when the job is lost, or for lack of memory)"""
+        if shards.NAME == osmtagshards.NAME:
+            if _no_memory(e):
+                _questions.short = e            # (mapdata takes a neighbour cell without its tags after any error)
+                raise e
+            if _questions.lost is not None:
+                raise pools.Abandoned() from e
+        plain_down(shards, e)
+    osmtagshards.TagShards.tile, osmtagshards.TagShards._fetch = tile, fetch
+    osmtagshards.TagShards.down = down
+
+
+def _tags(maps):
+    """The hello's word on the road tags: the build that this process reads, None: it reads none."""
+    shards = maps._osm_shards() if maps is not None else None
+    return shards.build_in_use(network=False) or None if shards is not None else None
+
+
+def _keys_under(lat, lon, cx, cy, half):
+    """The map cells under a block. The paint reads the land cover up to 11 m beside its points (surface.WARP_OCTAVES)."""
+    import dmath
+    import geodesy
+    import mapcells
+    import numpy as np
+    along = np.linspace(-half, half, 65)
+    x, y = np.meshgrid(cx + along, cy + along)
+    la, lo, _ = geodesy.EnuFrame(lat, lon).enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
+    pad = 16.0 / 111_000.0
+    pad_lon = pad / max(0.01, dmath.cos(math.radians(float(np.abs(la).max()))))
+    return list(mapcells.cells_for_points(la, lo, pad, pad_lon))
+
+
 def _cells_under(lat, lon, cx, cy, half):
     """The map cells under a block, whole and here before it is begun. The ground's paint only takes the cells that are
     there, and leaves a missing or damaged one to a later refresh that no block of this process gets. Without the second
@@ -631,10 +755,6 @@ def _cells_under(lat, lon, cx, cy, half):
     import blockworker
     import bnwt
     import cip
-    import dmath
-    import geodesy
-    import mapcells
-    import numpy as np
     import pools
     r = cip.any_reader()
     if r is None:
@@ -643,13 +763,7 @@ def _cells_under(lat, lon, cx, cy, half):
         arch = r.archive().open("demand")
     except bnwt.Unavailable:            # (the build is refused, as the hello has said: what is on disk)
         return
-    along = np.linspace(-half, half, 65)
-    x, y = np.meshgrid(cx + along, cy + along)
-    la, lo, _ = geodesy.EnuFrame(lat, lon).enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
-    # (the paint reads the land cover up to 11 m beside its points: surface.WARP_OCTAVES)
-    pad = 16.0 / 111_000.0
-    pad_lon = pad / max(0.01, dmath.cos(math.radians(float(np.abs(la).max()))))
-    keys = list(mapcells.cells_for_points(la, lo, pad, pad_lon))
+    keys = _keys_under(lat, lon, cx, cy, half)
     own = [k for k in keys if arch.covers_xy((k.z, k.x, k.y))]
     r.fetch_squares(arch, [(k.z, k.x, k.y) for k in own], "demand")
     for k in own:
@@ -709,6 +823,8 @@ def start(a):
         os.environ[roadz.PREFETCH_ENV] = "1"
     earthd.raise_open_files()
     import blockworker
+    _leave_no_marks()
+    _note_cut_roads()
     asks = os.environ.get("BNGEARTH_ASK_CELLS") == "1"
     if asks:
         _ask_for_cells()
@@ -729,7 +845,8 @@ def start(a):
     if have != want:            # (a module was imported before its value was set: the next worker's keys would differ)
         raise RuntimeError(f"values read at import differ from the environment: {have}, {want}")
     return {"pid": os.getpid(), "kinds": sorted(KINDS), "run": {k: env.get(k) for k in RUN},
-            "start_s": round(time.perf_counter() - t0, 3), **({"cells": _cells()} if asks else {})}
+            "start_s": round(time.perf_counter() - t0, 3), **({"cells": _cells()} if asks else {}),
+            **({"tags": _tags(maps)} if asks and env.get("BNGEARTH_ASK_TAGS") else {})}
 
 
 # ---- the jobs
@@ -767,14 +884,18 @@ def build(args, session):
     import blockworker
     import heightmap
     aid, lat, lon, zoom, q, cx, cy, size, name, ter_name, provisional, ground_at = _request(args, session["places"])
+    half = size * heightmap.SQUARE / 2
     if _bring_cells is not None:
         with blockworker._abandon_check(session["out_dir"], aid):
-            _bring_cells(lat, lon, cx, cy, size * heightmap.SQUARE / 2)
+            _bring_cells(lat, lon, cx, cy, half)
     info = blockworker.build(aid, lat, lon, zoom, q, cx, cy, size, session["out_dir"], name, ter_name,
                              fuel_pads=[], provisional=provisional, ground_at=ground_at)
     # (the deck seat, for a quicker rebuild of the same block: bytes and arrays, which no frame carries; without it the
     # seat is solved again, with the same result)
     info.pop("seatKept", None)
+    cut = list(_cut)
+    if cut and any(abs(c.x - k.x) <= 1 and abs(c.y - k.y) <= 1 for k in _keys_under(lat, lon, cx, cy, half) for c in cut):
+        info["roadsComplete"] = False       # (the host's log says that map data was missing)
     return info
 
 
@@ -861,9 +982,12 @@ def _job(head, session):
         raise Lost(_questions.lost) from e
     if _questions.lost is not None:         # (whatever went on without it)
         raise Lost(_questions.lost)
+    if _questions.short is not None:
+        raise _questions.short
     return done
 
 
+_cut = set()                        # map cells whose roads are cut short (_note_cut_roads)
 _questions = None                   # this process's Questions, from main's start on
 _bring_cells = None                 # (lat, lon, cx, cy, half): the map cells under a block, here before it is begun
 

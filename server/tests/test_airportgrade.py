@@ -587,6 +587,17 @@ class RunFileTest(unittest.TestCase):
         np.testing.assert_array_equal(g.apply(la, lo, z), want.apply(la, lo, z))
         self.assertEqual(airportgrade.area_tags(g, la, lo), airportgrade.area_tags(want, la, lo))
 
+    def test_compact_run_file_roundtrip(self):
+        import airports
+        db = one_runway(45.0, 7.0).lean()
+        db.snapshot = "x" * 100000
+        with mock.patch.dict(os.environ, BNGE_CIP_OUTPUT="1"):
+            path, sha = airports.write_run(self.tmp.name, db)
+        self.assertLess(os.path.getsize(path), 65536)
+        restored = airports.read_run(path, sha)
+        self.assertEqual(restored.snapshot, db.snapshot)
+        self.assertEqual(list(restored.runways), list(db.runways))
+
     def test_the_run_files_rows_are_the_table(self):
         """The run file's runways are made when asked for (airports.RunwayRows): each the table's own, value and type,
         the same object every time, and none made by reading the file."""

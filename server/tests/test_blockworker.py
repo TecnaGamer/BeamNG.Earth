@@ -62,6 +62,41 @@ class FakeDem:
         return np.full(np.shape(lat), 10.0)
 
 
+class RoadPublishTest(unittest.TestCase):
+    @mock.patch.object(blockworker.staging, "REUSE", True)
+    def test_replace_once_then_reuse_only_equal_bytes(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, dest = Path(d, "scratch"), Path(d, "session")
+            src.write_bytes(b"first")
+            with mock.patch.object(blockworker, "_write_bytes", side_effect=AssertionError("extra copy")):
+                blockworker._publish_road_file(str(dest), b"first", str(src))
+                self.assertFalse(src.exists())
+                blockworker._publish_road_file(str(dest), b"first")
+            self.assertEqual(dest.read_bytes(), b"first")
+            # Keep a game slot's old bytes even on a same-length replacement.
+            slot = Path(d, "slot")
+            os.link(dest, slot)
+            blockworker._publish_road_file(str(dest), b"other")
+            self.assertEqual(dest.read_bytes(), b"other")
+            self.assertEqual(slot.read_bytes(), b"first")
+
+    @mock.patch.object(blockworker.staging, "REUSE", True)
+    def test_cross_device_fallback_keeps_private_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, dest = Path(d, "scratch"), Path(d, "session")
+            src.write_bytes(b"mesh")
+            replace = blockworker.staging.replace
+
+            def across(a, b):
+                if str(a) == str(src):
+                    raise OSError("different volume")
+                replace(a, b)
+
+            with mock.patch.object(blockworker.staging, "replace", side_effect=across):
+                blockworker._publish_road_file(str(dest), b"mesh", str(src))
+            self.assertEqual(dest.read_bytes(), src.read_bytes())
+
+
 class RoadsTileTest(unittest.TestCase):
     def test_same_as_in_process(self):
         f = features([[(-300, 100), (300, 100)], [(120, -100), (120, 300)]], ["secondary", "residential"])

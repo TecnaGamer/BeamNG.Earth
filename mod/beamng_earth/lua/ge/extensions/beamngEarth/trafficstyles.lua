@@ -3278,6 +3278,18 @@ local function staleScan(playerPos)
   end
   if stale.prev then
     local n, nearest = OB.goneNear(stale.prev, cur, playerPos.x, playerPos.y, OB.STALE_M)
+    -- only those a vehicle can meet soon (staleahead.lua); after an error the count above stays
+    if not stale.aheadOff then
+      local okA, a, d = pcall(function()
+        return require('beamngEarth/trafficstyles/staleahead').count(stale, cur, tiles, itemPos, rl, n, nearest, playerPos)
+      end)
+      if okA then
+        n, nearest = a, d
+      else
+        stale.aheadOff, n = true, math.max(n, 1)
+        log('E', 'trafficDriverStyles', 'removed trees: back to all within ' .. OB.STALE_M .. ' m: ' .. tostring(a))
+      end
+    end
     if n > 0 then
       if not stale.pending then
         stale.pending, stale.since, stale.reloads = true, clock, rl

@@ -2664,6 +2664,7 @@ local function updateWorld(dt)
       map = (rawget(_G, 'beamngEarth_map3d') and beamngEarth_map3d.isActive()) and true or nil,   -- (Conn.map_open)
       held = (farfield.session() == st.sessionId) and farfield.heldAnchors() or {},
       sessions = M._terrainFiles.sessions(roads.allHeldSessions()),
+      skinReceipts = roads._skinReceipts and roads.skinReceipts(st.anchorId),
       slotsGone = slotsGoneNow(), -- pooled shape slots let go (server/matslots.py)
       foci = poseFoci(),          -- other vehicles' collision islands (collisionfoci.lua; earthd parse_foci)
       -- the edge guard holds the car for its ground: the server takes every core meanwhile (earthd hold_boost)
