@@ -4,11 +4,12 @@
 pub mod core;
 
 pub use self::core::hour_index;
+#[cfg(test)]
+use self::core::INCOMPLETE;
 use super::derive::{cell, hourly_url, integer, numeric, Point};
 use crate::snow::{F_PRECIP, F_T2M, MISSING, NF};
 use serde_json::Value;
 
-const INCOMPLETE: &str = "snow: incomplete forcing window for requested UTC hour";
 // Open-Meteo accepts at most 92 past and 16 forecast days. Bound the
 // expansion from a provider time array to fourteen i32 fields per hour.
 const MAX_HOURS: usize = (92 + 16) * 24;
@@ -121,38 +122,18 @@ impl Request {
 
     pub fn parse(&self, om: &Value) -> Result<Forcing, &'static str> {
         let records = records(om)?;
-        let times = &records.times;
-        // (one that only starts later says nothing of now)
-        if times.first().is_none_or(|&t| t > self.slot.saturating_mul(3600)) {
-            return Err("snow: no hourly data for this hour");
-        }
-        let (start, end) = if self.local {
-            let utc = self.slot.checked_mul(3600).ok_or(INCOMPLETE)?;
-            let row = hour_index(times, utc as f64);
-            let start = row.checked_sub(self.past + 1).ok_or(INCOMPLETE)?;
-            let end = row + AHEAD;
-            let elapsed = utc.checked_sub(times[row]).ok_or(INCOMPLETE)?;
-            if !(0..3600).contains(&elapsed) || end > times.len() {
-                return Err(INCOMPLETE);
-            }
-            // Validate the complete paired window even if this caller
-            // only needs the single-hour view. Both share one cache entry.
-            if times[start..end]
-                .windows(2)
-                .any(|w| w[1].checked_sub(w[0]) != Some(3600))
-                || records.rows[start..end]
-                    .iter()
-                    .any(|row| row[F_T2M] == MISSING || row[F_PRECIP] == MISSING)
-            {
-                return Err("snow: missing hourly temperature or precipitation");
-            }
-            if numeric(&om["elevation"]).is_none() {
-                return Err("snow: missing forcing elevation");
-            }
-            (start, end)
-        } else {
-            (0, times.len())
-        };
+        let (start, end) = core::forcing_window(
+            &records.times,
+            self.slot,
+            self.local,
+            self.past,
+            AHEAD,
+            numeric(&om["elevation"]).is_some(),
+            |i| {
+                let row = &records.rows[i];
+                row[F_T2M] == MISSING || row[F_PRECIP] == MISSING
+            },
+        )?;
         Ok(Forcing {
             request: *self,
             records,

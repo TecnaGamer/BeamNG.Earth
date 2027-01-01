@@ -183,6 +183,24 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
     return mods
 
 
+def _over_pits(ends, z, spread, roads_near, country):
+    """z (n,), the ground under the barriers' ends (n, 2), where it falls away under their carriageways (an underpass's
+    trench in the gap between them) the carriageways' own height for rails along their edges, NaN for the others:
+    median_rows leaves those out (medianseat.rs)."""
+    lines = [(np.asarray(item[2], np.float64), float(item[1].width) / 2) for item in roads_near
+             if item[1] is not None and flags_of(item[1], False, country) & 1]
+    lines = [(xyz, half) for xyz, half in lines if xyz.ndim == 2 and len(xyz) >= 2 and xyz.shape[1] >= 3]
+    if not lines:
+        return z
+    fast.require(0, "median_seat")
+    xyz = np.concatenate([line for line, _ in lines])
+    return np.asarray(fast._ef.median_seat(
+        np.ascontiguousarray(ends, np.float64), np.ascontiguousarray(z, np.float64),
+        np.ascontiguousarray(spread, np.float64), np.ascontiguousarray(xyz[:, :2]), np.ascontiguousarray(xyz[:, 2]),
+        np.cumsum([0] + [len(line) for line, _ in lines]).astype(np.int64),
+        np.array([half for _, half in lines], np.float64)))
+
+
 def tile_rows(frame, roads_near, box, elev, left_hand=False, country=None, mapped_rows=(), decks=(), custom=()):
     """Forest rows (guardrails.forest_rows' layout and GROUPS) of the median barriers in road tile box (x0, y0, x1,
     y1): roads_near the tile's ground carriageways (roads.build_tile roads_out: (fid, spec, centreline (k, 3), lon)),
@@ -200,6 +218,7 @@ def tile_rows(frame, roads_near, box, elev, left_hand=False, country=None, mappe
     if ground.any():
         la, lo, _ = frame.enu_to_geodetic(ends[ground, 0], ends[ground, 1], np.zeros(int(ground.sum()), np.float64))
         z[ground] = np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2], np.float64)
+        z[ground] = _over_pits(ends[ground], z[ground], np.tile(mods[:, 8], 2)[ground], roads_near, country)
     n = len(mods)
     rows = fast._ef.median_rows(np.ascontiguousarray(mods), np.ascontiguousarray(z[:n]),
                                 np.ascontiguousarray(z[n:]))

@@ -1772,13 +1772,17 @@ def _deck_room_made(feats, inp):
         for j in ds.tolist():
             q = _feature_boxes(other)[j]
             near = reach & (b[:, 2] >= q[0]) & (b[:, 0] <= q[2]) & (b[:, 3] >= q[1]) & (b[:, 1] <= q[3])
+            # (then by the box of each of its pieces: a long viaduct's own holds half a city)
+            w = _whole_line(other, j)
+            lo, hi, r = np.minimum(w[:-1], w[1:]), np.maximum(w[:-1], w[1:]), b[near][:, None]
+            near[near] = ((r[..., 2:] >= lo) & (r[..., :2] <= hi)).all(axis=2).any(axis=1)
             for i in ix[near].tolist():
                 if feats.ids[i] == other.ids[j]:
                     continue
                 if own is None:
                     own = _tag_ranges_all(feats)
                 ranges = [(u, v) for u, v, kind in own[i] if kind == "bridge"]
-                got = _deck_distance(_whole_line(feats, i), ranges, _whole_line(other, j), limit)
+                got = _deck_distance(_whole_line(feats, i), ranges, w, limit)
                 if got < limit:
                     room[i] = min(room[i], got)
     return room
@@ -12594,22 +12598,19 @@ class TunnelProfiles(BridgeProfiles):
                     if bare_kinds is not None:
                         bare_kinds = np.where(got == 0, 0, bare_kinds)
             cut = np.isfinite(lows)
-            if len(cut) > 1 and cut[0] and not cut[1]:
-                # (the first sample alone, the open one of every portal: a section without length, and the next one's end
-                # then no mouth: the ground stood uncut 5.6 m high across the lanes before the next tunnel)
-                lows[0], kinds[0], cut[0] = np.nan, kinds[1], False
             if bare_ is not None and cut.any() and not cut.all():
-                # (nor is a lid's piece at an end shorter than a mouth's own flat band, LOW_HOLE_M, with the tube going on
-                # behind it: the tube's section had no mouth there either, and its ground rose across the lanes inside the
-                # portal's band, uncut: 2 m of lid at a trunk road's portal, the tunnel shut behind them. Its samples as
-                # without the lid: open where they were, the tube's where they were not)
-                kinds = np.array(kinds)
-                a = int(np.argmin(cut))                         # (the first sample past a low piece at the start)
-                if a > 0 and kinds[a] != 0 and s[a - 1] - s[0] < LOW_HOLE_M:
-                    kinds[:a], lows[:a] = np.where(bare_[:a], 0, kinds[a]), np.nan
-                b = len(cut) - int(np.argmin(cut[::-1]))        # (the first sample of a low piece at the end)
-                if b < len(cut) and kinds[b - 1] != 0 and s[-1] - s[b - 1] < LOW_HOLE_M:
-                    kinds[b:], lows[b:] = np.where(bare_[b:], 0, kinds[b - 1]), np.nan
+                # (a lid's piece at an end shorter than a mouth's own flat band is no section of its own: the tube behind it had
+                # no mouth, and its ground stood uncut across the lanes. One rule for every end: tunnellid.rs)
+                import fast
+                fast.require(0, "tunnel_end_lids")
+                inside = tuple(bool(pinned[e]) and self._goes_on_covered(k, e, jends, kept, begun, pool, comp, ground)
+                               for e in (0, 1))
+                kinds, lows = (np.asarray(v) for v in fast._ef.tunnel_end_lids(
+                    np.ascontiguousarray(kinds, np.int64), np.ascontiguousarray(lows, np.float64),
+                    np.ascontiguousarray(bare_, bool), np.ascontiguousarray(s, np.float64),
+                    np.ascontiguousarray((g if gc is None else gc) - floor - TUNNEL_SOIL_M, np.float64),
+                    inside, (bool(pinned[0]), bool(pinned[1])), float(LOW_HOLE_M), float(LID_STREET_MAX_M), float(TUNNEL_LOW_H),
+                    float(ARCH_SIZE_SKIP_M)))
                 cut = np.isfinite(lows)
 
             def runs(kinds, cut):
@@ -13427,6 +13428,29 @@ class TunnelProfiles(BridgeProfiles):
         s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(pool[k][1], np.float64)[:, :2], axis=0).T))]
         out = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
         return np.where((s <= bare[k][0]) | (s[-1] - s <= bare[k][1]), kinds, out) if k in bare else out
+
+    def _goes_on_covered(self, k, e, jends, laid, begun, pool, comp, ground):
+        """Is every part joined to end e (0, 1) of part k covered there, by its own ground or a road's lid? Then the joint
+        lies inside the hill; else the way out there is open and k has a mouth at it. Open is one with a stretch as long
+        as a mouth's flat band (LOW_HOLE_M; or to its far end) that begins no further than that from the joint: less is
+        a dip in the ground over the joint. A part with no sections of its own (begun) counts as covered."""
+        for q in sorted((q for q in jends if q != k and q in begun), key=str):
+            for f in (0, 1):
+                if jends[q][f] != jends[k][e]:
+                    continue
+                g, gc, _pinned, floor, _kinds, _buried = laid[q]
+                xy = np.asarray(pool[q][1], np.float64)
+                s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+                over = self._room_over(pool[q][0], floor, beside=self._open_in_lanes(q, xy, floor, laid, begun, pool, comp))
+                kinds = np.asarray(self._cover_roads(xy, s, np.array(begun[q]), ground, (g if gc is None else gc) - floor,
+                                                     float(pool[q][0].width) / 2, over))
+                way, kinds = (s, kinds) if f == 0 else (s[-1] - s[::-1], kinds[::-1])       # (from the joint on)
+                gaps = np.flatnonzero(np.diff(np.r_[False, kinds == 0, False]))
+                # (from the last covered sample on: the samples lie up to 4 m apart)
+                if any(way[max(i - 1, 0)] < LOW_HOLE_M and (way[j - 1] - way[max(i - 1, 0)] >= LOW_HOLE_M or j == len(way))
+                       for i, j in gaps.reshape(-1, 2)):
+                    return False
+        return True
 
     @staticmethod
     def _open_in_lanes(k, xy, floor, laid, begun, pool, comp):
@@ -14804,6 +14828,66 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
         rm = railways.tunnel_hole_mask(rail, u, cx, cy, square)
         mask = rm if mask is None else (mask | rm)
     return mask
+
+
+MOUTH_VIEW_M = 6.0          # m round a tunnel's mouth, past its half width, its opening is read for the drawn roads ...
+MOUTH_VIEW_UP_M = 0.5       # ... the squares whose ground stands more than this over its floor
+
+
+def mouth_openings(tunnels, cell_fn, frame, drawn, box, square, q=None):
+    """[(mask (n, n) bool, i0, j0)] the terrain squares cut away for the tunnel mouths in the anchor-frame box, as the
+    blocks cut them (block_tunnel_holes), whose ground stands up over the mouth's floor: mask[j, i] the square with its
+    lower corner at ((i0 + i) * square, (j0 + j) * square). A road surface laid on the ground (roadmesh.build) has none
+    there: it stood across the opening like a wall (GitHub #450). The squares level with the floor keep theirs, the
+    approach's last metre. drawn(lat, lon): the blocks' ground, q its height quantum."""
+    if tunnels is None or drawn is None:
+        return []
+    x0, y0, x1, y1 = box
+    cells = []
+    for key in _cells_round(frame, box):
+        try:
+            cells.append(cell_fn(key))
+        except Exception as e:      # (a cell not at hand: the surface as laid, not kept)
+            log.debug("tunnel openings: cell %s: %s: %s", key, type(e).__name__, e)
+            import revisit
+            revisit.fault()
+            cells.append(None)
+    try:
+        parts = _by_id(tunnels.parts(cells, box))
+    except Exception as e:          # (a chain's other cells not at hand, as in block_tunnel_holes)
+        (log.debug if isinstance(e, OSError) else log.warning)("tunnel openings: %s: %s", type(e).__name__, e)
+        import revisit
+        revisit.fault()
+        return []
+    out, seen = [], set()
+    for fid, spec, xy, z, _lon in parts:
+        xy, z = np.asarray(xy, np.float64), np.asarray(z, np.float64)
+        if len(xy) < 2 or not np.isfinite(z).all():
+            continue
+        half = int(np.ceil((spec.width / 2 + roadmesh.TUNNEL_SHOULDER + MOUTH_VIEW_M) / square))
+        for on, at in zip((getattr(tunnels, "mouths", None) or {}).get(fid, (True, True)), (0, -1)):
+            i, j = (int(np.rint(v / square)) for v in xy[at, :2])
+            r = half * square
+            if not on or (i, j, half) in seen or i * square + r < x0 or i * square - r > x1 or \
+                    j * square + r < y0 or j * square - r > y1:
+                continue
+            seen.add((i, j, half))
+            gx, gy = np.meshgrid(np.arange(i - half, i + half) * square, np.arange(j - half, j + half) * square)
+            la, lo, _ = frame.enu_to_geodetic(gx.ravel(), gy.ravel(), np.zeros(gx.size))
+            h = np.asarray(drawn(np.asarray(la), np.asarray(lo)), np.float64)
+            u = np.asarray(frame.geodetic_to_enu(la, lo, h)[2], np.float64).reshape(gx.shape)
+            if q:
+                u = np.rint(u / q) * q
+            mask = block_tunnel_holes(tunnels, cell_fn, frame, {"u": u}, i * square, j * square, square)
+            if mask is None or not mask.any():
+                continue
+            top = u.copy()
+            top[:-1] = np.maximum(top[:-1], u[1:])
+            top[:, :-1] = np.maximum(top[:, :-1], np.maximum(u[:, 1:], np.r_[u[1:, 1:], u[-1:, 1:]]))
+            mask = mask & (top > z[at] + MOUTH_VIEW_UP_M)
+            if mask.any():
+                out.append((np.ascontiguousarray(mask), i - half, j - half))
+    return out
 
 
 HOLE_ROAD_MARGIN = 0.3      # m past another road's carriageway no tunnel hole is cut (spare_carriageways)
