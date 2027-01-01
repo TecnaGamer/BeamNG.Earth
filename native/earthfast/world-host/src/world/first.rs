@@ -559,7 +559,13 @@ impl<B: Backend> Server<World<B>> {
                     Target::Follow { .. } => c.session.active == Some(done.job.aid),
                 }
         });
-        let step = pair.step(source, done.result.is_ok(), valid.is_some());
+        let mut step = pair.step(source, done.result.is_ok(), valid.is_some());
+        // Map data that does not come is no reason for a raw block: the player
+        // hears of it, and the game asks again. That ends the raw job, too.
+        let away = matches!(&done.result, Err(Error::Worker(e)) if e.kind == jobs::Kind::Supply);
+        if away && step == Step::Wait && valid.is_some() {
+            step = Step::Answer;
+        }
         if matches!(step, Step::Drop | Step::Wait) {
             pair.done(source, step, false);
             if !done.files.is_empty() {

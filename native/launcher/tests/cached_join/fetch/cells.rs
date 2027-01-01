@@ -406,27 +406,61 @@ fn a_worker_is_told_when_there_are_no_second_archives() {
     assert!(log.contains(line), "{log}");
 }
 
+/// With the raw builder beside the worker (the flags of these tests switch it off).
+const RAW: &str = "--grading on --gravity off";
+
 #[test]
 fn a_block_without_its_cells_is_an_error_and_the_next_one_works() {
+    for more in ["", RAW] {
+        let mut files = build(&one_section());
+        files.retain(|name, _| !name.ends_with(PART));
+        let tiles = host(files, Arc::default());
+        let root = fixture();
+        let plan = json!({"jobs": ["good", "ask 1", "good", "good"], "keys": [[14, 8191, 8191]]});
+        let Session(mut server, _, mut player) = worker(&root, &tiles, plan, more);
+        let error = receive(&mut player, "anchor_error");
+        let why = "The map data of this place cannot be downloaded: HTTP 404";
+        assert_eq!(
+            (&error["requestId"], &error["error"]),
+            (&json!(1), &json!(why))
+        );
+        let names = cached(&root.0.join("game"));
+        assert!(!names.contains("hm_"), "{names}");
+        go(&mut player, 2, 1.);
+        assert_eq!(receive(&mut player, "anchor_ready")["requestId"], 2);
+        stop(&mut server);
+        // By a new worker: the first one may hold plans that lack the cell.
+        assert_eq!(fs::read(root.0.join("starts")).unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn a_next_block_without_its_cells_is_an_error_and_no_raw_block_follows() {
     let mut files = build(&one_section());
     files.retain(|name, _| !name.ends_with(PART));
     let tiles = host(files, Arc::default());
     let root = fixture();
-    let plan = json!({"jobs": ["good", "ask 1", "good", "good"], "keys": [[14, 8191, 8191]]});
-    let Session(mut server, _, mut player) = worker(&root, &tiles, plan, "");
-    let error = receive(&mut player, "anchor_error");
+    let plan = json!({"jobs": ["good", "good", "ask 1"], "keys": [[14, 8191, 8191]]});
+    let Session(mut server, _, mut player) = worker(&root, &tiles, plan, RAW);
+    let aid = receive(&mut player, "anchor_ready")["anchorId"].clone();
+    commit(&mut player, aid.as_u64().unwrap());
+    send(
+        &mut player,
+        json!({"type":"prepare_terrain","requestId":2,"anchorId":aid,"cx":512,"cy":0}),
+    );
+    let error = receive(&mut player, "terrain_error");
     let why = "The map data of this place cannot be downloaded: HTTP 404";
     assert_eq!(
         (&error["requestId"], &error["error"]),
-        (&json!(1), &json!(why))
+        (&json!(2), &json!(why))
     );
+    // A raw block would start at once and be there by now.
+    thread::sleep(Duration::from_secs(1));
+    send(&mut player, json!({"type":"hello","protocol":4}));
+    receive(&mut player, "hello");
     let names = cached(&root.0.join("game"));
-    assert!(!names.contains("hm_"), "{names}");
-    go(&mut player, 2, 1.);
-    assert_eq!(receive(&mut player, "anchor_ready")["requestId"], 2);
+    assert!(!names.contains("_512_0_"), "{names}");
     stop(&mut server);
-    // By a new worker: the first one may hold plans that lack the cell.
-    assert_eq!(fs::read(root.0.join("starts")).unwrap().len(), 2);
 }
 
 #[test]
