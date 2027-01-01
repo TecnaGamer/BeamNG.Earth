@@ -614,6 +614,9 @@ def global_edge(z, x, y):
 # 6: the rim colours carried inside the photo (terraincache.write_photo).
 # 7: 5 was used for two outputs (the repaired colours, and PR #2250's own, which also had 6): above both
 BASE_PHOTO_VERSION = 7
+# Extra format part only for adaptive JPEGs. An unclassified hit would
+# otherwise hide the original RGB forever when switching retention modes.
+BASE_CLASSES_VERSION = 2  # 2: optional digest for a linkable game DDS
 # The road paint's compatibility part of a kept base photo's key (tq340, Codex r340dry P2 #3): the ordinary key already
 # changes with the code (code_key: surface.py, paintlist.py, the native module), but the opt-in stale revisit
 # (BNE_STALE_REVISIT=on) looks up an older generation's photo under its code and the SAME other parts, and could show a
@@ -1185,6 +1188,18 @@ class Anchor:
     stale_held: bool = False                       # a swap was given up: the older version stays for this anchor
     swap_gate: object = None                       # an asyncio.Event while a swap runs: block requests wait for it
     ramp: bool = False                             # a teleport's: its far field coarse first (FIRST_RAMP)
+    # Successful photo restores, not merely requests. The photo cache carries
+    # the history across sessions. Only this small spatial window lives in RAM.
+    returns: deque = field(default_factory=lambda: deque(maxlen=16), compare=False, repr=False)
+
+
+def _return_tile(anchor, tile):
+    """A repeat visit near this tile. Never infer the whole route from a warm spawn."""
+    restored = tuple(getattr(anchor, "returns", ()))
+    # Extend the window only after two distinct restores confirm a corridor.
+    # On a repeat drive the far field can be several blocks ahead of photos.
+    radius = 2048. if restored and any(p != restored[-1] for p in restored) else 1024.
+    return any(tile.distance(x, y) <= radius for x, y in reversed(restored))
 
 
 class CanopyLater:
@@ -2020,7 +2035,7 @@ class Server:
         self.traffic = bool(traffic) and mapdata is not None   # the AI road graph around the player (navgraph.py)
         self.road_widths = (roadwidthmod.RoadWidths(
             lambda key: mapdata.cell(key, layers=("buildings",), kind="demand").layers.get("buildings"),
-            roadwidthmod.store_dir(cache_dir, mapdata)).get
+            roadwidthmod.store_dir(cache_dir, mapdata), md=mapdata).get
             if road_widths and mapdata is not None else None)
         if vegetation is not None:      # trees kept off the roads' drawn widths (vegetation._mask_roads)
             vegetation.surface, vegetation.widths = surface, self.road_widths
@@ -5764,6 +5779,8 @@ class Server:
                 # (built again: the last build's deck seat, taken only where the ground is unchanged, blockworker._build)
                 kept = (getattr(self, "hm", {}).get(key) or {}).get("seatKept")
                 again = {"seat_kept": kept} if kept is not None and not st else {}
+                if terraincache.COMPACT_OUTPUT and base is not None:
+                    again["defer_ter"] = True
                 try:
                     for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
                         if late:
@@ -5962,10 +5979,20 @@ class Server:
         x, y = float(cx), float(cy)
         base = None
         detail = self.near_visual == "detail"
-        if native.provisional_photo(detail, detail and self.imagery is not None, None):
-            base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
-            anchor.first_base = ((x, y), base)
         pool = _provisional_pool(self)
+        defer_photo = False
+        if native.provisional_photo(detail, detail and self.imagery is not None, None):
+            # On a cold CIP start the detailed photo and the provisional worker
+            # both decode and join the same city roads. Let the worker publish
+            # its joins before starting the full photo. The preview still runs
+            # beside the heights. Warm photos keep their original head start.
+            defer_photo = (staging.DEFER_PHOTO and pool is not None and PROVISIONAL_ELSEWHERE
+                           and getattr(getattr(self, "mapdata", None), "cip", None) is not None
+                           and getattr(self, "speed", 0.) < QUICK_SYNC_MAX_V
+                           and not Server.base_kept(self, anchor, x, y))
+            if not defer_photo:
+                base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
+                anchor.first_base = ((x, y), base)
         key = (anchor.id, x, y)
         if pool is None or not PROVISIONAL_ELSEWHERE:
             with urgent():
@@ -5973,12 +6000,18 @@ class Server:
                                                  ground_at=ground_at, ground=True)
             _provisional_log("provisional block %s in %.2f s (%s)", key, time.perf_counter() - t0, info)
             return info
-        if base is not None and native.provisional_photo(True, True, (getattr(self, "speed", 0.), QUICK_SYNC_MAX_V)):
+        if defer_photo or (base is not None and native.provisional_photo(
+                True, True, (getattr(self, "speed", 0.), QUICK_SYNC_MAX_V))):
             self.quick_futs[key] = self.quick_early.submit(
-                self._quick_once, anchor, x, y, lambda: self.write_quick_base(anchor, cx, cy))
+                self._quick_once, anchor, x, y, lambda: self.write_quick_base(anchor, cx, cy, first_photo=True)
+                if defer_photo else self.write_quick_base(anchor, cx, cy))
         sent = time.time()
         with self.writing_block(key) as names:
             info = _provisional_heights(pool, self, anchor, x, y, q, names, ground_at=tuple(ground_at))
+            if defer_photo:
+                base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
+                anchor.first_base = ((x, y), base)
+                info.setdefault("stages", {})["photoAfterHeights"] = 1.0
             started, finished = info.pop("started", None), info.pop("finished", None)
             if started is not None and finished is not None:
                 stages = info.setdefault("stages", {})
@@ -6308,7 +6341,8 @@ class Server:
             Server._base_snow_note(self, name, gen0)
         if bk is not None and name is not None:
             self._base_keep(anchor, cx, cy, bk, name, (f0,),
-                            (photo[-1], canopies[-1]) if canopies and canopies[-1] is not None and photo else None)
+                            (photo[-1], canopies[-1]) if canopies and canopies[-1] is not None and photo else None,
+                            rgb=photo[-1] if photo else None)
         return name, photo, time.perf_counter() - t1, snow
 
     # A block's finished base photo kept in the revisit cache (kind "basephoto": the photo file and the game's packed
@@ -6327,9 +6361,11 @@ class Server:
         if not revisitmod.ON or im is None or not hasattr(im, "chain") or not hasattr(anchor, "lat"):
             return None
         try:
+            classified = staging.ADAPTIVE and terraincache.PHOTO_EXT == ".jpg"
             return revisitmod.key("basephoto", *revisitmod.frame_parts(anchor.lat, anchor.lon), float(cx),
                                   float(cy), ("v", BASE_PHOTO_VERSION, BASE_SHIFT_M), self.layout.block,
                                   heightmap.SQUARE, BASE_RENDER_PX, self.base_px,
+                                  *((("classes", BASE_CLASSES_VERSION),) if classified else ()),
                                   BASE_AO, imagerymod.place_chain([s.name for s in im.chain], anchor.lat, anchor.lon,
                                                                   imagerymod.box_reach_deg(cx, cy, self.layout.block)),
                                   self.tone, im.leaf_on,
@@ -6618,6 +6654,9 @@ class Server:
                 # (its inputs changed while it was read: a road tile brought a pad near it, pads_stale's mark cleared
                 # by _base_revisited; painted again, base_refresh. The Codex review, round 2)
                 self.base_stale.add((aid, cx, cy))
+            if (staging.ADAPTIVE and name is not None and hasattr(anchor, "returns")
+                    and (aid, cx, cy) not in self.base_stale):
+                anchor.returns.append((cx, cy))
             return name, bk
 
     def base_kept(self, anchor, cx, cy):
@@ -6646,6 +6685,8 @@ class Server:
             if hit is None:
                 return None
             blobs, _extra = hit
+            if "base.bc7x16" in blobs:
+                blobs["base.dds"] = terraincache.unpack_base(blobs.pop("base.bc7x16"), self.base_px)
             if "photo" not in blobs or (not terraincache.NO_PACK and "base.dds" not in blobs):
                 return None
             name = self.base_name((anchor.id, cx, cy), rev)
@@ -6662,14 +6703,20 @@ class Server:
                 b = blobs["base.dds"]
                 os.makedirs(terraincache.cache_dir(self.user_dir), exist_ok=True)
                 Server._record_pack(self, name)
-                revisitmod.place(b.read() if isinstance(b, revisitmod.Side) else b, self._base_pack_path(name))
+                if "dds.sha256" in blobs and isinstance(b, revisitmod.Side):
+                    terraincache.restore_side(b, blobs["dds.sha256"], self._base_pack_path(name), path, self.base_px)
+                else:
+                    revisitmod.place(b.read() if isinstance(b, revisitmod.Side) else b, self._base_pack_path(name))
         except Exception as e:          # (painted again rather than no photo)
             log.info("revisit: base photo %s not taken: %s: %s", (anchor.id, cx, cy), type(e).__name__, e)
             return None
         key = (anchor.id, cx, cy)           # (final when kept: nothing to render again, base_refresh)
         self.base_pending[key] = frozenset()
         self.base_stale.discard(key)
-        photo.append(rgb)
+        # A JPEG is sufficient for previews. Classifying its decoded pixels
+        # again, however, flips samples near the green and snow thresholds.
+        classes = blobs.get("classes.v1") if staging.ADAPTIVE else None
+        photo.append(surfacemod.ClassifiedPhoto(rgb, classes) if classes is not None else rgb)
         with self.base_lock:    # (the stand-ins of the blocks after it take its overlap, as write_base's)
             self.recent_full.append((anchor.id, cx, cy, rgb, canopy))
         log.info("base photo %s from the revisit cache", (anchor.id, cx, cy))
@@ -6709,7 +6756,7 @@ class Server:
             log.debug("revisit: canopy version: %s: %s", type(e).__name__, e)
             return None
 
-    def _base_keep(self, anchor, cx, cy, bk, name, f0, canopy=None):
+    def _base_keep(self, anchor, cx, cy, bk, name, f0, canopy=None, rgb=None):
         """The block's photo just made kept in the revisit cache when it is final (see base_revisit_key); canopy:
         (its rgb, its canopy version) (write_base canopy_out), kept with it."""
         key = (anchor.id, cx, cy)
@@ -6718,16 +6765,19 @@ class Server:
         size = self.layout.block * heightmap.SQUARE
         if not self._photo_data_cached(anchor, cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M, size):
             return
-        # (bytes: files of their own in the revisit cache, never links. A load dates the kept files anew, their age in
-        # the cache; through a link the photo on screen got that time too, newer than its pack: the game packed it
-        # again on its main thread, 7.9 s, 2026-12-15)
+        # Keep the photo private. Cache hits touch side files, and a newer
+        # source photo would trigger a main-thread repack (7.9 s, 2026-12-15).
+        # Only the already packed texture can safely get a newer timestamp.
         blobs = {}
         try:
             with open(os.path.join(self.out_dir, name), "rb") as f:
                 blobs["photo"] = f.read()
             if not terraincache.NO_PACK:
-                with open(self._base_pack_path(name), "rb") as f:
-                    blobs["base.dds"] = f.read()
+                pack = self._base_pack_path(name)
+                if not (staging.ADAPTIVE and rgb is not None and terraincache.PHOTO_EXT == ".jpg"
+                        and terraincache.keep_side(blobs, pack, self.base_px, self.cache_dir)):
+                    with open(pack, "rb") as f:
+                        terraincache.keep_pack(blobs, f.read(), self.base_px)
         except OSError:             # (gone with its block meanwhile, or held by another program: not kept)
             return
         if canopy is not None and np.shape(canopy[0]) == np.shape(canopy[1]):
@@ -6735,6 +6785,8 @@ class Server:
                 blobs.update(Server._canopy_blobs(*canopy))
             except Exception as e:      # (kept without it: its stand-ins unfaded)
                 log.debug("revisit: canopy version of %s: %s: %s", key, type(e).__name__, e)
+        if staging.ADAPTIVE and rgb is not None and terraincache.PHOTO_EXT == ".jpg":
+            blobs["classes.v1"] = surfacemod.photo_classes(rgb, self.layout.block)
         revisitmod.store(self.cache_dir, "basephoto", bk, blobs)
 
     def _base_elsewhere(self, anchor, cx, cy, pool, photo, plain=False, rev=0, canopy_out=None, snow=SNOW_LIVE):
@@ -6853,6 +6905,7 @@ class Server:
         more beside the far tiles' and the vegetation's, the edge guard holding the car at 130-175 mph, 2026-10-31)."""
         if any(getattr(c, "rim_skirt", False) for c in list(getattr(self, "connections", ()))):
             import cutbanks             # (its short banks' rock, drawn only with "Fill terrain gaps" on)
+            surfacemod.finish_terrain(self.out_dir, info)
             cutbanks.add(info, self.out_dir)
         if urgent and base is not None and not base.done():
             with urgencymod.urgent():
@@ -6885,6 +6938,8 @@ class Server:
             else:
                 base.add_done_callback(skip)
             base_wait = 0.0                 # (waited for already: the rest below at once)
+        if "_terrain" in info and (base is None or ground):
+            surfacemod.finish_terrain(self.out_dir, info)
         if base is not None:
             t1 = time.perf_counter()
             if not base.done():
@@ -6925,12 +6980,20 @@ class Server:
                 # the block goes now with a stand-in photo (below QUICK_SYNC_MAX_V made first: sent without one, the
                 # ground the last blocks had already shown went to the flat base until it came, "it flashes already
                 # painted ground", the user at 230 mph, 2026-10-30; faster, right after it) and its own when done
+                if "_terrain" in info:
+                    surfacemod.finish_terrain(self.out_dir, info)
                 info["base"] = quick
                 if not quick:
                     self.quick_pool.submit(self._quick_later, anchor, cx, cy)
                 info["stages"]["baseWait"] = time.perf_counter() - t1
                 info["stages"]["baseLater"] = 1.0
-                base.add_done_callback(lambda f, key=(anchor.id, cx, cy): self._base_later(key, f))
+                key = (anchor.id, cx, cy)
+                if (staging.GROUND or staging.ADAPTIVE or plancachemod.CIP_PLANS) and info.get("ter") and info.get("layers"):
+                    # The same first photo can serve the provisional and graded
+                    # builds. Only its graded callback may correct materials.
+                    base.add_done_callback(lambda f: self._base_later(key, f, expected=info))
+                else:
+                    base.add_done_callback(lambda f: self._base_later(key, f))
                 info["seconds"] = time.perf_counter() - t0
                 info["zoom"] = anchor.hm_zoom
                 return info
@@ -6942,11 +7005,16 @@ class Server:
                 self.base_stale.add((anchor.id, cx, cy))
                 self.base_skipped.add((anchor.id, cx, cy))
                 self.quick_pool.submit(self._quick_later, anchor, cx, cy)
+            remember = (staging.GROUND or staging.ADAPTIVE or plancachemod.CIP_PLANS) and not info.get("provisional")
+            prepared = "_terrain" in info and surfacemod.finish_terrain(
+                self.out_dir, info, photo[0] if photo else None, remember=remember)
             if photo and info.get("layers") and info.get("ter"):
-                try:                # lawns only where the photo is green (before the game reads the block)
-                    surfacemod.photo_lawns(self.out_dir, info["ter"], info["layers"], photo[0])
-                except Exception as e:
-                    log.info("photo lawns %s: %s", (anchor.id, cx, cy), e)
+                if not prepared:
+                    try:                # lawns only where the photo is green (before the game reads the block)
+                        surfacemod.photo_lawns(self.out_dir, info["ter"], info["layers"], photo[0],
+                                               remember=info if remember else None)
+                    except Exception as e:
+                        log.info("photo lawns %s: %s", (anchor.id, cx, cy), e)
                 Server._snow_layers(self, anchor, cx, cy, info, got[3] if len(got) > 3 else None)
         elif (anchor.id, cx, cy) in self.base_skipped and self.near_visual == "detail" and self.imagery is not None:
             # a block built ahead (a fast player's prefetch, not waited on yet) gets its stand-in before it is ready:
@@ -7037,7 +7105,75 @@ class Server:
         except RuntimeError:
             pass                                # (the loop has closed)
 
-    def _base_later(self, key, fut, tries=4):
+    def _fuel_revision(self, key, info):
+        """Only additive gas station paint. A height, switch, frontage or
+        winter change still needs the regular rebuild."""
+        return (staging.ADAPTIVE and getattr(self, "pads_why", {}).get(key) == {"gas station pad"}
+                and key in self.pads_rebuild and self.near_visual == "detail"
+                and not info.get("provisional") and surfacemod.ASPHALT in (info.get("mats") or ())
+                and not snowcovermod.ON and getattr(self, "gas_stations", False))
+
+    def _photo_revision(self, key, info, rgb):
+        """Event loop. Never patch a file BeamNG may already have opened.
+        Keep the previous block available until all replacements are ready."""
+        original, base = info["ter"], info.get("base")
+        anchor = self.anchors.get(key[0])
+
+        def current():
+            return (anchor is not None and self.anchors.get(key[0]) is anchor
+                    and self.hm.get(key) is info and info.get("ter") == original and info.get("base") == base
+                    and key not in self.hm_inflight and not getattr(anchor, "stale", ())
+                    and getattr(anchor, "swap_gate", None) is None and self.late_switching is None)
+
+        if not current():
+            return
+        snapshot = dict(info)
+        fuel = None
+        if self._fuel_revision(key, info) and key not in self.base_stale:
+            changed_at = self.pads_changed_at
+            pads = self.block_fuel_pads(anchor, key[1], key[2], self.layout.block * heightmap.SQUARE)
+            if pads and all(Server.pad_kind(sid) == "gas station pad" for sid, rings in pads):
+                fuel = anchor.frame, key[1], key[2], [r for sid, rings in pads for r in rings]
+
+        def prepare():
+            with self.writing_block(key) as names:
+                return surfacemod.photo_revision(self.out_dir, snapshot, names, rgb, fuel=fuel)
+
+        def publish(f):
+            try:
+                result = f.result()
+            except Exception as e:
+                log.info("photo revision %s: %s", key, e)
+                return
+            if (fuel and current() and self.pads_changed_at == changed_at and self._fuel_revision(key, info)):
+                self.pads_rebuild.discard(key)
+                self.pads_why.pop(key, None)
+                log.info("forecourt paint %s updated with photo", key)
+            if result is None:
+                return
+            ter, layers, count = result
+            old = {original, *snapshot["layers"]}
+            new = {ter, *layers}
+            if not current():
+                self.retire_terrain(new - old)
+                return
+            if snapshot.get("_fuel_revised"):
+                info["_fuel_revised"] = True
+            info.update(ter=ter, layers=layers, _photo_sources=snapshot["_photo_sources"],
+                        _photo_masks=snapshot["_photo_masks"])
+            self.retire_terrain(old - new)
+            log.info("photo revision %s: %d samples corrected", key, count)
+            for c in list(self.connections):
+                if (getattr(c, "active", None) == key[0] and not c.closing
+                        and (c.hm_key == key or c.pending_block == self.layout.block_at(*key[1:]))):
+                    c.send({"type": "terrain_refresh", "anchorId": key[0], **c.terrain_msg(key, info)})
+
+        loop = asyncio.get_running_loop()
+        job = loop.run_in_executor(self.quick_pool, prepare)
+        job.add_done_callback(publish)
+        return job
+
+    def _base_later(self, key, fut, tries=4, expected=None):
         """A block sent without its photo (not done BASE_WAIT_S after its heights): the photo, once rendered, onto the block's entry (later
         terrain_ready answers) and to the mod (block_base: the block in use takes it now, a ready one at its commit)."""
         try:
@@ -7054,14 +7190,26 @@ class Server:
 
         def apply(left=tries):
             info = self.hm.get(key)
-            if info is None and left > 0:       # (the block's entry is stored just after it is built)
+            provisional = expected is not None and expected.get("provisional")
+            if expected is not None and info is not expected:
+                if provisional:
+                    if info is not None:       # the graded block has taken over
+                        return
+                elif left > 0 and key in self.hm_inflight:
+                    loop.call_later(0.25, apply, left - 1)
+                    return
+                else:
+                    return                    # superseded, evicted or abandoned
+            elif info is None and left > 0:
                 loop.call_later(0.25, apply, left - 1)
                 return
             self.note_base(key, name)
             if info is not None and (not info.get("base") or info["base"] == self.quick_base_name(key)):
                 info["base"] = name
                 Server._base_snow_recheck(self, key, info)      # (a late photo: the same re-check, on the loop)
-                if photo and info.get("layers") and info.get("ter") and key not in self.hm_committed:
+                if photo and expected is not None and not provisional and snow is None:
+                    self._photo_revision(key, info, photo[0])
+                elif photo and info.get("layers") and info.get("ter") and key not in self.hm_committed:
                     # lawns only where the photo is green (_finish_heightmap), in time for a block not committed
                     # yet (the mod reads its .ter at the commit); off the event loop (7.6 s of a Steam Deck's loop in
                     # a drive). Never a block in use: the engine watches its .ter, reloaded it when patched here and
@@ -7253,7 +7401,7 @@ class Server:
         log.info("ground stand-in photo %s in %.2f s (its imagery not on disk)", key, time.perf_counter() - t0)
         return name
 
-    def write_quick_base(self, anchor, cx, cy, far_only=False):
+    def write_quick_base(self, anchor, cx, cy, far_only=False, first_photo=False):
         """A block's stand-in photo while its own is drawn: the last full photos' overlap, then the far tiles' textures
         on disk (far_standin_tiles: what the far field showed there, often sharper than the imagery pass), then the
         aerial imagery alone at QUICK_BASE_PX (no roofs, painted roads or rock) where they have none, packed for the
@@ -7326,7 +7474,10 @@ class Server:
             # its block waits for: there it queued behind that process's blocks)
             pool = self.block_pools[LANE_PREFETCH][0] if (URGENT_ELSEWHERE and self.block_pools and
                                                           not bc7.gpu_ok() and not far_only) else None
-            if pool is not None:
+            # The first stand-in already runs on quick_early. Queueing its BC7 job behind
+            # the provisional block can keep the player waiting for both in series.
+            first = getattr(anchor, "first_base", None)
+            if pool is not None and not (first_photo or terraincache.COMPACT_OUTPUT and first and first[0] == (cx, cy)):
                 pool.submit(blockworker.base_entry, *args).result()
             else:
                 terraincache.base_entry(*args)
@@ -7691,8 +7842,18 @@ class Server:
         neither the mark nor the cooldown (round 2 #7)."""
         pins = self.__dict__.setdefault("hm_repainting", {})
         pins[key] = pins.get(key, 0) + 1
+        # A fresh road repaint takes the current pad footprints too. Never
+        # consume updates for a job already running, or after a late-switch wait.
+        pads = getattr(self, "pads_rebuild", ())
+        combined = (staging.REUSE and marks is not None and marks is self.roads_rebuild
+                    and key in pads and key not in self.hm_inflight and getattr(self, "late_switching", None) is None)
+        if combined:
+            pads.discard(key)
         try:
             info = await self.terrain(anchor, key[1], key[2], lane=LANE_PREFETCH, force=True, why=why)
+            if combined and key not in pads:
+                getattr(self, "pads_why", {}).pop(key, None)
+            combined = False
             getattr(self, "repaint_retry", {}).pop(key, None)
             return info
         except poolsmod.Abandoned:      # (a teleport left it: the old one stays, quietly; asked again later)
@@ -7703,6 +7864,8 @@ class Server:
             Server.repaint_failed(self, key, marks)
             raise
         finally:
+            if combined and key in self.hm:  # failed or cancelled, including a disconnected waiter
+                pads.add(key)
             if pins.get(key, 0) > 1:
                 pins[key] -= 1
             else:
@@ -8533,6 +8696,10 @@ class Server:
                     tex["fin"] = {s.name: im._fin_sigs.setdefault(s.name, im._fin_sig(s)) for s in im.chain}
                 if not raw_quick and self.fin_name_len():   # (a final texture: kept for the bulk restore)
                     tex["keep_fin"] = self.fin_name_len()
+                    if staging.DRIVE and not quick and getattr(self, "speed", 0.) > 2.0:
+                        tex["moving"] = True
+                        if staging.ADAPTIVE:
+                            tex["returning"] = _return_tile(anchor, tile)
                 if raw_quick:
                     tex["quick"] = quick        # (driving: every photo, fetched first if missing; the map: what is there)
                 elif quick:     # (the 3D map: what is on disk now, the slow hosts' photos downloaded meanwhile)
@@ -10352,6 +10519,8 @@ def _collect_far(self, conn, server, aid, first_ramp, vfs_dir, fmt4):
         # The published record may disappear between the error and delivery reads.
         action = batch.publication(failed, cached, info is not None, renew)
         if action == "failed":
+            if staging.DRIVE and isinstance(exc, demmod.DemUnavailable):
+                _far_dem_failed(conn, aid, ck, time.monotonic())
             logger.error("far tile %s of anchor %d failed: %r", tile.key, ck[0], exc,
                          exc_info=exc if _far_result(batch.first_failure, i) else None)
             _far_result(batch.fail, i)
@@ -10441,6 +10610,31 @@ ANCHOR_TILE_FILES = ("roads", "road", "walks", "walkcol", "deck", "bld", "bldcol
                      "rs", "rx", "rail", "railcol", "tunnel", "buscol")
 
 
+def _far_dem_failed(conn, aid, ck, now):
+    """A regroup can immediately ask again for the same missing elevation. Only delay
+    this connection's far builds. Never cache a failed height or hold the near terrain."""
+    if getattr(conn, "_dem_retry_anchor", None) != aid:
+        conn._dem_retry_anchor, conn._dem_retry = aid, {}
+    retry = conn._dem_retry
+    until, delay = retry.pop(ck, (now, 0.))
+    delay = min(10., 2 * delay) if delay and now - until < 30. else 1.
+    if len(retry) >= 256:
+        retry.pop(next(iter(retry)))
+    retry[ck] = now + delay, delay
+
+
+def _far_dem_wait(conn, aid, tiles, now):
+    if getattr(conn, "_dem_retry_anchor", None) != aid:
+        return set()
+    waiting = set()
+    for ck, (until, _) in list(conn._dem_retry.items()):
+        if ck in tiles or now - until >= 30.:
+            del conn._dem_retry[ck]
+        elif now < until:
+            waiting.add(ck)
+    return waiting
+
+
 def _pump_far(self, conn, server, anchor, aid, teleport, workers, g_cap, graded_top, restoring, prefetch):
     """Run host effects between the far scheduler's decisions on the connection loop."""
     if anchor is None:
@@ -10451,6 +10645,9 @@ def _pump_far(self, conn, server, anchor, aid, teleport, workers, g_cap, graded_
         # The server owns a live set of (anchor, key) reservations. Use only plain sets in Rust.
         if type(restoring) is not set:
             restoring = set(restoring)
+        if staging.DRIVE and getattr(conn, "_dem_retry", None):
+            # A private exclusion set for this pass. Do not reserve server slots.
+            restoring = restoring | _far_dem_wait(conn, aid, server.tiles, time.monotonic())
         while (tile := builds.select(restoring)) is not None:
             future = server.tile(anchor, tile)
             builds.submitted(future, bool(future.done()))
@@ -13842,8 +14039,9 @@ class Connection:
                 gen0, snow = getattr(s, "snow_gen", 0), Server.base_snow(s, anchor, key[1], key[2])
                 # (its final photo kept in the revisit cache, this version's: taken, not painted again; a block built
                 # again whose photo was skipped (a fast player's prefetch) had it painted again every time)
+                photo = []
                 name, _bk = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                    s._base_from_revisit, anchor, key[1], key[2], [], rev, False, snow=snow))
+                    s._base_from_revisit, anchor, key[1], key[2], photo, rev, False, snow=snow))
                 kept = name is not None
                 # (each step's own faults, in the thread it runs in: revisit.scoped_call)
                 bk, f0 = (s.base_revisit_key(anchor, key[1], key[2], snow=snow) if not kept else None), []
@@ -13851,12 +14049,12 @@ class Connection:
                     # (in the block process: from the finished tiles with the analyses on; they were all rendered
                     # here, 121 of a warm 8 min drive at 150 mph, beside the event loop, 2026-11-04)
                     name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                        revisitmod.scoped_call, s._base_elsewhere, anchor, key[1], key[2], pool, [], False, rev,
+                        revisitmod.scoped_call, s._base_elsewhere, anchor, key[1], key[2], pool, photo, False, rev,
                         snow=snow))
                     f0.append(b)
                 if name is None and not kept:
                     name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                        revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, snow=snow))
+                        revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, photo=photo, snow=snow))
                     f0.append(b)
                 snowed = False
                 if name is not None and not kept and Server._snow_block_since(s, gen0, key):
@@ -13885,7 +14083,14 @@ class Connection:
                 Connection._base_backoff_after(self, key, anchor, info, not kept and ready and not snowed
                                                and after is not None and after == before, gen0, pick)
                 if bk is not None:          # (the place's final photo: a later visit's first takes it, revisit)
-                    await self.loop.run_in_executor(s.hm_pool, s._base_keep, anchor, key[1], key[2], bk, name, f0)
+                    await self.loop.run_in_executor(s.hm_pool, functools.partial(
+                        s._base_keep, anchor, key[1], key[2], bk, name, f0, rgb=photo[-1] if photo else None))
+                # The original photo may have been skipped or only a partial render.
+                # Use the final full-resolution RGB before JPEG quantisation.
+                if ((staging.GROUND or staging.ADAPTIVE or plancachemod.CIP_PLANS) and photo and snow is None and not snowed
+                        and info is pick["info"] and info.get("ter") and info.get("layers")
+                        and not info.get("provisional") and not after and info.get("base") == name):
+                    s._photo_revision(key, info, photo[-1])
                 # A predicted block still on the server carries this photo in its first terrain message.
                 if key in getattr(s.hm_sent, "ever", s.hm_sent) or key in s.hm_committed:
                     s.note_base(key, name)
@@ -14443,6 +14648,10 @@ class Connection:
             return                          # (its last repaint failed: cooling down, repaint_failed; or one under way)
         if getattr(s, "late_switching", None) is not None:
             return                          # (its cells may be told of now: late_switch)
+        # Let the already requested replacement photo carry the asphalt
+        # revision. Bound the delay if imagery fails or never finishes.
+        if now - s.pads_changed_at < 15.0 and Server._fuel_revision(s, key, s.hm.get(key) or {}):
+            return
         self.pads_busy, self.pads_key = True, key
         s.pads_rebuild.discard(key)
         why = "new pads on it (%s)" % (", ".join(sorted(getattr(s, "pads_why", {}).pop(key, ()))) or "kind unknown")

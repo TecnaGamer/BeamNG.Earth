@@ -419,13 +419,39 @@ class Archive(unittest.TestCase):
                     client_cache = os.path.join(self.tmp, src)
                     reader = cip.Reader(client_cache, netfetch.Fetcher(offline=True), release,
                                         base=os.path.join(self.tmp, "out"), build=build)
+                    self.addCleanup(reader.close)
+                    direct = roadz.RoadZ(client_cache, None, SimpleNamespace(cip=reader))
+                    direct_path = direct._path("lidar", KEY)
+                    with (mock.patch.object(cip, "DIRECT", True),
+                          mock.patch.object(direct, "lidar_sources", return_value=["lidar"]),
+                          mock.patch.object(direct, "_lidar", side_effect=AssertionError),
+                          mock.patch.object(np, "savez", side_effect=AssertionError),
+                          mock.patch.object(reader, "fetch_squares", wraps=reader.fetch_squares) as fetch):
+                        self.assertFalse(direct.lidar_on_disk(KEY))
+                        fetch.assert_not_called()
+                        raw = direct.lines("lidar", KEY)
+                        self.assertTrue(direct.lidar_on_disk(KEY))
+                        self.assertFalse(Path(direct_path).exists())
+                        self.assertFalse(Path(direct_path + ".gaps.json").exists())
+                        self.assertIs(raw, direct.lines("lidar", KEY))
+                        reader.clear_memory()
+                        again = roadz.RoadZ(client_cache, None, SimpleNamespace(cip=reader))
+                        with mock.patch.object(reader, "fetch_squares", side_effect=AssertionError):
+                            self.assertEqual(again.lines("lidar", KEY).gaps, raw.gaps)
+                        with mock.patch("revisit.endpoint_session", return_value=True):
+                            self.assertFalse(direct.lidar_on_disk(KEY))
+                            self.assertIsNone(cip.roadz_sections(reader, src, KEY))
                     client = roadz.RoadZ(client_cache, None)
                     path = client._path("lidar", KEY)
-                    with (mock.patch.object(cip, "any_reader", return_value=reader),
+                    with (mock.patch.object(cip, "DIRECT", False),
+                          mock.patch.object(cip, "any_reader", return_value=reader),
                           mock.patch.object(client, "_lidar", return_value=None) as measure):
                         got = client.lines("lidar", KEY)
                     measure.assert_not_called()
                     self.assertEqual(got.z.tolist(), [height, height + 1])
+                    self.assertEqual(got.gaps, raw.gaps)
+                    for field in ("lonlat", "z", "off", "level", "ref", "name"):
+                        self.assertEqual(getattr(got, field).tobytes(), getattr(raw, field).tobytes())
                     self.assertEqual(Path(path + ".gaps.json").read_bytes(), gaps if with_gaps else b"[]")
 
     def test_mapdata_reads_the_build(self):

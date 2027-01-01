@@ -478,6 +478,11 @@ def _savez_deflated(path, arrays, level):
             with zf.open(key + ".npy", "w", force_zip64=True) as fh:
                 np.lib.format.write_array(fh, np.asanyarray(val), allow_pickle=True)
 
+
+class _FromCIP(dict):
+    """A successful _build retry already backed by a local CIP record."""
+
+
 class StandIn(dict):
     """A layer's arrays from the parquet cell standing in for the tiles' (MapData.layer_arrays): a dict, marked.
     since: the monotonic time its fallback ended, when served from the kept ones (MapData._stand_in_get)."""
@@ -835,6 +840,10 @@ class MapData:
         import railtags
         ids, sub = arrays.get("ids"), arrays.get("attr.subtype")
         n = len(ids) if ids is not None else 0
+        # Small CIP road layers stay in the decoded memory cache. Keep the
+        # cross-process decoded product for larger, costlier joins.
+        if cip.DIRECT and n <= 32 and stamp.startswith("cip "):
+            return None, {}
         asks = {"rail_tags": bool(n) and sub is not None and bool((np.asarray(sub).astype(str) == "rail").any()),
                 "lane_tags": bool(n)}
         vers = {}
@@ -875,7 +884,13 @@ class MapData:
 
     def _dec_load(self, key, layer, dec):
         import roadlayercache
-        return roadlayercache.load(self._dec_dir(key, layer), dec, lambda c: self._dec_stamp(layer, c))
+        local = roadlayercache.load(self._dec_dir(key, layer), dec, lambda c: self._dec_stamp(layer, c))
+        if local is None and getattr(self, "cip", None) is not None:
+            import plancache
+            if plancache.CIP_PLANS:
+                import cipfacts
+                return cipfacts.layer(self, key, dec)
+        return local
 
     # --- what a product made from decoded roads layers (roadsurf3's lane graphs) keys and checks its reads by ----------
     def roads_product_dir(self, key, name):
@@ -1506,6 +1521,12 @@ class MapData:
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
             if MapData._good(self, key, layer, got):
+                if cip.DIRECT:
+                    # An evicted record can still have decoded arrays in RAM.
+                    # A saved area needs a durable copy in that case.
+                    arch = self.cip.opened()
+                    if arch is not None and arch.cached((key.z, key.x, key.y)):
+                        return _FromCIP(got)
                 return got
         if layer in VECTOR_LAYERS:
             # the roads' OpenStreetMap tag shard tile is fetched alongside Overture's (each half a fresh cell's wait),
@@ -1933,7 +1954,7 @@ class MapData:
                 self.osmfuel = osmfuel.OsmFuel(self.raw_dir, self.fetcher)
         self.osmfuel.warm(kind)
 
-    def layer_arrays(self, key, layer, kind="demand"):
+    def layer_arrays(self, key, layer, kind="demand", together=()):
         """(arrays, hit) of one cell's layer: from the cache, or built and cached. A StandIn (a dict) when the tiles
         failed and these are the parquet cell's, stored or built now, with or without a provenance record
         (_decoded_layer marks the layer); that fallback's outcome, its arrays or its error, kept STAND_IN_S
@@ -1951,7 +1972,7 @@ class MapData:
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             # (CIP on: the cell's arrays from its CIP cell as they are, ~ms; no cell file, no mirror: the CIP cell is
             # the copy on disk)
-            got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
+            got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind, together)
             if self._good(key, layer, got):     # (a CIP built with LidarBC's blend: from the sources)
                 return got, True
             if got is not None and _mode_ok(layer, got):
@@ -1995,6 +2016,9 @@ class MapData:
                     raise
                 finally:
                     fell, _fell.on = _fell.on, False
+                if isinstance(arrays, _FromCIP):
+                    self._stand_in_drop(path)
+                    return dict(arrays), True
                 if arrays.pop("_fallback", None) is not None:
                     # (the tiles failed: the parquet cell, kept with the parquet ones; asked of the tiles again next
                     # time it is not in memory and STAND_IN_S has passed)
@@ -2129,6 +2153,10 @@ class MapData:
         """arrays written to the mirror and read back from it (memory-mapped), or as they are when it cannot be."""
         if MIRROR_MB <= 0 or "provenance" not in arrays:
             return arrays
+        # Raster NPZs are already local. Avoid publishing another uncompressed
+        # copy (especially canopy) on first use. Existing mirrors still load.
+        if cip.DIRECT and layer in RASTER_LAYERS and getattr(self, "cip", None) is not None:
+            return arrays
         d = self._mirror_dir(path)
         full = dict(arrays)
         try:
@@ -2174,7 +2202,7 @@ class MapData:
         with self._mem_lock:
             return dict(self._cell_stats)
 
-    def _decoded_layer(self, key, layer, kind, frame, token=None, remember=True, v0=None):
+    def _decoded_layer(self, key, layer, kind, frame, token=None, remember=True, v0=None, together=()):
         """Load and publish one decoded layer for all its callers. No neighbor discovery is run here:
         hooks are attached only, and no cache lock is held across I/O, decoding or tag joins. v0: the versions() of
         the reader it is decoded for (a roads layer, _cell_submit): one whose join builds (_joins) are not the run's
@@ -2190,7 +2218,15 @@ class MapData:
             t0 = time.perf_counter()
             read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
             st0 = self.layer_stamp(key, layer) if layer in STAMPED_LAYERS else None
-            arrays, hit = self.layer_arrays(key, layer, kind)
+            cip_stamp = None
+            if layer == "roads" and getattr(self, "cip", None) is not None:
+                import plancache
+                if plancache.CIP_PLANS:
+                    cip_stamp = self._dec_stamp(layer, str(key))
+            if together:
+                arrays, hit = self.layer_arrays(key, layer, kind, together)
+            else:
+                arrays, hit = self.layer_arrays(key, layer, kind)
             t1 = time.perf_counter()
             fallback = isinstance(arrays, StandIn)
             since = getattr(arrays, "since", None) if fallback else None    # (a kept fallback's: when it ended)
@@ -2272,6 +2308,9 @@ class MapData:
                     f.__dict__["_bnge_wit"] = joinwit.end(wc, "_bnge_fallback" not in f.__dict__)
                     wc = None
                 if layer == "roads":
+                    if (cip_stamp and cip_stamp.startswith("cip ") and "_bnge_fallback" not in f.__dict__
+                            and cip_stamp == self._dec_stamp(layer, str(key))):
+                        f.__dict__["_bnge_cip_stamp"] = cip_stamp
                     f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     # (the join builds it was decoded with, of the same versions as its cid: never joined again once
                     # published; a reader of others decodes it again: _cell_submit, rule G of tq503)
@@ -2383,7 +2422,21 @@ class MapData:
         cd = CellData(key, key.bounds(), (lat_c, lon_c), frame, self.versions())
         gen = _joins(cd.versions)
         mem, futs = {}, []
+        batch = cip.BATCH and getattr(self, "cip", None) is not None
+        if batch:
+            layers = tuple(layers)
         with self._mem_lock:
+            # Only hint layers requested together and missing in memory. Keep the original
+            # per-layer workers, priorities, local file precedence and fallback paths.
+            groups = {}
+            if batch:
+                wanted = [ly for ly in layers if _cip_layer(ly) and (str(key), ly) not in self._mem
+                          and ly != "places"]  # a wide places section can expand to > 90 MB
+                for i in range(0, len(wanted), 4):
+                    group = wanted[i:i+4]
+                    if len(group) > 1:
+                        names = tuple(f"m:{self.layer_name(ly)}" for ly in group)
+                        groups.update(dict.fromkeys(group, names))
             for layer in layers:
                 k = (str(key), layer)
                 got = self._mem.get(k)
@@ -2418,13 +2471,42 @@ class MapData:
                     else:
                         token = object()
                         fut = self.pool.submit(self._decoded_layer, key, layer, kind, frame, token, True,
-                                               cd.versions if g is not None else None)
+                                               cd.versions if g is not None else None,
+                                               **({"together": groups[layer]} if layer in groups else {}))
                         self._loading[k] = (fut, rank, token, g)
                         self._cell_stats["loads"] += 1
                         if cur is not None:
                             self._cell_stats["urgent_over"] = self._cell_stats.get("urgent_over", 0) + 1
                     futs.append((layer, fut, shared))
         return key, cd, mem, futs, layers
+
+    def neighbour_roads(self, keys):
+        """Roads in caller order for grade separation and lane flow. A ring
+        of clean hits needs one join snapshot and no per-cell frame or future.
+        Let cells() handle mixed rings, invalidation and all fault accounting."""
+        keys = tuple(_key(k) for k in keys)
+        if not self.MEASURING:
+            slots = [(str(k), "roads") for k in keys]
+            gen = _joins(self.versions())
+            with self._mem_lock:
+                layers = []
+                for slot in slots:
+                    entry = self._mem.get(slot)
+                    if entry is None:
+                        break
+                    layer = entry[0]
+                    attrs = getattr(layer, "__dict__", {})
+                    if (attrs.get("_bnge_joins") != gen or "_bnge_fallback" in attrs
+                            or "_bnge_short" in attrs or attrs.get("_lidar_rule")):
+                        break
+                    layers.append(layer)
+                else:
+                    for slot in slots:
+                        self._mem.move_to_end(slot)
+                    self._cell_stats["memory_hits"] += len(slots)
+                    return layers
+        # Submit all missing layers before collecting, without a second pool.
+        return [c.layers.get("roads") for c in self.cells(keys, layers=("roads",), kind="demand")]
 
     def _cell_collect(self, state):
         """cell()'s second half: the CellData once its layers are in (an error raised once all have finished)."""
@@ -2697,6 +2779,9 @@ class MapData:
                 return False
             try:
                 arrays = self._build(key, layer, "predownload")
+                if isinstance(arrays, _FromCIP):
+                    self._stand_in_drop(path)
+                    return True
                 dest = path
                 if arrays.pop("_fallback", None) is not None:
                     dest = self.path(key, layer, parquet=True)      # (as layer_arrays: with the parquet cells)
@@ -2763,7 +2848,9 @@ class _Measuring(MapData):
     def measuring(self):
         return self
 
-    def layer_arrays(self, key, layer, kind="demand"):
+    def layer_arrays(self, key, layer, kind="demand", together=()):
+        if together:
+            return self._base.layer_arrays(key, layer, kind, together)
         return self._base.layer_arrays(key, layer, kind)
 
     def osm_tags_build(self, network=True):

@@ -1265,6 +1265,9 @@ class BcCanopyTest(unittest.TestCase):
     class Cip:
         build = "b1"
 
+        def opened(self):
+            return None  # This stub supplies layers without a durable archive.
+
         def has_section(self, key, name):
             return True
 

@@ -6,6 +6,9 @@ pulled ~900 MB of those).
 
     BNE_V2_CIP=on               read the cells (off, the default: today's sources, nothing here runs)
     BNE_V2_CIP_URL=<base>       where the builds are (http(s), file:// or a folder; default the tile host)
+    BNGE_CIP_BATCH=1            batch co-requested sections (experimental, off by default)
+    BNGE_CIP_DIRECT=1           consume heights in memory and skip redundant raster mirrors
+    BNGE_CIP_PACKS=1            store small neighboring cells together locally (experimental)
     BNE_V2_CIP_BUILD=<id>       which build (default: <base>/cip<FORMAT>/<release>/latest.json's "build")
 
 What a cell holds (sections, native codec earthfast cip.rs: lossless, every array back with its dtype, shape and bytes):
@@ -50,6 +53,7 @@ import time
 import numpy as np
 
 import bnwt
+import cipstore
 import fast
 import mapcells
 import mapgeom
@@ -70,6 +74,10 @@ PART_MB = 32               # a part's data at most: a CDN edge caches it whole o
 LEVEL = 17                 # zstd: the size of 19 (within 1 %) at 2-3x its encode speed (a dense Manhattan cell: 0.24 s)
 ENV = os.environ.get("BNE_V2_CIP", "").strip().lower()      # "on" / "off" decide; unset: the data repo's cdn.json
 ON = ENV == "on"
+BATCH = os.environ.get("BNGE_CIP_BATCH") == "1"
+DIRECT = os.environ.get("BNGE_CIP_DIRECT") == "1"
+PACKS = os.environ.get("BNGE_CIP_PACKS") == "1"
+GATHER_S = 0.004        # cold concurrent demands only, wake early at four distinct cells
 BASE_URL = (os.environ.get("BNE_V2_CIP_URL") or "").strip().rstrip("/")
 BUILD = (os.environ.get("BNE_V2_CIP_BUILD") or "").strip()
 WEEKLY = ("osmtags", "rails", "lanes", "stations")   # data builds a build pins (inputs()["data"])
@@ -222,6 +230,7 @@ class Archive(bnwt.Archive):
         self.dir_url = f"{reader.base}/cip{FORMAT}/{reader.release}/{reader.build}"
         self.url = f"{self.dir_url}/{name}.index.json"
         self.dir = os.path.join(reader.root, reader.release, reader.build, name)
+        self.store = cipstore.Store(self.dir, reader.release, reader.build) if PACKS else None
         self.meta = None
         self._cover = []
         self._no_parts()
@@ -230,6 +239,28 @@ class Archive(bnwt.Archive):
 
     def _tile_path(self, z, x, y):
         return os.path.join(self.dir, "tiles", str(z), str(x), f"{y}.cip")
+
+    def cached(self, key):
+        return super().cached(key) or (self.store is not None and self.store.get(*key) is not None)
+
+    def save_tiles(self, records):
+        if self.store is None:
+            return super().save_tiles(records)
+        self.store.save(records, self._tile_path)
+
+    def read_tile(self, key, head=False):
+        if self.store is not None:
+            b = self.store.get(*key)
+            if b is not None:
+                return b[:4096] if head else b
+        path = self._tile_path(*key)
+        if not head:
+            return pmtiles._read(path)
+        try:
+            with open(path, "rb") as f:
+                return f.read(4096)
+        except OSError:
+            return None
 
     def _check(self, m):
         want = {"format": "cip", "version": FORMAT, "release": self.r.release, "build": self.r.build,
@@ -274,6 +305,7 @@ class Reader(bnwt.Reader):
         self.pool = ThreadPoolExecutor(pmtiles.FETCH_THREADS, thread_name_prefix="cip-fetch")
         self.stats = dict(cells=0, fallbacks=0, decode_s=0.0, sections=0)
         self._inflight = {}
+        self._gathering = {}
         self._down = None
         self._dec = pmtiles.OrderedDict()   # (cell, section) -> decoded section (DECODED_MB)
         self._dec_sizes = {}
@@ -294,6 +326,9 @@ class Reader(bnwt.Reader):
             self._dec_sizes.clear()
             self._dec_bytes = 0
         super().clear_memory()
+        arch = self.opened()
+        if arch is not None and arch.store is not None:
+            arch.store._load.cache_clear()
 
     def _resolve(self, kind):
         """The build in use (BNE_V2_CIP_BUILD, else latest.json of the release), or Unavailable."""
@@ -351,6 +386,36 @@ class Reader(bnwt.Reader):
             return None
         return dict((m.get("inputs") or {}).get("data") or {})
 
+    def _gather(self, arch, k, kind):
+        """Briefly join concurrent cold demands under one parent. Never ask for
+        speculative neighbours or delay hits. A failed group retries one by one.
+        """
+        group = (kind, k[1] >> cipstore.K, k[2] >> cipstore.K)
+        with self._lock:
+            pending = self._gathering.get(group)
+            if pending is None:
+                ready, done, keys = threading.Event(), threading.Event(), {k}
+                self._gathering[group] = ready, done, keys
+            else:
+                ready, done, keys = pending
+                keys.add(k)
+                if len(keys) >= 4:
+                    ready.set()
+        if pending is not None:
+            done.wait(120.0)
+            return
+        try:
+            ready.wait(GATHER_S)
+            with self._lock:
+                del self._gathering[group]
+            try:
+                self.fetch_squares(arch, sorted(keys), kind)
+            except (bnwt.Unavailable, netfetch.FetchError):
+                if len(keys) == 1:
+                    raise
+        finally:
+            done.set()
+
     def _cell_bytes(self, key, kind):
         arch = self.archive().open(kind)
         k = (ZOOM, key.x, key.y)
@@ -358,13 +423,15 @@ class Reader(bnwt.Reader):
             raise bnwt.Unavailable(f"{key}: outside the build's coverage")
         b = self.mem_get((arch.name, k))
         if b is None:
-            path = arch._tile_path(*k)
-            b = pmtiles._read(path)
-            for _ in range(2):              # (again when another thread's batch with this cell in it failed)
+            b = arch.read_tile(k)
+            for attempt in range(2):        # (again when another thread's batch with this cell in it failed)
                 if b is not None:
                     break
-                self.fetch_squares(arch, [k], kind)
-                b = pmtiles._read(path)
+                if arch.store is not None and not DIRECT and not attempt and not os.path.exists(arch.store.containing(k)):
+                    self._gather(arch, k, kind)
+                else:
+                    self.fetch_squares(arch, [k], kind)
+                b = arch.read_tile(k)
             if b is None:
                 raise bnwt.Unavailable(f"{k}: not read")
             self.mem_put((arch.name, k), b)
@@ -380,15 +447,17 @@ class Reader(bnwt.Reader):
         try:
             b = self._cell_bytes(key, kind)
             got = frozenset(n for n, _c, _l in fast._ef.cip_cell_info(b)[1]) if b else frozenset()
-        except (bnwt.Unavailable, netfetch.FetchError, ValueError) as e:
+        except ValueError as e:
+            self._damaged(key, e)
+            return None
+        except (bnwt.Unavailable, netfetch.FetchError) as e:
             self._note(key, f"{type(e).__name__}: {e}")
             return None
         self._heads[ck] = got
         return got
 
     def one(self, key, name, kind="demand"):
-        """Section name of cell key alone, decoded (the frame only as far as its end; DECODED_MB of sections kept, one
-        decode of each at a time), or None: not in the build."""
+        """One section, sharing both the decoded LRU and pending reads with many()."""
         key = mapcells.check(key)
         k = (str(key), name)
         with self._dec_lock:
@@ -403,53 +472,124 @@ class Reader(bnwt.Reader):
         if not mine:
             ev.wait(60.0)
             with self._dec_lock:
-                got = self._dec.get(k)
-            if got is None:
-                got = ev.got
+                got = self._dec.get(k, ev.got)
             if got is not None:
                 return got
-        got = None
         try:
-            names = self.names(key, kind)
-            if names is None or name not in names:
-                return None
-            b = self._cell_bytes(key, kind)
-            t0 = time.perf_counter()
-            got = compact(name, decode_cell(key, b, [name]).get(name))
-            self.stats["decode_s"] += time.perf_counter() - t0
-            self.stats["cells"] += 1
-            if got is not None:
-                n = len(got) if isinstance(got, bytes) else sum(a.nbytes for a in got.values())
-                with self._dec_lock:
-                    kept = self._dec.get(k)
-                    if kept is not None:        # (decoded by two at once, the first caller's having failed or taken
-                        self._dec.move_to_end(k)        # over 60 s: the one kept for both, counted once)
-                        got = kept
-                    else:
-                        self._dec[k] = got
-                        self._dec_sizes[k] = n
-                        self._dec_bytes += n
-                    while self._dec_bytes > DECODED_MB * 1e6 and len(self._dec) > 1:
-                        old, _ = self._dec.popitem(last=False)
-                        self._dec_bytes -= self._dec_sizes.pop(old, 0)
+            got = self._read_sections(key, (name,), kind).get(name)
             return got
-        except ValueError as e:         # (a damaged cell file: dropped, the sources this time)
-            log.warning("cip %s: damaged (%s): from the sources", key, e)
-            self._heads.pop(str(key), None)
-            try:
-                os.remove(self.archive()._tile_path(ZOOM, key.x, key.y))
-            except (OSError, bnwt.Unavailable):
-                pass
-            return None
-        except (bnwt.Unavailable, netfetch.FetchError) as e:
-            self._note(key, f"{type(e).__name__}: {e}")
-            return None
         finally:
             if mine:
                 with self._dec_lock:
-                    self._decoding.pop(k, None)
-                ev.got = got
-                ev.set()
+                    self._decoding.pop(k)
+                    ev.got = got
+                    ev.set()
+
+    def many(self, key, names, kind="demand"):
+        """Read the requested sections together. Missing sections still fall back individually.
+
+        Reserve all misses in one critical section. Publish our own results before waiting
+        for anyone else's, including on failure. Waiters can use an already evicted result.
+        """
+        key = mapcells.check(key)
+        ck = str(key)
+        names = tuple(dict.fromkeys(names))
+        got, mine, waiting = {}, {}, {}
+        with self._dec_lock:
+            for name in names:
+                k = (ck, name)
+                if k in self._dec:
+                    got[name] = self._dec[k]
+                    self._dec.move_to_end(k)
+                elif k in self._decoding:
+                    waiting[name] = self._decoding[k]
+                else:
+                    mine[name] = self._decoding[k] = _Decode()
+        if mine:
+            try:
+                got.update(self._read_sections(key, mine, kind))
+            finally:
+                with self._dec_lock:
+                    for name, ev in mine.items():
+                        self._decoding.pop((ck, name))
+                        ev.got = got.get(name)
+                        ev.set()
+        if not waiting and len(names) == 1:
+            return got
+        retry = []
+        deadline = time.monotonic() + 60.0
+        for name, ev in waiting.items():
+            ev.wait(max(0.0, deadline - time.monotonic()))
+            with self._dec_lock:
+                value = self._dec.get((ck, name), ev.got)
+            if value is None:
+                retry.append(name)
+            else:
+                got[name] = value
+        if retry:       # previous owner failed or stalled, as for a single section
+            got.update(self._read_sections(key, retry, kind))
+        return {n: got[n] for n in names if n in got}
+
+    def _read_sections(self, key, requested, kind):
+        try:
+            available = self.names(key, kind)
+            names = [n for n in requested if available and n in available]
+            if not names:
+                return {}
+            b = self._cell_bytes(key, kind)
+            t0 = time.perf_counter()
+            try:
+                decoded = decode_cell(key, b, names)
+            except ValueError:
+                if len(names) == 1:
+                    raise
+                # A damaged later section must not hide a usable earlier one.
+                decoded = {}
+                for name in names:
+                    try:
+                        decoded.update(decode_cell(key, b, [name]))
+                    except ValueError as e:
+                        self._damaged(key, e)
+            got = {}
+            for name, value in decoded.items():
+                value = compact(name, value)
+                n = len(value) if isinstance(value, bytes) else sum(a.nbytes for a in value.values())
+                k = (str(key), name)
+                with self._dec_lock:
+                    if k in self._dec:       # simultaneous retries count once
+                        self._dec.move_to_end(k)
+                    else:
+                        self._dec[k] = value
+                        self._dec_sizes[k] = n
+                        self._dec_bytes += n
+                    got[name] = self._dec[k]
+                    while self._dec_bytes > DECODED_MB * 1e6 and len(self._dec) > 1:
+                        old, _ = self._dec.popitem(last=False)
+                        self._dec_bytes -= self._dec_sizes.pop(old, 0)
+            self.stats["decode_s"] += time.perf_counter() - t0
+            self.stats["cells"] += 1
+            return got
+        except ValueError as e:
+            self._damaged(key, e)
+        except (bnwt.Unavailable, netfetch.FetchError) as e:
+            self._note(key, f"{type(e).__name__}: {e}")
+        return {}
+
+    def _damaged(self, key, error):
+        log.warning("cip %s: damaged (%s): from the sources", key, error)
+        self._heads.pop(str(key), None)
+        k = (ZOOM, key.x, key.y)
+        with self._lock:
+            self._mem_bytes -= len(self._mem.pop((ARCHIVE, k), b""))
+        try:
+            arch = self.archive()
+            if arch.store is not None and arch.store.get(*k) is not None:
+                # Bypass just this member. Keep healthy offline neighbours available.
+                arch.store.bad.add(k)
+            else:
+                os.remove(arch._tile_path(*k))
+        except (OSError, bnwt.Unavailable):
+            pass
 
     def sections(self, key, kind="demand"):
         """{name: section} of cell key (every section decoded, not kept), or None: not in the build (the sources)."""
@@ -465,12 +605,8 @@ class Reader(bnwt.Reader):
         except netfetch.FetchError as e:
             self._note(key, f"{type(e).__name__}: {e}")
             return None
-        except ValueError as e:         # (a damaged cell file: dropped, the sources this time)
-            log.warning("cip %s: damaged (%s): from the sources", key, e)
-            try:
-                os.remove(self.archive()._tile_path(ZOOM, key.x, key.y))
-            except (OSError, bnwt.Unavailable):
-                pass
+        except ValueError as e:
+            self._damaged(key, e)
             return None
         self.stats["cells"] += 1
         return got
@@ -481,9 +617,15 @@ class Reader(bnwt.Reader):
             return super().fetch_squares(arch, squares, kind, stats, progress)
         finally:
             for fn in list(listeners):
+                paths = set()
                 for sq in squares:
                     try:
-                        fn(arch._tile_path(*sq))
+                        path = arch._tile_path(*sq)
+                        if arch.store is not None and not os.path.exists(path):
+                            path = arch.store.containing(sq)
+                        if path not in paths:
+                            paths.add(path)
+                            fn(path)
                     except Exception:       # (a view's bookkeeping never fails a download)
                         log.debug("cip listener failed", exc_info=True)
 
@@ -507,10 +649,8 @@ class Reader(bnwt.Reader):
         ck = str(key)
         got = self._heads.get(ck)
         if got is None:
-            try:
-                with open(arch._tile_path(ZOOM, key.x, key.y), "rb") as fh:
-                    b = fh.read(4096)
-            except OSError:
+            b = arch.read_tile((ZOOM, key.x, key.y), head=True)
+            if b is None:
                 return False
             try:
                 got = frozenset(n for n, _c, _l in fast._ef.cip_cell_info(b)[1]) if b else frozenset()
@@ -528,13 +668,18 @@ class Reader(bnwt.Reader):
         got = (m or {}).get("layers")
         return None if got is None else set(got)
 
-    def section(self, key, name, kind="demand"):
+    def section(self, key, name, kind="demand", together=()):
         """One section of cell key, or None (the cell or the section not in the build)."""
+        lays = None
         if name.startswith("m:"):
             lays = self.built_layers()
             if lays is not None and name[2:].split(".", 1)[0] not in lays:
                 return None
-        got = self.one(key, name, kind)
+        if together and name.startswith("m:"):
+            names = [n for n in together if lays is None or n[2:].split(".", 1)[0] in lays]
+            got = self.many(key, [name, *names], kind).get(name)
+        else:
+            got = self.one(key, name, kind)
         if got is None:
             self.stats["fallbacks"] += 1
             self._note(key, f"no {name}")
@@ -555,7 +700,7 @@ class Reader(bnwt.Reader):
         except bnwt.Unavailable:
             return set()
         ks = sorted({(ZOOM, k.x, k.y) for k in keys if k.z == ZOOM and arch.covers_xy((ZOOM, k.x, k.y))})
-        new = [k for k in ks if not os.path.exists(arch._tile_path(*k))]
+        new = arch.store.missing(ks, arch._tile_path) if arch.store else [k for k in ks if not arch.cached(k)]
         if new:
             self.fetch_squares(arch, new, kind)
         return set(ks)
@@ -636,16 +781,16 @@ def any_reader():
         return next(iter(_READERS.values()), None)
 
 
-def layer_arrays(r, key, layer, kind="demand"):
+def layer_arrays(r, key, layer, kind="demand", together=()):
     """A map layer's cell file arrays (a dict, its order) from the build, or None (the sources)."""
     if r is None:
         return None
-    got = r.section(key, f"m:{layer}", kind)
+    got = r.section(key, f"m:{layer}", kind, together) if together else r.section(key, f"m:{layer}", kind)
     return None if got is None else dict(got)
 
 
-def roadz_files(r, src, key):
-    """(Lines file bytes (an .npz), gaps JSON bytes or None) of cell key's lidar answer of source src (roadz's file
+def roadz_sections(r, src, key):
+    """(Lines arrays, gaps JSON bytes or None) of cell key's lidar answer of source src (roadz's file
     name), or None (not in the build). None in an endpoint session: a build's datum fits are made on the pinned
     heights, its inputs' "dem" (code_inputs) blind to the live endpoint's, so the endpoint's own fits are measured
     here (round 2 #15; the endpoint's lidar root, dem.provenance_id, takes nothing pinned either)."""
@@ -654,12 +799,23 @@ def roadz_files(r, src, key):
     import revisit
     if revisit.endpoint_session():
         return None
-    arrs = r.one(key, f"z:{src}")
+    name = f"z:{src}"
+    pair = r.many(key, (name, name + ".gaps")) if BATCH else None
+    arrs = pair.get(name) if BATCH else r.one(key, name)
     if arrs is None:
         return None
+    return arrs, (pair.get(name + ".gaps") if BATCH else r.one(key, name + ".gaps"))
+
+
+def roadz_files(r, src, key):
+    """Legacy materialization for clients that use the standalone files."""
+    sections = roadz_sections(r, src, key)
+    if sections is None:
+        return None
+    arrays, gaps = sections
     buf = io.BytesIO()
-    np.savez(buf, **arrs)
-    return buf.getvalue(), r.one(key, f"z:{src}.gaps")
+    np.savez(buf, **arrays)
+    return buf.getvalue(), gaps
 
 
 def side_json(r, name, key):

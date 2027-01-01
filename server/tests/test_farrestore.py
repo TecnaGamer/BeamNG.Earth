@@ -170,6 +170,130 @@ class FarRestoreTest(unittest.TestCase):
         finally:
             blockworker._s = saved
 
+    def test_direct_prefers_finished_and_falls_back_to_intermediate(self):
+        import blockworker
+        import cip
+        from types import SimpleNamespace
+        from unittest import mock
+
+        state = SimpleNamespace(cache_dir=self.cache, md=SimpleNamespace(cip=object(), versions=lambda: {}))
+        tile = ff.Tile(3, 1, 2)
+        tex = {"path": self.tex_src, "px": self.PX, "chain": ["usgs"], "tone": 1.0,
+               "leaf_on": True, "season_mode": "auto", "keep_fin": len(self.NAME)}
+        args = (1, LAT0, LON0, tile, 14, None, 13, False, self.LAYOUT, tex)
+        with (mock.patch.object(blockworker, "_s", state),
+              mock.patch.object(cip, "DIRECT", True),
+              mock.patch.object(blockworker, "_far_tile_key", return_value="anchor"),
+              mock.patch.object(blockworker, "_far_tile", return_value=(self.built, (850, {"usgs": 3})))):
+            with mock.patch.object(blockworker, "_built_blob", side_effect=AssertionError) as intermediate:
+                blockworker.far_tile(*args)
+            intermediate.assert_not_called()
+            fk = farrestore.key("anchor", self.PX, len(self.NAME))
+            self.assertFalse(revisit.has(self.cache, "far", "anchor"))
+            self.assertTrue(farrestore.has(self.cache, fk))
+            rows = [revisit.parse_where(line) for f in Path(self.cache, "revisit", revisit.WHERE_DIR).glob("*.tsv")
+                    for line in f.read_text().splitlines()]
+            self.assertIn(("farfin", fk), [row[2:4] for row in rows if row])
+            # A request that missed the bulk restore still gets a reusable
+            # per-tile result. A failed publication gets one immediately.
+            blockworker.far_tile(*args)
+            self.assertTrue(revisit.has(self.cache, "far", "anchor"))
+            with (mock.patch.object(blockworker, "_far_tile_key", return_value="other"),
+                  mock.patch.object(farrestore, "keep", return_value=False)):
+                blockworker.far_tile(*args)
+            self.assertTrue(revisit.has(self.cache, "far", "other"))
+
+    def test_admission_is_local_and_never_duplicates_a_finished_tile(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        import earthd
+        import blockworker
+        a = earthd.Anchor(12, LAT0, LON0, g.EnuFrame(LAT0, LON0))
+        tile = ff.Tile(-1, 0, 0)
+        self.assertFalse(earthd._return_tile(a, tile))
+        a.returns.append((0., 0.))
+        self.assertTrue(earthd._return_tile(a, tile))
+        a.returns.append((0., 0.))
+        ahead = ff.Tile(-1, 0, 12)
+        self.assertFalse(earthd._return_tile(a, ahead))
+        a.returns.append((0., 384.))
+        self.assertTrue(earthd._return_tile(a, ahead))
+        for i in range(20):
+            a.returns.append((5000., i * 384.))
+        self.assertFalse(earthd._return_tile(a, tile))
+        self.assertEqual(len(a.returns), 16)
+        state = SimpleNamespace(cache_dir=self.cache, md=SimpleNamespace(cip=object(), versions=lambda: {}))
+        tex = {"path": self.tex_src, "px": self.PX, "chain": ["usgs"], "tone": 1.0,
+               "leaf_on": True, "season_mode": "auto", "keep_fin": len(self.NAME), "moving": True}
+        args = 1, LAT0, LON0, tile, 14, None, 13, False, self.LAYOUT, tex
+        with (mock.patch.object(blockworker, "_s", state),
+              mock.patch.object(blockworker, "_far_tile_key", return_value="drive"),
+              mock.patch.object(blockworker, "_far_tile", return_value=(self.built, (850, {"usgs": 3}))),
+              mock.patch.object(blockworker.staging, "ADAPTIVE", True),
+              mock.patch.object(blockworker, "_keep_fin", return_value=None) as keep,
+              mock.patch.object(blockworker, "_built_blob", side_effect=AssertionError("duplicate NPZ"))):
+            for warm, elapsed, expected in [(False, 0, 0), (False, blockworker.FAR_EXPENSIVE_NS, 1), (True, 0, 1)]:
+                tex["returning"] = warm
+                keep.reset_mock()
+                with mock.patch.object(blockworker.time, "thread_time_ns", side_effect=[0, elapsed]):
+                    self.assertIs(blockworker.far_tile(*args)[0], self.built)
+                self.assertEqual(keep.call_count, expected)
+            def short(*args):
+                revisit.fault(here=True)
+                return self.built, (850, {})
+            keep.reset_mock()
+            with mock.patch.object(blockworker, "_far_tile", side_effect=short):
+                blockworker.far_tile(*args)
+            keep.assert_not_called()
+
+    def test_motion_reads_existing_tiles_without_populating_new_anchor_entries(self):
+        import blockworker
+        from types import SimpleNamespace
+        from unittest import mock
+
+        state = SimpleNamespace(cache_dir=self.cache, md=SimpleNamespace(cip=object(), versions=lambda: {}))
+        tex = {"path": self.tex_src, "px": self.PX, "chain": ["usgs"], "tone": 1.0,
+               "leaf_on": True, "season_mode": "auto", "keep_fin": len(self.NAME), "moving": True}
+        args = (1, LAT0, LON0, ff.Tile(3, 1, 2), 14, None, 13, False, self.LAYOUT, tex)
+        with (mock.patch.object(blockworker, "_s", state),
+              mock.patch.object(blockworker, "_far_tile_key", return_value="drive"),
+              mock.patch.object(blockworker, "_far_tile", return_value=(self.built, (850, {"usgs": 3}))) as render):
+            built, got = blockworker.far_tile(*args)
+            self.assertIs(built, self.built)
+            self.assertEqual(got, (850, {"usgs": 3}))
+            self.assertFalse(revisit.has(self.cache, "far", "drive"))
+            self.assertFalse(farrestore.has(self.cache, farrestore.key("drive", self.PX, len(self.NAME))))
+            state.md.cip = None
+            blockworker.far_tile(*args)
+            self.assertTrue(revisit.has(self.cache, "far", "drive"))
+            state.md.cip = object()
+            tex["path"] = os.path.join(self.root, "read.dds")
+            _, restored = blockworker.far_tile(*args)
+            self.assertEqual(render.call_count, 2)
+            self.assertEqual(restored, got)
+            self.assertEqual(Path(tex["path"]).read_bytes(), Path(self.tex_src).read_bytes())
+
+    def test_far_elevation_wait_expires_and_does_not_hide_recovered_tiles(self):
+        import earthd
+        from types import SimpleNamespace
+        c = SimpleNamespace()
+        key = (0, "global")
+        t = 0.
+        for delay in (1, 2, 4, 8, 10, 10):
+            earthd._far_dem_failed(c, 1, key, t)
+            t += delay
+            self.assertEqual(earthd._far_dem_wait(c, 1, {}, t - .01), {key})
+            self.assertEqual(earthd._far_dem_wait(c, 1, {}, t), set())
+        earthd._far_dem_failed(c, 1, key, t)
+        self.assertEqual(earthd._far_dem_wait(c, 2, {}, t), set())
+        self.assertEqual(earthd._far_dem_wait(c, 1, {key: object()}, t), set())
+        self.assertEqual(c._dem_retry, {})
+        for i in range(300):
+            earthd._far_dem_failed(c, 2, (2, i), t)
+        self.assertEqual(len(c._dem_retry), 256)
+        self.assertEqual(earthd._far_dem_wait(c, 2, {}, t + 31), set())
+        self.assertEqual(c._dem_retry, {})
+
     def test_texture_kept_with_its_regions_to_come(self):
         """Server.keep_texture keeps a far texture whose only corrections to come are colour-match / de-shadow regions
         with them (kept_pending gives them back), not one with a quick render's photos to come."""

@@ -1086,6 +1086,11 @@ def _facts_load(feats, kind, extra):
     got = revisit.load(revisit.CACHE_DIR, "cellfacts", k)
     data = got[0].get("facts.json") if got is not None else None
     if data is None:
+        if getattr(feats, "_bnge_cip_stamp", None) and "cellfacts" not in revisit.SKIP:
+            import cipfacts
+            facts = cipfacts.lookup(revisit.CACHE_DIR, feats, k)
+            if facts is not None:
+                return facts
         data = _facts_baked(feats, kind, extra)
     if data is None:
         return None
@@ -20213,9 +20218,19 @@ class GeoTracker:
         # skins keeps meaning a whole skin sent). Out wherever the mod can have lost it: a new anchor, a drop, again(),
         # reskin, a swap given up, content sent (roads.lua onGeoTile makes the tile anew, without its skin)
         self.skin_kept = set()
+        self.skin_receipts = {}  # key -> outstanding delivery token, or True once the mod made all parts
         self.skin_same = {}     # (gx, gy) -> its kept skin's identical re-sends so far (SKIN_SAME_RESENDS)
         self.skin_gen = 0       # (reskin) bumped when every skin is due again: a skin started before is not counted
         self.reskinning = set()     # (gx, gy) whose skin reskin asked for again: done for progress() meanwhile
+
+    def confirm_skins(self, aid, tokens):
+        """A pose can acknowledge only a delivery still owned by this tracker."""
+        if aid != self.aid or self.swap is not None or not isinstance(tokens, list) or not tokens:
+            return
+        seen = {t for t in tokens[:128] if isinstance(t, str) and len(t) == 16}
+        for key, pending in self.skin_receipts.items():
+            if pending in seen and key in self.skin_kept:
+                self.skin_receipts[key] = True
 
     def reskin(self, keys=None):
         """The skins' inputs changed, not the content (earthd Server.snow_roads_changed: the road skins' winter part):
@@ -20232,13 +20247,22 @@ class GeoTracker:
                 self.swap_deferred.update(keys)
             return
         if keys is None:
+            if staging.ADAPTIVE:
+                for k in list(self.__dict__.get("ident", {})):
+                    self._short_unclimb(k)
             self.reskinning |= self.skins
             self.skins = set()
             self.skin_kept = set()
+            self.skin_receipts.clear()
             self.skin_gen += 1
             return
-        self.skin_kept -= set(keys)
-        due = (self.skins | self.building | self.reskinning) & set(keys)
+        keys = set(keys)
+        self.skin_kept -= keys
+        for k in keys:
+            if staging.ADAPTIVE:
+                self._short_unclimb(k)
+            self.skin_receipts.pop(k, None)
+        due = (self.skins | self.building | self.reskinning) & keys
         if not due:
             return
         self.reskinning |= self.skins & due
@@ -20257,6 +20281,7 @@ class GeoTracker:
         """A generation swap runs (earthd Connection.stale_swap): until swap_end every skin sent carries "swap": token
         (the mod stages it hidden and commits them all with the terrain: roads.lua swapCommit), and the content of
         a tile the mod already has is held back (sent after the commit: a tile's content is replaced as one)."""
+        self.skin_receipts.clear()
         self.swap, self.swap_held, self.swap_staged = token, {}, 0
         self.swap_epoch += 1
         self.swap_required = self.sent | self.building | self.info.keys() if local else set()
@@ -20398,9 +20423,12 @@ class GeoTracker:
             self.swap_abort_redo.update(keys)
             return
         for k in keys:
+            if staging.ADAPTIVE:
+                self._short_unclimb(k)
             self.sent.discard(k)
             self.skins.discard(k)
             self.skin_kept.discard(k)
+            self.skin_receipts.pop(k, None)
             self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
 
     def compare(self, keys):
@@ -20450,6 +20478,7 @@ class GeoTracker:
                 old = min(a for a in self.frames if a != aid)
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
+            self.skin_receipts.clear()
             self.skin_kept = set()      # (another anchor's skins: the mod's are not this one's)
             self.skin_same = {}
             self.shorts = {}            # (a new anchor: new inputs, its short tiles' waits from SHORT_RETRY_S again)
@@ -20472,7 +20501,7 @@ class GeoTracker:
         # fail_retry_s's 5 min; once per tile until it builds or the anchor changes, Codex stallfix #10)
         retried = self.__dict__.setdefault("deck_retried", set())
         for k in getattr(self, "deck_first", None) or ():
-            if SHORT_CLIMB:
+            if SHORT_CLIMB or staging.ADAPTIVE:
                 self._short_unclimb(k)
             if k not in retried and self.retry.get(k, 0.) > now:
                 self.retry.pop(k, None)
@@ -20582,9 +20611,14 @@ class GeoTracker:
         count = prev[1] + 1 if prev is not None and prev[0] == me else 1
         ident = self.__dict__.setdefault("ident", {})
         ident[key] = (me, count, None, None)
-        if count < SHORT_CLIMB_N or not plain:
+        # With an installation receipt the client already has this exact
+        # skin. Leave the first retry prompt for late inputs, then yield to
+        # unseen roads. A different result starts again at one.
+        confirmed = (staging.ADAPTIVE and skin_short and self.skin_receipts.get(key) is True
+                     and not res.get("exact_short"))
+        if not plain or not (confirmed and count >= 2 or SHORT_CLIMB and count >= SHORT_CLIMB_N):
             return
-        if skin_short and self.skin_same.get(key, 0) < SKIN_SAME_RESENDS:
+        if skin_short and not confirmed and self.skin_same.get(key, 0) < SKIN_SAME_RESENDS:
             return
         stock = short_wait[0]
         n = self.__dict__.get("shorts", {}).get(key, 1)
@@ -20606,6 +20640,7 @@ class GeoTracker:
         self.sent.discard(k)
         self.skins.discard(k)
         self.skin_kept.discard(k)
+        self.skin_receipts.pop(k, None)
         self.skin_same.pop(k, None)
         if hasattr(self, "tile_gen"):
             self.tile_gen.pop(k, None)
@@ -20653,7 +20688,7 @@ class GeoTracker:
             return
         # (SHORT_CLIMB: the tile's identity count taken out; only _short_climb, at the end, puts one back: every early
         # return below (a failure, None, a stale result under a swap, a local swap's short result) drops it)
-        climb_prev = self.__dict__.get("ident", {}).pop(key, None) if SHORT_CLIMB else None
+        climb_prev = self.__dict__.get("ident", {}).pop(key, None) if SHORT_CLIMB or staging.ADAPTIVE else None
         s = getattr(conn, "s", None)
         local_swap =self.swap is not None and getattr(conn, "road_patch", False)
         managed = getattr(conn, "road_patch", False) or getattr(s, "roadstate", None) is not None
@@ -20824,6 +20859,7 @@ class GeoTracker:
                 conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
                 # (the mod makes the tile anew for new content, its skin gone with the old one: roads.lua onGeoTile)
                 self.skin_kept.discard(key)
+                self.skin_receipts.pop(key, None)
         if content_short:
             self.redo.add(key)
             self.retry[key] = short_retry()
@@ -20880,7 +20916,8 @@ class GeoTracker:
                          and key in self.skin_kept)
             same = (not local_swap and h1 is not None and self.skin_h.get(key) == h1 and not content_now
                     and ((again and key in self.skins)
-                         or (kept_same and skin_short and self.skin_same.get(key, 0) >= SKIN_SAME_RESENDS)))
+                         or (kept_same and skin_short and self.skin_same.get(key, 0) >= SKIN_SAME_RESENDS)
+                         or (kept_same and self.swap is None and self.skin_receipts.get(key) is True)))
             if not same:
                 if kept_same:
                     self.skin_same[key] = self.skin_same.get(key, 0) + 1
@@ -20912,7 +20949,13 @@ class GeoTracker:
             self.stats["skins"] += 1
             if self.swap is not None:
                 self.swap_staged += 1
-            conn.send(skin_msg(sk[0], self.swap))
+            message = skin_msg(sk[0], self.swap)
+            self.skin_receipts.pop(key, None)
+            if staging.REUSE and self.swap is None and skin_short and h1 is not None:
+                # A fresh token on every attempt also isolates reconnects, drops and late poses.
+                import secrets
+                self.skin_receipts[key] = message["skinReceipt"] = secrets.token_hex(8)
+            conn.send(message)
             self.skin_kept.add(key)
         if skin_short:
             self.skins.discard(key)
@@ -20945,7 +20988,7 @@ class GeoTracker:
                     conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
         if make and c is None:
             self.need[(key, aid)] = {w: v for w, v in (self.need.get((key, aid)) or {}).items() if w not in ex}
-        if SHORT_CLIMB:
+        if SHORT_CLIMB or staging.ADAPTIVE:
             plain = (not res.get("stale") and self.swap is None and not obsolete_skin and make in (None, "auto")
                      and bool(content or skin) and key not in (getattr(self, "deck_first", None) or ()))
             self._short_climb(key, climb_prev, res, content, skin, make, short_wait, skin_short, plain)

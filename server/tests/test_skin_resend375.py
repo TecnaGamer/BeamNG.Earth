@@ -11,6 +11,7 @@ import concurrent.futures
 import os
 import sys
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -75,6 +76,47 @@ class SkinResendTest(unittest.TestCase):
             for _ in range(R):
                 self.deliver(result(skin_short=True), False)
             self.assertEqual(len(self.conn.skins()), 1 + R)
+
+    @patch.object(roads.staging, "REUSE", True)
+    def test_only_a_confirmed_current_skin_skips_recovery(self):
+        self.first_short(exhaust=False)
+        token = self.conn.skins()[-1]["skinReceipt"]
+        self.tr.confirm_skins(2, [token])
+        self.tr.confirm_skins(1, [None, {}, True, "x" * 16])
+        self.deliver(result(skin_short=True), False)
+        self.assertEqual(len(self.conn.skins()), 2)
+        pending = self.conn.skins()[-1]["skinReceipt"]
+        self.assertNotEqual(token, pending)
+        self.tr.confirm_skins(1, [token])
+        self.assertEqual(self.tr.skin_receipts[self.key], pending)
+        self.tr.confirm_skins(1, [pending])
+        self.deliver(result(skin_short=True), False)
+        self.assertIn(self.key, self.tr.retry)
+        self.assertNotIn(self.key, self.tr.skins)
+        self.deliver(result(), False)
+        self.assertEqual(len(self.conn.skins()), 2)
+        self.assertIn(self.key, self.tr.skins)
+        self.deliver(result(skin_h="s2", skin_short=True), False)
+        self.assertEqual(len(self.conn.skins()), 3)
+
+    @patch.object(roads.staging, "REUSE", True)
+    def test_receipt_does_not_outlive_ownership(self):
+        for reset in ("again", "reskin", "drop", "content", "swap"):
+            with self.subTest(reset=reset):
+                self.setUp()
+                self.first_short(exhaust=False)
+                token = self.conn.skins()[-1]["skinReceipt"]
+                self.tr.confirm_skins(1, [token])
+                if reset == "drop":
+                    self.tr._drop_tile(self.conn, 1, self.key)
+                elif reset == "swap":
+                    self.tr.swap_begin(42)
+                elif reset != "content":
+                    getattr(self.tr, reset)({self.key})
+                content = reset in ("content", "again", "drop")
+                self.deliver(result(content_h="c2" if content else None, skin_short=True), content)
+                self.assertEqual(len(self.conn.skins()), 2)
+                self.assertNotEqual(token, self.conn.skins()[-1].get("skinReceipt"))
 
     def test_identical_short_retry_not_resent(self):
         """The bug: the short skin's retries (skin only, the same digest) are built and kept due; past its

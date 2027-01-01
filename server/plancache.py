@@ -41,6 +41,7 @@ VERSIONS_RECHECK_S = 2.0    # s between reads of the map data's versions for the
 READS_KEPT = 4096           # cells whose load a thread remembers for is_short / known_complete (PlanCache._note_read)
 _UNREAD = object()          # (PlanCache._read: this thread's load did not read the cell)
 RUN_ENV = "BNGE_PLAN_RUN"
+CIP_PLANS = os.environ.get("BNGE_CIP_PLANS") == "1"
 
 
 STAGE_ON = os.environ.get("BNE_STAGE_SHARE", "on") != "off"   # (road stages shared by the run's processes; off: each its own)
@@ -112,16 +113,22 @@ def _plans_from(meta, f, pre="", *, stage=False):
 
 def read_file(src):
     """A plan file's (path or file-like) content as PlanCache.load gives it; raises when it is damaged."""
-    from roads import spec_from_json
     with np.load(src, allow_pickle=False) as f:
-        meta = json.loads(bytes(f["meta"]).decode("utf-8"))
-        lists = {g: _split(f, g) for g in ("k", "v", "o")}
-        plans = _plans_from(meta["plans"], f)
-        # (the road stage, where the plans replaced some of its plans: a tunnel's portals are graded by it)
-        stage = _plans_from(meta["stage"], f, "s") if "stage" in meta else None
-        # (grading.DECK_GROUND_*: the decks over a bridge the elevation holds, their lines and stations)
-        lists["g"] = _split(f, "g") if "g_n" in f.files else None
-        lists["r"] = _split(f, "r") if "r_n" in f.files else None
+        return _restore(f)
+
+
+def _restore(f):
+    """The same plan restoration for local NPZs and native CIP arrays."""
+    from roads import spec_from_json
+    meta = json.loads(bytes(f["meta"]).decode("utf-8"))
+    lists = {g: _split(f, g) for g in ("k", "v", "o")}
+    plans = _plans_from(meta["plans"], f)
+    # (the road stage, where the plans replaced some of its plans: a tunnel's portals are graded by it)
+    stage = _plans_from(meta["stage"], f, "s") if "stage" in meta else None
+    # (grading.DECK_GROUND_*: the decks over a bridge the elevation holds, their lines and stations)
+    names = getattr(f, "files", f)
+    lists["g"] = _split(f, "g") if "g_n" in names else None
+    lists["r"] = _split(f, "r") if "r_n" in names else None
     keeps = list(zip(lists["k"], meta["keeps"]))
     covers = list(zip(lists["v"], meta["covers"]))
     opens = [(xy, spec_from_json(sp)) for xy, sp in zip(lists["o"], meta["opens"])]
@@ -228,6 +235,8 @@ def for_grader(cache_dir, grader, widths, wet):
     # build's plans fed the new build's keys, kept across restarts)
     pc = PlanCache(os.path.join(cache_dir, "plans", run), signature, versions=versions)
     pc.persist = (cache_dir, (FRAMES, pc.signature, versions))
+    if CIP_PLANS:
+        pc._cip = getattr(md, "cip", None)
     if md is not None and hasattr(md, "versions"):
         # (the versions followed, not taken once: they are the run's (pagesdata's session decides the weekly builds
         # before the workers start), and a plan is kept only under the versions it was planned with (claim / store))
@@ -290,6 +299,7 @@ class PlanCache:
         self.dir = os.path.join(frames_dir(root), signature if versions is None else
                                 f"{signature}.v{versions_tag(versions)}")
         self.signature = signature
+        self._cip = None
         self.late_path = os.path.join(root, LATE_CELLS)
         self._planned_with = {}     # cell key -> the versions when this process began planning it (claim; store)
         self._refused = set()       # cell keys whose complete plans store kept as short (refused)
@@ -315,6 +325,17 @@ class PlanCache:
             short = None            # (_note_read: the marker as it was BEFORE the file is opened)
             if not os.path.exists(src):
                 src = self._kept(key)
+                if src is None and self._cip is not None:
+                    got = self._instruction(key)
+                    if got is not None:
+                        self._note_read(key, None)
+                        with self._lock:
+                            self.stats["read"] += 1
+                            self.stats["cip"] = self.stats.get("cip", 0) + 1
+                            first = self.stats["cip"] == 1
+                        if first:
+                            log.info("CIP plan hit %s", key)
+                        return got
                 if src is None:
                     src = self._baked(key)
                 if src is None:
@@ -394,6 +415,43 @@ class PlanCache:
                                   (int(key[0]), int(key[1]), int(key[2])), *roadz.hk_tags(key), *roadz.tlm_tags(key),
                                   *roadsurf.cell_tags(key))     # (the photo's road surfaces round it: other kinds)
 
+    def _instruction_key(self, key):
+        """Only eligible complete plans from the same resolved CIP build.
+        The revisit key covers the cell, frames, signature, formats, versions,
+        switch set and namespace. Never export endpoint or local-only data."""
+        reader = self._cip
+        if reader is None or not getattr(reader, "build", None) or self.persist is None:
+            return None
+        archive = reader.opened()
+        if archive is None or not archive.covers_xy(tuple(map(int, key))):
+            return None
+        import revisit
+        import roadsurf
+        import roadz
+        if (revisit.endpoint_session() or revisit.namespace()[:1] == ("dec",)
+                or roadz.hk_cell(key) or roadz.tlm_tags(key) or roadsurf.cell_tags(key)):
+            return None
+        try:
+            versions = self._versions_of() if self._versions_of else None
+        except Exception:
+            return None
+        if not versions or versions != self.persist[1][2] or versions.get("overture") != reader.release:
+            return None
+        return hashlib.sha256(f"plans1/{reader.release}/{reader.build}/{self._revisit_key(key)}".encode()).hexdigest()
+
+    def _instruction(self, key, *, probe=False):
+        import cipplans
+        identity = self._instruction_key(key)
+        if not identity:
+            return None
+        arrays = cipplans.lookup(self.persist[0], identity, key, probe=probe)
+        if probe or arrays is None:
+            return arrays
+        try:
+            return _restore(arrays)
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError, StopIteration):
+            return None
+
     def _where(self, key):
         """revisit.where of cell key's plans (the map's cache view), or None."""
         import mapcells
@@ -461,6 +519,8 @@ class PlanCache:
             return False
         import revisit
         if revisit.has(self.persist[0], "plans", self._revisit_key(key)):
+            return True
+        if self._cip is not None and self._instruction(key, probe=True):
             return True
         import bakepack
         import roadsurf
@@ -615,10 +675,14 @@ class PlanCache:
                     with self._lock:
                         self._refused.add((int(key[0]), int(key[1]), int(key[2])))
             if persist and shared:      # (the marker of complete plans: the plans' own digest, cell and signature)
-                provenance = json.dumps({"schema": 3, "sha256": hashlib.sha256(data).hexdigest(),
-                                         "key": [int(key[0]), int(key[1]), int(key[2])], "frames": FRAMES,
-                                         "signature": self.signature}, sort_keys=True,
-                                        separators=(",", ":")).encode("ascii")
+                record = {"schema": 3, "sha256": hashlib.sha256(data).hexdigest(),
+                          "key": [int(key[0]), int(key[1]), int(key[2])], "frames": FRAMES,
+                          "signature": self.signature}
+                if self._cip is not None:
+                    identity = self._instruction_key(key)
+                    if identity and v1 == self.persist[1][2]:
+                        record["cip_plan"] = identity
+                provenance = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
             # (made short of something, this run's other processes read it so: is_short. Short plans' marker comes
             # before them, complete plans remove it only after their replace: a reader between the two, or a replace
             # that failed, reads the old short plans short, never complete; tq431)
