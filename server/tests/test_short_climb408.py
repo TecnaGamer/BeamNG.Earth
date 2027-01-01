@@ -284,6 +284,7 @@ class EnvelopeTest(Base):
 
     # Compare the scheduling policies with the same delivery token, as well as the same clock.
     @mock.patch("secrets.token_hex", lambda n: "ab" * n)
+    @mock.patch.object(roads.staging, "ADAPTIVE", False)  # compare stock with SHORT_CLIMB alone
     def test_envelope(self):
         climbs = 0
         for seed in range(40):
