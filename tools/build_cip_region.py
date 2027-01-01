@@ -158,7 +158,7 @@ def facts(runs, dest, level, *, bounds=None):
         for file in todo:
             cell, kind, key, checksum, _ = file.name.split(".")
             mapcells.parse(cell)
-            if kind not in ("ranges", "specs", "walls", "layer", "shields") or not re.fullmatch("[a-f0-9]{64}", key):
+            if kind not in ("ranges", "specs", "walls", "layer", "shields", "source") or not re.fullmatch("[a-f0-9]{64}", key):
                 raise ValueError("invalid road fact name")
             with file.open("rb") as f:
                 data = f.read(cipfacts.MAX_FACT + 1)

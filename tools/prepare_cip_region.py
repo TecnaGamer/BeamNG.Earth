@@ -49,7 +49,24 @@ def record_facts(run, md, inputs):
     import roadlayercache
     import roads
     import roadwidth
+    import cip
+    import mapdata
     original = roads._facts_store
+    read_arrays = cip.layer_arrays
+    sources = {}
+
+    def capture(reader, key, name, *args, **kwargs):
+        arrays = read_arrays(reader, key, name, *args, **kwargs)
+        if (reader is md.cip and name == md.layer_name("roads") and arrays is not None
+                and md._good(key, "roads", arrays)):
+            n, rail = mapdata.road_inputs(arrays)
+            if n:
+                stamp = f"cip {reader.build} {key}"
+                raw = {k: v for k, v in arrays.items() if k not in ("en.local", "provenance")}
+                h = dict(stamp=stamp, count=n, rail=rail, provenance=json.loads(str(arrays["provenance"])))
+                sources[stamp] = h, mapdata._nbytes(raw), set(raw)
+        return arrays
+
     prepare = roadlayercache._prepare
     polygon = roadwidth.polygon_walls
     folder = run / "cip-facts"
@@ -82,6 +99,11 @@ def record_facts(run, md, inputs):
         if result and stamp.startswith("cip ") and all(s.startswith("cip ") for _, s in ctx):
             cell = mapcells.parse(stamp.split()[-1])
             if cipfacts.allowed(cell):
+                if stamp in sources:
+                    h, size, names = sources[stamp]
+                    size += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in names)
+                    save(cell, "source", cipfacts.source_key(stamp),
+                         json.dumps(dict(h, bytes=size), sort_keys=True, separators=(",", ":")).encode())
                 _, _, table, raw, meta = result
                 head = json.dumps(dict(arrays=table, size=len(raw), meta=meta)).encode("utf-8")
                 save(cell, "layer", cipfacts.layer_key(want), cipfacts.SIZE.pack(len(head)) + head + raw)
@@ -90,6 +112,7 @@ def record_facts(run, md, inputs):
     with ExitStack() as stack:
         stack.enter_context(patch.object(roads, "_facts_store", store))
         if inputs:
+            stack.enter_context(patch.object(cip, "layer_arrays", capture))
             stack.enter_context(patch.object(roadwidth, "polygon_walls", walls))
             stack.enter_context(patch.object(roadlayercache, "_prepare", layer))
         yield save

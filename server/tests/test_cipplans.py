@@ -188,6 +188,53 @@ class InstructionsTest(unittest.TestCase):
         md._dec_stamp = lambda layer, cell: "changed"
         self.assertIsNone(cipfacts.layer(md, cell, want))
 
+    def test_source_summary_skips_raw_roads_only_for_the_matching_join(self):
+        import cipfacts
+        import cip
+        import mapdata
+        import netfetch
+        import roadlayercache as rc
+        from test_roadlayercache import layer
+        folder = self.source.parent / "region"
+        cell = mapcells.CellKey(*KEY)
+        stamp = f"cip one {cell}"
+        src, _, _ = self.mirror()
+        md = mapdata.MapData(str(folder), fetcher=netfetch.Fetcher(offline=True), release="2026")
+        self.addCleanup(md.close)
+        md.cip = self.reader
+        md._dec_stamp = lambda *a: stamp
+        md.osm_tags_build = lambda: "tags"
+        md.rail_tags = SimpleNamespace(version=lambda: "rail")
+        md.lane_tags = SimpleNamespace(version=lambda: "lanes")
+        self.enterContext(patch.object(cip, "DIRECT", True))
+        self.enterContext(patch.object(mapdata.staging, "ADAPTIVE", True))
+        arrays = {"ids": np.arange(40), "attr.subtype": np.array(["rail"] * 40)}
+        want, _ = md._dec_key(cell, "roads", arrays)
+        self.assertIsNotNone(want)
+        f = layer()
+        _, _, table, raw, meta = rc._prepare("", want, f, [])
+        head = json.dumps(dict(arrays=table, size=len(raw), meta=meta)).encode()
+        self.fact_file("layer", cipfacts.layer_key(want), cipfacts.SIZE.pack(len(head)) + head + raw)
+        source = dict(stamp=stamp, count=40, rail=True, provenance={"follow": 1}, bytes=3456)
+        self.fact_file("source", cipfacts.source_key(stamp), json.dumps(source).encode())
+        build_cip_region.build([self.run], folder, src.cdn_release)
+        got, prov, size = cipfacts.prejoined(md, cell, stamp)
+        self.assertEqual(list(got.ids), list(f.ids))
+        self.assertEqual((prov, size), (source["provenance"], 3456))
+        with patch.object(md, "layer_arrays", side_effect=AssertionError("raw BCIP decoded")), \
+             patch.object(md, "versions", return_value=self.versions):
+            entry, hit, _ = md._decoded_layer(cell, "roads", "demand", None, remember=False)
+            self.assertTrue(hit)
+            self.assertEqual(list(entry[0].ids), list(f.ids))
+            self.assertEqual(entry[0]._bnge_cip_stamp, stamp)
+            self.assertEqual(entry[1:], (prov, size))
+        md.rail_tags.version = lambda: "new"
+        self.assertIsNone(cipfacts.prejoined(md, cell, stamp))
+        md.rail_tags.version = lambda: "rail"
+        md._dec_stamp = lambda *a: "local override"
+        self.assertIsNone(cipfacts.prejoined(md, cell, stamp))
+        self.assertIsNone(cipfacts.prejoined(md, cell, "cip changed"))
+
     def test_fact_conflict_fails_the_entire_export(self):
         src, _, _ = self.mirror()
         folder = self.source.parent / "region"
