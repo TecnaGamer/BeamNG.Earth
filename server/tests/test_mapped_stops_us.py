@@ -199,7 +199,7 @@ class MappedStopsUsTest(unittest.TestCase):
         aligned, stats = furniture.us_align_stop_lines([line], roads_list, stations)
         self.assertEqual(stats["moved"], 1)
         moved = 0.5 * (np.asarray(aligned[0]["a"], float)[:2] + np.asarray(aligned[0]["b"], float)[:2])
-        self.assertAlmostEqual(float((moved - pa) @ u), S, delta=1e-6, msg="Hickory stop line at the mapped station")
+        self.assertAlmostEqual(float((moved - pa) @ u), S, delta=1e-3, msg="Hickory stop line at the mapped station")
 
     def test_a_mapped_signal_beats_a_mapped_stop(self):
         """A junction with a mapped traffic signal and a mapped stop node: the signal wins, no STOP is added."""

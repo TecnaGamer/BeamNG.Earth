@@ -2979,6 +2979,11 @@ do
   check('calibrated US stop: the car code lists only that position',
     code:find('"10.50,20.25,0.00"=true', 1, true) ~= nil and code:find('30.00,40.00,0.00', 1, true) == nil
       and code:find('50.00,60.00,0.00', 1, true) == nil, code)
+  ng.currentGraph = function() return { signals = { { j = 's2', kind = 'stop', app = { { 'n2', 30.0, 40.0, 0.0, 0, 1, 0 } } } } } end
+  check('no calibrated stop (outside the US): no list in the car', M._calibratedStopCode() == '_tdsCalibrated=nil',
+    M._calibratedStopCode())
+  ng.currentGraph = function() return nil end
+  check('no graph: no list either', M._calibratedStopCode() == '_tdsCalibrated=nil')
   ng.currentGraph = gWas
 end
 

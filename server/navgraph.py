@@ -1404,6 +1404,7 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
         i = int(near[k])
         return float(d[k]), ef[i], ea[i], eb[i]
 
+    us_paint = None             # (the painted crosswalks and stop lines as arrays: furniture.StopPaint, once)
     german = {}
     if de_ctx is not None:
         import designs
@@ -1492,10 +1493,11 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             inc = -u
             right = np.array([inc[1], -inc[0]]) * (-1 if left_hand else 1)     # the side traffic keeps to
             if str(country or "").upper() == "US" and what == furniture.G_STOP:
-                mapped_s = furniture.us_mapped_stop_s(farms[name], arm, priority)
-                cw_edge = furniture.us_crosswalk_edge(arm, crosswalks) if crosswalks else None
-                S = furniture.us_stop_station(wide, mapped_s, cw_edge)
-                station = furniture.us_stop_ai_station(S, cw_edge)
+                line = furniture.us_arm_line(arm, pieces)
+                if us_paint is None:
+                    us_paint = furniture.StopPaint(crosswalks)
+                S = furniture.us_stop_station_for(arm, farms[name], wide, priority, us_paint, line)
+                station = furniture.us_stop_ai_station(S, length=furniture._arm_path(arm, line)[1])
             else:
                 station = wide + STOP_BACK_M
             if str(country or "").upper() == "US" and what == furniture.G_STOP and pieces and fid in pieces:

@@ -22,7 +22,7 @@ obj = { queueGameEngineLua = function(_, s) reported = s end, getId = function()
 local SIG = require('beamngEarth/trafficstyles/sighook')
 local src = SIG.HOOK
 assert(load(src .. '\n_tdsRunYellow = true'))()
-check('wrapper in, reported back', _tdsSig == true and _tdsSigV == 2 and reported and reported:find('onSigHook%(9, true%)'), reported)
+check('wrapper in, reported back', _tdsSig == true and _tdsSigV == 3 and reported and reported:find('onSigHook%(9, true%)'), reported)
 local sig = mapmgr.signalsData.a.b[1]
 check('green reads green, the position as it is', sig.action == 0 and sig.pos.x == 95 and sig.pos.z == 1)
 
@@ -89,6 +89,29 @@ check('reload: new calibrated US stop position remains unshifted', r1.action == 
   r1.pos.x)
 check('reload: traffic light at the same position still shifts back 3 m', r2.action == 2 and r2.pos.x == 74, r2.pos.x)
 check('reload: an unlisted (non-US) stop still shifts back 3 m', r3.action == 3 and r3.pos.x == 85, r3.pos.x)
+-- the lookup (a string made of the position) happens once per position and list, and not at all without a list
+do
+  local format, made = string.format, 0
+  string.format = function(...) made = made + 1 return format(...) end
+  _tdsCalibrated = { ['77.00,0.00,1.00'] = true }
+  mapmgr.setSignals({ a = { b = { { action = 3, pos = vec3(77, 0, 1) }, { action = 3, pos = vec3(88, 0, 1) } } } })
+  local s1, s2 = mapmgr.signalsData.a.b[1], mapmgr.signalsData.a.b[2]
+  for _ = 1, 50 do local _ = s1.pos, s2.pos end
+  check('50 reads of two stops: one lookup each', made == 2 and s1.pos.x == 77 and s2.pos.x == 85, made)
+  s1.pos = vec3(78, 0, 1)
+  check('a new position is looked up again', s1.pos.x == 75 and made == 3, made)
+  _tdsCalibrated, made = nil, 0
+  for _ = 1, 50 do local _ = s1.pos, s2.pos end
+  check('no list: no lookup, the shift as ever', made == 0 and s2.pos.x == 85, made)
+  string.format = format
+end
+-- a car wrapped by version 2 (its position already moved to _tdsP) keeps its position under version 3
+do
+  local sg = mapmgr.signalsData.a.b[1]
+  _tdsSigV = 2
+  assert(load(src))()
+  check('an older wrapper: the position is kept', _tdsSigV == 3 and rawget(sg, '_tdsP') and sg.pos.x == 75)
+end
 _tdsCalibrated = nil
 mapmgr.setSignals({ a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } })
 sig = mapmgr.signalsData.a.b[1]
@@ -116,7 +139,7 @@ local o = setmetatable({ _tdsA = 2, pos = vec3(95, 0, 0) }, oldMeta)
 mapmgr.setSignals = function(data) mapmgr.signalsData = data end
 mapmgr.signalsData = { a = { b = { o } } }
 assert(load(src .. '\n_tdsStopBack = 3'))()
-check('over an older wrapper: its action kept, the position moved', o.action == 2 and o.pos.x == 92 and _tdsSigV == 2)
+check('over an older wrapper: its action kept, the position moved', o.action == 2 and o.pos.x == 92 and _tdsSigV == 3)
 
 -- taken out again (review of PR #1620: switched off, unloaded, or the car given back): the game's setSignals back, every
 -- entry plain again with its last action and its own position, the flags cleared; sent again later it goes back in

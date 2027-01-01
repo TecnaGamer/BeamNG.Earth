@@ -948,9 +948,9 @@ class SignalsTest(unittest.TestCase):
                 seen = []
                 real = furniture.us_stop_station
 
-                def station(wide, mapped_s=None, crosswalk_edge=None):
+                def station(wide, mapped_s=None, crosswalk_edge=None, length=float("inf")):
                     seen.append((wide, mapped_s, crosswalk_edge))
-                    return real(wide, mapped_s, crosswalk_edge)
+                    return real(wide, mapped_s, crosswalk_edge, length)
                 with mock.patch.object(furniture, "us_stop_station", station):
                     g = _fixture_graph(roads)
                 app = next(s for s in g["signals"] if s["j"] == "cJ")["app"][0]

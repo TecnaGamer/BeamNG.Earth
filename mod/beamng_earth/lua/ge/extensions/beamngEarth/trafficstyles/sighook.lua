@@ -13,7 +13,7 @@
 -- past it: the first car of a queue stood 2.1-2.3 m past it, a calm one braking from 25 km/h too (in game 2026-12-06,
 -- Moscow). The position a car reads is moved back along its approach by _tdsStopBack metres (0: as it is).
 -- Red (2) and stop signs (3) keep their action. US stop points are already calibrated with their own front
--- compensation (navgraph's calibrated entries, _tdsCalibrated positions): an action 3 entry listed there is not
+-- compensation (navgraph's calibrated entries, _tdsCalibrated positions, nil where there are none): an action 3 entry listed there is not
 -- shifted a second time; traffic lights and non-US stops keep the shift.
 --
 -- No debug library (the vehicle sandbox refuses debug.setupvalue): setmetatable on the entries and mapmgr.setSignals,
@@ -25,8 +25,8 @@
 -- apart from its driver records, so a car whose record went (respawned, handed to another role) is put back too.
 local SIG = {}
 SIG.HOOK = [[
-if _tdsSigV ~= 2 and type(mapmgr) == 'table' and type(mapmgr.setSignals) == 'function' then
-  _tdsSigV, _tdsSig, _tdsSigMeta = 2, true, nil
+if _tdsSigV ~= 3 and type(mapmgr) == 'table' and type(mapmgr.setSignals) == 'function' then
+  _tdsSigV, _tdsSig, _tdsSigMeta = 3, true, nil
   local sqrt, huge = math.sqrt, math.huge
   local YELLOW_DECEL, YELLOW_GO_S = 3, 3
   local function speedNow()
@@ -47,7 +47,15 @@ if _tdsSigV ~= 2 and type(mapmgr) == 'table' and type(mapmgr.setSignals) == 'fun
     local p = rawget(t, '_tdsP')
     if p == nil then return p end
     -- US stop points already carry the front-bumper compensation: action 3 there is not shifted again
-    if rawget(t, '_tdsA') == 3 and _tdsCalibrated and _tdsCalibrated[posKey(p)] then return p end
+    -- (looked up once per position and list: the AI reads pos all the time)
+    local cal = _tdsCalibrated
+    if cal and rawget(t, '_tdsA') == 3 then
+      if rawget(t, '_tdsCL') ~= cal then
+        rawset(t, '_tdsCL', cal)
+        rawset(t, '_tdsCV', cal[posKey(p)] == true)
+      end
+      if rawget(t, '_tdsCV') then return p end
+    end
     local back = tonumber(_tdsStopBack) or 0
     if back <= 0 then return p end
     local c = rawget(t, '_tdsPS')
@@ -92,6 +100,7 @@ if _tdsSigV ~= 2 and type(mapmgr) == 'table' and type(mapmgr.setSignals) == 'fun
       elseif k == 'pos' then
         rawset(t, '_tdsP', v)
         rawset(t, '_tdsPS', nil)
+        rawset(t, '_tdsCL', nil)
       else
         rawset(t, k, v)
       end
@@ -111,7 +120,7 @@ if _tdsSigV ~= 2 and type(mapmgr) == 'table' and type(mapmgr.setSignals) == 'fun
                     rawset(sig, '_tdsA', rawget(sig, 'action'))
                     rawset(sig, 'action', nil)
                   end
-                  rawset(sig, '_tdsP', rawget(sig, 'pos'))
+                  if rawget(sig, 'pos') ~= nil then rawset(sig, '_tdsP', rawget(sig, 'pos')) end   -- (version 2 moved it)
                   rawset(sig, 'pos', nil)
                   rawset(sig, '_tdsN1', n1)
                   rawset(sig, '_tdsN2', n2)
@@ -143,7 +152,7 @@ SIG.UNHOOK = [[
 if _tdsSig and type(mapmgr) == 'table' then
   local meta = _tdsSigMeta
   if _tdsSigWrap and mapmgr.setSignals == _tdsSigWrap and _tdsSigOrig then mapmgr.setSignals = _tdsSigOrig end
-  local KEYS = { '_tdsA', '_tdsP', '_tdsPS', '_tdsPB', '_tdsN1', '_tdsN2', '_tdsGo' }
+  local KEYS = { '_tdsA', '_tdsP', '_tdsPS', '_tdsPB', '_tdsN1', '_tdsN2', '_tdsGo', '_tdsCL', '_tdsCV' }
   local function unwrapAll(data)
     if type(data) ~= 'table' then return end
     for _, t1 in pairs(data) do
