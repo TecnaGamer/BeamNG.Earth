@@ -2727,6 +2727,11 @@ class TunnelReachTest(unittest.TestCase):
         self.assertAlmostEqual(end(halves, [1, 2]), 2.0 + past, places=1)
         deep = [[(2.0, -400.0), (2.0, -300.0)], [(2.0, -300.0), (2.0, 10.0)], [(2.0, 10.0), (2.0, 310.0)], [(2.0, 310.0), (2.0, 400.0)]]
         self.assertAlmostEqual(end(deep, [1, 2]), 1.0, places=1)
+        # (and one whose own road comes up to the bridge's road 25 m on is no less under it)
+        up = [[(2.0, -100.0), (2.0, 40.0), (26.0, 60.0), (26.0, 0.0)]]
+        f = features([[(-200.0, 0.0), (26.0, 0.0), (200.0, 0.0)], *up], ["secondary"] * 2,
+                     flags=[(0, "is_bridge", 0.35, 0.5025), (1, "is_tunnel", 0.3, 0.6)])
+        self.assertAlmostEqual([-200.0 + 400.0 * b for a, b, k in roads.level_ranges(f, 0) if k == "bridge"][0], 2.0 + past, places=1)
         # (a ramp down into a tunnel that leaves the road at the bridge's end: an ordinary street behind it)
         f = features([[(-200.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (200.0, 0.0)], [(0.0, 0.0), (150.0, 80.0)]], ["secondary"] * 3,
                      flags=[(0, "is_bridge", 0.0, 1.0), (2, "is_tunnel", 0.0, 0.9)])

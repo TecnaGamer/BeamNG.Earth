@@ -41,6 +41,8 @@ const RAMP_SHARE: f64 = 0.5;
 /// m from a tunnel's end within which a bridge that ends over its lanes goes on past them (Layer::past_tunnels): farther in
 /// the hill carries it
 const PORTAL_NEAR_M: f64 = 60.0;
+/// m past the two roads' half widths within which a tunnel that leaves the bridge's road is joined to it at the bridge's end
+const JOINED_M: f64 = 2.0;
 /// How many joined pieces of tunnel to_portal follows to a portal
 const TUNNEL_PIECES: usize = 6;
 /// How many short tunnel pieces in a row tunnel_goes_on follows, to see whether one stays a tunnel
@@ -651,7 +653,6 @@ impl<'a> Layer<'a> {
         let start = interp2(from, &s, &xs, &ys);
         let pad = [(long + 1.0) / kx, (long + 1.0) / ky];
         let c = [start[0] / kx + o[0], start[1] / ky + o[1]];
-        let nodes: Vec<P> = (0..n).filter(|&v| (s[v] - from).abs() <= p.skew_max).map(|v| whole[v]).collect();
         let mut tubes: Vec<(f64, Vec<P>)> = Vec::new();        // (half width, its line within PORTAL_NEAR_M of its portals)
         for (j, bx) in self.boxes.iter().enumerate() {
             if j == i || !(bx[0] <= c[0] + pad[0] && bx[2] >= c[0] - pad[0] && bx[1] <= c[1] + pad[1] && bx[3] >= c[1] - pad[1])
@@ -664,8 +665,15 @@ impl<'a> Layer<'a> {
                 (0, _) => continue,
                 _ => self.road.spec_w[j] / 2.0,
             };
-            let joined = self.geo.rings(j).iter().any(|r| to_m(r, o, kx, ky).iter()
-                .any(|q| nodes.iter().any(|v| (q[0] - v[0]).dhypot(q[1] - v[1]) <= JOINT_M)));
+            // (too far off for the bridge to come over it at all: most of a dense city's)
+            let rings_m: Vec<Vec<P>> = self.geo.rings(j).iter().map(|r| to_m(r, o, kx, ky)).collect();
+            if !rings_m.iter().any(|r| r.len() > 1 && seg_dist_min(&[start], r) < p.skew_max + half) {
+                continue;
+            }
+            // (joined: within the two roads' widths of the bridge's end. The underpass's own road may meet this one farther on)
+            let by = half + up_w / 2.0 + JOINED_M;
+            let joined = (0..n).filter(|&v| (s[v] - from).abs() <= by).any(|v| rings_m.iter()
+                .any(|r| r.iter().any(|q| (q[0] - whole[v][0]).dhypot(q[1] - whole[v][1]) <= JOINT_M)));
             if joined {
                 continue;
             }
