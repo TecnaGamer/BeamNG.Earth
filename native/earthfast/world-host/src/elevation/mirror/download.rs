@@ -58,6 +58,21 @@ pub(super) fn deeper(
     supply.deeper(&keys, &wanted, cancel).map_err(|_| first)
 }
 
+/// Bring all that the reader needs for these tiles. Err is the first one without
+/// an answer. After it, do not wait for the next one: only some jobs may wait.
+pub(super) fn bring(
+    root: &(impl Roots + ?Sized),
+    keys: impl Iterator<Item = Key> + Clone,
+    now: f64,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), Key> {
+    deeper(root, keys.clone(), cancel)?;
+    for key in keys {
+        read(root, key, now, cancel).ok_or(key)?;
+    }
+    Ok(())
+}
+
 /// Read a tile. If the disk has no answer and the session has a supply, let it
 /// bring what is missing and read once more, never again and again.
 pub(super) fn read(
@@ -339,6 +354,23 @@ mod tests {
             block.unwrap();
             assert_eq!(kept.window.reused(), reused);
         }
+    }
+
+    #[test]
+    fn a_block_after_the_survey_needs_none_of_its_tiles() {
+        let root = root(ALL, Some(true));
+        let anchor = Anchor::new(0., 0., 32, 14, 256.);
+        let cache = cache(&root);
+        let zooms = || {
+            let keys = cache.needs(&anchor, (0., 0.), 1., 256, None, &|| false);
+            let mut zooms: Vec<_> = keys.unwrap().iter().map(|key| key.0).collect();
+            zooms.dedup();
+            zooms
+        };
+        assert_eq!(zooms(), [10, 14]);
+        let block = cache.raw_block(&anchor, (0., 0.), 1., 256, || false);
+        block.unwrap();
+        assert_eq!(zooms(), [14]);
     }
 
     #[test]

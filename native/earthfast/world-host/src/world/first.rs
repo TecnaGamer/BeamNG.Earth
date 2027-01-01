@@ -12,6 +12,7 @@ use crate::{
     elevation::mirror::{
         self,
         terrain::{Cache, Reuse},
+        Key,
     },
     jobs, Reply, SendError, Server,
 };
@@ -21,7 +22,7 @@ use earth_world::{
 };
 use serde_json::{value::RawValue, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, Mutex, MutexGuard, TryLockError},
@@ -101,7 +102,7 @@ impl Worker {
 
 #[must_use = "finish on the original server to release the reservation and files"]
 pub struct Completion {
-    job: First,
+    pub(super) job: First,
     result: Result<Terrain, Error>,
     files: Vec<String>,
 }
@@ -210,10 +211,28 @@ impl First {
         outline(self.anchor.frame(), self.target.center(), half)
     }
     pub fn cancel(self) -> Completion {
+        self.fail(Error::Cancelled)
+    }
+    fn fail(self, error: Error) -> Completion {
         Completion {
             job: self,
-            result: Err(Error::Cancelled),
+            result: Err(error),
             files: vec![],
+        }
+    }
+
+    /// Wait until these tiles are on disk. If one does not come, the job ends.
+    pub(super) fn fetch(
+        self,
+        keys: &BTreeSet<Key>,
+        cache: &Cache<'_>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Self, Box<Completion>> {
+        let bring = || cache.bring(keys, &cancel).map_err(Error::Elevation);
+        match catch_unwind(AssertUnwindSafe(bring)) {
+            Ok(Ok(())) => Ok(self),
+            Ok(Err(e)) => Err(Box::new(self.fail(e))),
+            Err(_) => Err(Box::new(self.fail(Error::Panicked))),
         }
     }
 
@@ -241,20 +260,34 @@ impl First {
         session: &Session,
         cancel: impl Fn() -> bool + Sync,
     ) -> Completion {
-        self.build_cached(cache, session, cancel, None)
+        self.build_cached(cache, session, cancel, None, None)
     }
 
+    /// With `needs` the cache downloads nothing. If this is empty, it gets all
+    /// tiles that the job will read. If one is not on disk, nothing is computed.
     pub(super) fn build_cached(
         self,
         cache: &Cache<'_>,
         session: &Session,
         cancel: impl Fn() -> bool + Sync,
         reuse: Option<&Mutex<Reuse>>,
+        needs: Option<&mut BTreeSet<Key>>,
     ) -> Completion {
         let mut files = vec![];
         // A bug must cost only this job. The reservation and any files already
         // written still return to the host, and the worker takes the next job.
         let result = catch_unwind(AssertUnwindSafe(|| {
+            if let Some(needs) = needs.filter(|needs| needs.is_empty()) {
+                let car = match &self.target {
+                    Target::Anchor(_, plan) => plan.place,
+                    Target::Follow { .. } => None,
+                };
+                let center = self.target.center();
+                *needs = cache
+                    .needs(&self.anchor, center, self.square, self.size, car, &cancel)
+                    .map_err(Error::Elevation)?;
+                cache.bring(needs, &cancel).map_err(Error::Elevation)?;
+            }
             // Never queue concurrent drivers behind a cache lock. A busy
             // window is just a miss. Release it before writing game files.
             let base = || -> Result<_, Error> {
@@ -420,6 +453,16 @@ impl Completion {
     }
     pub fn error(&self) -> Option<&Error> {
         self.result.as_ref().err()
+    }
+
+    /// The tile that ended this job before it wrote a file.
+    pub(super) fn lacks(&self) -> Option<Key> {
+        match self.result {
+            Err(Error::Elevation(resident::Error::Missing { zoom, x, y })) => {
+                self.files.is_empty().then_some((zoom, x, y))
+            }
+            _ => None,
+        }
     }
 }
 

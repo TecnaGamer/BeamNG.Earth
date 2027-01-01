@@ -51,6 +51,10 @@ impl Anchor {
         self.zooms
     }
 
+    pub fn surveyed(&self) -> bool {
+        self.quantum.get().is_some()
+    }
+
     /// Acquire the z10 layer only inside the winning worker. Missing tiles,
     /// cancellation and other errors leave the next worker free to retry.
     /// Keep only the quantum once the survey finishes, never a tile or grid.
