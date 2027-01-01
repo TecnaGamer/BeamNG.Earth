@@ -124,7 +124,12 @@ impl Host {
 }
 
 fn name(head: &str) -> &str {
-    let paths = ["/dem/mapterhorn/0.0.13/", "/dem/mapterhorn/", ARCHIVES];
+    let paths = [
+        "/dem/mapterhorn/0.0.13/",
+        "/dem/mapterhorn/",
+        "/elevation-tiles-prod/",
+        ARCHIVES,
+    ];
     let mut paths = paths
         .iter()
         .filter_map(|top| head.strip_prefix("GET ")?.strip_prefix(top));

@@ -29,8 +29,8 @@ use earth_launcher::{player::Performance, server_env::Environment};
 use earth_transport::{Options, StartError};
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
-    elevation::{aside::Aside, mirror},
-    jobs::Shared,
+    elevation::{aside::Aside, fetch::ask::ForJobs, mirror},
+    jobs::{Shared, Supply},
     map_store::Store,
     world::{first_pool::Pool, pair::Purpose, revision::Session, Description, World},
 };
@@ -251,8 +251,8 @@ fn job_mib(share: usize) -> usize {
 }
 
 pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> io::Result<()> {
-    let fetch = elevation::mode(plan, |key| env::var_os(key))?;
     let cells_mode = cells::mode(plan, |key| env::var_os(key))?;
+    let fetch = elevation::mode(plan, |key| env::var_os(key), cells_mode)?;
     let program = worker::program(plan, |key| env::var_os(key), cells_mode)?;
     let surface = text(plan, "--surface")? == "on" && env::var_os("BNGE_PINNED_DEM").is_some();
     let slopes = surface && env::var("BNGE_SLOPE_ONLY").as_deref() == Ok("1");
@@ -280,7 +280,10 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         let _ = writeln!(io::stderr(), "earthd: {note}");
     }
     let (root, download) = elevation::open(cache, fetch, start.pinned(|key| env::var_os(key)))?;
-    let for_worker = start.worker(cells_mode);
+    let mut for_worker = start.worker(cells_mode);
+    if let Some((packs, _)) = &download {
+        elevation::for_worker(fetch, packs.release(), &mut for_worker);
+    }
     let ahead = start.fetch(cache);
     let supply = ahead.as_ref().filter(|_| program.is_some());
     let supply = supply.map(|downloads| Arc::new(downloads.supply()));
@@ -500,7 +503,12 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
             &for_worker,
             paths,
         )?;
-        let shared = Shared::with_supply(settings, supply.clone().map(|s| s as _));
+        let mut supply: Option<Arc<dyn Supply>> = supply.clone().map(|s| s as _);
+        if let Some((packs, _)) = (download.as_ref()).filter(|_| fetch == elevation::Mode::Download)
+        {
+            supply = Some(Arc::new(ForJobs::new(packs.clone(), supply)));
+        }
+        let shared = Shared::with_supply(settings, supply);
         let (pool, first) =
             Pool::with_both(session, mirror, tile_mib as u16, shared, capacity, rules)?;
         if !worker::started(&first, || shutdown.requested())? {
@@ -515,7 +523,9 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     }
     if let Some(cells) = &ahead {
         let ahead = cells::Ahead::new(cells.cells.clone(), supply);
-        pool.watch(Box::new(ahead.and_tags(cells.tags.as_ref().map(|(_, tags)| tags.clone()))));
+        pool.watch(Box::new(
+            ahead.and_tags(cells.tags.as_ref().map(|(_, tags)| tags.clone())),
+        ));
     }
     let service = Cached {
         winter: preset,

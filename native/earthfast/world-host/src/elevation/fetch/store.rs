@@ -17,6 +17,11 @@ use std::{
 /// Waits for a virus scanner that holds a new file (staging.REPLACE_WAITS).
 const HELD_MS: [u64; 5] = [20, 50, 100, 250, 500];
 
+/// From the first bytes to the last chunk.
+pub(super) fn is_png(data: &[u8]) -> bool {
+    data.starts_with(b"\x89PNG\r\n\x1a\n") && data.ends_with(b"IEND\xaeB`\x82")
+}
+
 /// Capitals and a last dot are escaped: Windows would drop the difference.
 fn release_dir(release: &str) -> String {
     let mut dir = String::with_capacity(release.len());
@@ -98,6 +103,8 @@ pub(crate) fn read(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 pub(super) struct Store {
     /// The raw tiles, `{zoom}/{x}/{y}.webp`.
     tiles: PathBuf,
+    /// AWS's, `{zoom}/{x}/{y}.png`.
+    sea: PathBuf,
     list: PathBuf,
     index: PathBuf,
     /// Appends to `_misses` look at the last byte before they write.
@@ -112,6 +119,7 @@ impl Store {
             list: tiles.join("download_urls.json"),
             index: cache.join("dem").join("bngmt").join(dir).join("index.bin"),
             tiles,
+            sea: cache.join("dem").join("aws-terrarium"),
             appends: Mutex::new(()),
         }
     }
@@ -152,6 +160,28 @@ impl Store {
     /// known to be absent.
     pub(super) fn settled(&self, key: Key) -> bool {
         self.stored(key).is_some()
+    }
+
+    fn sea_tile(&self, (zoom, x, y): Key) -> PathBuf {
+        let folder = self.sea.join(zoom.to_string()).join(x.to_string());
+        folder.join(format!("{y}.png"))
+    }
+
+    /// The same for a tile of AWS.
+    pub(super) fn sea(&self, key: Key) -> Option<bool> {
+        let path = self.sea_tile(key);
+        let absent = || recorded_miss(&self.sea, &path, key.2).then_some(false);
+        raw_file(&path).map(|_| true).or_else(absent)
+    }
+
+    pub(super) fn put_sea(&self, key: Key, data: &[u8]) -> io::Result<()> {
+        put(&self.sea_tile(key), data, |p| raw_file(p).is_some())
+    }
+
+    pub(super) fn put_no_sea(&self, key: Key, now: f64) -> io::Result<()> {
+        let line = format!("{} {now:.0}\n", key.2);
+        let _guard = self.appends.lock().unwrap_or_else(|e| e.into_inner());
+        append(&self.sea_tile(key).with_file_name("_misses"), line)
     }
 
     /// The tiles of one pack, then the misses for its empty ones. When `stop`

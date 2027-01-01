@@ -1410,6 +1410,203 @@ for _name in [n for n in dir(RestTest) if n.startswith("test_")]:
 del _case           # (a second name of a test class: its tests would run twice)
 
 
+class ElevationTest(Case):
+    """Blocks from elevation tiles that the host brings when the worker asks for them (BNGEARTH_ASK_ELEVATION)."""
+
+    RELEASE = "0.0.13"
+    LAND = {"version": RELEASE, "items": [{"name": "6-33-22", "max_zoom": 14}]}
+    SEA = {"version": RELEASE, "items": [{"name": "6-1-1", "max_zoom": 14}]}
+    COARSE = {"version": RELEASE, "items": [{"name": "6-2-2", "max_zoom": 14}]}
+    HOLE = (14, int((LON + 180) / 360 * 2 ** 14),
+            int((1 - math.asinh(math.tan(math.radians(LAT))) / math.pi) / 2 * 2 ** 14))
+
+    def setUp(self):
+        self.list, self.at = self.LAND, self.folders()
+        self.top = Path(self.at[0], "dem")
+        self.clean()
+
+    def clean(self):
+        import shutil
+        shutil.rmtree(self.top, ignore_errors=True)
+
+    def body(self, archive, k):
+        """The tile as its source has it, None: none. At sea only AWS has some. On land HOLE's heights are zoom 13's."""
+        import io
+
+        from PIL import Image
+        z, x, y = k
+        sea = archive == "elevation-sea"
+        if sea and x % 2 and y % 2 or not sea and (self.list is self.SEA or k == self.HOLE):
+            return None
+        px, n0 = (np.arange(256 if sea else 512) + .5) / (256 if sea else 512), 4e7
+        u0, v0 = (LON + 180) / 360 * n0, (1 - math.asinh(math.tan(math.radians(LAT))) / math.pi) / 2 * n0
+        u, v = (x + px) / 2 ** z * n0 - u0, ((y + px) / 2 ** z * n0 - v0)[:, None]
+        h = (0 if sea else 900) + z + 180 * np.sin(u / 2900) * np.cos(v / 2300) + 9 * np.sin(u / 47) * np.sin(v / 61)
+        v = np.round((h + 32768) * 256).astype(np.int64)
+        out = io.BytesIO()
+        Image.fromarray(np.stack([v >> 16, v >> 8 & 255, v & 255], -1).astype(np.uint8)).save(
+            out, "PNG" if sea else "WEBP", **({} if sea else {"lossless": True}))
+        return out.getvalue()
+
+    def path(self, archive, k):
+        folder = self.top / "aws-terrarium" if archive == "elevation-sea" else self.top / "mapterhorn" / self.RELEASE
+        return folder / str(k[0]) / str(k[1]) / f"{k[2]}.{'png' if archive == 'elevation-sea' else 'webp'}"
+
+    def bring(self, keys, archive):
+        import missindex
+        if archive == "elevation-list":
+            self.assertEqual(keys, [(0, 0, 0)])
+            path = self.top / "mapterhorn" / self.RELEASE / "download_urls.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(self.list), encoding="utf-8")
+            return
+        for k in keys:
+            self.assertLessEqual(k[0], 15 if archive == "elevation-sea" else 16)
+            path, body = self.path(archive, k), self.body(archive, k)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if body is None:
+                missindex.record([str(path.with_suffix(".404"))])
+            else:
+                path.write_bytes(body)
+
+    def elevation_worker(self, asks="1"):
+        return self.worker(folders=self.at, env={"BNGE_DEM_CDN": self.RELEASE, "BNGEARTH_ASK_ELEVATION": asks})
+
+    def answered(self, w, but=None, how=None):
+        """(the job's answer, {archive: keys}). but: the archive with another answer, how(keys)."""
+        asked = {}
+        while True:
+            got = w.read()
+            if "ask" not in got:
+                return got, asked
+            keys, name = list(map(tuple, got["keys"])), got["archive"]
+            asked.setdefault(name, []).extend(keys)
+            out = how(keys) if name == but else self.bring(keys, name)
+            w.raw(frame({"n": got["n"], "answer": got["ask"], "ok": True, **(out or {})}))
+
+    def built(self, w, serial=0, **args):
+        w.ask("build", **job(serial, **args))
+        got, asked = self.answered(w)
+        self.assertIn("ok", got, got)
+        return self.files(w.out, f"hm_1_0_0_{serial}"), asked
+
+    def on_disk(self, asked):
+        """The block of a worker that asks for nothing and has these tiles."""
+        self.clean()
+        for archive, keys in asked.items():
+            self.bring(keys, archive)
+        return self.built(self.elevation_worker(asks=""))
+
+    def test_the_block_is_that_of_the_disk(self):
+        for self.list, zooms in ((self.LAND, {13, 14}), (self.COARSE, {12})):
+            with self.subTest(zooms=zooms):
+                self.clean()
+                w = self.elevation_worker()
+                w.ask("survey", lat=LAT, lon=LON, size=SIZE)            # (the first question of a place)
+                survey, first = self.answered(w)
+                block, asked = self.built(w)
+                again, more = self.built(w, 1)
+                self.assertEqual((again, more), (block, {}))
+                asked = {name: first.get(name, []) + asked.get(name, []) for name in {**first, **asked}}
+                for name, keys in asked.items():
+                    self.assertEqual(len(keys), len(set(keys)), name)   # (none twice)
+                self.assertEqual(set(asked), {"elevation", "elevation-list"})
+                self.assertEqual({k[0] for k in asked["elevation"] if k[0] > 11}, zooms)
+                self.assertEqual(self.HOLE in asked["elevation"], 14 in zooms)
+                self.assertEqual(self.on_disk(asked), (block, {}))
+                plain = self.elevation_worker(asks="").call("survey", lat=LAT, lon=LON, size=SIZE)
+                self.assertEqual(plain["ok"], survey["ok"])
+
+    def test_at_sea_it_is_the_other_sources(self):
+        self.list = self.SEA
+        block, asked = self.built(self.elevation_worker())
+        self.assertEqual(set(asked), {"elevation", "elevation-list", "elevation-sea"})
+        self.assertLessEqual({k[0] for k in asked["elevation"]}, set(range(13)))        # (the list has no deeper one)
+        self.assertEqual(self.on_disk(asked), (block, {}))
+
+    def test_without_its_tiles_there_is_no_block(self):
+        for name, sea in (("elevation", False), ("elevation-list", False), ("elevation-sea", True)):
+            for answer, said in (({"ok": False, "why": "HTTP 503"}, "HTTP 503"),
+                                 (None, "the list of the elevation's files cannot be read" if name.endswith("list")
+                                  else "an elevation tile is not in the cache")):
+                with self.subTest(name, said=said):
+                    self.list = self.SEA if sea else self.LAND
+                    w = self.elevation_worker()
+                    w.ask("build", **job(0))
+                    got, _ = self.answered(w, name, lambda _keys, a=answer: a)
+                    self.assertEqual((got["fault"]["kind"], got["fault"]["text"]), ("supply", said), got)
+                    self.assertEqual(w.bye()[0], 0)
+                    self.clean()
+
+    def test_a_damaged_tile_is_brought_again(self):
+        block, asked = self.built(self.elevation_worker())
+        deep = [k for k in asked["elevation"] if k[0] == 14 and k != self.HOLE]
+        path = self.path("elevation", deep[0])
+        self.clean()
+        for archive, keys in asked.items():
+            self.bring(keys, archive)
+        path.write_bytes(path.read_bytes()[:900])
+        w = self.elevation_worker()
+        got = w.call("build", **job(0))
+        self.assertEqual(got["fault"]["text"], "an elevation tile is damaged", got)
+        self.assertFalse(path.exists())
+        self.assertEqual(w.bye()[0], 0)
+        self.assertEqual(self.built(self.elevation_worker()), (block, {"elevation": [deep[0]]}))
+
+    def test_the_poles_are_no_sea(self):
+        import polardem
+        names = [polardem.file_name(a, b) for a in range(84, 90) for b in range(-180, 180)]
+        for listed in (False, True):        # (then the Python server was there, and its files are gone)
+            with self.subTest(listed=listed):
+                if listed:
+                    path = self.top / "copernicus-dem-30m" / "tileList.txt"
+                    path.parent.mkdir(parents=True)
+                    path.write_text("\n".join(names), encoding="utf-8")
+                w = self.elevation_worker()
+                w.ask("build", **{**job(0), "lat": 88.0})
+                got, _ = self.answered(w)
+                self.assertEqual(got["fault"]["text"], "the elevation near the poles is not downloaded", got)
+
+    def test_a_list_that_cannot_be_put_in_its_place_ends_the_job(self):
+        """Windows: another program holds the file."""
+        w = self.worker(script("""
+real = os.replace
+def held(a, b):
+    if str(b).endswith("download_urls.json"):
+        raise PermissionError(13, "held", str(b))
+    return real(a, b)
+os.replace = held""", start=True), folders=self.at, env={"BNGE_DEM_CDN": self.RELEASE, "BNGEARTH_ASK_ELEVATION": "1"})
+        w.ask("build", **job(0))
+        got, _ = self.answered(w)
+        self.assertEqual(got["fault"]["text"], "the list of the elevation's files cannot be read", got)
+
+    def test_a_lake_without_its_heights_is_not_kept(self):
+        """seacarve.py swallows the loss and has no level for the lake."""
+        code = script("""
+def lake(a, _session):
+    sys.path.insert(0, os.path.join(os.path.dirname(jobworker.__file__), "tests"))
+    import math, mapcells, seacarve
+    import test_seacarve as lakes
+    class Dem(lakes.LakeDem):
+        def sample(self, *args, **kw):
+            if a["lost"]:
+                raise jobworker._questions.lose("HTTP 503")
+            return super().sample(*args, **kw)
+    sea = seacarve.SeaCarver(lakes.LakeMapData(), a["folder"], dem=Dem())
+    n, lat = 2 ** mapcells.ZOOM, math.radians(lakes.LAKE_LAT + lakes.D / 2)
+    sea._load(int((lakes.LAKE_LON + lakes.D / 2 + 180) / 360 * n), int((1 - math.asinh(math.tan(lat)) / math.pi) / 2 * n))
+    return {}
+jobworker.KINDS["lake"] = lake""", start=True)
+        for lost in (False, True):
+            with self.subTest(lost=lost), tempfile.TemporaryDirectory() as folder:
+                w = self.worker(code, folders=self.at, env={"BNGE_DEM_CDN": self.RELEASE,
+                                                            "BNGEARTH_ASK_ELEVATION": "1"})
+                got = w.call("lake", lost=lost, folder=folder)
+                self.assertEqual((got.get("fault") or {}).get("text"), "HTTP 503" if lost else None, got)
+                files = [p for p in Path(folder).rglob("*") if p.is_file()]
+                self.assertEqual(len(files), 0 if lost else 1, files)
+
+
 class LifeTest(Case):
     SLOW = script("jobworker.KINDS['slow'] = lambda a, s: time.sleep(60)")
 

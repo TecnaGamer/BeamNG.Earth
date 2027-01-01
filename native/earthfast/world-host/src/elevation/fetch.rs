@@ -1,6 +1,7 @@
 //! Mapterhorn's tiles of one release, stored in the cache as the Python server
 //! stores them (server/dem.py): zoom 0-12 in packs from the project's tile host,
 //! the deeper ones from Mapterhorn's regional archives.
+pub mod ask;
 pub(crate) mod client;
 mod lane;
 mod list;
@@ -9,7 +10,7 @@ mod region;
 pub(crate) mod store;
 
 use super::mirror::{Key, Refused, Supply};
-use client::{Client, Clock, System};
+use client::{Client, Clock, Rules, System};
 use lane::{Bound, Cell, Lane};
 use list::List;
 use pack::{Index, Pack, MAX_ZOOM};
@@ -22,7 +23,7 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
         Arc, Condvar, Mutex, MutexGuard, OnceLock,
     },
     thread,
@@ -32,9 +33,10 @@ use store::Store;
 
 /// Downloads at once. Each body is held in memory until it is on disk.
 const THREADS: usize = 4;
-/// Of these, for packs that only ground questions far away read. When they
-/// hang, the blocks and the survey of a new place still find a thread. Three
-/// that hang would also open the breaker, which refuses all packs.
+/// Of these, for packs that only ground questions far away read, and for the
+/// tiles of AWS. When they hang, the blocks and the survey of a new place still
+/// find a thread. Three packs that hang would also open the breaker, which
+/// refuses all packs.
 const FAR: usize = 2;
 /// The longest wait of one `prepare`, in seconds.
 const PATIENCE: f64 = 90.;
@@ -45,6 +47,14 @@ const HOLD: f64 = 10.;
 const QUIET: f64 = 60.;
 /// How often a waiting worker looks at its own cancel.
 const LOOK: Duration = Duration::from_millis(50);
+
+/// Where Mapterhorn has no tile the Python server reads AWS's (dem.AWS).
+const SEA: (&str, &str) = (
+    "https://s3.amazonaws.com",
+    "/elevation-tiles-prod/terrarium",
+);
+/// At most, for one of them. They have 256 x 256 pixels.
+const SEA_LIMIT: usize = 1 << 20;
 
 /// What the host said, whatever the status.
 pub struct Answer {
@@ -87,18 +97,19 @@ pub struct Config {
     pub cache: PathBuf,
     /// The address of the tile host, `dem/mapterhorn/{release}` left out. With
     /// plain http it is a host on this computer, and then the two hosts of the
-    /// regional archives are there, too.
+    /// regional archives and that of AWS's tiles are there, too.
     pub base: String,
     pub release: String,
 }
 
-/// One download from the tile host.
+/// One download from the tile host, or a tile of AWS.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Want {
     List,
     Index,
     Bindings,
     Pack(Pack),
+    Sea(Key),
 }
 
 impl fmt::Display for Want {
@@ -108,6 +119,8 @@ impl fmt::Display for Want {
             Self::Index => f.write_str("index.bin"),
             Self::Bindings => f.write_str("archives.json"),
             Self::Pack(pack) => f.write_str(&pack.path()),
+            // Without the tile: it would name the player's place.
+            Self::Sea(key) => write!(f, "a sea tile of zoom {}", key.0),
         }
     }
 }
@@ -115,7 +128,11 @@ impl fmt::Display for Want {
 impl Want {
     /// Zoom 10 is the survey, and blocks read zoom 12.
     fn far(self) -> bool {
-        matches!(self, Self::Pack(pack) if !matches!(pack.zoom, 10 | 12))
+        match self {
+            Self::Pack(pack) => !matches!(pack.zoom, 10 | 12),
+            Self::Sea(_) => true,
+            _ => false,
+        }
     }
 
     fn limit(self) -> usize {
@@ -124,6 +141,7 @@ impl Want {
             Self::Index => 8 << 20,
             Self::Bindings => Bindings::LIMIT,
             Self::Pack(_) => pack::LIMIT,
+            Self::Sea(_) => SEA_LIMIT,
         }
     }
 }
@@ -181,6 +199,8 @@ struct Inner {
     cache: PathBuf,
     store: Store,
     client: Option<Client>,
+    /// The folder of AWS's tiles and the way to them.
+    sea: Option<(String, Client, Arc<dyn Transport>)>,
     clock: Arc<dyn Clock>,
     /// The archives are a second reading of the same file.
     list: OnceLock<(List, HashMap<Cell, Entry>)>,
@@ -226,12 +246,24 @@ impl Packs {
         let local = scheme.filter(|s| s.eq_ignore_ascii_case("http"));
         let local = local.map(|_| base);
         let hosts = |t: &Arc<_>| Hosts::timed(Arc::clone(t), local, Arc::clone(&clock));
+        let sea = |t: &Arc<dyn Transport>| {
+            // server/netfetch.py, but asked again sooner: a player waits.
+            let rules = Rules {
+                burst: 100.,
+                open: 30.,
+                ..Rules::TILES
+            };
+            let client = Client::with_rules(Arc::clone(t), Arc::clone(&clock), rules);
+            let folder = format!("{}{}", local.unwrap_or(SEA.0), SEA.1);
+            (folder, client, Arc::clone(t))
+        };
         Ok(Arc::new(Self(Arc::new(Inner {
             folder: format!("{base}/dem/mapterhorn"),
             release,
             cache,
             store,
             hosts: transport.as_ref().map(hosts),
+            sea: transport.as_ref().map(sea),
             client: transport.map(|t| Client::new(t, Arc::clone(&clock))),
             clock,
             list: list.map_or_else(OnceLock::new, OnceLock::from),
@@ -259,6 +291,11 @@ impl Packs {
         self.0.changed.notify_all();
         let _lane = self.0.lane();
         self.0.arrived.notify_all();
+    }
+
+    /// The release that is read here, as Mapterhorn names it.
+    pub fn release(&self) -> &str {
+        &self.0.release
     }
 
     /// Start what is not on its way, and wait for all of it. A cancelled wait
@@ -443,6 +480,9 @@ impl Inner {
 
     /// Everything is checked before the first byte goes to the disk.
     fn fetch(&self, want: Want) -> Result<(), String> {
+        if let Want::Sea(key) = want {
+            return self.fetch_sea(key);
+        }
         let client = self.client.as_ref().ok_or("offline")?;
         let url = match want {
             Want::Bindings => format!("{}/{want}", self.folder),
@@ -470,8 +510,35 @@ impl Inner {
                 let stored = self.store.put_tiles(&tiles, now, || self.stopped());
                 stored.map_err(unwritten)?;
             }
+            Want::Sea(_) => unreachable!("fetched above"),
         }
         Ok(())
+    }
+
+    /// One tile of AWS, or the record that there is none.
+    fn fetch_sea(&self, key: Key) -> Result<(), String> {
+        let (folder, client, web) = self.sea.as_ref().ok_or("offline")?;
+        let url = format!("{folder}/{}/{}/{}.png", key.0, key.1, key.2);
+        let status = AtomicU16::new(0);
+        let part = client.send(SEA_LIMIT, &self.stop, || {
+            status.store(0, Ordering::Relaxed);
+            let answer = web.get(&url, SEA_LIMIT)?;
+            status.store(answer.status, Ordering::Relaxed);
+            Ok(Part {
+                answer,
+                etag: None,
+                content_range: None,
+            })
+        });
+        match part {
+            Err(_) if matches!(status.load(Ordering::Relaxed), 404 | 410) => {
+                self.store.put_no_sea(key, self.clock.wall())
+            }
+            Err(cause) => return Err(cause),
+            Ok(part) if !store::is_png(&part.answer.body) => return Err("not a whole PNG".into()),
+            Ok(part) => self.store.put_sea(key, &part.answer.body),
+        }
+        .map_err(unwritten)
     }
 
     /// The file list has an archive here that no rule accepts.
@@ -498,14 +565,14 @@ impl Inner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use client::tests::{answer, Manual};
     use pack::made;
     use std::sync::atomic::AtomicUsize;
     use store::tests::Temp;
 
-    const WEST: Key = (10, 579, 394);
+    pub(super) const WEST: Key = (10, 579, 394);
     const EAST: Key = (10, 584, 394);
     /// Its cell of zoom 6 has lidar, the one north of it has none.
     const LIDAR: Key = (12, 1984, 1536);
@@ -516,7 +583,7 @@ mod tests {
     type Special = dyn Fn(&str) -> Option<Result<Answer, Lost>> + Send + Sync;
 
     /// The tile host. `special` can answer before the good files do.
-    struct Web {
+    pub(super) struct Web {
         special: Box<Special>,
         asked: Mutex<Vec<String>>,
         at_once: AtomicUsize,
@@ -524,7 +591,9 @@ mod tests {
 
     impl Transport for Web {
         fn get(&self, url: &str, _: usize) -> Result<Answer, Lost> {
-            let path = url.strip_prefix("http://host/dem/mapterhorn/0.0.13/");
+            let folders = ["dem/mapterhorn/0.0.13/", "elevation-tiles-prod/"];
+            let path = url.strip_prefix("http://host/").unwrap();
+            let path = folders.iter().find_map(|top| path.strip_prefix(top));
             let path = path.unwrap();
             self.asked.lock().unwrap().push(path.to_owned());
             assert!(self.at_once.fetch_add(1, Ordering::SeqCst) < THREADS);
@@ -534,7 +603,7 @@ mod tests {
         }
     }
 
-    fn with(body: Vec<u8>) -> Result<Answer, Lost> {
+    pub(super) fn with(body: Vec<u8>) -> Result<Answer, Lost> {
         answer("ok").map(|a| Answer { body, ..a })
     }
 
@@ -548,14 +617,14 @@ mod tests {
         }
     }
 
-    struct Set {
+    pub(super) struct Set {
         web: Arc<Web>,
-        clock: Arc<Manual>,
-        packs: Arc<Packs>,
-        temp: Temp,
+        pub clock: Arc<Manual>,
+        pub packs: Arc<Packs>,
+        pub temp: Temp,
     }
 
-    fn open(temp: &Temp, web: Option<Arc<Web>>, clock: Arc<Manual>) -> Arc<Packs> {
+    pub(super) fn open(temp: &Temp, web: Option<Arc<Web>>, clock: Arc<Manual>) -> Arc<Packs> {
         let config = Config {
             cache: temp.0.clone(),
             base: "http://host/".into(),
@@ -564,7 +633,9 @@ mod tests {
         Packs::timed(config, web.map(|w| w as _), clock).unwrap()
     }
 
-    fn set(special: impl Fn(&str) -> Option<Result<Answer, Lost>> + Send + Sync + 'static) -> Set {
+    pub(super) fn set(
+        special: impl Fn(&str) -> Option<Result<Answer, Lost>> + Send + Sync + 'static,
+    ) -> Set {
         let web = Arc::new(Web {
             special: Box::new(special),
             asked: Mutex::default(),
@@ -582,7 +653,7 @@ mod tests {
 
     impl Set {
         /// The addresses since the last time, in order.
-        fn asked(&self) -> String {
+        pub(super) fn asked(&self) -> String {
             let mut asked = std::mem::take(&mut *self.web.asked.lock().unwrap());
             asked.sort();
             asked.join(" ")
@@ -598,7 +669,7 @@ mod tests {
         }
     }
 
-    fn until(what: impl Fn() -> bool) {
+    pub(super) fn until(what: impl Fn() -> bool) {
         let start = Instant::now();
         while !what() {
             assert!(start.elapsed() < Duration::from_secs(20));
@@ -607,7 +678,7 @@ mod tests {
     }
 
     /// Packs come when the door opens, the index and the list at once.
-    fn behind(door: &Arc<AtomicBool>) -> Set {
+    pub(super) fn behind(door: &Arc<AtomicBool>) -> Set {
         let door = door.clone();
         set(move |path| {
             until(|| !path.ends_with("bngp") || door.load(Ordering::SeqCst));

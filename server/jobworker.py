@@ -15,7 +15,10 @@ While a job runs, it may ask for files that the host then brings into the cache 
   host:   {"n": n, "answer": k, "ok": true} (each has a file now) or {"n": n, "answer": k, "ok": false, "why": "..."}
 The archives: "cells", the build's map cells (cip.py); "base", "transportation", "buildings" and "places", the tiles of
 what the build leaves out (bnwt.py), whole squares of zoom 12 to 14; "worldcover", the ground cover (maprasters.py),
-[16, file, block]: its files counted from the north-west, 120 in a row, and the file's blocks as rangeread.py has them.
+[16, file, block]: its files counted from the north-west, 120 in a row, and the file's blocks as rangeread.py has them;
+"osmtags", the road tags (osmtagshards.py); "elevation", Mapterhorn's tiles (dem.py), zoom 0 to 16; "elevation-list",
+[0, 0, 0], the release's file list; "elevation-sea", AWS's tiles where Mapterhorn has none. Of an elevation tile that
+does not exist, the answer is its record in the miss index.
 
 Nothing that arrives can run code: a kind is looked up in KINDS, each field is checked (init, build, survey), and
 nothing is unpickled. The host names the files and removes them; this side only writes the ones it is told to, in the
@@ -509,10 +512,81 @@ def _ask_for_cells():
 
     cip.Reader._read_squares, cip.Reader._cell_bytes, cip.Reader.has_section = read, cell_bytes, has_section
     cip.decode_cell = decode_cell
-    _keep_nothing_short()
     _ask_for_tiles()
     _ask_for_cover()
     _ask_for_tags()
+
+
+def _ask_for_elevation():
+    """The same for the elevation (BNGEARTH_ASK_ELEVATION=1): the host writes the tiles, and the records that there is
+    none, as dem.py does. dem.py keeps its own order of sources. Only a tile that does not come ends the job here, where
+    dem.py would go on with coarser or other heights."""
+    import dem
+    import mtarchive
+    import netfetch
+    import revisit
+    plain_raw, plain_decode, plain_list = dem.Dem._fetch_raw, dem.Dem._decode, dem.Dem._fetch_coverage
+    plain_polar, plain_coverage = dem.Dem._polar_heights, dem.Dem._coverage
+
+    def bring(store, archive, src, keys):
+        """-> {key: its bytes, None: there is no such tile}."""
+        got = {}
+        for i in range(0, len(keys), Questions.KEYS):
+            _questions.files(archive, keys[i:i + Questions.KEYS])
+        for k in keys:
+            z, x, y = k
+            got[k] = store.disk.read(store._path(src, *k))
+            if got[k] is None and not store.fetcher.miss_alive(store._miss(src, *k), src["url"].format(z=z, x=x, y=y)):
+                raise _questions.lose("an elevation tile is not in the cache")
+        return got
+
+    def from_archives(store, keys, kind):
+        return bring(store, "elevation", dem.MAPTERHORN, keys)
+
+    def pack(store, z, x, y, kind):
+        return from_archives(store, [(z, x, y)], kind)[z, x, y]
+
+    def raw(store, src, z, x, y, url, path, miss, mk, kind):
+        if src is dem.AWS:
+            return bring(store, "elevation-sea", src, [(z, x, y)])[z, x, y]
+        return plain_raw(store, src, z, x, y, url, path, miss, mk, kind)
+
+    def decode(store, src, z, x, y, data):
+        try:
+            return plain_decode(store, src, z, x, y, data)
+        except netfetch.BadResponse as e:       # (its file is dropped, so that the host brings it again)
+            raise _questions.lose("an elevation tile is damaged") from e
+
+    def file_list(store, stale):
+        if stale is not None:                   # (an old list stays in use, as offline)
+            return plain_list(store, stale)
+        _questions.files("elevation-list", [(0, 0, 0)])
+        try:
+            path = os.path.join(store._src_dir(dem.MAPTERHORN), dem.mtrelease.LIST_NAME)
+            body = mtarchive._read_capped(path, mtarchive.LIST_MAX_BYTES)
+            return (body, *store._read_coverage(body))
+        except (OSError, ValueError) as e:
+            raise _questions.lose("the list of the elevation's files cannot be read") from e
+
+    def coverage(store, field="index"):
+        """Without the list (Windows: its file held by another program) each tile would be tried."""
+        got = plain_coverage(store, field)
+        if dem._coverage["index"] is None:
+            raise _questions.lose("the list of the elevation's files cannot be read")
+        return got
+
+    def polar(store, lat, lon, zoom, *, cached_only=False):
+        before = revisit.thread_faults()
+        got = plain_polar(store, lat, lon, zoom, cached_only=cached_only)
+        # (it would be taken for sea, and so would the part of a file that is listed and not there)
+        if not cached_only and (got is None or revisit.thread_faults() != before):
+            raise _questions.lose("the elevation near the poles is not downloaded")
+        return got
+    dem.Dem._from_archives, dem.Dem._download_pack, dem.Dem._fetch_raw = from_archives, pack, raw
+    dem.Dem._decode, dem.Dem._polar_heights = decode, polar
+    dem.Dem._fetch_coverage, dem.Dem._coverage = file_list, coverage
+    # (is there lidar? The host brings the tile itself, and not what an archive's directories say)
+    dem.Dem._archive_lidar = lambda _store, _kids: None
 
 
 def _note_cut_roads():
@@ -551,6 +625,25 @@ def _keep_nothing_short():
                         (blockcache.Build, "finish"), (revisit, "store"), (roadlayercache, "store"),
                         (roadlayercache, "store_later")):
         setattr(owner, name, kept(getattr(owner, name)))
+
+
+def _put_no_file_short():
+    """The same for each file that Python code puts in its place: seacarve, for one, goes on without heights that it
+    could not read and keeps its cell for all later sessions, with a lake missing."""
+    import contextlib
+    import pools
+    import staging
+
+    def whole(put):
+        def guarded(tmp, *args, **kw):
+            if _questions.lost is not None:
+                with contextlib.suppress(OSError):
+                    os.remove(tmp)
+                raise pools.Abandoned()
+            return put(tmp, *args, **kw)
+        return guarded
+    os.replace, staging.replace, staging.replace_cached = map(whole, (os.replace, staging.replace,
+                                                                      staging.replace_cached))
 
 
 def _ask_for_tiles():
@@ -826,8 +919,14 @@ def start(a):
     _leave_no_marks()
     _note_cut_roads()
     asks = os.environ.get("BNGEARTH_ASK_CELLS") == "1"
+    heights = os.environ.get("BNGEARTH_ASK_ELEVATION") == "1"
+    if asks or heights:
+        _keep_nothing_short()
+        _put_no_file_short()
     if asks:
         _ask_for_cells()
+    if heights:
+        _ask_for_elevation()
     blockworker.init(a["cache_dir"], True, a["roads"], a["grading"], a["road_widths"], a["surface"], None,
                      a["log_level"], False, a["sea"], 0, None, a["gas_stations"], a["regional_poles"])
     s = blockworker._s

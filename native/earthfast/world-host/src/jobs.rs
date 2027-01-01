@@ -27,6 +27,7 @@ mod questions;
 
 pub use build::{Block, Built, Options, Survey};
 pub use process::{environment, program, replace, PROGRAM};
+pub(crate) use questions::order;
 pub use questions::{Key, Order, Reply, Supply};
 
 use abandon::{Abandoned, Running};
