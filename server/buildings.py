@@ -8840,8 +8840,8 @@ def leave_out_under(items, solids, x0, y0):
 def models_key(frame, box, models_dir):
     """() or ("3dmr", digest): the 3dmr.eu models reaching into the tile over ENU box (x0, y0, x1, y1) of frame
     (bridge_footprints' solids: where each stands and the ground it covers), in the tile's revisit key: nothing where
-    none does (the key as before). As they are on disk now, no request: a build that found them itself is not kept
-    under the key made before it (as blockworker._lamps_key's)."""
+    none does (the key as before). As they are on disk now, no request: a build that found them itself is kept
+    under the key that names them, not the one made before it (blockworker._geo_content)."""
     import threedmr
 
     x0, y0, x1, y1 = (float(v) for v in tuple(box)[:4])
