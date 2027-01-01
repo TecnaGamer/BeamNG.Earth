@@ -190,6 +190,7 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
         return c, key, info, sent, np.zeros((128, 128, 3), np.uint8)
 
     async def test_late_photo_refresh_preserves_leased_revision_and_reuses_unchanged_files(self):
+        self.enterContext(mock.patch.object(earthd.staging, "ADAPTIVE", False))
         import surface
         s = self.s
         c, key, info, sent, rgb = self.late_photo()
@@ -226,6 +227,97 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(Path(s.out_dir, n).exists() for n in earthd.block_files(info)))
         self.assertIsNone(await s._photo_revision(key, info, rgb))
         self.assertEqual(len(sent), 2)
+
+    async def test_request_during_photo_job_keeps_the_old_pair_and_failed_job_retries(self):
+        self.enterContext(mock.patch.object(earthd.staging, "ADAPTIVE", True))
+        s = self.s
+        c, key, info, sent, _ = self.late_photo()
+        s.base_stale = set()
+        info["base"] = "new.jpg"
+        job = asyncio.get_running_loop().create_future()
+        s._pair_photo(key, info, job, "old.jpg")
+        s._after_photo(key, info, job, lambda: sent.append("bad"))
+        self.assertEqual(c.terrain_msg(key, info)["base"], s.vfs_dir + "/old.jpg")
+        job.set_exception(OSError("could not write masks"))
+        await asyncio.sleep(0)
+        self.assertEqual(info["base"], "old.jpg")
+        self.assertIn(key, s.base_stale)
+        self.assertFalse(sent)
+        self.assertNotIn("_pair_photo", info)
+
+    async def test_photo_corrects_the_live_block_while_its_repaint_is_queued(self):
+        self.enterContext(mock.patch.object(earthd.staging, "ADAPTIVE", True))
+        s = self.s
+        c, key, info, sent, rgb = self.late_photo()
+        s.hm_inflight[key] = object()
+        self.assertIsNone(s._photo_revision(key, info, rgb))
+        s.hm_repainting = {key: 1}
+        info["base"] = "new.jpg"
+        old = info["ter"]
+        job = s._photo_revision(key, info, rgb)
+        s._pair_photo(key, info, job, None)
+        self.assertFalse(c.terrain_msg(key, info).get("base"))
+        await job
+        await asyncio.sleep(0)
+        self.assertNotEqual(old, info["ter"])
+        self.assertEqual([m["type"] for m in sent], ["terrain_refresh"])
+        self.assertEqual(sent[0]["base"], s.vfs_dir + "/new.jpg")
+        self.assertNotIn("_pair_photo", info)
+
+    async def test_superseding_photo_waits_for_its_own_masks(self):
+        c, key, info, sent, _ = self.late_photo()
+        jobs = [asyncio.get_running_loop().create_future() for _ in range(2)]
+        for i, job in enumerate(jobs):
+            info["base"] = f"{i+1}.jpg"
+            self.s._pair_photo(key, info, job, f"{i}.jpg")
+        jobs[0].set_result(None)
+        await asyncio.sleep(0)
+        self.assertEqual(c.terrain_msg(key, info)["base"], self.s.vfs_dir + "/0.jpg")
+        jobs[1].set_result(None)
+        await asyncio.sleep(0)
+        self.assertEqual(c.terrain_msg(key, info)["base"], self.s.vfs_dir + "/2.jpg")
+
+    async def test_adaptive_photo_and_masks_arrive_together(self):
+        self.enterContext(mock.patch.object(earthd.staging, "ADAPTIVE", True))
+        _, key, info, sent, rgb = self.late_photo()
+        old = info["ter"]
+        future = Future()
+        future.set_result(("base.jpg", [rgb], 1., None))
+        self.s._base_later(key, future, expected=info)
+        for _ in range(100):
+            if sent:
+                break
+            await asyncio.sleep(.01)
+        await asyncio.sleep(0)
+        self.assertEqual([m["type"] for m in sent], ["terrain_refresh"])
+        self.assertEqual(sent[0]["base"], self.s.vfs_dir + "/base.jpg")
+        self.assertNotEqual(info["ter"], old)
+        self.assertEqual(sent[0]["ter"], self.s.vfs_dir + "/" + info["ter"])
+        # A duplicate completion must never put the previous photo back.
+        info["base"] = "new.jpg"
+        self.s._base_later(key, future, expected=info)
+        await asyncio.sleep(0)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(info["base"], "new.jpg")
+
+    async def test_unchanged_photo_still_sent_unless_superseded(self):
+        self.enterContext(mock.patch.object(earthd.staging, "ADAPTIVE", True))
+        _, key, info, sent, rgb = self.late_photo()
+        rgb[:, :, 1] = 200
+        future = Future()
+        future.set_result(("green.jpg", [rgb], 1., None))
+        self.s._base_later(key, future, expected=info)
+        for _ in range(100):
+            if sent:
+                break
+            await asyncio.sleep(.01)
+        self.assertEqual([m["type"] for m in sent], ["block_base"])
+        job = asyncio.get_running_loop().create_future()
+        self.s._after_photo(key, info, job, lambda: sent.append("old base"))
+        self.s.hm[key] = dict(info)
+        job.set_result(None)
+        await asyncio.sleep(0)
+        self.assertEqual(len(sent), 1)
 
     async def test_a_replacement_photo_restores_only_original_lawn_and_masks(self):
         import surface

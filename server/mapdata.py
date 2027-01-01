@@ -410,6 +410,13 @@ def places_of(md, key, kind="demand"):
     return md.cell(key, layers=("places",), kind=kind).layers.get("places")
 
 
+def road_inputs(arrays):
+    """Inputs that decide which versioned tag joins a raw road layer uses."""
+    ids, sub = arrays.get("ids"), arrays.get("attr.subtype")
+    n = len(ids) if ids is not None else 0
+    return n, bool(n) and sub is not None and bool((np.asarray(sub).astype(str) == "rail").any())
+
+
 def _nbytes(arrays):
     """Memory of a layer's arrays (its decoded form is about this, plus the local coordinates)."""
     n = 0
@@ -824,7 +831,7 @@ class MapData:
     def _dec_dir(self, key, layer):
         return self._mirror_dir(self.path(key, layer)) + ".dec"
 
-    def _dec_key(self, key, layer, arrays):
+    def _dec_key(self, key, layer, arrays, *, source=None):
         """roadlayercache's key of cell key's roads (its file's arrays) now, or None (off, no mirror, the layer's file
         not there: its parquet stand-in). The tag data's versions are asked for only where the decode asks (_rails: a
         layer with rail segments; _lanes: one with features): a layer without rails must not fetch the rail tags'
@@ -838,14 +845,12 @@ class MapData:
             return None, {}
         import lanesections
         import railtags
-        ids, sub = arrays.get("ids"), arrays.get("attr.subtype")
-        n = len(ids) if ids is not None else 0
+        n, rail = road_inputs(arrays) if source is None else source
         # Small CIP road layers stay in the decoded memory cache. Keep the
         # cross-process decoded product for larger, costlier joins.
         if cip.DIRECT and n <= 32 and stamp.startswith("cip "):
             return None, {}
-        asks = {"rail_tags": bool(n) and sub is not None and bool((np.asarray(sub).astype(str) == "rail").any()),
-                "lane_tags": bool(n)}
+        asks = {"rail_tags": rail, "lane_tags": bool(n)}
         vers = {}
         for name in ("rail_tags", "lane_tags"):
             t = getattr(self, name, None)
@@ -2155,7 +2160,10 @@ class MapData:
             return arrays
         # Raster NPZs are already local. Avoid publishing another uncompressed
         # copy (especially canopy) on first use. Existing mirrors still load.
-        if cip.DIRECT and layer in RASTER_LAYERS and getattr(self, "cip", None) is not None:
+        if cip.DIRECT and getattr(self, "cip", None) is not None and (
+                layer in RASTER_LAYERS or (layer == "roads" and staging.ADAPTIVE)):
+            # The joined roads already have their own cross-process cache.
+            # Avoid a second, uncompressed mirror of the raw NPZ as well.
             return arrays
         d = self._mirror_dir(path)
         full = dict(arrays)
@@ -2223,21 +2231,32 @@ class MapData:
                 import plancache
                 if plancache.CIP_PLANS:
                     cip_stamp = self._dec_stamp(layer, str(key))
-            if together:
-                arrays, hit = self.layer_arrays(key, layer, kind, together)
+            # A prepared roads layer carries its source summary. Validate
+            # the ordinary join key and neighbours before skipping the raw
+            # section. Local files, old packs and misses keep the normal path.
+            ready = None
+            if staging.ADAPTIVE and cip_stamp and cip_stamp.startswith("cip "):
+                import cipfacts
+                ready = cipfacts.prejoined(self, key, cip_stamp)
+            if ready is not None:
+                f, prov, nb = ready
+                fallback, hit, since = False, True, None
+                t1 = time.perf_counter()
             else:
-                arrays, hit = self.layer_arrays(key, layer, kind)
-            t1 = time.perf_counter()
-            fallback = isinstance(arrays, StandIn)
-            since = getattr(arrays, "since", None) if fallback else None    # (a kept fallback's: when it ended)
-            arrays = dict(arrays)
-            prov = json.loads(str(arrays.pop("provenance")))
-            en = arrays.pop("en.local", None)
+                if together:
+                    arrays, hit = self.layer_arrays(key, layer, kind, together)
+                else:
+                    arrays, hit = self.layer_arrays(key, layer, kind)
+                t1 = time.perf_counter()
+                fallback = isinstance(arrays, StandIn)
+                since = getattr(arrays, "since", None) if fallback else None
+                arrays = dict(arrays)
+                prov = json.loads(str(arrays.pop("provenance")))
+                en = arrays.pop("en.local", None)
             if layer in VECTOR_LAYERS:
-                # (the roads as they were left here before, by this or another process: roadlayercache.py)
-                # (not for a stand-in: its parquet arrays are never stamped with, or stored under, the tiles' file)
-                dec, vers = self._dec_key(key, layer, arrays) if layer == "roads" and not fallback else (None, {})
-                f = self._dec_load(key, layer, dec) if dec is not None else None
+                if ready is None:
+                    dec, vers = self._dec_key(key, layer, arrays) if layer == "roads" and not fallback else (None, {})
+                    f = self._dec_load(key, layer, dec) if dec is not None else None
                 made = f is None
                 _note_decode(key, layer, not made)
                 osm_ok = True
@@ -2337,18 +2356,25 @@ class MapData:
                             ns[k] = st
                         else:
                             ns.pop(k, None)
-            nb = _nbytes(arrays)
-            if layer == "roads" and f is not None:     # (the joined tags' columns: not in the file since roads 10)
-                nb += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in arrays)
+            if ready is None:
+                nb = _nbytes(arrays)
+                if layer == "roads" and f is not None:
+                    nb += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in arrays)
+            if layer == "roads" and f is not None:
                 mapgeom.share_nones(f.attrs)
             entry = (f, prov, nb)
             if remember:
                 self._remember(k, entry)
             with self._mem_lock:
+                if ready is not None:
+                    total = self._cell_stats.get("prejoined", 0) + 1
+                    self._cell_stats["prejoined"] = total
                 self._cell_stats["load_s"] += t1 - t0
                 self._cell_stats["decode_s"] += time.perf_counter() - t1
             if jobtrace.ON:
                 jobtrace.ms_decoded(layer, key)
+                if ready is not None and total in (1, 32, 128, 512):
+                    log.info("CIP prejoined roads: %d raw layer decodes avoided (pid %d)", total, os.getpid())
             return entry, hit, t1 - t0
         finally:
             if wc is not None:
@@ -2430,8 +2456,12 @@ class MapData:
             # per-layer workers, priorities, local file precedence and fallback paths.
             groups = {}
             if batch:
+                import plancache
+                prepared = staging.ADAPTIVE and plancache.CIP_PLANS
                 wanted = [ly for ly in layers if _cip_layer(ly) and (str(key), ly) not in self._mem
-                          and ly != "places"]  # a wide places section can expand to > 90 MB
+                          and ly != "places" and not (prepared and ly == "roads")]
+                # A wide places section can expand to >90 MB. Let the road
+                # reader check for its prepared join before requesting bytes.
                 for i in range(0, len(wanted), 4):
                     group = wanted[i:i+4]
                     if len(group) > 1:

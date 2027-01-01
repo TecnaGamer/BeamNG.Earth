@@ -121,7 +121,10 @@ def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA, l
     short of something (a level_ranges fault: a stand-in home copy, the lidar rule; a stand-in layer itself) are kept on
     the layer's short side instead (roads._short_put: their fault replayed to every reader), CELL_FRAMES of them at
     most."""
-    key = (frame.lat0, frame.lon0, frame.h0, bool(left_hand), urban, widths, bool(mph), face, law,
+    # Only the rounding rule enters these rows. MUTCD, Rb-1 and Vienna
+    # share it. Keep the actual face for placement and drawing.
+    row_face = STYLE_VIENNA if face in (STYLE_MUTCD, STYLE_CANADA) else face
+    key = (frame.lat0, frame.lon0, frame.h0, bool(left_hand), urban, widths, bool(mph), row_face, law,
            feats.__dict__.get("_lanes_built"))
     st = feats.__dict__
     with _lock:
