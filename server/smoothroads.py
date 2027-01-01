@@ -5078,7 +5078,7 @@ def _unders():
     def beds(st, cell):
         """([(line, half its width, whether its ground goes on past each end)], their boxes) of the roads and the rails on the ground of a
         map cell: one that ends at a bridge ends there"""
-        parts, lines = st._cell_entries(cell)
+        parts, lines = st._cell_entries(cell)[:2]
         memo = st.__dict__.setdefault("_smooth_beds", {})
         hit = memo.get(str(cell))
         if hit is None or hit[0] is not lines:

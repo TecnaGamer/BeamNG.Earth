@@ -43,12 +43,32 @@ class Seen(logging.Handler):
         e = sys.exc_info()[1]
         if "fallback" in r.getMessage() or (e is not None and r.name == "earthd.smoothroads"):
             met.append(r.getMessage()[:200])
+def block_ground(name):
+    # the ground as a terrain block has it, with the store of bridges its worker keeps: measure asks the roads without one
+    import types
+    import numpy as np
+    import blockworker, grading, roads
+    with drivability.replay(name) as (site, grader):
+        cell = lambda k: site.cells.get(str(k))
+        elev = lambda la, lo: grader.apply(la, lo, site.sample(la, lo), grading.ROAD_LIFT)
+        bridges, tunnels = roads.BridgeProfiles(site.frame, cell, elev), drivability._tunnels(site, grader, elev)
+        was = blockworker._st, blockworker._chain_store
+        blockworker._st, blockworker._chain_store = (lambda: bridges), (lambda *a: types.SimpleNamespace(store_at=lambda la, lo: bridges))
+        try:
+            e, n = np.meshgrid(np.arange(-200.0, 201.0, 2.0), np.arange(-200.0, 201.0, 2.0))
+            la, lo, _ = site.frame.enu_to_geodetic(e.ravel(), n.ravel(), 0.0)
+            z = np.asarray(elev(la, lo), np.float64)
+            got = np.asarray(roads._block_ground_cut(tunnels, cell, site.frame, la, lo, z, (-200, -200, 200, 200), elev))
+        finally:
+            blockworker._st, blockworker._chain_store = was
+    return int((np.abs(got - z) > 1e-6).sum())
 if __name__ == "__main__":
     logging.getLogger().addHandler(Seen())
     logging.getLogger("earthd.smoothroads").setLevel(logging.DEBUG)
     import drivability
     for name in sys.argv[2:]:
         drivability.measure(name)
+    print("moved", [block_ground(name) for name in sys.argv[2:]])
     print(met)
 """
 

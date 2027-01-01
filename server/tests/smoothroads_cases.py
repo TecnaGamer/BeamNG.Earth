@@ -2058,7 +2058,7 @@ class Spans:
         return [((n, 0), "spec", ln, z, 0.0)] if z is not None else []
 
     def _cell_entries(self, cell):
-        return [((n, 0), ("spec", ln)) for n, ln, _z in self.decks], self.ground
+        return [((n, 0), ("spec", ln)) for n, ln, _z in self.decks], self.ground, ({}, {})
 
 
 def ground_under(decks, z=101.0, ground=(), tubes=(), at=None, elev=lambda la, lo: np.full(np.shape(la), 100.0), fails=None):
