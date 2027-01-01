@@ -15719,7 +15719,7 @@ async def main_async(args, restart=None):
         # (only a server the launcher started: a test's or a tool's own server never starts the player's add-ons; the
         # 2026-11-08 drive test started the real Live GPS add-on from the player's folder)
         own_addons = await asyncio.get_running_loop().run_in_executor(None, server.addons) \
-            if os.environ.get("BNGEARTH_PARENT") else None
+            if os.environ.get("BNGEARTH_PARENT") and not areasonlymod.mode() else None      # (nor one without a game)
     except Exception as e:      # (an add-on that does not start never stops the server)
         log.warning("add-ons: autostart: %s: %s", type(e).__name__, e)
         own_addons = None

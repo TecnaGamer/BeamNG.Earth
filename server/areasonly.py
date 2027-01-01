@@ -6,7 +6,10 @@ done.
 What the game tells a server at its hello and is part of a road tile's key (town signs, German junction signs, the
 roads' wear) comes from the settings file instead: built under other keys the tiles would never be found in play, so
 nothing is built when it cannot be read. A game that connects meanwhile is served as ever: fast mode ends, so that its
-physics are not paused, and the areas go on in the background.
+physics are not paused, the areas held until the game is closed wait, and the others go on in the background.
+
+Without an internet connection (no server reached in a pass, which then builds nothing either), or with nothing made for IDLE_S, the run ends and says
+that it goes on the next time.
 
 Without it nothing here runs."""
 import json
@@ -22,7 +25,7 @@ START_S = 20.0          # the server's own start (pools, the data builds' manife
 TICK_S = 5.0
 CALM_S = 60.0           # nothing left to do for this long: done
 RECHECK_S = 900.0       # the done areas' stamps (Areas.recheck) are waited for at most this long
-IDLE_S = 7200.0         # nothing made for this long (offline, a host's day used up): the PC may go to sleep
+IDLE_S = 7200.0         # nothing made for this long (offline, a host's day used up): the run ends
 SAY_S = 60.0            # watch: the progress at most this often
 SILENT_S = 600.0        # watch: no word from the server for this long is said
 ENV = "BNGEARTH_CACHE_AREAS"
@@ -91,6 +94,7 @@ class Runner:
         self.calm = None
         self.made = time.monotonic()
         self.done = False
+        self.left = False               # it ended with areas not done
         self._ours = None               # the area whose fast mode is this run's
 
     def start(self):
@@ -135,6 +139,8 @@ class Runner:
                 continue
             if a["complete"]:
                 unsure = unsure or not a["checked"]
+            elif a["later"]:            # (no server was reached: the next run)
+                continue
             elif a["state"] == "running" and a["total"]:
                 what = PHASES.get(a["phase"], "downloading")
                 lines.append(f"{a['name']}: {what}, {100 * a['done'] // a['total']} %"
@@ -153,26 +159,31 @@ class Runner:
         if not self.alone():
             if self._ours is not None and self.areas.fast_id == self._ours:
                 self.areas.command(self._ours, "slow")
-                self.note("The game is there: the areas go on in the background")
+                self.note("The game is there: the areas go on in the background, the held ones when it is closed")
             self._ours = self.calm = None
+            self.made = time.monotonic()
             return
         if self.why is not None:
             self.done = True
             return
-        if self.look()[1] or self.areas.current is not None:
+        if time.monotonic() - self.made >= IDLE_S and self.areas.current is None and self.look()[1]:
+            self.note("Nothing could be made for a long time")
+            self.left = self.done = True
+        elif self.look()[1] or self.areas.current is not None:
             self.calm = None
         elif self.calm is None:
             self.calm = time.monotonic()
         elif time.monotonic() - self.calm >= CALM_S:
             for a in self.areas.progress():
-                if a["complete"] and a["msg"]:
+                if (a["complete"] or a["later"]) and a["msg"] and not a["paused"]:
                     self.note(f"{a['name']}: {a['msg']}")
+                    self.left = self.left or a["later"]
             self.done = True
 
     def write(self):
         doc = {"began": self.began, "at": time.time(), "notes": self.notes[-50:], "count": len(self.notes),
                "now": self.look()[0] if self.ready.is_set() and not self.done and self.alone() else [],
-               "done": self.done, "ok": self.why is None}
+               "done": self.done, "ok": self.why is None and not self.left}
         try:
             os.makedirs(os.path.dirname(self.status), exist_ok=True)
             tmp = f"{self.status}.{os.getpid()}.tmp"

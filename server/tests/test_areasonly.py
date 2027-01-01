@@ -44,6 +44,7 @@ class OnlyTest(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
+        self.addCleanup(self.ended)     # (after the areas are closed, before the folder goes)
         self.dir, self.status = d.name, os.path.join(d.name, "status.json")
         import revisit
         import roadz
@@ -74,6 +75,13 @@ class OnlyTest(unittest.TestCase):
             a.only.start()
             a.start()
         return a, s
+
+    @staticmethod
+    def ended():
+        """The areas' threads are gone (Windows cannot remove a folder with an open file)."""
+        for t in threading.enumerate():
+            if t.name.startswith(("areas", "presave")) and t is not threading.current_thread():
+                t.join(10)
 
     def watch(self, a):
         """The launcher's side beside it: (what it says, its answer once it has one)."""
@@ -214,9 +222,139 @@ class OnlyTest(unittest.TestCase):
         for keys, want in (([], "full"), (["\r"], "full"), ([None] * 5 + ["q"], "half"), (["x"], None), (["\x1b"], None)):
             n = iter([None] + keys)
             with mock.patch.object(launcher, "key_pressed", side_effect=lambda: next(n, None)), \
+                    mock.patch.object(launcher, "held_in_the_way", return_value=None), \
                     mock.patch.object(launcher, "say") as say, mock.patch.object(launcher.time, "sleep"):
-                self.assertEqual(launcher.offer_held(["Harbour"], 3), want, keys)
+                self.assertEqual(launcher.offer_held(["Harbour"], 1, 3), want, keys)
                 self.assertIn("Harbour", say.call_args_list[1][0][0])
+
+    def test_the_app_or_the_game_opened_again(self):
+        """No second server on the same port and download cache, during the countdown or right at its end."""
+        import launcher
+        for busy, alive, keys in (([True], [False], []), ([False], [True], []), ([True], [False], ["\r"]),
+                                  ([False, True], [False, False], [])):
+            n, b, g = iter([None] + keys), iter(busy), iter(alive)
+            with mock.patch.object(launcher, "key_pressed", side_effect=lambda: next(n, None)), \
+                    mock.patch.object(launcher, "server_port_busy", side_effect=lambda p: next(b, busy[-1])), \
+                    mock.patch.object(launcher, "game_alive", side_effect=lambda: next(g, alive[-1])), \
+                    mock.patch.object(launcher, "say") as say, mock.patch.object(launcher.time, "sleep"):
+                self.assertIsNone(launcher.offer_held(["Harbour"], 47613, 6), (busy, alive))
+                self.assertIn("again" if alive[-1] else "another", say.call_args[0][0])
+
+    def test_the_held_servers_folder(self):
+        """A download cache folder changed while the game ran: the held areas are there."""
+        import launcher
+        own = ["--weather", "off"]
+        with mock.patch.object(launcher, "cache_dir_arg", return_value="/new"):
+            self.assertEqual(launcher.held_server(own, ["--cache-dir", "/old"] + own, "/old"),
+                             (["--cache-dir", "/new"] + own, "/new"))
+            mine = ["--cache-dir", "/mine"]
+            self.assertEqual(launcher.held_server(mine, mine, "/mine"), (mine, "/mine"))
+        with mock.patch.object(launcher, "cache_dir_arg", return_value=None):
+            self.assertEqual(launcher.held_server(own, ["--cache-dir", "/old"] + own, "/old"), (own, None))
+
+    def test_a_game_that_connects_stops_held_areas(self):
+        areas.Areas(self.dir, StubServer()).add(*BOX, name="Held", hold=True)
+        s = Server()
+        real = s.mapdata.predownload
+        s.mapdata.predownload = lambda *k: (time.sleep(0.02), real(*k))[1]
+        a, r = self.run_areas(s)
+        self.assertTrue(wait_for(lambda: s.mapdata.got))
+        s.connections = [object()]
+        self.assertTrue(wait_for(lambda: a.current is None))
+        n = len(s.mapdata.got)
+        time.sleep(0.3)
+        self.assertEqual((len(s.mapdata.got), a.areas[0]["complete"]), (n, False))
+        s.connections = []
+        a.wake.set()
+        self.assertTrue(wait_for(lambda: a.areas[0]["complete"], 30))
+
+    def dead(self):
+        """A server whose downloads go through the real fetcher to a network without name lookup."""
+        import socket
+        import netfetch
+        s = Server()
+        s.built = set()
+        s.net = f = netfetch.Fetcher()
+        hosts = ("https://tiles.overturemaps.org/a/%d", "https://s3.amazonaws.com/elevation-tiles-prod/%d")
+        n = iter(range(10 ** 6))
+
+        def get(*k, **kw):
+            i = next(n)
+            f.get(hosts[i % 2] % i, kind="demand")
+        s.mapdata.predownload = get
+        s.dem.predownload = get
+        s.prebuild_geo = lambda gx, gy: s.tried.append((gx, gy))       # (None: not complete)
+        s.tried = []
+
+        def lookup(host, *a, **k):
+            raise socket.gaierror(11001, "getaddrinfo failed")
+        p = mock.patch("socket.getaddrinfo", side_effect=lookup)
+        p.start()
+        self.addCleanup(p.stop)
+        return s
+
+    def test_no_internet_is_not_done(self):
+        """The real fetcher's own errors (a host's first failures, then its circuit breaker), with and without the
+        world: the area stays for the next run, nothing is built from nothing, and the run ends."""
+        import launcher
+        for mode, fast in (("data", True), ("world", True), ("world", False)):
+            with self.subTest(mode=mode, fast=fast), tempfile.TemporaryDirectory() as d:
+                areas.Areas(d, StubServer()).add(*BOX, name="Held", mode=mode, hold=True)
+                s, a = self.dead(), None
+                real = self.dir
+                self.dir = d
+                try:
+                    with mock.patch.object(areasonly.Runner, "take", areasonly.Runner.take if fast else lambda r, a: None):
+                        a, _ = self.run_areas(s)
+                        said, ok = self.watch(a)
+                finally:
+                    self.dir = real
+                a.close()
+                self.ended()
+                self.assertEqual((ok, a.areas[0]["complete"], s.tried), (False, False, []), said[-3:])
+                self.assertEqual(launcher.held_areas(d), ["Held"], "asked again at the next close")
+
+    def test_one_server_gone_for_good(self):
+        """The others answer: after MAX_UNREACHED runs that reached nothing the area ends as ever ("unavailable"), its
+        world built, and the next close of the game starts no run."""
+        import launcher
+        areas.Areas(self.dir, StubServer()).add(*BOX, name="Held", mode="world", hold=True)
+        have, built, runs, data = set(), set(), 0, StubServer().mapdata
+        with mock.patch.object(areas, "PASS_RETRY_MIN_S", 0.0):
+            while launcher.held_areas(self.dir) and runs < 8:
+                runs += 1
+                areasonly.forget(self.status)   # (as the launcher does before each)
+                s = self.dead()
+                gone = s.mapdata.predownload
+                s.mapdata = data                # (what came stays on disk)
+                s.dem.have, s.dem.predownload, s.built = have, gone, built      # (the heights' server alone is gone)
+                s.prebuild_geo = lambda gx, gy: (built.add((gx, gy)), f"k{gx}_{gy}")[1]
+                a, _ = self.run_areas(s)
+                self.watch(a)
+                a.close()
+                self.ended()
+        self.assertTrue(a.areas[0]["complete"] and a.areas[0]["unavailable"] and built)
+        self.assertEqual(runs, areas.MAX_UNREACHED + 1)
+        self.assertNotIn("unreached", a.areas[0])
+
+    def test_what_a_failed_download_says(self):
+        import netfetch
+        F = netfetch
+        for e, want in ((F.HostUnavailable("x"), True), (F.Offline("x"), True), (F.FetchFailed("x"), True),
+                        (F.FetchFailed("x", status=503), False), (F.BadResponse("x"), False), (F.NotFound("x"), False),
+                        (F.Deferred("x"), False), (RuntimeError("geotile content not complete"), None)):
+            self.assertIs(areas.no_answer(e), want, repr(e))
+            outer = RuntimeError("the layer's own")
+            outer.__cause__ = e
+            self.assertIs(areas.no_answer(outer), want, repr(e))
+
+    def test_nothing_made_for_long_ends(self):
+        areas.Areas(self.dir, StubServer()).add(*BOX, name="Held", hold=True)
+        with mock.patch.object(areasonly, "IDLE_S", 0.4), mock.patch.object(
+                areas.Areas, "_pass", lambda a_, a: a_._wait(a, "offline: waiting", 600.0)):
+            a, r = self.run_areas()
+            said, ok = self.watch(a)
+        self.assertEqual((ok, a.areas[0]["complete"]), (False, False))
 
     def test_the_server_ends_first(self):
         said = []

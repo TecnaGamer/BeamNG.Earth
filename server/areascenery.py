@@ -97,12 +97,18 @@ class _Asked:
         self._lock.release()
 
 
+_swept = set()
+
+
 def _job(kind, tiles, scratch, build):
     """build(tile, folder) of each tile not kept yet, its files thrown away: [its key once it is kept, else None]."""
     import blockworker as bw
     import revisit
     import scratchdir
     os.makedirs(scratch, exist_ok=True)
+    if scratch not in _swept:           # (a killed process's folders, once a process)
+        _swept.add(scratch)
+        scratchdir.sweep(scratch, prefixes=(".scenery-",))
     out, error = [], None
     with scratchdir.owned(".scenery-", scratch) as d:
         for t in tiles:

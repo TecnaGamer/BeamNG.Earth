@@ -1241,8 +1241,14 @@ def held_areas(given):
 
 
 def key_pressed():
-    """A key pressed in this window (Windows), or None."""
+    """A key pressed in this window, or None. Linux: the first letter of a line (its terminal sends whole lines)."""
     if not IS_WIN:
+        try:
+            import select
+            if sys.stdin.isatty() and select.select([sys.stdin], [], [], 0)[0]:
+                return sys.stdin.readline()[:1] or None
+        except (OSError, ValueError, AttributeError):
+            pass
         return None
     try:
         import msvcrt
@@ -1256,24 +1262,50 @@ def key_pressed():
     return None
 
 
-def offer_held(names, wait=HELD_WAIT_S):
-    """The game has closed and areas are held: a countdown, then "full" or "half" (key Q), or None (any other key: they
-    wait for the next time)."""
+def held_in_the_way(port):
+    """Why the held areas cannot be made now: the app was opened again meanwhile (its server has the port and uses the
+    same download cache) or the game runs again (started from Steam, or only its end was not the end). None: go on."""
+    if server_port_busy(port):
+        return "another BeamNG.Earth world server runs"
+    if game_alive():
+        return "the game runs again"
+    return None
+
+
+def offer_held(names, port, wait=HELD_WAIT_S):
+    """The game has closed and areas are held: a countdown, then "full" or "half" (key Q), or None (any other key, the
+    app opened again or the game started meanwhile: they wait for the next time)."""
     while key_pressed() is not None:        # (typed before: no answer)
         pass
     say()
     say(t("launcher.areas.held", names=", ".join(names), seconds=wait))
-    for _ in range(wait * 10):
+    mode = "full"
+    for i in range(wait * 10):
         k = key_pressed()
         if k is not None:
-            if k in ("\r", "\n"):
-                return "full"
             if k in ("q", "Q"):
-                return "half"
-            say(t("launcher.areas.later"))
-            return None
+                mode = "half"
+            elif k not in ("\r", "\n"):
+                say(t("launcher.areas.later"))
+                return None
+            break
+        if i % 50 == 49 and held_in_the_way(port):
+            break
         time.sleep(0.1)
-    return "full"
+    why = held_in_the_way(port)         # (right before the server is started: two on one cache would be one too many)
+    if why:
+        say(f"{t('launcher.areas.later')} ({why})")
+        return None
+    return mode
+
+
+def held_server(own, first, given):
+    """(the options, the download cache folder) of the held areas' server: the folder as saved now (changed on the
+    settings page while the game ran, its areas are there), unless the player gave one (given)."""
+    extra = restart_extra(own, first)
+    if extra is not first:
+        given = extra[1] if extra[:1] == ["--cache-dir"] and len(extra) == len(own) + 2 else None
+    return extra, given
 
 
 def wait_server(server):
@@ -3482,7 +3514,7 @@ def run(args):
     server = RestartingServer(start, port, log_path, limiter=limiter)
     beammp = None
     shaders = None
-    closed = False
+    closed = made = False
     patch_stop = threading.Event()
     patch_thread = None
     try:
@@ -3515,6 +3547,7 @@ def run(args):
             beammp = None
         if making:
             follow_areas(server)
+            made = True
             return
         if args.no_game:
             say()
@@ -3593,15 +3626,18 @@ def run(args):
             import bmplaunch
             bmplaunch.stop(beammp)
         stop_server(server)
+        if made and own_window():       # (a window opened for us: its last lines would be gone unread)
+            pause(t("launcher.close"))
     if closed and shaders is not None:      # (last: it can take seconds, and nothing of ours should run on meanwhile)
         shaders.ended(proc)
-    names = held_areas(cache_given) if closed else []
-    mode = offer_held(names) if names else None
+    held_extra, held_dir = held_server(own_extra, extra, cache_given)
+    names = held_areas(held_dir) if closed else []
+    mode = offer_held(names, port) if names else None
     if mode:            # (a server of its own for them: areasonly.py; the restarts so far are not its)
         server_env(os.environ, "held:" + mode)
         limiter = _srvrestart().Limiter()
         server = RestartingServer(lambda: start_server(
-            user_dir, extra, log_path, game_running=False, restart_times=limiter.times,
+            user_dir, held_extra, log_path, game_running=game_alive(), restart_times=limiter.times,
             overture_release=pick.release() if pick is not None else None), port, log_path, limiter=limiter)
         try:
             server_up(server, log_path, port, game_started=False)
@@ -3609,6 +3645,8 @@ def run(args):
         finally:
             stop_server(server)
             server_env(os.environ, None)
+        if own_window():
+            pause(t("launcher.close"))
 
 
 ORPHAN_EXIT = 3             # a spawned worker's exit code when its server process ended before it started (not 0:

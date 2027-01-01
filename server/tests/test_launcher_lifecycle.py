@@ -2189,6 +2189,10 @@ class RunFlagTest(unittest.TestCase):
         self.assertEqual(self.order[0], "server", "the game's server is stopped first")
         self.assertEqual(self.order[-2:], ["areas", "server"])
         self.assertNotIn("BNGEARTH_CACHE_AREAS", os.environ)
+        with mock.patch.object(launcher, "own_window", return_value=True), mock.patch.object(launcher, "pause") as p:
+            self.run_launcher(held="full")
+            self.run_launcher(cache_areas="full")
+        self.assertEqual(p.call_count, 2, "a window of our own stays until its lines are read")
         self.run_launcher(held="full", closed=False)
         self.assertEqual(self.modes, [None], "the server ended, not the game: nothing is made")
 

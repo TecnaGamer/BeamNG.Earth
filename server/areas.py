@@ -93,6 +93,8 @@ PASS_RETRY_S = 1800.0
 # ... at most this many passes in a row: then the items still failing count as unavailable and the area is done
 # (GitHub #917: a tile no host has failed every pass, so the area stood at 99 % all night, retried every half hour)
 MAX_FAILED_PASSES = 4
+MAX_UNREACHED = 4                   # runs without the game in a row that reached no server, then the usual end
+LATER_S = 1800.0                    # a run without the game that reached no server: tried again after this, if it still runs
 PIN_TRIES, PIN_WAIT_S = 12, 0.05     # the pinned archive blocks' list, held open by somebody: written again so often
 DEFER_NOTE_TRIES = 3        # a step refused this many times in a row: the area's note says which host it waits for
 STATUS_S = 2.0              # the 'areas' message at most this often while one runs
@@ -121,6 +123,9 @@ SIZES = {"dem": 110e3, "img": 25e3, "cell": 120e3}      # bytes on disk (a cell:
 
 
 PHASE_OF = {"geo": "world", "lidar": "world", "trees": "trees", "far": "far"}     # a step's kind -> what the list says
+
+BUILT = ("geo", "trees", "far")     # the steps that build from what the others download
+ASKS = ("cell", "dem", "img")       # the steps that are done only with a server's answer
 
 NO_PHOTO = ""               # (prebuild_geo's answer for a tile short of its rock's photo alone: blockworker.NO_PHOTO)
 
@@ -165,6 +170,23 @@ def reason(err):
     else:
         return str(err)[:80] or type(err).__name__
     return f"{host} {what}" if host else what
+
+
+def no_answer(err):
+    """Did a download fail because its server was not reached (True: no connection, or its circuit breaker open after
+    such failures), or did a server answer, if not with the data (False)? None: the error does not say. The request's
+    error can be the cause or the context of the one raised."""
+    for _ in range(6):
+        if isinstance(err, netfetch.HostUnavailable) or type(err).__name__ == "Unpinned":      # (no list of files had)
+            return True
+        if isinstance(err, netfetch.FetchFailed):
+            return err.status is None and not isinstance(err, netfetch.BadResponse)
+        if isinstance(err, netfetch.FetchError):
+            return False
+        err = getattr(err, "__cause__", None) or getattr(err, "__context__", None)
+        if err is None:
+            return None
+    return None
 
 
 def pass_retry_s(n):
@@ -403,6 +425,7 @@ class Areas:
                                    "retry_at": 0.0, "mode": a.get("mode") if a.get("mode") in MODES else DEFAULT_MODE,
                                    "failedPasses": int(a.get("failedPasses", 0)),
                                    "unavailable": int(a.get("unavailable", 0)),
+                                   "unreached": int(a.get("unreached", 0)),
                                    **{k: True for k in ("held", "scenery") if a.get(k) is True},
                                    "valid": str(a.get("valid", "")), "why": str(a.get("why", ""))[:120],
                                    "photos": [str(n) for n in a.get("photos") or ()]})
@@ -421,7 +444,7 @@ class Areas:
                **({"farScale": self.far_scale} if self.far_scale != 1.0 else {}),
                "areas": [{k: a[k] for k in ("id", "name", "s", "w", "n", "e", "created", "paused", "complete", "total",
                                             "diskBytes", "mode", "route", "failedPasses", "unavailable", "valid",
-                                            "why", "photos", "held", "scenery")
+                                            "why", "photos", "held", "scenery", "unreached")
                           if k in a and (k != "route" or a[k] is not None)}
                          for a in self.areas]}
         try:
@@ -1101,8 +1124,8 @@ class Areas:
         return True
 
     def waits(self, a):
-        """Is area a held, and this server not a run without the game?"""
-        return bool(a.get("held")) and self.only is None
+        """Is area a held, and the game there (or may be: not a run without it)?"""
+        return bool(a.get("held")) and (self.only is None or not self.only.alone())
 
     def is_fast(self, a):
         return self.fast_id is not None and a is not None and a["id"] == self.fast_id
@@ -1156,7 +1179,8 @@ class Areas:
         """[{name, state, msg, done, total, paused, complete, checked}] of the areas (areasonly.Runner)."""
         with self.lock:
             return [dict({k: a[k] for k in ("name", "state", "msg", "done", "total", "paused", "complete")},
-                         checked=bool(a.get("_checked")), phase=a.get("_phase")) for a in self.areas]
+                         checked=bool(a.get("_checked")), phase=a.get("_phase"), later=bool(a.get("_later")))
+                    for a in self.areas]
 
     @staticmethod
     def _preview(a):
@@ -1339,6 +1363,7 @@ class Areas:
             a["done"] = min(a["done"], a["total"]) if again else 0
             a["_why"] = {}
             a["_damaged"] = set()
+            a["_net"], a["_later"] = {}, False
         found = 0
         self._changed(force=True)
         failed = short = 0
@@ -1379,6 +1404,8 @@ class Areas:
                 failed, short = got
             else:
                 for st in todo:
+                    if st[0] in BUILT and self._unreached(a):
+                        break
                     if not self._gate(a):
                         return
                     ok = self._step(a, st)
@@ -1401,7 +1428,14 @@ class Areas:
         with self.lock:
             why = self._why(a)
             a["failedPasses"] = a.get("failedPasses", 0) + 1 if failed or short else 0
-            if (failed or short) and a["failedPasses"] < MAX_FAILED_PASSES:
+            if failed and self._unreached(a):
+                # (a run without the game and no internet: nothing came at all. Not "no server had them": it stays as
+                # it is for the next run, and this one ends, areasonly.Runner.look)
+                # (at most MAX_UNREACHED such runs in a row: one server that is gone for good must not keep an area open)
+                a["_later"], a["failedPasses"], a["unreached"] = True, 0, a.get("unreached", 0) + 1
+                a["state"], a["msg"] = "queued", f"{failed} items failed ({why})"
+                a["retry_at"] = time.monotonic() + LATER_S
+            elif (failed or short) and a["failedPasses"] < MAX_FAILED_PASSES:
                 wait = pass_retry_s(a["failedPasses"])
                 what = ", ".join(t for t in (f"{failed} items failed" if failed else "",
                                              f"{short} short" if short else "") if t)
@@ -1416,6 +1450,7 @@ class Areas:
                 if any(st[0] == "geo" for st in steps):     # (every tile was seen: the older keys fall out)
                     self._write_world(a["id"], a["_world"])
                 a["valid"], a["_checked"] = stamp or "", True
+                a.pop("unreached", None)
                 a["msg"] = unavailable_msg(failed + short, a["why"]) if failed or short else ""
                 if failed or short:
                     log.info("areas: %s done with %d items unavailable after %d passes (%s)", a["id"],
@@ -1432,6 +1467,27 @@ class Areas:
             return ""
         top = sorted(why.items(), key=lambda kv: (-kv[1], kv[0]))
         return top[0][0] + (f" and {len(top) - 1} more" if len(top) > 1 else "")
+
+    def _net(self, a, st, err=None):
+        """Counts a download step of the pass: its data came (err None), a server answered without it, or none did."""
+        if st[0] in BUILT:
+            return
+        # (a step done says so only where it always asks a server: others can end without, e.g. no lidar there)
+        silent = no_answer(err) if err is not None else False if st[0] in ASKS and (
+            st[0] != "img" or self.s.imagery is not None) else None
+        if silent is not None:
+            with self.lock:
+                n = a.setdefault("_net", {})
+                n[silent] = n.get(silent, 0) + 1
+                if not silent:
+                    a.pop("unreached", None)
+
+    def _unreached(self, a):
+        """In a run without the game: was no server reached at all for the pass's downloads so far (and was one tried),
+        and not for MAX_UNREACHED runs in a row already?"""
+        n = a.get("_net") or {}
+        return (self.only is not None and bool(n.get(True)) and not n.get(False)
+                and a.get("unreached", 0) < MAX_UNREACHED)
 
     def _count_why(self, a, err):
         with self.lock:
@@ -1465,7 +1521,7 @@ class Areas:
         as many as the road processes building them). (failed, short), or None when the pass stops (waiting,
         paused, set slow)."""
         from concurrent.futures import ThreadPoolExecutor
-        built = ("lidar", "geo", "trees", "far")
+        built = ("lidar", *BUILT)
         groups = [[st for st in todo if st[0] not in built]] + [[st for st in todo if st[0] == k] for k in built]
         failed = short = 0
         stop = threading.Event()
@@ -1486,6 +1542,8 @@ class Areas:
         for group in groups:
             if not group:
                 continue
+            if group[0][0] in BUILT and self._unreached(a):
+                break                   # (nothing can be built from what did not come)
             width = FAST_THREADS
             if group[0][0] in ("geo", "trees", "far"):
                 pool = getattr(self.s, "fast_pool", None) or getattr(self.s, "road_pool", None)
@@ -1515,9 +1573,11 @@ class Areas:
                 self._pace(t0, a)
                 if n >= DEFER_NOTE_TRIES:
                     self._note(a, "")
+                self._net(a, st)
                 return True
             except Short as e:
                 self._count_why(a, e)
+                self._net(a, st, e)
                 self._pace(t0, a)
                 if n >= DEFER_NOTE_TRIES:
                     self._note(a, "")
@@ -1537,6 +1597,7 @@ class Areas:
                     # reads it; asking again at once cannot change that: skipped now, the next pass asks again.
                     # GitHub #1627: FAST_DEFER_TRIES tries a tile on every fast thread, a minute each, near 80 %)
                     self._count_why(a, err)
+                    self._net(a, st, err)
                     self._pace(t0, a)
                     return False
                 if isinstance(err, (netfetch.Deferred, netfetch.RateLimited)) or getattr(e, "deferred", False):
@@ -1554,6 +1615,7 @@ class Areas:
                         return False
                     continue
                 # a host down, a bad answer: skipped, the next pass tries again
+                self._net(a, st, err)
                 log.debug("areas: %s %s: %s: %s", a["id"], st, type(e).__name__, e)
                 self._count_why(a, err)
                 self._pace(t0, a)
