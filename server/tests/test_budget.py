@@ -456,7 +456,7 @@ class FullSpeedTest(unittest.TestCase):
     """full_speed: the process asks Windows not to throttle it; nothing elsewhere or switched off."""
     run_child = PriorityTest.run_child
 
-    def fake(self, answer=1, error=0, switch=""):
+    def fake(self, answer=1, error=0, switch="1"):
         """full_speed against a stand-in kernel32: (its answer, the bytes it handed over)."""
         import ctypes
         calls = []
@@ -491,12 +491,12 @@ class FullSpeedTest(unittest.TestCase):
         import ctypes
         for e in (OSError("none"), ctypes.ArgumentError("none")):
             with mock.patch.object(sys, "platform", "win32"), \
-                    mock.patch.dict(os.environ, {budget.FULL_SPEED_ENV: ""}), \
+                    mock.patch.dict(os.environ, {budget.FULL_SPEED_ENV: "on"}), \
                     mock.patch.object(ctypes, "WinDLL", side_effect=e, create=True):
                 self.assertEqual(budget.full_speed(), "not available (none)")
 
-    def test_switched_off(self):
-        for v in ("0", "off", " No "):
+    def test_off_unless_switched_on(self):
+        for v in ("", "0", "off", " No "):
             self.assertEqual(self.fake(switch=v), (None, []))
 
     def test_windows_keeps_it(self):
@@ -504,7 +504,7 @@ class FullSpeedTest(unittest.TestCase):
             self.skipTest("Windows only")
         got = self.run_child("""
 import ctypes, os
-os.environ.pop(budget.FULL_SPEED_ENV, None)
+os.environ[budget.FULL_SPEED_ENV] = "1"
 from ctypes import wintypes
 said = budget.full_speed()
 k = ctypes.WinDLL("kernel32")
