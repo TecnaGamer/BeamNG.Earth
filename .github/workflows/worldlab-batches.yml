@@ -28,19 +28,13 @@ jobs:
       fail-fast: false
       max-parallel: 6           # (the project's own tests need runners)
       matrix:
-        # dev: b6b74e09f (native 746), b5: 471c3e17d (747), b6: db95cd459 (748), b7: b11b37e54 (749, holds 5 and 6)
+        # dev: b6b74e09f (native 746), b5: 14ebcb9bd (747), b6: db95cd459 (748, holds 5)
         include:
-          - { name: 1125-control, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b6b74e09f99341d9b418ffa630d1e6367da989d2, lat: "40.494217", lon: "-79.943085" }
-          - { name: 1125-b5-again, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: 471c3e17d5405f081c488d5b9983581c7bc94508, lat: "40.494217", lon: "-79.943085" }
-          - { name: 1125-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.494217", lon: "-79.943085" }
-          - { name: cincinnati-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "39.099485", lon: "-84.504250", known: "39.09879,-84.50643" }
-          - { name: los-angeles-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "34.038190", lon: "-118.273677" }
-          - { name: pittsburgh-west-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.437906", lon: "-80.013689" }
-          - { name: pittsburgh-1457-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.44474", lon: "-80.00073" }
-          - { name: malaga-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "36.718721", lon: "-4.590340" }
-          - { name: malaga-b7-standard, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "36.718721", lon: "-4.590340", roads: "--standard" }
-          - { name: madrid-b7, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.47511", lon: "-3.68685" }
-          - { name: madrid-b7-standard, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b11b37e5477d5c14717722d4263b59b67c92b3b0, lat: "40.47511", lon: "-3.68685", roads: "--standard" }
+          - { name: madrid-standard-control, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: b6b74e09f99341d9b418ffa630d1e6367da989d2, lat: "40.47511", lon: "-3.68685", roads: "--standard" }
+          - { name: madrid-standard-b5, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: 14ebcb9bd012f2301b9fc033c5fb5f6d8196c28a, lat: "40.47511", lon: "-3.68685", roads: "--standard" }
+          - { name: madrid-standard-b5-to-b6, base: 14ebcb9bd012f2301b9fc033c5fb5f6d8196c28a, head: db95cd459bd522852f6a7ea6edef4bdb9fea1779, lat: "40.47511", lon: "-3.68685", roads: "--standard" }
+          - { name: madrid-b5, base: b6b74e09f99341d9b418ffa630d1e6367da989d2, head: 14ebcb9bd012f2301b9fc033c5fb5f6d8196c28a, lat: "40.47511", lon: "-3.68685" }
+          - { name: madrid-b5-to-b6, base: 14ebcb9bd012f2301b9fc033c5fb5f6d8196c28a, head: db95cd459bd522852f6a7ea6edef4bdb9fea1779, lat: "40.47511", lon: "-3.68685" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
         with:
