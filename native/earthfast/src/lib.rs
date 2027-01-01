@@ -237,6 +237,7 @@ mod geotiles;
 mod deckpath;
 mod chaingraph;
 mod geocontent;
+mod modelbridge;
 mod farcontent;
 mod parkplan;
 mod sidewalks;
@@ -6841,6 +6842,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farglobal::far_clip_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::geo_owns, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::clip_tris_convex, m)?)?;
+    m.add_function(wrap_pyfunction!(modelbridge::model_bridge_approach, m)?)?;
+    m.add("MODEL_BRIDGE_ABI", 1)?;   // (threedmr._bridge_kernel)
     m.add_function(wrap_pyfunction!(f32z::f32_pack, m)?)?;
     photopng::register(m)?;
     m.add_function(wrap_pyfunction!(f32z::f32_unpack, m)?)?;
