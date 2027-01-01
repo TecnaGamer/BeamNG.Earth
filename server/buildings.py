@@ -8135,7 +8135,8 @@ def _model_off_roads(frame, cid, xy, gz, mesh, ground, roads, authored_floor=Fal
     return (P, uvs, tris, nrm, mats), (P[:, :2].min(0) + P[:, :2].max(0)) / 2.0, support
 
 
-def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None, roads=None):
+def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None, roads=None,
+                         road_approaches=None, approach_paint=None, bridge_inputs=None):
     """custom's (tile_buildings') 3dmr.eu models fetched, plus any local (no-3dmr-base, a "local" key -
     road_tile_items') models loaded straight off disk (threedmr.load_local_model, no fetch_model/osm_yaw),
     baked into out_dir and registered in the mod's materials (one per distinct source material a model uses
@@ -8336,9 +8337,18 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
             # a model with none (the common case) is just [res] itself
             sections = res.get("sections", [res])
             plate = None
+            deferred = False        # (its approaches are left to the anchors' skins)
             if surf is not None:
                 try:
-                    plate = threedmr.write_bridge_deck(out_dir, cid, surf, tilt)
+                    at = np.array([pos_xy[0], pos_xy[1], 0.0])
+                    approaches = [(x - at[0], y - at[1], width, material, path - at)
+                                  for x, y, width, material, path in (road_approaches or {}).get(cid, ())]
+                    if approaches and bridge_inputs is not None \
+                            and threedmr.write_bridge_deck(None, cid, surf, tilt, part="approach") is not None:
+                        plate = threedmr.write_bridge_deck(out_dir, cid, surf, tilt, part="core")
+                        deferred = plate is not None
+                    if not deferred:
+                        plate = threedmr.write_bridge_deck(out_dir, cid, surf, tilt)
                 except Exception:
                     import revisit
 
@@ -8361,9 +8371,17 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                 entry = {"shape": f"{vfs_dir}/{sec['shape']}", "pos": pos_xy}
                 if plate is not None or overlay:
                     entry["col"] = False
+                if deferred:        # (the mod places it as the skin's approaches are)
+                    entry["bridge"] = True
                 entries.append(entry)
+            if deferred:
+                paint = [{**chunk, "n": chunk["n"] - at} for chunk in (approach_paint or {}).get(cid, ())]
+                bridge_inputs.append((cid, pos_xy, surf, tilt, approaches, paint))
             if plate is not None:
-                entries.append({"shape": f"{vfs_dir}/{plate['shape']}", "pos": pos_xy})
+                entry = {"shape": f"{vfs_dir}/{plate['shape']}", "pos": pos_xy}
+                if deferred:
+                    entry["bridge"] = True
+                entries.append(entry)
                 log.info(
                     "3dmr model %s: deck slab %s (%d tris), ends at %s",
                     cid,
@@ -8397,18 +8415,22 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
     return entries, radii, []
 
 
-def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None, roads=None):
+def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None, roads=None,
+                  road_approaches=None, approach_paint=None, bridge_inputs=None):
     """(entries, radii) of custom's 3dmr.eu / local models, baked into out_dir (_custom_tile_entries);
     ([], []) without custom footprints or out_dir/vfs_dir. Exposed on its own so a caller that needs
     entries/radii before the road mesh is built can bake the models once here and hand this same
     (entries, radii) to road_tile() below, rather than road_tile() baking them a second time. items, origin:
     _custom_tile_entries' own nearest-footprint level - the caller's own tile_buildings result and its tile
     origin (x0, y0), when it has them (road_tile_items' "items", roads.tile_bbox(tx, ty)[:2]). roads: model_roads'
-    function, whose carriageways the models' outside stairs keep off."""
+    function, whose carriageways the models' outside stairs keep off. road_approaches, approach_paint
+    (bridge_approach_roads'), bridge_inputs (a list): a model bridge with such roads has its deck alone baked here, what
+    its approaches are made of in each anchor's skin is added to bridge_inputs (blockworker._write_bridge_skin)."""
     if not (custom and out_dir and vfs_dir):
         return [], [], []
     return _custom_tile_entries(
-        frame, custom, ground, out_dir, vfs_dir, road_ends=road_ends, items=items, origin=origin, roads=roads
+        frame, custom, ground, out_dir, vfs_dir, road_ends=road_ends, items=items, origin=origin, roads=roads,
+        road_approaches=road_approaches, approach_paint=approach_paint, bridge_inputs=bridge_inputs,
     )
 
 
@@ -8687,7 +8709,7 @@ def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=Non
     return out
 
 
-def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None):
+def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None, reaching=None):
     """[(footprint, (x, y) of its model in frame, model id)] of the 3dmr model bridges whose deck reaches road tile
     (tx, ty) (threedmr.bridge_footprint: every tile reads the same per-model answer, the one the model is baked in
     or not), found as road_tile_items finds models (threedmr.region_ids, model_position)
@@ -8696,7 +8718,9 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None):
     model it could not read marks the build incomplete (revisit.fault: tried again next visit), as one OSM gave no
     outline for does (threedmr._osm_answer: every tile of the session goes by the same stand-in).
     solids: a list the other models (no bridges) that reach into the tile are added to, [(plan, (x, y), model id)]
-    (threedmr.model_plan), wherever they are baked: leave_out_under's."""
+    (threedmr.model_plan), wherever they are baked: leave_out_under's. With it a bridge keeps a model_plan record too
+    (the box of its deck), so a tile's key says it is there. reaching: a list models_digest's rows of the models found
+    here are added to (none for one placed by a stand-in)."""
     import logging
     import revisit
     import roads
@@ -8751,8 +8775,10 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None):
                         _mesh()     # (kept from a turn that is gone: asked for now, before its procedural bridge goes)
                         if threedmr.standins() != turns:
                             raise threedmr.StandinError(_id)
-                    if solids is not None and not fp.get("bridge"):
-                        plan = threedmr.model_plan(_id, cache_dir, _at, _placed)["plan"]
+                    if solids is not None:
+                        ground = threedmr.bridge_ground_plan(fp, BRIDGE_ALIGN_MAX_M) if fp.get("bridge") else None
+                        if ground is not None or not fp.get("bridge"):
+                            plan = threedmr.model_plan(_id, cache_dir, _at, _placed, ground)["plan"]
                 except threedmr.StandinError:
                     # (OSM did not say where it stands or how it is turned: the stand-in it is baked by in this
                     # session, the same in every tile, and nothing of it kept)
@@ -8767,9 +8793,11 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None):
                 if (fp.get("bridge") or touches(mlat, mlon, 0.0) or not (placed_for_good or info)
                         or info and touches(info["lat"], info["lon"], threedmr.OSM_POLYGON_GATE_M)):
                     revisit.fault()
-            if solids is not None and not fp.get("bridge"):
-                if threedmr.plan_reaches(plan, (mx, my), (x0, y0, x1, y1)):
+            if solids is not None and threedmr.plan_reaches(plan, (mx, my), (x0, y0, x1, y1)):
+                if not fp.get("bridge"):
                     solids.append((plan, (mx, my), mid))
+                if reaching is not None and not standin:
+                    reaching.append([mid, [float(mlat), float(mlon)], plan])
             if fp.get("bridge") and cell_fn is not None:
                 mx, my = bridge_align(frame, fp, (mx, my), (mid, mlat, mlon), cell_fn)
         except threedmr.UnsupportedModelError:
@@ -8814,8 +8842,6 @@ def models_key(frame, box, models_dir):
     (bridge_footprints' solids: where each stands and the ground it covers), in the tile's revisit key: nothing where
     none does (the key as before). As they are on disk now, no request: a build that found them itself is not kept
     under the key made before it (as blockworker._lamps_key's)."""
-    import hashlib
-    import json
     import threedmr
 
     x0, y0, x1, y1 = (float(v) for v in tuple(box)[:4])
@@ -8825,7 +8851,16 @@ def models_key(frame, box, models_dir):
         mx, my, _ = frame.geodetic_to_enu(rec["at"][0], rec["at"][1], 0.0)
         if threedmr.plan_reaches(rec["plan"], (float(mx), float(my)), (x0, y0, x1, y1)):
             got.append([mid, rec["at"], rec["plan"]])
-    return ("3dmr", hashlib.sha1(json.dumps(got).encode()).hexdigest()[:16]) if got else ()
+    return models_digest(got)
+
+
+def models_digest(rows):
+    """models_key of [[model id, [lat, lon], plan]]: also of a build's own finds (bridge_footprints' reaching)."""
+    import hashlib
+    import json
+
+    rows = sorted(rows, key=lambda row: row[0])
+    return ("3dmr", hashlib.sha1(json.dumps(rows).encode()).hexdigest()[:16]) if rows else ()
 
 
 def place_bridge_models(custom, fps):
@@ -9029,13 +9064,15 @@ def bridge_stub_parts(fps, parts):
     return [p for p in parts if not _mostly_under(fps, p[2])]
 
 
-def bridge_road_ends(fps, bridges, cells, frame=None, ground_xy=None):
+def bridge_road_ends(fps, bridges, cells, frame=None, ground_xy=None, road_approaches=None):
     """{model id: [(x, y, z)]}: the ends of the mapped bridges (roads.BridgeProfiles.parts: whole, with their deck
     heights - the ground road's where they leave the bridge) under each model bridge of fps, in the tile's frame:
     where the model's deck is to meet the road network (threedmr.bridge_tilt road_ends). A model with no road bridge
     under it (a footbridge: Perth's Elizabeth Quay Bridge, GitHub #1071, its ends sank into the inlet off the deck's
     own ends; a railway's bridge), given frame and ground_xy(x (k,), y (k,)) -> z: the ends of the walkway's or the
-    railway's bridge under it (mapped_bridge_lines) on the ground there."""
+    railway's bridge under it (mapped_bridge_lines) on the ground there. road_approaches: a dict that gets the road
+    bridges' ends, {model id: [(x, y, width, material, outward direction x, y)]} (bridge_approach_roads')."""
+    import roads
     import threedmr
 
     out = {}
@@ -9048,11 +9085,22 @@ def bridge_road_ends(fps, bridges, cells, frame=None, ground_xy=None):
         box = (centre[0] + float(x.min()), centre[1] + float(y.min()), centre[0] + float(x.max()),
                centre[1] + float(y.max()))
         ends = []
-        for _fid, _spec, xy, z, _lon in bridges.parts(cells, box):
+        for _fid, spec, xy, z, _lon in bridges.parts(cells, box):
             xy = np.asarray(xy, np.float64)[:, :2]
             if len(xy) and threedmr.under_footprint(fp, centre, xy).mean() >= 0.5:
                 ends += [(float(xy[0, 0]), float(xy[0, 1]), float(z[0])),
                          (float(xy[-1, 0]), float(xy[-1, 1]), float(z[-1]))]
+                if (road_approaches is not None and spec is not None and spec.kind in roads.LOOK
+                        and spec.cls in roads.STYLE
+                        and spec.cls not in roads.FOOT_CLASSES | {"cycleway"}):
+                    material = roads.look_of(spec, _fid)["m"] if spec.kind in roads.BUILT else roads.LOOK[spec.kind]["m"]
+                    if len(xy) >= 2:
+                        for at, next_ in ((0, 1), (-1, -2)):
+                            delta = xy[at] - xy[next_]
+                            length = dnp.hypot(*delta)
+                            if length:
+                                road_approaches.setdefault(mid, []).append((
+                                    *xy[at], spec.width, material, *(delta / length)))
         if not ends and frame is not None and ground_xy is not None:
             tips = []
             for xy in mapped_bridge_lines(frame, cells, box):
@@ -9065,6 +9113,115 @@ def bridge_road_ends(fps, bridges, cells, frame=None, ground_xy=None):
         if ends:
             out[mid] = ends
     return out
+
+
+def bridge_approach_roads(frame, cells, approaches, urban_fn, widths, left_hand, country):
+    """({model id: [(x, y, width, material, path (k, 3): x, y, width from the seam outwards)]}, {model id: paint chunks}):
+    the ground road that goes on from each mapped bridge end of approaches (bridge_road_ends' road_approaches), and the
+    centre, lane and edge lines on it."""
+    if not approaches:
+        return {}, {}
+    import lanesections
+    import roads
+    import threedmr
+
+    placement = roads.placement_context(cells, urban_fn, widths, left_hand)
+    copies = roads.copies_of(cells)
+    replaced = lanesections.replaced_roads(cells) if lanesections.ON else set()
+    paths, result = {}, {}
+    for mid, ends in approaches.items():
+        tips = np.array([(x, y, dx, dy) for x, y, _, _, dx, dy in ends])
+        reach = threedmr.BRIDGE_APPROACH_MAX_M + max(row[2] for row in ends) / 2
+        bound = np.r_[tips[:, :2].min(axis=0) - reach, tips[:, :2].max(axis=0) + reach]
+        candidates, seen = [], set()
+        for feats in cells:
+            if feats is None or not len(feats):
+                continue
+            specs = roads.road_specs(feats, urban_fn, widths, left_hand)
+            boxes = feats.boxes(frame)
+            for i in np.flatnonzero(np.all(boxes[:, :2] <= bound[2:], axis=1)
+                                    & np.all(boxes[:, 2:] >= bound[:2], axis=1)):
+                spec, fid = specs[i], str(feats.ids[i])
+                if (spec is None or spec.kind not in roads.BUILT or fid in seen
+                        or spec.cls in roads.FOOT_CLASSES | {"cycleway"}):
+                    continue
+                seen.add(fid)
+                for ring in roads.ground_parts(feats, i):
+                    if len(ring) < 2:
+                        continue
+                    ring = placement.ring(frame, feats, i, ring, spec, fid)
+                    e, n = mapgeom.enu_xy(feats, frame, ring)
+                    xy = np.c_[e, n]
+                    d = np.diff(xy, axis=0)
+                    length = np.maximum(dnp.norm(d, axis=1), 1e-9)
+                    rel = tips[:, None, :2] - xy[None, :-1]
+                    fraction = np.clip(np.sum(rel * d, axis=2) / (length * length), 0., 1.)
+                    road_copies = copies.get(fid, [(feats, i)])
+                    tapers = roads.joint_desc(road_copies, lambda f: roads.road_tapers(f, urban_fn, widths, left_hand))
+                    shifts = roads.joint_desc(road_copies, lambda f: roads.lane_shifts(f, urban_fn, widths, left_hand))
+                    lon, lat = ring.T
+                    ws = roads.taper_widths(spec.width, tapers, lon, lat) if tapers else None
+                    shift = roads.shift_at(shifts, lon, lat) if shifts else None
+                    path = np.c_[xy, np.full(len(xy), spec.width) if ws is None else ws]
+                    distance = dnp.norm(rel - fraction[:, :, None] * d, axis=2)
+                    alignment = dnp.matmul(tips[:, 2:], (d / length[:, None]).T)
+                    candidates.append((path, distance, alignment, fraction, feats, i, spec, fid, lon, ws, shift))
+        chosen = set()
+        for e, end in enumerate(ends):
+            matches = [(float(dist[e, k]), idx, int(k)) for idx, (_, dist, axis, *_) in enumerate(candidates)
+                       for k in np.flatnonzero((dist[e] < 5.0) & (np.abs(axis[e]) > .85))]
+            if not matches:
+                continue
+            _, idx, k = min(matches)
+            path, _, alignment, fraction, _, _, spec, fid, *_ = candidates[idx]
+            point = path[k] + (path[k + 1] - path[k]) * fraction[e, k]
+            tail = path[k + 1:] if alignment[e, k] > 0. else path[k::-1]
+            path = np.vstack((point, tail))
+            used = {idx}
+            while float(roads._arc(path[:, :2])[-1]) < threedmr.BRIDGE_APPROACH_MAX_M:
+                # Mapped ways often split at the next node. Continue along the closest, best-aligned joined arm.
+                legs = np.diff(path[:, :2], axis=0)
+                recent = legs[dnp.norm(legs, axis=1) > .01]
+                direction = recent[-1] if len(recent) else tips[e, 2:]
+                direction = direction / dnp.hypot(*direction)
+                options = []
+                for j, (other, *_rest) in enumerate(candidates):
+                    if j in used:
+                        continue
+                    for reverse, arm in enumerate((other, other[::-1])):
+                        gap = dnp.hypot(*(arm[0, :2] - path[-1, :2]))
+                        vector = arm[1, :2] - arm[0, :2]
+                        size = dnp.hypot(*vector)
+                        dot = float(dnp.matmul(direction, vector)) / size if size > 0. else 0.
+                        if gap <= 1.0 and dot > .85:
+                            options.append((gap, -dot, j, reverse))
+                if not options:
+                    break
+                _, _, j, reverse = min(options)
+                used.add(j)
+                other = candidates[j][0]
+                path = np.vstack((path, other[::-1] if reverse else other))
+            keep = np.r_[True, dnp.norm(np.diff(path[:, :2], axis=0), axis=1) > .001]
+            if np.count_nonzero(keep) < 2:
+                continue
+            material = roads.look_of(spec, fid)["m"]
+            paths.setdefault(mid, []).append((*end[:3], material, path[keep]))
+            chosen.update(used)
+        chunks = []
+        for j in sorted(chosen):
+            path, _, _, _, feats, i, spec, fid, lon, ws, shift = candidates[j]
+            if fid in replaced:
+                continue
+            line = np.c_[path[:, :2], np.zeros(len(path))]
+            marks = roads.extras(spec, line, float(lon[0]), left_hand, country, roads.lane_tags(feats, i),
+                                 ws, shift, phase=lanesections.phase(feats, i))
+            for look, width, line in marks:
+                if look.get("kind") in {"centre", "edge", "lane"}:
+                    for piece in roads.clip_polyline(line, *bound):
+                        chunks.append({**look, "w": width, "n": piece})
+        if chunks:
+            result[mid] = chunks
+    return paths, result
 
 
 def bridge_stub_piers(fps, piers, beams):
