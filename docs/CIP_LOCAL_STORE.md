@@ -503,10 +503,10 @@ RUN=$(.venv/bin/python -c 'import json; print(json.load(open("run.json"))["run"]
 ```
 
 * Preparation runs the offline player planner over intersecting cells and its usual neighbours. Review `errors`, `missing`, `missing_elevation` and `capped`. Replenish the pinned inputs and prepare again. A child request can be missing even if a coarser parent renders successfully.
-* Pass one or more finished `<cache>/plans/<run>` directories from compatible builds to the exporter. It reads **all** eligible plans from those runs and all fresh standard packed Mapterhorn mirrors in the corresponding caches for the requested release. Keep the caches small and region-specific. A bounding box checks requested road cell IDs only. It does not clip the packs or prove that the halo, elevations, source versions or LiDAR coverage are complete. Check the skipped cells and exact input identities before distribution.
+* Pass one or more finished `<cache>/plans/<run>` directories from compatible builds to the exporter. It reads **all** eligible plans from those runs and all fresh standard packed Mapterhorn mirrors in the corresponding caches for the requested release. Keep the caches small and region-specific. By default a bounding box checks requested road cell IDs only. Add elevation zooms and a ground filter to check exact grid coverage. It does not clip the packs or prove that the halo, elevations, source versions or LiDAR coverage are complete. Check the skipped cells and exact input identities before distribution.
 * The output must be new. It contains `manifest.json` and a `bake` directory. The manifest gives absolute byte offsets, lengths and SHA-256 for each range plus whole-file hashes. The exporter compares each decoded elevation against its source bit for bit, rejects conflicting duplicates and retains the smaller of the original and recompressed F32Z. Grids are 512 × 512 float32. Their original 30-day clock continues across export and installation.
-* For a local trial, verify a trusted manifest and both files before placing `bake/cip-plans.cipp` and `bake/cip-elevation.cipe` under a fresh cache root with the server stopped. Enable PLANS and ELEVATION together. Plan identity checks still apply. A regular mirror takes precedence. Elevation reads require matching release, decoder, source, filter and XYZ. Hits avoid mirror extraction. Expired or invalid records fall back to the ordinary inputs. Endpoint sessions and decision namespaces bypass packed elevation.
-* No automatic downloader, new public endpoint or CDN rollout is included. Hashes detect damage but do not authenticate the publisher. Production needs verified source provenance and redistribution rights, a trusted release manifest, refresh before expiry and fallback coverage. Retain the original map and LiDAR inputs. Neither pack replaces the live scene builder.
+* For a local trial, verify a trusted manifest and every installed file before placing `bake/cip-plans.cipp` and `bake/cip-elevation.cipe` under a fresh cache root with the server stopped. Enable PLANS and ELEVATION together. Plan identity checks still apply. A regular mirror takes precedence. Elevation reads require matching release, decoder, source, filter and XYZ. Hits avoid mirror extraction. Expired or invalid records fall back to the ordinary inputs. Endpoint sessions and decision namespaces bypass packed elevation.
+* No automatic downloader, new public endpoint or CDN rollout is included. Hashes detect damage but do not authenticate the publisher. Production needs verified source provenance and redistribution rights, a trusted release manifest, refresh before expiry and fallback coverage. Retain the original map and LiDAR inputs. No pack replaces the live scene builder.
 
 ### Photo restore costs
 
@@ -542,3 +542,62 @@ Use WorldLab capture with `--steady --offline --setting viewDistanceKm=3 --extra
 * All Manhattan captures prefetched 16/16 LiDAR cells. None settled. On the return, the first five distinct road geometry messages covered the same keys by 112.06 vs 74.75 s. Nearest process samples were 176.66 vs 159.76 CPU s and 102.07 vs 101.39 MB. The ten shared surfaces arrived by 247.99 vs 195.85 s and matched. The newer build delivered eight additional surfaces. Geometry messages and the final road progress counter measure different things. Full-session cost **rose** from 371.79 to 507.12 CPU s and 224.22 to 309.18 MB.
 * Shared height grids matched. On the first city drive, 905 material samples differed on two blocks with identical JPEGs and different gas-station pad rebuild timing. Those blocks matched on return, when 36 samples differed on another block with different photos. Comparing the new city runs to each other still found 905 material differences. Do not overwrite newer road or pad edits to force equality.
 * First grading was slower on the initial visits (2.77 → 19.63 s in Kansas, 24.49 → 66.71 s in Manhattan). On return Manhattan grading took 30.88 → 20.62 s. Offline sources were missing and some plans stayed provisional. Terrain edge warnings remain in both areas and WorldLab flagged city walks above or below ground. The trial shows fidelity for shared instructions, not surveyed accuracy, universally faster starts or parity across a finished city. Test in BeamNG.drive before enabling by default.
+
+## Manhattan road inputs and forecourt corrections
+
+### Preparing more of the region
+
+The preparation tool also collects completed road specifications and level ranges. Add `--road-inputs` for newly generated joined road layers and building wall segments. Use a fresh preparation cache so existing mirrors do not hide work. Start with the versions and environment in [Building a candidate](#building-a-candidate).
+
+```sh
+BOX=40.692,-74.026,40.737,-73.982
+.venv/bin/python tools/prepare_cip_region.py --cache "$SEED" --archive "$ARCHIVE" \
+  --build 201352aeb0de6437 --map-release 2026-12-16.0 --release 0.0.13 \
+  --bbox "$BOX" --road-inputs --elevation-zoom 14 --elevation-zoom 15 --elevation-zoom 16 >run.json
+RUN=$(.venv/bin/python -c 'import json; print(json.load(open("run.json"))["run"])')
+.venv/bin/python tools/build_cip_region.py "$RUN" --output "$NEW_REGION" \
+  --release 0.0.13 --bbox "$BOX" --ground-filter 1 \
+  --elevation-zoom 14 --elevation-zoom 15 --elevation-zoom 16 --require-complete
+```
+
+Check the reported ground filter against the intended client. For exploration, omit `--require-complete` and inspect `coverage.missing` and each zoom under `coverage.elevation`. The strict command rejects an absent road cell, wrong filter or missing child grid even when a parent exists. A complete box can still lack neighbouring inputs. Inspect the preparation report too.
+
+Place the optional `bake/cip-facts.cipf` alongside the other verified files. The PLANS switch enables this reader. Joined layers require matching cache keys and neighbour stamps. Street widths use the original float32 wall segments and rebuild their spatial index locally. Missing, damaged or incompatible records fall back to normal processing. Preparation and player builds need matching source identities. A code change can invalidate derived records.
+
+| Lower Manhattan experiment | Road plans | Elevation grids | Joined layers | Wall sets | Specs | Ranges | Packed MB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Earlier PR | 11 | 851 | 0 | 0 | 0 | 0 | 98.60 |
+| WorldLab candidate | 11 | 952 | 164 | 104 | 129 | 68 | 199.37 |
+| Wider export only | 11 | 1,126 | 164 | 107 | 137 | 69 | 219.26 |
+
+Totals exclude manifests. In the wider export the additional road inputs took 89.02 MB for 464.98 MB uncompressed. Joined layers alone used 71.94 MB. The 11 road plans stayed byte-identical. All 851 earlier elevation grids decoded identically. The wider export combined compatible runs and took 20 s from prepared files. The last preparation pass alone took about 4.5 minutes. All 12, 30 and 108 in-box elevation tiles were present at zooms 14, 15 and 16 respectively. The rest include neighbouring inputs. Road plan `14_4822_6161` remained unavailable. Wider preparation still encountered missing map and elevation sources. The strict command above would reject this trial.
+
+The pilot supplemented preparation with a public Mapterhorn tile, then 184 more for the wider study. These were outside the raw drive fixtures. Their provenance against release 0.0.13 is unverified. Keep these experiments local. For CDN evaluation, start with verified road plans and demand-loaded ranges where the avoided computation justifies their transfer. A complete install of the driven candidate added 100.76 MB before the first start. Avoid distributing the entire halo by default.
+
+### What changed during a drive
+
+* With ADAPTIVE and installation receipts, the server can postpone another incomplete road retry after two identical results and a confirmed skin. The first retry remains prompt. The wait is capped at 120 s and can delay the discovery of late data. Changed results, pending exact work, deck guards and swaps retain their safeguards.
+* With ADAPTIVE, late gas station asphalt can join a pending detailed photo revision. It uses the worker's terrain lattice, preserves holes and removes grass candidates under the new paint. Changes involving height, other pad types, provisional blocks, snow or missing asphalt still need the normal rebuild. If the photo does not arrive, the normal rebuild becomes eligible 15 s after the last pad change.
+
+### Lower Manhattan WorldLab results
+
+Compared with PR head `8c83869` on Linux. Both versions used the same raw fixture, 37 bathymetry inputs, local CIP archive and versions above. Each started with a fresh generated cache and the corresponding pack already installed. Restarted each server on its own cache for visit two. Enabled `BNGE_CIP_` options BATCH, PACKS, DIRECT, OUTPUT, REUSE, PLANS, ADAPTIVE and ELEVATION. Used `tools/worldlab capture 40.7111 -74.0044 --quick --steady --offline --setting maxRamGb=6 --setting viewDistanceKm=3 --drive-at 100 --drive 65 --speed 11 --heading 28 --timeout 255 --extra=--pin=off` with separate cache, output and server paths. All runs prefetched 16/16 LiDAR cells. The 715 m drive is one observation per configuration. Jobs overlapped on a shared host. Some 3DMR models downloaded even with the offline flag. Startup times include these conditions.
+
+| Measure | First, previous | First, candidate | Return, previous | Return, candidate |
+|---|---:|---:|---:|---:|
+| Anchor ready, s | 12.15 | 6.80 | 5.43 | 8.49 |
+| First grading, s | 24.75 | 17.40 | 13.48 | 23.26 |
+| First road message, s | 50.82 | 48.24 | 37.69 | 56.77 |
+| Terrain ready message, s | 118.90 | 137.20 | 117.18 | 125.69 |
+| Moving CPU, s | 208.89 | 130.37 | 198.07 | 199.51 |
+| Moving writes, MB | 166.56 | 120.43 | 119.13 | 125.46 |
+| Session CPU, s | 745.73 | 629.37 | 627.63 | 614.08 |
+| Session writes, MB | 944.80 | 776.41 | 320.65 | 298.76 |
+| Distinct road keys delivered | 22 | 26 | 22 | 34 |
+| Final road progress of 40 | 17 | 21 | 17 | 29 |
+
+Gross process write bytes include cancelled writes and exclude installation. They do not measure SSD wear. CPU sums server processes. Earlier previews did not guarantee earlier full terrain readiness. On return the candidate spent slightly more during movement and had slower initial loading. For the same 22 common road keys the last first delivery moved from 251.82 to 214.78 s on cold start and 252.28 to 176.01 s on return. Nearest return process samples fell from 612.83 to 425.27 CPU s and 317.44 to 254.78 MB. These are cumulative readings including other concurrent work. Road job CPU fell from 270.7 to 204.9 s cold and 279.0 to 257.9 s on return. All traced road tiles were incomplete. No session settled.
+
+After two visits the map mirror shrank from 141.67 to 75.46 MB and loose width files from 72.35 MB to zero. The revisit store fell from 145.45 to 126.69 MB. Compare these directory savings with the larger initial pack. Some joined records cannot be reused until neighbouring stamps match.
+
+The previous first and return visits differed at 75 material samples. Both new visits applied two forecourt updates with photos and skipped full gas station rebuilds. The four shared final blocks matched across both new visits and against the previous return. The earlier cold run still differed from the new cold run at 75 of 4,194,304 samples, including 47 on a block with a different photo. Every shared height grid and normalized road surface matched. Six terrain-only images matched pixel for pixel at 800 × 450. Two full-scene views changed as additional objects streamed in. WorldLab still warned of 45 terrain-edge steps out of 504 points and road height offsets, including nine below-ground findings on the new return versus five previously. The extra roads complicate that comparison. This experiment does not establish surveyed accuracy or BeamNG.drive performance.
