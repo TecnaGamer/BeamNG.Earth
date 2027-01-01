@@ -560,7 +560,6 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     prop_arms = {}          # connector name -> [(fid, spec, unit vector away, point, end, length)] (the props' view)
     road_marks = {}         # fid -> [(node name, x, y)] along the road, start to end
     service_fids = set()    # service/driveway roads: interior points of the road they touch, not real junctions
-    crosswalk_conns = set() # connectors of sidewalk/crosswalk roads: the US stop fallback's crosswalk position
     us_roads = []           # the road tiles' roads (US): junctions.find's painted crosswalks for the shared stop station
     pieces = {}             # fid -> [ground part (k, 2)]: the road tiles' roads (designs._arm_line: an arm's own road)
     ring_cands = []         # the roads the road tiles draw (fid, spec, pts, None): roundabout rings (islands.ring_fids)
@@ -676,11 +675,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     if dl > 1e-6:
                         prop_arms.setdefault("c" + str(con.value[r]), []).append(
                             (fid, rspecs[i], dd / dl, np.array([p[j0][0], p[j0][1], 0.0]), end, L))
-            subclass_i = roads._rule_value(sub, i) if sub is not None else None
-            if subclass_i in CROSSWALK_CONNECTOR_SUBCLASSES and con is not None:
-                for r in con.rows(i):
-                    crosswalk_conns.add("c" + str(con.value[r]))
-            if spec.cls not in DRIVE or subclass_i in SKIP_SUBCLASSES:
+            if spec.cls not in DRIVE or roads._rule_value(sub, i) in SKIP_SUBCLASSES:
                 continue
             if spec.cls not in DENSITY_SKIP and pmax[0] >= cx - density_r and pmin[0] <= cx + density_r and \
                     pmax[1] >= cy - density_r and pmin[1] <= cy + density_r:
@@ -935,7 +930,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                        priorities=priorities, mapped_yields=mapped_yields, road_marks=road_marks,
                        road_service=service_fids,
                        road_edges=[(fid, e[0], e[1], int(e[2])) for fid, e in zip(edge_fids, edges)],
-                       crosswalk_conns=crosswalk_conns, crosswalks=us_crosswalks)
+                       crosswalks=us_crosswalks)
     if yields:
         _give_way(edges, approaches, yields)
     if priorities:
@@ -1153,7 +1148,6 @@ STOP_BACK_M = 2.0           # the stop point: this far before the junction's wid
 # apart: Fells Point): no stop or signal on it. A car that had stopped at the first node met the next one's stop
 # line behind it and waited forever (in game 2026-10-14, a queue of four at an all-way stop).
 SHORT_APPROACH_M = 15.0
-CROSSWALK_CONNECTOR_SUBCLASSES = {"sidewalk", "crosswalk", "cycle_crossing"}
 
 
 def _de_context(frame, feats_list, urban_fn, left_hand, routes, priority):
@@ -1308,7 +1302,7 @@ def _mapped_give_way(edges, approaches, mapped_yields):
 
 def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), signals=None, country=None, priority=None,
              decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None, mapped_yields=None,
-             road_marks=None, road_edges=(), road_service=(), crosswalk_conns=(), crosswalks=None):
+             road_marks=None, road_edges=(), road_service=(), crosswalks=None):
     """[{"j": junction node, "kind": "signal" | "stop", "app": [[approach node, x, y, z, dir x, dir y, phase, prop x,
     prop y, prop z, prop yaw, left shape?]]}] of the urban junctions furniture.junction_controls controls, decided on the arms
     the road tiles' props see (arms) and built for the graph's approaches into them (approaches): per incoming
@@ -1344,7 +1338,6 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
         road_marks, road_edges = {}, ()
     road_marks = road_marks or {}
     road_service = set(road_service or ())
-    crosswalk_conns = set(crosswalk_conns or ()) if str(country or "").upper() == "US" else set()
     mark_xy = {}
     for ms in road_marks.values():
         for nm, x, y in ms:
@@ -1501,11 +1494,6 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             if str(country or "").upper() == "US" and what == furniture.G_STOP:
                 mapped_s = furniture.us_mapped_stop_s(farms[name], arm, priority)
                 cw_edge = furniture.us_crosswalk_edge(arm, crosswalks) if crosswalks else None
-                if cw_edge is None and str(nb).startswith("c") and nb in crosswalk_conns \
-                        and not real_road_junction(nb, fid):
-                    d_nb = math.hypot(nodes[nb][0] - jx, nodes[nb][1] - jy)
-                    if d_nb < SHORT_APPROACH_M:
-                        cw_edge = d_nb
                 S = furniture.us_stop_station(wide, mapped_s, cw_edge)
                 station = furniture.us_stop_ai_station(S, cw_edge)
             else:

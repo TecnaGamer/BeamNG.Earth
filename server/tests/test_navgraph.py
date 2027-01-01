@@ -929,32 +929,35 @@ class SignalsTest(unittest.TestCase):
         self.assertGreater(old_dist - width / 2, 1.0, "fixture: the old junction-ray stop is off the bent pavement")
         self.assertTrue(sg.get("calibrated"))
 
-    def test_us_stop_crosswalk_connector_fallback_keeps_stop_before_crosswalk(self):
-        """No mapped stop, a sidewalk/crosswalk connector 6 m before cJ (subclass sidewalk, the connector PR #1794
-        finds): the fallback crosswalk station puts the line 1.2 m before it and the AI point 2.7 m farther back, so
-        the stop point stays on the driver's side of the crosswalk (base: edge + 2.0, inside the crosswalk zone)."""
-        roads = [
-            dict(fid="id000", cls="primary", pts=[(-60.0, 0.0), (0.0, 0.0)], cons=[("W", "start"), ("J", "end")]),
-            dict(fid="id001", cls="primary", pts=[(0.0, 0.0), (60.0, 0.0)], cons=[("J", "start"), ("E", "end")]),
-            dict(fid="id002", cls="residential", pts=[(0.0, -60.0), (0.0, 0.0)],
-                 cons=[("SFAR", "start"), ("CROSS", 54.0 / 60.0), ("J", "end")]),
-            dict(fid="id003", cls="residential", subclass="sidewalk", pts=[(30.0, -6.0), (0.0, -6.0)],
-                 cons=[("SWFAR", "start"), ("CROSS", "end")]),
-        ]
-        g = _fixture_graph(roads)
-        sg = next(s for s in g["signals"] if s["j"] == "cJ")
-        app = sg["app"][0]
-        q = np.asarray(app[1:3], float)
-        jxy = np.asarray(g["nodes"]["cJ"][:2], float)
-        cxy = np.asarray(g["nodes"]["cCROSS"][:2], float)
-        cdist = float(np.hypot(*(cxy - jxy)))
-        qdist = float(np.hypot(*(q - jxy)))
-        self.assertGreater(qdist, cdist + 1.2 + 2.0,
-                           msg="stop point beyond the crosswalk connector: line 1.2 m before it plus the front offset")
-        self.assertAlmostEqual(float((q - jxy) @ np.asarray([0.0, -1.0])), cdist + 1.2 + 2.7, delta=0.08)
-        edge = {app[0], "cCROSS"}
-        self.assertIn(edge, [{e[0], e[1]} for e in g["edges"]])
-        self.assertEqual(_closest_edge(g, q, np.asarray(app[4:6], float))[1], edge)
+    def test_us_stop_ignores_a_sidewalk_connector_without_a_painted_crosswalk(self):
+        """A sidewalk's connector on the approach, no crosswalk painted there and no mapped stop: the sign and the line
+        cannot know of it, so the AI stop keeps to their station too (4.5 m from the edge, and 2.7 m behind it)."""
+        import furniture
+        for dist in (6.0, 12.0):
+            with self.subTest(connector_m=dist):
+                roads = [
+                    dict(fid="id000", cls="primary", pts=[(-60.0, 0.0), (0.0, 0.0)],
+                         cons=[("W", "start"), ("J", "end")]),
+                    dict(fid="id001", cls="primary", pts=[(0.0, 0.0), (60.0, 0.0)],
+                         cons=[("J", "start"), ("E", "end")]),
+                    dict(fid="id002", cls="residential", pts=[(0.0, -60.0), (0.0, 0.0)],
+                         cons=[("SFAR", "start"), ("CROSS", (60.0 - dist) / 60.0), ("J", "end")]),
+                    dict(fid="id003", cls="residential", subclass="sidewalk", pts=[(30.0, -dist), (0.0, -dist)],
+                         cons=[("SWFAR", "start"), ("CROSS", "end")]),
+                ]
+                seen = []
+                real = furniture.us_stop_station
+
+                def station(wide, mapped_s=None, crosswalk_edge=None):
+                    seen.append((wide, mapped_s, crosswalk_edge))
+                    return real(wide, mapped_s, crosswalk_edge)
+                with mock.patch.object(furniture, "us_stop_station", station):
+                    g = _fixture_graph(roads)
+                app = next(s for s in g["signals"] if s["j"] == "cJ")["app"][0]
+                self.assertEqual([s[1:] for s in seen], [(None, None)], "no mapped stop, no painted crosswalk")
+                q = np.asarray(app[1:3], float) - np.asarray(g["nodes"]["cJ"][:2], float)
+                self.assertAlmostEqual(-float(q[1]), seen[0][0] + furniture.US_STOP_DEFAULT_M
+                                       + furniture.US_STOP_AI_OFFSET_M, delta=0.08)
 
     def _anaheim_790(self):
         return [

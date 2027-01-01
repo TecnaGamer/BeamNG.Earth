@@ -94,13 +94,13 @@ On a street that bends near the junction, both the sign and the AI stop follow t
 polyline: `furniture.arm_station_pose` walks the arm's road piece to the station by arc length, and the kerb-side
 offset (`spec.width / 2` for the sign search, `spec.width / 4` for the AI) is taken from the local tangent there; the
 sign's yaw also turns to that tangent. Straight approaches keep the old junction-ray result exactly (the straight
-case returns the junction point + arm unit vector * station). The line itself stays on the painted crosswalk/stop-line
-geometry from `junctions.find`.
+case returns the junction point + arm unit vector * station). The line goes with them: `furniture.us_align_stop_lines`
+moves the stop line `junctions.find` painted to the same station, and on a bend turns it square to the street there.
 `furniture.painted_crosswalks` calls `junctions.find` once for the road list the road tiles draw, so the line, sign
 and AI use the same painted crosswalk geometry: `roads.build_tile` computes the stations from its crosswalk and
 priority rows and passes them to `furniture.place`; `navgraph.build` derives the same painted crosswalks itself and
-passes them to `_signals` (the sidewalk/crosswalk connector from PR #1794 remains only the fallback when no painted
-crosswalk is present). A crosswalk (or stop line) only belongs to a junction when it is on that junction's half of the
+passes them to `_signals`. A sidewalk's connector on the approach with no painted crosswalk moves nothing: the sign and
+the line could not follow it. A crosswalk (or stop line) only belongs to a junction when it is on that junction's half of the
 road piece (`furniture._along_arm`), so a crosswalk at the other end of a short street does not move this end's line,
 sign or car; and `roads.build_tile` passes its road-near box to `furniture.us_stop_stations`, so a tile does not
 compute a station from a partial set of arms for a junction outside that box (the road tiles and navgraph then agree on

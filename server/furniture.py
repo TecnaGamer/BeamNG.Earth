@@ -813,11 +813,25 @@ def us_stop_stations(roads, signals=None, country=None, priority=None, crosswalk
     return out
 
 
-def us_align_stop_lines(crosswalks, roads, stations):
+def _line_on_bend(a, b, width, u, pose, left_hand=False):
+    """(a, b) xy of a stop line on a bending arm at pose (arm_station_pose at its station): square to the street there,
+    its own length, the outer end 0.3 m inside the edge on the side coming in, as junctions.find draws it on a straight
+    arm (a line across the whole road stays in the middle). a -> b keeps its direction across the arm."""
+    at, t = pose
+    span = b - a
+    h = float(dnp.hypot(*span)) / 2
+    side = np.array([-t[1], t[0]]) * (-1 if left_hand else 1)           # the incoming side: right of -t
+    mid = at + side * max(0.0, width / 2 - 0.3 - h)
+    flip = 1.0 if float(span[0] * -u[1] + span[1] * u[0]) * (-1 if left_hand else 1) >= 0 else -1.0
+    return mid - side * (h * flip), mid + side * (h * flip)
+
+
+def us_align_stop_lines(crosswalks, roads, stations, left_hand=False):
     """(crosswalks, stats): move the existing stop-line rows (cw['stop']) on US stop arms to their station S.
 
     Phase 1 moves lines only: no line is added where none exists. A second line on the same US stop arm is dropped
-    (BNE_NODE_MARKINGS on and off must leave at most one). Other rows and other countries are untouched."""
+    (BNE_NODE_MARKINGS on and off must leave at most one). Other rows and other countries are untouched. On an arm
+    that bends near the junction the line follows the street's centreline, as the sign and the AI stop do."""
     stats = {"moved": 0, "unchanged": 0, "dropped": 0}
     if not stations:
         return list(crosswalks), stats
@@ -829,6 +843,7 @@ def us_align_stop_lines(crosswalks, roads, stations):
                 arms.append((k, arm, float(stations[k])))
     if not arms:
         return list(crosswalks), stats
+    arm_lines = _road_arm_lines(roads)
     seen, out = set(), []
     for cw in crosswalks:
         if not cw.get("stop"):
@@ -858,8 +873,15 @@ def us_align_stop_lines(crosswalks, roads, stations):
         b = np.asarray(cw["b"], np.float64).copy()
         u = np.asarray(arm[2], np.float64)[:2]
         delta = S - along
-        a[:2] += u * delta
-        b[:2] += u * delta
+        p = np.asarray(arm[3], np.float64)[:2]
+        pose = arm_station_pose(arm_line_for(arm, arm_lines), S, u, p)
+        if pose is None or float(dnp.hypot(*(pose[0] - (p + u * S)))) < 1e-6:       # (a straight arm: along its ray)
+            a[:2] += u * delta
+            b[:2] += u * delta
+        else:
+            a0 = a[:2].copy()
+            a[:2], b[:2] = _line_on_bend(a[:2], b[:2], arm[1].width, u, pose, left_hand)
+            delta = float(dnp.hypot(*(a[:2] - a0)))
         if abs(delta) > 1e-6:
             stats["moved"] += 1
         else:
