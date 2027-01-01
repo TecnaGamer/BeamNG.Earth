@@ -9,7 +9,8 @@
 //! - an end inside the hill (joined to another part that is covered there) has no mouth: its piece stays as it is;
 //! - one joined to a part that lies open there is as without the lid, whatever the tunnel's length;
 //! - a low tunnel that is short itself takes the lid's height all along, no more than its own ground has room for: one
-//!   tube, its mouth at its end, the road held;
+//!   tube, its mouth at its end, the road held. One whose tube goes on inside the hill at its other end (a slip road's last
+//!   metres out of a long tunnel) is not short;
 //! - any other tunnel is there as without the lid: open where it was open, the tube's kind where not.
 //!
 //! A piece without length (the first sample alone) is no section at any end.
@@ -54,7 +55,10 @@ fn end_lids(kinds: &mut [i64], lows: &mut [f64], bare: &[bool], s: &[f64], room:
             while a > 0 && kinds[a - 1] != 0 { a -= 1; }
             while b < n && kinds[b] != 0 { b += 1; }
             let (s0, s1) = (s[a.saturating_sub(1)], s[b - 1]);
-            if !joined[at_end as usize] && s1 - s0 <= z.short && kinds[a..b].iter().all(|&k| k == 1) {
+            // (a slip road of 12 m up from a fork in a tunnel: one low tube all along, its floor stood across the lanes of the
+            // through road beside it, up to 2.7 m high, where its last metres in the open had not)
+            let goes_on = (a == 0 && inside[0]) || (b == n && inside[1]);
+            if !joined[at_end as usize] && !goes_on && s1 - s0 <= z.short && kinds[a..b].iter().all(|&k| k == 1) {
                 // (the smallest lid; and where the tunnel is covered anyway its own ground: a higher tube stood up to
                 // 2.9 m out of it; not at its mouths, where the ground rises over it, unless there is nothing else, or one
                 // bank made all of it low. NaN: no part of either)
@@ -155,6 +159,28 @@ mod tests {
             l[..2].fill(4.5);
             end_lids(&mut k, &mut l, &bare, &s, &vec![6.0; n], [false; 2], [true, false], &Z);
             assert_eq!(&k[..3], &[0, 0, 1]);
+            assert!(l.iter().all(|v| v.is_nan()));
+        }
+    }
+
+    /// A slip road's last metres out of a longer tunnel: its other end lies inside the hill, so its mouth stays as without the lid.
+    #[test]
+    fn a_short_end_of_a_long_tunnel_is_no_short_tunnel() {
+        for at_end in [true, false] {
+            let n = 14;
+            let s: Vec<f64> = (0..n).map(|i| 0.95 * i as f64).collect();
+            let mut bare = vec![false; n];
+            bare[12..].fill(true);
+            let (mut k, mut l) = (vec![1; n], vec![N; n]);
+            l[12..].fill(4.5);
+            if !at_end {
+                bare.reverse();
+                l.reverse();
+            }
+            let joined = [at_end, !at_end];
+            end_lids(&mut k, &mut l, &bare, &s, &vec![6.0; n], joined, joined, &Z);
+            let want: Vec<i64> = bare.iter().map(|&b| !b as i64).collect();
+            assert_eq!(k, want);
             assert!(l.iter().all(|v| v.is_nan()));
         }
     }
