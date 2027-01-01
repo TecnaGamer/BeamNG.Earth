@@ -1664,6 +1664,9 @@ pub fn blend(squares: &BTreeMap<(i64, i64), &Square>, q: P2, t: Option<P2>, feat
 
 pub struct PinRaw { pub feat: String, pub pts: Vec<P2>, pub tan: Vec<P2>, pub w: Vec<f64>, pub share: Vec<f64>, pub half: f64,
                    pub hand: Vec<f64>, pub low: Vec<f64>, pub fill: Vec<f64>,
+                   // (the hand-over weight where the line is a lower road too: hand is 0 there, the ground beside its own deck's
+                   // end is still its own while it digs nothing, pins_near's hold; 0 where hand has it)
+                   pub onto: Vec<f64>,
                    // (637, T1 r5) the same line with any of its stroke's tunnels left off the record (TunnelProfiles' legacy
                    // solve: under water, a record fallback), each tunnel on its own (legacy_weights): the weight before any
                    // tunnel fade (wf), the distance along to the nearest low that is not one of the record's mouths nor a
@@ -1847,7 +1850,7 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                     // (T1: the record's floor is this profile: the approach takes it right up to the portal, no fade)
                     let wt_leg = if dt.is_finite() { smooth(dt / TUNNEL_FADE_M) } else { 1.0 };
                     let wt = if sqr.tunnels { 1.0 } else { wt_leg };
-                    let c = cur.get_or_insert_with(|| PinRaw { feat: feat.clone(), pts: Vec::new(), tan: Vec::new(), w: Vec::new(), share: Vec::new(), half: 0.0, hand: Vec::new(), low: Vec::new(), fill: Vec::new(),
+                    let c = cur.get_or_insert_with(|| PinRaw { feat: feat.clone(), pts: Vec::new(), tan: Vec::new(), w: Vec::new(), share: Vec::new(), half: 0.0, hand: Vec::new(), low: Vec::new(), fill: Vec::new(), onto: Vec::new(),
                                                                wf: Vec::new(), dbase: Vec::new(), hand_m: st.hand_m, qs: qs.clone(),
                                                                kcs: if !sqr.tunnels { Vec::new() } else { st.kcases.iter().map(|c| { let mut q: Vec<usize> = c.ends().into_iter().map(&qi).collect(); q.sort(); q.dedup(); PinCase { case: c.clone(), q, kw: Vec::new() } }).collect() },
                                                                tuns: if !sqr.tunnels || st.tq.len() != tunnels.len() { Vec::new() } else { st.tq.iter().map(|q| PinTun { dist: f64::INFINITY, face: 0, q: [qi(&q[0]), qi(&q[1])], dt: Vec::new(), dm: [Vec::new(), Vec::new()], dx: [Vec::new(), Vec::new()] }).collect() } });
@@ -1856,6 +1859,7 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                     // deck end at a tunnel's mouth (keep), the record's mouths' own whatever is near)
                     let lw = low_w(s);
                     c.hand.push(if lw > 0.0 { 0.0 } else { hand_w(s) });
+                    c.onto.push(if lw > 0.0 { hand_w(s) } else { 0.0 });
                     c.low.push(if lw > 0.0 { st.dig_w(s) } else { 0.0 });
                     c.fill.push(st.fill_w(s));
                     // (each tunnel range on the stroke: its distances, and the line's nearest end of it, first of the nearest

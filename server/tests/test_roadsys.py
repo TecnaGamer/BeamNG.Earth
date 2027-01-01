@@ -2588,16 +2588,33 @@ class SquarePinsTest(unittest.TestCase):
         return env, (lat0, lon0, fid, frame, sq)
 
     def test_square_pins_are_the_plain_lines(self):
-        """The plain line: 10 items, no extra (no tunnel ranges, no keep cases), nothing raised (fill), and no
+        """The plain line: 11 items, no extra (no tunnel ranges, no keep cases), nothing raised (fill), and no
         exception (551fccf91 read an unbound keeps here: 62 of 65 gate places graded without pins)."""
         import roadsys
         env, (lat0, lon0, fid, frame, sq) = self._square_env()
         with env():
             got = roadsys._square_pins(fid, frame, sq, None, None)
         self.assertEqual(len(got), 1)
-        self.assertEqual(len(got[0]), 10)
+        self.assertEqual(len(got[0]), 11)
         np.testing.assert_allclose(got[0][8], [0.2, 0.2])
         np.testing.assert_allclose(got[0][9], [0.0, 0.0])
+        np.testing.assert_allclose(got[0][10], [0.0, 0.0])
+
+    def test_a_deck_end_under_other_decks_has_its_say(self):
+        """A road onto its own deck that passes under other decks too (low 0.2) carries that on its own line, weight and
+        all (profile_pin_field's qhold): a target a centimetre off its ground is still its ground's. Without it the
+        street dug beside a deck's end near Pittsburgh ran 0.8 m deep across the lanes."""
+        import roadsys
+        env, (lat0, lon0, fid, frame, sq) = self._square_env()
+        with env():
+            kind = type(roadsys.square(fid, frame, sq))
+            with mock.patch.object(kind, "ontos", lambda q: [np.array([1.0, 0.25]) for _ in q.pins()], create=True):
+                got = roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+                                        lambda a, b: np.full(np.shape(a), 0.05))
+        self.assertEqual(len(got), 1)
+        np.testing.assert_allclose(got[0][2], [-0.01, -0.01])
+        np.testing.assert_allclose(got[0][5], [1.0, 1.0])
+        np.testing.assert_allclose(got[0][8], [1.0, 0.5])
 
     def test_pins_near_through_the_squares(self):
         """pins_near over _square_pins for real: the line's own low (0.2 against a 5 m today: dz -1), no other
@@ -2772,7 +2789,7 @@ class SquarePinsTest(unittest.TestCase):
             xy = np.array([x, y], np.float64).T + [x0, y0]
             la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
             one = np.ones(len(xy))
-            return (xy, np.asarray(la), np.asarray(lo), z * one, 4.0, one, one, 0.0 * one, 0.0 * one, fill * one)
+            return (xy, np.asarray(la), np.asarray(lo), z * one, 4.0, one, one, 0.0 * one, 0.0 * one, fill * one, 0.0 * one)
         ramp = line([0.0, 50.0, 100.0], [0.0, 0.0, 0.0], 13.0, 1.0)
         beside = line([-50.0, 50.0, 150.0], [11.0, 11.0, 11.0], 10.0, 0.0)
         across = line([50.0, 50.0], [4.0, 60.0], 10.0, 0.0)
@@ -2817,7 +2834,7 @@ class SquarePinsTest(unittest.TestCase):
             xy = np.column_stack((x + x0, np.full(len(x), y + y0)))
             la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
             one = np.ones(len(x))
-            return (xy, np.asarray(la), np.asarray(lo), z * one, half, one, one, 0.0 * one, low * one, fill * one)
+            return (xy, np.asarray(la), np.asarray(lo), z * one, half, one, one, 0.0 * one, low * one, fill * one, 0.0 * one)
         lines = [line(0.0, 8.0, 5.0, 1.0, 0.0), line(16.0, np.where(x > 120.0, 12.0, 10.0), 8.0, 0.0, 1.0)]
         n = np.arange(-4.0, 24.0, 2.0) + y0
         e = np.full(len(n), x0)

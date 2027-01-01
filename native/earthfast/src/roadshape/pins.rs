@@ -54,7 +54,8 @@ pub struct Pin {
     pub sh: Vec<f64>,       // (its share along it: 1 at its abutment, less away from it, 523)
     pub half: f64,
     pub flat: Vec<f64>,     // (per knot, or empty: 0) 1 where the ground takes the road's height over its whole width
-    pub hold: Vec<f64>,     // (per knot, or empty: 0) 1 where the road runs onto its own deck: no other road's dig there
+    pub hold: Vec<f64>,     // (per knot, or empty: 0) 1 where the road runs onto its own deck: no other road's dig there (a line
+                            // of weight 0); on a line with a weight of its own: it has its say there however little it changes
     pub lo: [f64; 2],
     pub hi: [f64; 2],
 }
@@ -107,7 +108,7 @@ impl<'a> Lines<'a> {
                 b
             }).collect()
         }).collect();
-        let holds = (0..pins.len()).filter(|&i| !pins[i].hold.is_empty()).collect();
+        let holds = (0..pins.len()).filter(|&i| !pins[i].hold.is_empty() && !pins[i].w.iter().any(|&w| w > 0.0)).collect();
         let changes = pins.iter().map(changing).collect();
         Lines { pins, boxes, holds, changes, apart: RefCell::default(), ends: RefCell::default() }
     }
@@ -142,7 +143,8 @@ impl<'a> Lines<'a> {
 }
 
 /// Per knot how far (0 - 1) the line changes its ground near it: its change there or the nearest one along it (not by its
-/// fade, which counts by itself).
+/// fade, which counts by itself). In full where it runs onto its own deck (hold): a target 1 cm under its ground instead of
+/// 2 cm took its say away, and the street dug beside it had its slope 0.8 m deep across the end of its deck.
 fn changing(q: &Pin) -> Vec<f64> {
     let mut c: Vec<f64> = q.dz.iter().map(|d| (d.abs() / UNCHANGED_M).min(1.0)).collect();
     let step = |a: usize, b: usize| {
@@ -151,6 +153,7 @@ fn changing(q: &Pin) -> Vec<f64> {
     };
     for j in 1..c.len() { c[j] = c[j].max(c[j - 1] - step(j - 1, j)); }
     for j in (1..c.len()).rev() { c[j - 1] = c[j - 1].max(c[j] - step(j - 1, j)); }
+    for (v, h) in c.iter_mut().zip(&q.hold) { *v = v.max(h.max(0.0).min(1.0)); }
     c
 }
 
@@ -714,6 +717,25 @@ mod tests {
         // (a raise is no dig: left)
         let up = two([0.0, -50.0], [0.0, 50.0], 2.0, 1.0, 5.0);
         assert!(at(8.0, 0.0, &[up, over(0.0)]) > 1.0);
+    }
+
+    /// A road onto its own deck that lies under other decks too has a target of its own there, a centimetre or two off its
+    /// ground: its surface stays whole beside a street dug next to it, whichever side of UNCHANGED_M that target falls.
+    #[test]
+    fn a_road_onto_its_deck_keeps_its_say_whatever_its_own_centimetre() {
+        let line = |a: [f64; 2], b: [f64; 2], dz: f64, half: f64| pin(vec![a, b], vec![dz; 2], vec![10.0; 2], vec![1.0; 2], vec![1.0; 2], half);
+        let at = |x: f64, y: f64, dz: f64, hold: f64| {
+            let road = Pin { hold: vec![hold; 2], ..line([5.0, 0.0], [60.0, 0.0], dz, 5.2) };
+            field_core(&[[x, y]], &[10.0], &[line([0.0, -50.0], [0.0, 50.0], -0.8, 3.6), road], &PRM)[0]
+        };
+        for (x, y) in [(6.0, 0.0), (6.5, 2.0), (7.0, -2.0), (9.0, 0.0)] {
+            let whole = at(x, y, -0.02, 0.0);
+            assert!(at(x, y, -0.005, 0.0) < whole - 0.1, "{x} {y}: without it the street's slope");
+            for dz in [0.0, -0.005, -0.01, -0.019] { let v = at(x, y, dz, 1.0); assert!((v - whole).abs() < 0.03, "{x} {y} {dz}: {v} {whole}"); }
+            // (past that limit, and far from the street, it is the same line as without)
+            assert_eq!(at(x, y, -0.03, 1.0), at(x, y, -0.03, 0.0));
+        }
+        assert!((at(0.0, 0.0, -0.01, 1.0) + 0.8).abs() < 0.05, "the street itself");
     }
 
     #[test]

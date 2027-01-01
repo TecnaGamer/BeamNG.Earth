@@ -386,6 +386,12 @@ impl RoadsysSquare {
         roadsys::square::pins(&self.sq).into_iter().map(|p| PyArray1::from_vec(py, p.fill)).collect()
     }
 
+    /// Per line of pins(), in its order, how near (0..1, per point) the end of its own deck is where it also passes under
+    /// another one (square.rs onto: hand is 0 there).
+    fn ontos<'py>(&self, py: Python<'py>) -> Vec<Bound<'py, PyArray1<f64>>> {
+        roadsys::square::pins(&self.sq).into_iter().map(|p| PyArray1::from_vec(py, p.onto)).collect()
+    }
+
     /// How far (0..1) the ground at each point (n, 2) is raised to the profile of a road running along its tangent.
     fn fill_at<'py>(&self, py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, tans: PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
         let (p, t) = (pts.as_array(), tans.as_array());
