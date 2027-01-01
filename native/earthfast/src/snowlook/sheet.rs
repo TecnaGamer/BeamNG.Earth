@@ -61,11 +61,14 @@ impl SnowLook {
         if a <= 0.0 {
             return (ice, 0.0, WINTER_WATER);    // (frozen, its snow too thin to be drawn)
         }
-        let hide = a * self.opacity(q.d) * ice;
-        let dim = 1.0 - p.open_dark * (1.0 - ice) * q.c.min(1.0);
+        // (the open look and the all frozen one, and evenly between them with the ice, as apply_core's)
+        let (hide, open) = (a * self.opacity(q.d), 1.0 - p.open_dark * q.c.min(1.0));
         let lum = (LUM.0 * WINTER_WATER[0] + LUM.1 * WINTER_WATER[1] + LUM.2 * WINTER_WATER[2]) / 255.0;
-        let (colour, sh) = (p.snow_colour(q.g.clamp(0.0, 3.0)), p.snow_shade(lum, ice));
-        (ice, hide, [0usize, 1, 2].map(|ch| (WINTER_WATER[ch] + (colour[ch] * sh - WINTER_WATER[ch]) * hide) * dim))
+        let (colour, sh) = (p.snow_colour(q.g.clamp(0.0, 3.0)), p.snow_shade(lum, 1.0));
+        (ice, hide * ice, [0usize, 1, 2].map(|ch| {
+            let (wet, iced) = (WINTER_WATER[ch] * open, WINTER_WATER[ch] + (colour[ch] * sh - WINTER_WATER[ch]) * hide);
+            wet + (iced - wet) * ice
+        }))
     }
 
     /// Each tile's sheet (r, g, b, 255), or zeros (it stays water), from its per_tile points.
