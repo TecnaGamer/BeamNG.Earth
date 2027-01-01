@@ -61,7 +61,7 @@ pub const TUNNEL_RAMP: u8 = 8;
 /// open cut and is eased again (Porte Maillot: the last 4 m alone made a 24 % grade 26 %).
 pub const TUNNEL_MOUTH: u8 = 16;
 /// m a road lies over another at a tunnel's mouth, at the least, to be the road over that tunnel: the lowest tube
-/// (roads.TUNNEL_LOW_H, 3.6 m) and the soil on it (roads.TUNNEL_SOIL_M, 1 m). Whole from 1 m more.
+/// (roads.TUNNEL_LOW_H, 3.6 m) and the soil on it (roads.TUNNEL_SOIL_M, 1 m). In part from TUBE_FADE_M less.
 const TUBE_UNDER_M: f64 = 4.6;
 /// m past its painted edge over which a road beside a cutting under it takes the side ease onto that road's ground again.
 const LANES_FADE_M: f64 = 2.0;
@@ -71,8 +71,7 @@ const RAMP_FADE_M: f64 = 0.5;
 /// m under TUBE_UNDER_M over which that fades in (over_tube).
 const TUBE_FADE_M: f64 = 1.0;
 
-/// How much a road dz m over a tunnel's floor lies over that tunnel: whole from TUBE_UNDER_M, the least room a tube has, and
-/// not at all TUBE_FADE_M lower.
+/// How much a road dz m over a tunnel's floor lies over that tunnel: whole from TUBE_UNDER_M, not at all from TUBE_FADE_M less.
 #[inline(always)]
 fn over_tube(dz: f64) -> f64 {
     smooth((dz - TUBE_UNDER_M) / TUBE_FADE_M + 1.0)
@@ -177,6 +176,8 @@ pub struct Pt {
     cdeep: f64, carz: f64, carid: i64,
     // the same of the tunnel mouths' plans (TUNNEL_MOUTH) alone, until between() joins the two
     mdeep: f64, mz: f64, mid: i64,
+    // how much of the mouth's claim to the point is left where carid's street lies over its tube only in part (between())
+    mleft: f64,
     // the direction of carid's road there, whether hid's is a tunnel's open section (TUNNEL_RAMP), and how much carid's street,
     // running along over that section, keeps the point from it (between())
     cdx: f64, cdy: f64, hramp: bool, keeps: f64,
@@ -224,7 +225,7 @@ impl Pt {
         Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
-            mdeep: 0.0, mz: f64::NAN, mid: -1, cdx: 0.0, cdy: 0.0, hramp: false, keeps: 0.0,
+            mdeep: 0.0, mz: f64::NAN, mid: -1, mleft: 0.0, cdx: 0.0, cdy: 0.0, hramp: false, keeps: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
             h2deep: f64::INFINITY, h2id: -1, h2z: f64::NAN, h2yield: 0.0, h2dx: 0.0, h2dy: 0.0, h2open: false,
             hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, mouth: 0.0, rampz: f64::NAN, ramprk: -1, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
@@ -236,9 +237,15 @@ impl Pt {
     /// Between the passes: a cutting's top raises the ground the blend starts from (sharp: any cut among the segments)
     #[inline(always)]
     fn between(&mut self, sharp: bool) {
-        // (a tunnel's floor behind its mouth is no carriageway on the ground where a road lies over the tube: over_tube)
-        if self.mid >= 0 && (self.mdeep < self.cdeep || self.carz.is_nan()) && !(self.carid >= 0 && over_tube(self.carz - self.mz) > 0.0) {
-            (self.cdeep, self.carz, self.carid) = (self.mdeep, self.mz, self.mid);
+        // (a tunnel's floor behind its mouth is no carriageway on the ground where a road lies over the tube: over_tube. Over
+        // it in part, the point is either's in that measure: one of them whole was a step of 1.4 m in the lanes at 3.6 m)
+        if self.mid >= 0 && (self.mdeep < self.cdeep || self.carz.is_nan()) {
+            let on = if self.carid >= 0 { over_tube(self.carz - self.mz) } else { 0.0 };
+            if on > 0.0 {
+                self.mleft = 1.0 - on;
+            } else {
+                (self.cdeep, self.carz, self.carid) = (self.mdeep, self.mz, self.mid);
+            }
         }
         // (a street along the top of a tunnel's open section, its edge over the section's: a wall between them, each keeps what
         // lies deeper in it)
@@ -688,44 +695,51 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     // 2026-11-01)
     let ramp = p.yield_ramp.max(1e-6);
     let apart = |dz: f64| smooth((dz.abs() - p.wall_cut + ramp) / ramp);
-    let mut yf = 0.0f64;
-    if st.carid >= 0 && st.carid != g.rid {
-        yf = apart(target - st.carz);
-    }
-    // (a cutting's band: another road's alone; a pass road's legs (grading.LEG_RID_SHIFT: the same road) blend over
-    // each other's bands, the ground between them a slope: giving way there drew a 5 m step along the band's edge,
-    // which notches at every vertex: spikes between a hairpin's legs, the user's report 2026-11-01. On each other's
-    // lanes they still give way, above)
-    if st.bid >= 0 && st.bid & LEG_ROAD_MASK != g.rid & LEG_ROAD_MASK {
-        yf = yf.max(apart(target - st.bz));
-    }
-    // (two carriageways overlapping in plan at other levels, a wall between them: the point is the road's whose
-    // carriageway it lies deeper in. This one gives way from where the point lies yield_ramp deeper in the other's
-    // than in its own (st.cdeep: the deepest's d - rh, negative inside), not only past its own edge: Vienna's S1 east
-    // carriageway in its trench rose 1.6 m where a 14 m bank ramp's carriageway reached 1.5 m over its lanes, GitHub
-    // #1083, Rautenweg)
-    // (only a higher road over a lower one's lanes: a road in its cutting is not raised by a bank road's, the bank
-    // road's edge may still come down to it; at most OVERLAP_YIELD_M: only a carriageway's edge strip gives way so, two
-    // crossing deep into each other (one that should be a bridge) still blend, a wall across the lanes there was worse,
-    // Porte Maillot's Voie AX; none past a road's end, over a deck, whose own rules hold there, GitHub #909)
-    let over = if st.carid >= 0 && st.carid != g.rid && target > st.carz && q.past <= 1e-6 {
-        (-st.cdeep).clamp(0.0, OVERLAP_YIELD_M)
-    } else {
-        0.0
+    // (to the carriageway carid's, its height carz there, the point cdeep past its edge: negative inside)
+    let to_lanes = |cdeep: f64, carz: f64, carid: i64| {
+        let mut yf = 0.0f64;
+        if carid >= 0 && carid != g.rid {
+            yf = apart(target - carz);
+        }
+        // (a cutting's band: another road's alone; a pass road's legs (grading.LEG_RID_SHIFT: the same road) blend over
+        // each other's bands, the ground between them a slope: giving way there drew a 5 m step along the band's edge,
+        // which notches at every vertex: spikes between a hairpin's legs, the user's report 2026-11-01. On each other's
+        // lanes they still give way, above)
+        if st.bid >= 0 && st.bid & LEG_ROAD_MASK != g.rid & LEG_ROAD_MASK {
+            yf = yf.max(apart(target - st.bz));
+        }
+        // (two carriageways overlapping in plan at other levels, a wall between them: the point is the road's whose
+        // carriageway it lies deeper in. This one gives way from where the point lies yield_ramp deeper in the other's
+        // than in its own (cdeep: the deepest's d - rh, negative inside), not only past its own edge: Vienna's S1 east
+        // carriageway in its trench rose 1.6 m where a 14 m bank ramp's carriageway reached 1.5 m over its lanes, GitHub
+        // #1083, Rautenweg)
+        // (only a higher road over a lower one's lanes: a road in its cutting is not raised by a bank road's, the bank
+        // road's edge may still come down to it; at most OVERLAP_YIELD_M: only a carriageway's edge strip gives way so, two
+        // crossing deep into each other (one that should be a bridge) still blend, a wall across the lanes there was worse,
+        // Porte Maillot's Voie AX; none past a road's end, over a deck, whose own rules hold there, GitHub #909)
+        let over = if carid >= 0 && carid != g.rid && target > carz && q.past <= 1e-6 {
+            (-cdeep).clamp(0.0, OVERLAP_YIELD_M)
+        } else {
+            0.0
+        };
+        // (nor is a lower road's carriageway what its round end reaches past where it ends: a trench ending at its tunnel 5 m
+        // from the street over it took that street 0.4 m down at its bridge's end, half the trench's width off, GitHub #1753.
+        // Of every piece of it that reaches there, or a short last piece leaves the one behind it pulling, #1292; at a bend
+        // the road goes on, and beside its other pieces it is a carriageway, #1371. Only right at the bridge's end, where the
+        // trench goes on as the tunnel under the deck: further along its side the street's edge has to come down to it, held
+        // up there it stood 6 m sheer over it, Porte Maillot)
+        let over = if carid >= 0 && carid != g.rid && target < carz && !g.abut && st.aid == carid && st.aend < TRENCH_END_M {
+            let past = smooth(past_end(st, g.rid) / ramp) * smooth(TRENCH_END_M - st.aend);
+            over.max(((q.rh - d).max(0.0) + ramp) * past)
+        } else {
+            over
+        };
+        yf * smooth((d - q.rh + over) / ramp)
     };
-    // (nor is a lower road's carriageway what its round end reaches past where it ends: a trench ending at its tunnel 5 m
-    // from the street over it took that street 0.4 m down at its bridge's end, half the trench's width off, GitHub #1753.
-    // Of every piece of it that reaches there, or a short last piece leaves the one behind it pulling, #1292; at a bend
-    // the road goes on, and beside its other pieces it is a carriageway, #1371. Only right at the bridge's end, where the
-    // trench goes on as the tunnel under the deck: further along its side the street's edge has to come down to it, held
-    // up there it stood 6 m sheer over it, Porte Maillot)
-    let over = if st.carid >= 0 && st.carid != g.rid && target < st.carz && !g.abut && st.aid == st.carid && st.aend < TRENCH_END_M {
-        let past = smooth(past_end(st, g.rid) / ramp) * smooth(TRENCH_END_M - st.aend);
-        over.max(((q.rh - d).max(0.0) + ramp) * past)
-    } else {
-        over
-    };
-    yf *= smooth((d - q.rh + over) / ramp);
+    let mut yf = to_lanes(st.cdeep, st.carz, st.carid);
+    if st.mleft > 0.0 {
+        yf += (to_lanes(st.mdeep, st.mz, st.mid) - yf) * st.mleft;
+    }
     // (the floor behind a tunnel's mouth, past the open road's end: a road a tube's height over it runs over the tunnel and
     // keeps its whole carriageway, however deep in the tube's width it lies: the last 4 m before the mouth of a slip road that
     // comes up between two carriageways took half of both streets down, a pit 10 m deep, GitHub #201)
@@ -805,11 +819,13 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
             // (and a built road that runs along a cutting with room for a tube under it, over_tube, within 30 degrees, none from
             // 45 degrees on, keeps its own painted lanes along the whole cutting, not only near a mouth: a primary street
             // beside 28 m of open motorway between two tunnels, 7 m under it, had a hollow 1.2 m deep and 14 m long in its
-            // outer lane. One lower over the cutting slopes down to it as before: no wall there where their edges meet)
+            // outer lane. One lower over the cutting slopes down to it as before: no wall there where their edges meet. Only in
+            // a cutting, the land itself that high over the road below: not a road on its bank beside one at grade)
             let covered = if st.hcar { 0.0 } else if target >= hz {
                 let c = ((g.abx * hdx + g.aby * hdy) / g.len.max(1e-9)).abs();
                 let lanes = if g.rk < RANK_BUILT { 0.0 } else {
-                    smooth((c - 0.707) / (0.866 - 0.707)) * (1.0 - smooth((d - q.rh) / LANES_FADE_M)) * over_tube(target - hz)
+                    smooth((c - 0.707) / (0.866 - 0.707)) * (1.0 - smooth((d - q.rh) / LANES_FADE_M))
+                        * over_tube(target - hz) * over_tube(st.bs - hz)
                 };
                 lanes.max(st.mouth * smooth((target - hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6)))
             } else {
@@ -1893,6 +1909,33 @@ mod tests {
                 assert!(z.iter().all(|z| (z - up).abs() < 0.05), "{up} {y}: {z:?}");
             }
         }
+    }
+
+    /// A street that rises over the mouth's floor: the ground changes evenly all the way from a road beside it to one over the
+    /// tunnel, at any angle; one of the two whole was a step of 1.4 m at 3.6 m.
+    #[test]
+    fn a_street_rising_over_the_mouths_floor_makes_no_step() {
+        for deg in [0.0, 40.0, 60.0, 90.0] {
+            for y in [-3.0, 1.0, 3.5, 6.0] {
+                let mut last = slip_road(3.0, deg, [7.0, 2.0], y);
+                for i in 1..=125 {
+                    let up = 3.0 + 0.02 * f64::from(i);
+                    let z = slip_road(up, deg, [7.0, 2.0], y);
+                    for (k, (a, b)) in last.iter().zip(&z).enumerate() {
+                        assert!((a - b).abs() < 0.25, "{deg} {y} {up} #{k}: {a} {b}");
+                    }
+                    last = z;
+                }
+            }
+        }
+    }
+
+    /// A street on its bank beside a trunk road at grade is none along a cutting: its edge slopes down as it did.
+    #[test]
+    fn a_street_on_a_bank_beside_a_road_at_grade_is_as_it_was() {
+        let run = |base: f64| two([([0.0, -60.0], [0.0, 60.0], 0.0, false, 0), ([16.0, -60.0], [16.0, 60.0], 7.0, false, 0)],
+                                  [RANK_HOLD_MAX + 4, RANK_HOLD_MAX - 2], base, &[[10.0, 0.0]])[0];
+        assert!(run(7.0) > 6.9 && run(0.0) < 6.0, "{} {}", run(7.0), run(0.0));
     }
 
     /// (#201) A street along the top of a tunnel's open section, its edge 1 m over the section's: each keeps what lies deeper

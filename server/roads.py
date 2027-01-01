@@ -1911,7 +1911,11 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
             bsk, _bsw, short = _structure_pair(feats, tup[1])     # (_bridge_reach's of the bridges joined at an end)
             if not short and (st.get("_structure_w") or (None,))[0] is bsk:
                 st["_structure_w_bridges"] = (tup[1], frozenset(tup[1]))    # (the installed pair, these bridges)
-        sk, sw, _s = _structure_pair(feats, idx, short)
+        if steps & _STEP_SKEW:          # (and of the tunnels with no road on the ground: levelrules.rs past_tunnels)
+            idx_w = np.union1d(idx, _tunnels_only(feats, specs, tup))
+        else:
+            idx_w = idx
+        sk, sw, _s = _structure_pair(feats, idx_w, short)
     layer = tup[0] if mk.reason is None else _level_twin(st, feats, tup, mk.reason)
     if lidar is None:
         lid_off, lid_pts = np.zeros(0, np.int64), np.zeros((0, 4))
@@ -1923,6 +1927,13 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
         spec, prm = _spec_classes(feats, specs), np.r_[prm, 0.0, _cell_bounds(feats) or [np.nan] * 4]
     return _ranges_lists(*layer.rules(spec, _spec_widths(feats, specs), sk, sw,
                                       np.asarray(idx, np.int64), *_ranges_flat(inputs), lid_off, lid_pts, steps, prm))
+
+
+def _tunnels_only(feats, specs, tup):
+    """The features with a tunnel on the map and no road on the ground (specs, _road_specs_kept); tup: _level_layer's."""
+    off, _rng, kinds = tup[2:5]
+    of = np.repeat(np.arange(len(feats)), np.diff(off))[np.asarray(kinds) == _KIND_CODES["tunnel"]]
+    return np.unique(of[_spec_mask(feats, specs)[of] == 0])
 
 
 RAMP_JOINTS = True          # a tunnel's joint beside a ramp stays a portal, with standard roads (levelrules.rs ramp_joint)
@@ -11235,7 +11246,7 @@ def _from_joints(s, gc, f, k, oc, fc, pinned, portals):
     fast.require(0, "tunnel_joint_cover")
     return f, np.asarray(fast._ef.tunnel_joint_cover(
         np.ascontiguousarray(k, np.int64), np.ascontiguousarray(s, np.float64), np.ascontiguousarray(gc - f, np.float64),
-        (not portals[0], not portals[1]), float(oc), float(fc), float(LOW_HOLE_M)))
+        (not portals[0], not portals[1]), float(oc), float(fc), float(LOW_HOLE_M), float(SECTION_MIN_M)))
 
 
 def _ground_lines_near(xy, ground):

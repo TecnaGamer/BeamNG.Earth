@@ -41,6 +41,8 @@ const RAMP_SHARE: f64 = 0.5;
 /// m from a tunnel's end within which a bridge that ends over its lanes goes on past them (Layer::past_tunnels): farther in
 /// the hill carries it
 const PORTAL_NEAR_M: f64 = 60.0;
+/// How many joined pieces of tunnel to_portal follows to a portal
+const TUNNEL_PIECES: usize = 6;
 /// How many short tunnel pieces in a row tunnel_goes_on follows, to see whether one stays a tunnel
 const SHORT_DEEP: usize = 3;
 
@@ -623,39 +625,55 @@ impl<'a> Layer<'a> {
         Ok(Reach { ranges: out, over })
     }
 
-    /// How many m a bridge of road i (line m, m from o; half its width up_w) goes on past its end (1: the last, 0: the
-    /// first) at arc at, when it ends over the lanes of a tunnel within PORTAL_NEAR_M of one of the tunnel's ends: to the
-    /// far side of it, and of the next one it then ends over, Prm.skew_max at most; else 0. There is no wall for a bridge
-    /// to end on in a tunnel's lanes: where such a tunnel lies open (the lidar has no roof over it) the street behind the
-    /// bridge stood on a mound in it, 8 m high. The road goes on straight past its own end.
+    /// How many m a bridge of road i (line m, m from o; its width up_w) goes on past its end (1: the last, 0: the first) at
+    /// arc at, when it ends over the lanes of a tunnel within PORTAL_NEAR_M of one of the tunnel's portals: to the far side
+    /// of it, and of the next one it then ends over, Prm.skew_max at most; else 0. There is no wall for a bridge to end on
+    /// in a tunnel's lanes: where such a tunnel lies open (the lidar has no roof over it) the street behind the bridge stood
+    /// on a mound in it, 8 m high. The road goes on straight past its own end. Not over a tunnel that the road is joined to
+    /// there (one map point: they are at one height), nor one that runs along it (under Prm.skew_min_sin).
     #[allow(clippy::too_many_arguments)]
     fn past_tunnels(&self, i: usize, m: &[P], end: usize, at: f64, o: P, kx: f64, ky: f64, up_w: f64) -> f64 {
         let p = self.prm;
-        // (the road from the bridge's end outward, skew_max and a lane's width long)
+        // (the road from skew_max before the bridge's end outward, to skew_max and a lane's width past its own)
         let whole: Vec<P> = if end == 1 { m.to_vec() } else { m.iter().rev().copied().collect() };
         let s = arcs(&whole);
         let l = s[s.len() - 1];
         let from = if end == 1 { at } else { l - at };
+        let back = pmin(from, p.skew_max);
         let (xs, ys) = cols(&whole);
-        let mut line = vec![interp2(from, &s, &xs, &ys)];
-        line.extend((0..whole.len()).filter(|&v| s[v] > from + 1e-6).map(|v| whole[v]));
+        let mut line = vec![interp2(from - back, &s, &xs, &ys)];
+        line.extend((0..whole.len()).filter(|&v| s[v] > from - back + 1e-6).map(|v| whole[v]));
         let n = whole.len();
         let d = [whole[n - 1][0] - whole[n - 2][0], whole[n - 1][1] - whole[n - 2][1]];
         let dl = pmax(d[0].dhypot(d[1]), 1e-9);
         let long = p.skew_max + up_w;
         line.push([whole[n - 1][0] + d[0] / dl * long, whole[n - 1][1] + d[1] / dl * long]);
-        let start = line[0];
+        let start = interp2(from, &s, &xs, &ys);
         let pad = [(long + 1.0) / kx, (long + 1.0) / ky];
         let c = [start[0] / kx + o[0], start[1] / ky + o[1]];
-        let mut tubes: Vec<(f64, Vec<P>)> = Vec::new();        // (half width, its line within PORTAL_NEAR_M of its ends)
+        let nodes: Vec<P> = (0..n).filter(|&v| (s[v] - from).abs() <= p.skew_max).map(|v| whole[v]).collect();
+        let mut tubes: Vec<(f64, Vec<P>)> = Vec::new();        // (half width, its line within PORTAL_NEAR_M of its portals)
         for (j, bx) in self.boxes.iter().enumerate() {
-            if j == i || self.road.spec[j] == 0 || !self.raw[j].iter().any(|r| r.2 == TUNNEL)
-                || !(bx[0] <= c[0] + pad[0] && bx[2] >= c[0] - pad[0] && bx[1] <= c[1] + pad[1] && bx[3] >= c[1] - pad[1]) {
+            if j == i || !(bx[0] <= c[0] + pad[0] && bx[2] >= c[0] - pad[0] && bx[1] <= c[1] + pad[1] && bx[3] >= c[1] - pad[1])
+                || !self.raw[j].iter().any(|r| r.2 == TUNNEL) {
+                continue;
+            }
+            // (a tunnel from end to end has no width as a road on the ground)
+            let half = match (self.road.spec[j], self.road.sk[j]) {
+                (0, 2) => self.road.sw[j] / 2.0,
+                (0, _) => continue,
+                _ => self.road.spec_w[j] / 2.0,
+            };
+            let joined = self.geo.rings(j).iter().any(|r| to_m(r, o, kx, ky).iter()
+                .any(|q| nodes.iter().any(|v| (q[0] - v[0]).dhypot(q[1] - v[1]) <= JOINT_M)));
+            if joined {
                 continue;
             }
             for r in self.raw[j].iter().filter(|r| r.2 == TUNNEL) {
-                for g in cut_rings(&self.geo.rings(j), &[(r.0, r.1)], false) {
-                    let g = to_m(&g, o, kx, ky);
+                let parts = cut_rings(&self.geo.rings(j), &[(r.0, r.1)], false);
+                let last = parts.len().saturating_sub(1);
+                for (n, g) in parts.iter().enumerate() {
+                    let g = to_m(g, o, kx, ky);
                     let sg = arcs(&g);
                     let lg = sg[sg.len() - 1];
                     let (gx, gy) = cols(&g);
@@ -665,12 +683,19 @@ impl<'a> Layer<'a> {
                         q.push(interp2(v, &sg, &gx, &gy));
                         q
                     };
-                    let half = self.road.spec_w[j] / 2.0;
-                    if lg <= 2.0 * PORTAL_NEAR_M {
+                    let near = |e: bool, own: bool| {
+                        PORTAL_NEAR_M - if own { self.to_portal(j, e, PORTAL_NEAR_M, kx, ky, TUNNEL_PIECES) } else { 0.0 }
+                    };
+                    let (u, v) = (near(false, n == 0 && r.0 <= 1e-9), near(true, n == last && r.1 >= 1.0 - 1e-9));
+                    if u + v >= lg && (u > 0.0 || v > 0.0) {
                         tubes.push((half, part(0.0, lg)));
-                    } else {
-                        tubes.push((half, part(0.0, PORTAL_NEAR_M)));
-                        tubes.push((half, part(lg - PORTAL_NEAR_M, lg)));
+                        continue;
+                    }
+                    if u > 0.0 {
+                        tubes.push((half, part(0.0, pmin(u, lg))));
+                    }
+                    if v > 0.0 {
+                        tubes.push((half, part(pmax(lg - v, 0.0), lg)));
                     }
                 }
             }
@@ -678,19 +703,68 @@ impl<'a> Layer<'a> {
         let sl = arcs(&line);
         let (lx, ly) = cols(&line);
         let mut far = 0.0f64;
-        let mut left: Vec<usize> = (0..tubes.len()).collect();
         loop {
-            let q = interp2(far, &sl, &lx, &ly);
-            // (the first of them the bridge's end, as it is now, stands over)
-            let Some(k) = left.iter().position(|&t| seg_dist_min(&[q], &tubes[t].1) < tubes[t].0) else { break };
-            let (half, tube) = &tubes[left.remove(k)];
-            let Some((_, sc, sin)) = seg_hits_core(&line, tube, &[0, tube.len()]).into_iter()
-                .filter(|h| h.1 <= far + 2.0 * half / p.skew_min_sin).max_by(|x, y| x.1.total_cmp(&y.1)) else { continue };
-            let sin = pmax(sin, p.skew_min_sin);
-            let cos = pmax(0.0, 1.0 - sin * sin).sqrt();
-            far = pmin(p.skew_max, pmax(far, sc + (half + p.skew_margin + p.skew_slope) / sin + (up_w / 2.0) * cos / sin));
+            // (all those that the bridge's end, as it is now, stands over: the farthest of their sides, whatever their order)
+            let q = interp2(back + far, &sl, &lx, &ly);
+            let (on, rest): (Vec<_>, Vec<_>) = tubes.into_iter().partition(|(half, tube)| seg_dist_min(&[q], tube) < *half);
+            if on.is_empty() {
+                return far;
+            }
+            let was = far;
+            for (half, tube) in &on {
+                let wide = (half + up_w / 2.0) / p.skew_min_sin;
+                for (_, sc, sin) in seg_hits_core(&line, tube, &[0, tube.len()]) {
+                    let sc = sc - back;
+                    if sin >= p.skew_min_sin && -wide <= sc && sc <= was + 2.0 * half / p.skew_min_sin {
+                        let cos = pmax(0.0, 1.0 - sin * sin).sqrt();
+                        far = pmax(far, sc + (half + p.skew_margin + p.skew_slope) / sin + (up_w / 2.0) * cos / sin);
+                    }
+                }
+            }
+            far = pmin(p.skew_max, far);
+            tubes = rest;
         }
-        far
+    }
+
+    /// m from tunnel j's end (its last point, else its first) to the next portal, on through the tunnels that the map joins
+    /// to it there, `pieces` at most; `most` where there is none as near, or the tunnel goes on out of this cell.
+    fn to_portal(&self, j: usize, last: bool, most: f64, kx: f64, ky: f64, pieces: usize) -> f64 {
+        let rings = self.geo.rings(j);
+        let Some(&e) = (if last { rings.last().and_then(|r| r.last()) } else { rings.first().and_then(|r| r.first()) }) else {
+            return most;
+        };
+        // (no other line of the map at it: cut off at the cell's border)
+        let met = (0..self.boxes.len()).any(|k| {
+            let bx = self.boxes[k];
+            k != j && bx[0] <= e[0] + JOINT_M / kx && bx[2] >= e[0] - JOINT_M / kx && bx[1] <= e[1] + JOINT_M / ky
+                && bx[3] >= e[1] - JOINT_M / ky && self.geo.rings(k).iter()
+                    .any(|r| r.iter().any(|q| ((q[0] - e[0]) * kx).dhypot((q[1] - e[1]) * ky) <= JOINT_M))
+        });
+        if !met {
+            return most;
+        }
+        if !self.tunnel_goes_on(j, e, kx, ky, 0) {
+            return 0.0;
+        }
+        let mut best = most;
+        for (k, by_last) in self.ending_at(e, kx, ky) {
+            if k == j || pieces == 0 {
+                continue;
+            }
+            let long: f64 = self.geo.rings(k).iter().map(|r| {
+                let a = arcs(&to_m(r, e, kx, ky));
+                a[a.len() - 1]
+            }).sum();
+            // (its tunnel's other end: on its line a portal, at the line's end as here)
+            let r = self.raw[k].iter().filter(|r| r.2 == TUNNEL).find(|r| if by_last { r.1 >= 1.0 - 1e-9 } else { r.0 <= 1e-9 });
+            let Some(r) = r else { continue };
+            let len = long * (r.1 - r.0);
+            if len < best {
+                let through = if by_last { r.0 <= 1e-9 } else { r.1 >= 1.0 - 1e-9 };
+                best = pmin(best, len + if through { self.to_portal(k, !by_last, best - len, kx, ky, pieces - 1) } else { 0.0 });
+            }
+        }
+        best
     }
 
     /// Whether feature j's line has a map point (NODE_EPS_M) of the line m (m from o; arcs sm) within Prm.end_node of

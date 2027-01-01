@@ -1557,8 +1557,8 @@ class PastJointsTest(unittest.TestCase):
         self.assertFalse(was[np.abs(e) < 2.5].any())
         on = [grading._past_joints(piece[0], (False, True)), grading._past_joints(piece[1], (True, False))]
         self.assertTrue(kept(on).all())
-        # (straight on, its floor too; a portal's end and the other points as they were)
-        np.testing.assert_allclose(on[0], [[-50.0, 0.0, 5.0], [6.0, 0.0, 6.12]])
+        # (straight on, its floor level, whatever the last segment does; a portal's end and the other points as they were)
+        np.testing.assert_allclose(on[0], [[-50.0, 0.0, 5.0], [6.0, 0.0, 6.0]])
         np.testing.assert_allclose(on[1][1:], piece[1][1:])
         np.testing.assert_array_equal(grading._past_joints(piece[0], (False, False)), piece[0])
 

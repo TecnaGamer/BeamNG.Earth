@@ -105,8 +105,12 @@ pub fn tunnel_end_lids<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, 
 /// A tunnel part's first metres from a joint inside the hill (joints: which ends are one), covered as far as the ground over
 /// them goes (cover at least open_cover) though that is less than the shortest section: the tube behind the joint goes on
 /// in them. Opened, a slip road's 7 m up from the fork, 12 m under a street, were a pit over the fork and the tunnel
-/// beside it. Shorter than least (a mouth's own flat band) they stay as they are. kinds changed in place. Pure.
-fn joint_cover(kinds: &mut [i64], s: &[f64], cover: &[f64], joints: [bool; 2], open_cover: f64, full_cover: f64, least: f64) {
+/// beside it. Shorter than least (a mouth's own flat band) they stay as they are. A gap they leave open before the next covered
+/// stretch or the other joint is covered too (1) where it is shorter than shortest, half of open_cover over all of it: no slot
+/// 2 m long in a street over the tube. kinds changed in place. Pure.
+#[allow(clippy::too_many_arguments)]
+fn joint_cover(kinds: &mut [i64], s: &[f64], cover: &[f64], joints: [bool; 2], open_cover: f64, full_cover: f64, least: f64,
+               shortest: f64) {
     let n = kinds.len();
     for e in (0..2).filter(|&e| joints[e]) {
         let at = |i: usize| if e == 0 { i } else { n - 1 - i };
@@ -118,6 +122,14 @@ fn joint_cover(kinds: &mut [i64], s: &[f64], cover: &[f64], joints: [bool; 2], o
         for i in 0..m {
             kinds[at(i)] = kinds[at(i)].max(kind);
         }
+        let open = (m..n).take_while(|&i| kinds[at(i)] == 0).count();
+        let to = m + open;
+        let gap = (s[at(to.min(n - 1))] - s[at(m - 1)]).abs();
+        if open > 0 && gap < shortest && (to < n || joints[1 - e]) && (m..to).all(|i| cover[at(i)] >= 0.5 * open_cover) {
+            for i in m..to {
+                kinds[at(i)] = 1;
+            }
+        }
     }
 }
 
@@ -126,13 +138,13 @@ fn joint_cover(kinds: &mut [i64], s: &[f64], cover: &[f64], joints: [bool; 2], o
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_joint_cover<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, s: PyReadonlyArray1<'py, f64>,
                                cover: PyReadonlyArray1<'py, f64>, joints: (bool, bool), open_cover: f64, full_cover: f64,
-                               least: f64) -> PyResult<Bound<'py, PyArray1<i64>>> {
+                               least: f64, shortest: f64) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let mut k = kinds.as_array().to_vec();
     let (s, c) = (s.as_array().to_vec(), cover.as_array().to_vec());
     if s.len() != k.len() || c.len() != k.len() {
         return Err(pyo3::exceptions::PyValueError::new_err("one kind, arc length and cover per sample"));
     }
-    joint_cover(&mut k, &s, &c, [joints.0, joints.1], open_cover, full_cover, least);
+    joint_cover(&mut k, &s, &c, [joints.0, joints.1], open_cover, full_cover, least, shortest);
     Ok(k.into_pyarray(py))
 }
 
@@ -264,7 +276,7 @@ mod tests {
         let hill = [12.0, 12.0, 11.5, 11.0, 10.0, 9.0, 8.0, 3.0, 1.0];
         let run = |k: [i64; 9], cover: &[f64], joints: [bool; 2], least: f64| {
             let mut k = k.to_vec();
-            joint_cover(&mut k, &s, cover, joints, 5.0, 7.5, least);
+            joint_cover(&mut k, &s, cover, joints, 5.0, 7.5, least, 8.0);
             k
         };
         assert_eq!(run([0; 9], &hill, [true, false], 3.0), [2, 2, 2, 2, 2, 2, 2, 0, 0]);
@@ -275,5 +287,12 @@ mod tests {
         // (too little over some of it for a whole tube: the low one; and the same from the other end)
         let low = [1.0, 6.0, 6.0, 6.0, 9.0, 9.0, 9.0, 9.0, 9.0];
         assert_eq!(run([0; 9], &low, [false, true], 3.0), [0, 1, 1, 1, 1, 1, 1, 1, 1]);
+        // (a dip 2 m long before the next covered stretch, or before the other joint: no slot; a real hole there: as it is)
+        let dip = [9.0, 9.0, 9.0, 9.0, 3.0, 3.0, 9.0, 9.0, 9.0];
+        assert_eq!(run([0, 0, 0, 0, 0, 0, 2, 2, 2], &dip, [true, false], 3.0), [2, 2, 2, 2, 1, 1, 2, 2, 2]);
+        assert_eq!(run([0; 9], &[9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 3.0, 3.0], [true, true], 3.0), [2, 2, 2, 2, 2, 2, 2, 1, 1]);
+        assert_eq!(run([0; 9], &[9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 3.0, 3.0], [true, false], 3.0), [2, 2, 2, 2, 2, 2, 2, 0, 0]);
+        let hole = [9.0, 9.0, 9.0, 9.0, 0.5, 0.5, 9.0, 9.0, 9.0];
+        assert_eq!(run([0, 0, 0, 0, 0, 0, 2, 2, 2], &hole, [true, false], 3.0), [2, 2, 2, 2, 0, 0, 2, 2, 2]);
     }
 }

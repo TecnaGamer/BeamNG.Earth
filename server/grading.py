@@ -2854,13 +2854,13 @@ def _past_joints(line, joints):
     """line ((n, 3): x, y, floor) of a covered tunnel going on straight 2 TUNNEL_KEEP_IN_M past each end that is a joint
     with the next covered piece (joints: (first, last)): its ground is kept from TUNNEL_KEEP_IN_M inside its ends, so
     between two pieces 6 m of it were not, and what else is graded there cut pits of half a metre, 7 m deep, in the streets
-    over a fork (GitHub #201). Pure."""
+    over a fork (GitHub #201). Its floor there goes on level. Pure."""
     if len(line) < 2:
         return line
     out = np.array(line, np.float64)
     for (p, q), on in zip(((0, 1), (-1, -2)), joints):
         if on:      # (the end itself moved: the kernel leaves out a point right on a vertex)
-            d = line[p] - line[q]
+            d = (line[p] - line[q]) * np.array([1.0, 1.0, 0.0])    # (a last segment of 0.1 m may slope anyhow)
             out[p] += d * (2.0 * TUNNEL_KEEP_IN_M / max(float(dnp.hypot(d[0], d[1])), 1e-9))
     return out
 
