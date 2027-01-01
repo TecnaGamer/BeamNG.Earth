@@ -182,7 +182,7 @@ class _State:
                      if self.grading and tunnellids.ON else None)
         self.widths = (roadwidthmod.RoadWidths(
             lambda key: md.cell(key, layers=("buildings",), kind="demand").layers.get("buildings"),
-            roadwidthmod.store_dir(cache_dir, md)).get
+            roadwidthmod.store_dir(cache_dir, md), md=md).get
             if road_widths and self.md is not None else None)
         self.surface = surfacemod.Surface(md) if surface else None
         if self.surface is not None:    # gas station forecourts painted asphalt (--gas-stations on)
@@ -762,7 +762,7 @@ def _read_warm_board(path):
             _take_warm(*got)
 
 
-def _warm_next(want, read_only):
+def _warm_next(want, read_only, retry=None):
     """The next (grader, cell) of want for _warm_loop, or None. The cells not in this process's memory yet: one whose
     plans are in the run's plan cache is read; one that is not is planned here, unless read_only (the requested
     blocks' process while it builds a block and the prefetch lane's plans them: Server.warm_roads; idle between two
@@ -775,12 +775,17 @@ def _warm_next(want, read_only):
         sh = getattr(g, "shared", None)
         has = getattr(sh, "has", None)
         busy = getattr(sh, "busy", None)
+        # Back off only speculative generation. A plan completed by a different
+        # process can still be read immediately, as can a direct block request.
+        held = retry and retry.get((id(g), k), 0.) > time.monotonic()
         if has is None or busy is None:     # (no plan cache of a run: planned here, as before)
+            if held:
+                continue
             return g, k
         try:
             if has(k):
                 return g, k
-            if not read_only and not busy(k):
+            if not held and not read_only and not busy(k):
                 return g, k
         except Exception:
             return g, k
@@ -790,6 +795,7 @@ def _warm_next(want, read_only):
 def _warm_loop():
     # (its own cancel check: the process-wide one is the running job's, of a place a teleport may have left)
     xproc.set_thread_cancel(lambda: False)
+    retry = {}
     while True:
         with _s.cv:
             job = None
@@ -797,7 +803,7 @@ def _warm_loop():
                 # (none beside a first block's cell being planned in this process, plan_first: the two would share
                 # one interpreter lock, and the block waits for that cell)
                 job = None if _FIRST[0] > 0 else \
-                    _warm_next(_s.want, getattr(_s, "warm_read_only", False) and _BUILDING[0] > 0)
+                    _warm_next(_s.want, getattr(_s, "warm_read_only", False) and _BUILDING[0] > 0, retry)
                 if job is None:
                     # (the cells other processes are planning now are looked at again: no pose may come to say so)
                     # ... nor that this process's block is built: the cells left are planned here then)
@@ -810,7 +816,12 @@ def _warm_loop():
             log.debug("road plans ahead for %s: abandoned (a teleport left its place)", job[1])
             with _s.cv:
                 _s.want = [w for w in _s.want if w[1] != job[1]]
-        except Exception:
+        except Exception as exc:
+            if staging.ADAPTIVE and isinstance(exc, demmod.DemUnavailable):
+                # A pose can immediately requeue this cell. Keep no failure on disk.
+                if len(retry) >= 64:
+                    retry.pop(next(iter(retry)))
+                retry[id(job[0]), job[1]] = time.monotonic() + 5.
             log.exception("road plans ahead for %s", job[1])
             with _s.cv:
                 _s.want = [w for w in _s.want if w[1] != job[1]]
@@ -1103,15 +1114,18 @@ def _take_pads(fuel_pads):
 
 
 def build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None, fuel_pads=None, provisional=False,
-          ground_at=(0.0, 0.0), seat_kept=None):
+          ground_at=(0.0, 0.0), seat_kept=None, defer_ter=False):
     """_build, given up (pools.Abandoned) once a teleport leaves anchor aid (_abandon_check)."""
     _BUILDING[0] += 1               # (the pool's one job thread: _warm_loop reads it)
     import revisit
     depth = revisit.depth()         # (the block cache's scope, blockcache.Build: closed if the build raised)
     try:
-        with _abandon_check(out_dir, aid):
-            return _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name, fuel_pads, provisional,
+        with _abandon_check(out_dir, aid), (surfacemod.defer_terrain() if defer_ter else contextlib.nullcontext()) as job:
+            info = _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name, fuel_pads, provisional,
                           ground_at, seat_kept)
+            if job and info is not None:
+                info.update(job)
+            return info
     finally:
         revisit.unwind(depth)
         _BUILDING[0] -= 1
@@ -2077,6 +2091,30 @@ def _revisit_tile(kind, k, aid, tx, ty, out_dir, vfs_dir, name, build, extra_of,
         except Exception as e:          # (not kept rather than no tile)
             log.debug("revisit: %s tile %d_%d not kept: %s: %s", kind, tx, ty, type(e).__name__, e)
     return res
+
+
+def _publish_road_file(path, data, source=None):
+    """Publish an already captured road file. Only consume private, generated files.
+    A cache hit has no private source. Published paths can still be held by game slots."""
+    if staging.REUSE:
+        import stat
+        try:
+            old = os.lstat(path)
+            if stat.S_ISREG(old.st_mode) and old.st_size == len(data):
+                with open(path, "rb") as f:
+                    if f.read(len(data) + 1) == data:
+                        return
+        except OSError:
+            pass
+        if source is not None:
+            try:
+                st = os.lstat(source)
+                if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == len(data):
+                    staging.replace(source, path)
+                    return
+            except OSError:
+                pass  # cross-device scratch, Windows sharing violation, etc.
+    _write_bytes(path, data)
 
 
 def _write_bytes(path, data):
@@ -3127,7 +3165,7 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
             pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else (
                 parts["railcol"]["pivot"] if what in railways.GATES and "railcol" in parts else None)
             info = _shape_info(src, e["pos"], what, shape, pivot)
-            _write_bytes(os.path.join(out_dir, dst), shape)
+            _publish_road_file(os.path.join(out_dir, dst), shape, src)
             e["shape"] = f"{vfs_dir}/{dst}"
             e.update(info)
             parts[what] = dict(info)
@@ -3368,7 +3406,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             data = blobs[name]
             if name.endswith(".json"):
                 data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
-            _write_bytes(os.path.join(out_dir, name), data)
+            _publish_road_file(os.path.join(out_dir, name), data)
         _geo_stats["content_hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), extra.get("info") or {},
                 [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs]) for sid, rs in extra.get("pads", [])])
@@ -3432,10 +3470,11 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                                         for sid, rs in P.fuel_pads]}, where=wh, until=until)
             except Exception as ex:          # (not kept rather than no tile)
                 log.debug("revisit: geotile %s not kept: %s: %s", tile.key, type(ex).__name__, ex)
+        # The manifest was inserted last. Keep shared models and textures in
+        # their original location, even when the tile references them.
         for name, data in blobs.items():
-            if name != names["json"]:
-                _write_bytes(os.path.join(out_dir, name), data)
-        _write_bytes(os.path.join(out_dir, names["json"]), blobs[names["json"]])
+            src = os.path.join(private, name) if name in names.values() else None
+            _publish_road_file(os.path.join(out_dir, name), data, src)
         if pf + ph and f0.n == pf + ph and not f0.lidar and not P.surface_short and info.get("complete") is not False:
             # (short of its picnic cells or its rock's photo alone, tq532 B: not kept (the fault is in f0), but whole for
             # the scheduling: no live rebuild for it, dev's; the late pool builds it again (LATE_TRIES) and keeps only a
@@ -3699,7 +3738,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
                 d = json.loads(revisit.swap(data.decode("utf-8"), back))
                 d["anchorId"] = aid
                 data = json.dumps(d, separators=(",", ":")).encode("utf-8")
-            _write_bytes(os.path.join(out_dir, revisit.swap(g_, back)), data)
+            _publish_road_file(os.path.join(out_dir, revisit.swap(g_, back)), data)
         _geo_stats["skin_hits"] += 1
         return f"{vfs_dir}/{names['json']}", {"lift": float(lift), "h": (extra or {}).get("h")}
     import scratchdir
@@ -3738,7 +3777,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
             res[1]["complete"] = False
         for p in sorted(Path(private).iterdir(), key=lambda p: (p.name == names["json"], p.name)):
             if p.is_file():
-                _write_bytes(os.path.join(out_dir, p.name), p.read_bytes())
+                _publish_road_file(os.path.join(out_dir, p.name), p.read_bytes(), str(p))
     return res
 
 
@@ -5638,6 +5677,11 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
     return rgb, used, pending
 
 
+# CPU on the rendering thread, excluding time blocked on downloads, other
+# workers and the scheduler. Timing affects admission only, never a cache key.
+FAR_EXPENSIVE_NS = 30_000_000
+
+
 def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     """far_geometry and the tile's texture here, written to tex["path"] (the server without its imagery analyses:
     de-shadow and colour match off, a small machine). The texture from the imagery tiles on disk alone, the server's
@@ -5651,6 +5695,10 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     k = _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex)
     got = revisit.load(_s.cache_dir, "far", k)
     quick = bool(tex.get("quick"))      # (the 3D map's quick render: never kept, its sharper one comes later)
+    # Driving through new cells: still read prebuilt geometry and textures. Only
+    # suppress the second, persistent copy of a finished anchor tile. The caller
+    # writes the normal full-detail game shape. Global and spawn tiles stay warm.
+    moving = tex.get("moving") and tex.get("keep_fin") and getattr(getattr(_s, "md", None), "cip", None) is not None
     if got is not None:
         blobs, extra = got
         # (a kept file: hard-linked, nothing written; the entry's mask or none, never a file left before: r276a P1)
@@ -5658,25 +5706,46 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
         revisit.place(blobs["tex.dds"], tex["path"])
         built, got = _built_from(blobs["built.npz"], extra), (int(extra["tex_bytes"]), extra["used"])
         built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
-        if not quick:
+        if not quick and not moving:
             _keep_fin(k, built, tex, mask_here, got, lat, lon, revisit.taken(built.revisit_faults))
         return built, got
+    adaptive = moving and staging.ADAPTIVE and not quick
+    started = time.thread_time_ns() if adaptive else 0
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         built, got = _far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask)
     mask_here = getattr(built, "road_mask", None)       # (the render's own mask: _far_tile_, put_road_mask)
-    if got is not None and revisit.ON and f0.complete and not quick:
+    if adaptive and (tex.get("returning") or time.thread_time_ns() - started >= FAR_EXPENSIVE_NS):
+        moving = False
+    if got is not None and revisit.ON and f0.complete and not quick and not moving:
         try:
+            import cip
+            where = _where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),
+                               chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
+                               season_mode=tex["season_mode"], **({"winter": True} if snowcover.ON else {}))
+            # On a first visit keep the bulk-restorable shape instead of
+            # serializing the same terrain again as a full Built NPZ. If the
+            # finished item already existed but bulk restore missed it (e.g.
+            # a lone tile), retain the ordinary per-tile cache for next time.
+            direct = (cip.DIRECT and tex.get("keep_fin")
+                      and getattr(getattr(_s, "md", None), "cip", None) is not None)
+            if direct or adaptive:
+                try:
+                    if _keep_fin(k, built, tex, mask_here, got, lat, lon, f0, where=where):
+                        return built, got
+                except Exception as e:
+                    log.debug("revisit: finished shape unavailable: %s", e)
+            if adaptive:
+                # A bulk entry may already exist (e.g. a lone tile). Never
+                # promote the same tile a second time as a per-tile NPZ.
+                return built, got
             blob, meta = _built_blob(built)
-            blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}     # (linked in, not copied)
+            blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}
             if mask_here is not None:
                 blobs["mask.dds"] = revisit.Side(mask_here)
             meta.update(tex_bytes=int(got[0]), used={str(n): int(c) for n, c in (got[1] or {}).items()})
-            revisit.store(_s.cache_dir, "far", k, blobs, meta,
-                          where=_where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),
-                                           chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
-                                           season_mode=tex["season_mode"],
-                                           **({"winter": True} if snowcover.ON else {})))
-            _keep_fin(k, built, tex, mask_here, got, lat, lon, f0)
+            revisit.store(_s.cache_dir, "far", k, blobs, meta, where=where)
+            if not direct:
+                _keep_fin(k, built, tex, mask_here, got, lat, lon, f0)
         except Exception as e:          # (not kept rather than no tile)
             log.debug("revisit: far tile %s not kept: %s: %s", (tile.level, tile.i, tile.j), type(e).__name__, e)
     return built, got
@@ -5713,7 +5782,7 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
                        *roadappearance.photo_key(surfacemod.far_photo_roads(tile.size, int(tex["px"]))))
 
 
-def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None):
+def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None, *, where=None):
     """The far tile's finished shape kept for the bulk restore (farrestore.py) when the server asked for it
     (tex["keep_fin"]: its pooled names' length, given only when the texture is final) and none is kept yet.
     faults: the texture's fault record (revisit.Build): a shape tinted from it is kept only with it whole (rule K).
@@ -5737,9 +5806,9 @@ def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None):
         context = dict(cliff_frame=geodesy.EnuFrame(lat, lon),
                        cliff_surface=_paint_surface() if cliff_settings.projected else _s.surface,
                        cliff_texture=tex["path"], texture_faults=faults)
-    farrestore.keep(_s.cache_dir, fk, built, tex["px"], n, sides,
-                    {"tex_bytes": int(got[0]), "used": {str(a): int(c) for a, c in (got[1] or {}).items()}},
-                    **context)
+    return farrestore.keep(_s.cache_dir, fk, built, tex["px"], n, sides,
+                           {"tex_bytes": int(got[0]), "used": {str(a): int(c) for a, c in (got[1] or {}).items()}},
+                           where=where, **context)
 
 
 def _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, n, texture=None, faults=None):

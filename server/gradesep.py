@@ -23,6 +23,7 @@ import numpy as np
 import fast
 import dnp
 import jobtrace
+import staging
 import mapcells
 import racedig
 import roads
@@ -252,6 +253,8 @@ def _neighbours(md, key, keys=None):
     fresh place's first road tile ~7 s: 2026-10-27 A/B)."""
     global _POOL
     keys = _neighbour_keys(key) if keys is None else keys
+    if staging.GROUND and getattr(md, "cip", None) is not None and hasattr(md, "neighbour_roads"):
+        return md.neighbour_roads(keys)
     with _POOL_LOCK:
         if _POOL is None:
             from runtimeprofiler import ThreadPoolExecutor

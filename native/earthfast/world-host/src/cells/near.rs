@@ -1,7 +1,10 @@
 //! Which cells a new block will want: those that it touches and one ring around
 //! them. An error at an edge costs one question later, so the plain formula of
 //! the map's tiles will do.
-use super::{index::ZOOM, part::Cell};
+use super::{
+    index::{TAGS_ZOOM, ZOOM},
+    part::Cell,
+};
 
 /// In one order. A block of 2 km touches 4 cells at the equator, and 3 x 3 with
 /// the ring make 16; near 85 degrees it would be 200.
@@ -56,6 +59,18 @@ pub fn around(outline: &[(f64, f64)]) -> Vec<Cell> {
     cells.into_iter().map(|(_, cell)| cell).collect()
 }
 
+/// The larger cells of the road tags that these lie in, the nearest first.
+pub fn tags(cells: &[Cell]) -> Vec<Cell> {
+    let mut out = Vec::new();
+    for (x, y) in cells.iter().map(|&(x, y)| (x >> UP, y >> UP)) {
+        if !out.contains(&(x, y)) {
+            out.push((x, y));
+        }
+    }
+    out
+}
+const UP: u8 = ZOOM - TAGS_ZOOM;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,6 +97,17 @@ mod tests {
         let cells = around(&square(49.3771, 10.1786, 0.0001));
         assert_eq!(cells[0], (8655, 5600));
         assert_eq!(ends(&cells), (8654, 8656, 5599, 5601, 9));
+    }
+
+    #[test]
+    fn four_by_four_cells_share_their_road_tags() {
+        let cells = around(&square(49.3771, 10.1786, 0.0001));
+        // The column 8656 is the first of the next one.
+        assert_eq!(
+            tags(&cells),
+            [(2163, 1400), (2163, 1399), (2164, 1400), (2164, 1399)]
+        );
+        assert_eq!(tags(&[]), []);
     }
 
     #[test]

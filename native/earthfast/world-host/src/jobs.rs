@@ -368,7 +368,7 @@ impl Owner {
             stop: control.stop,
         };
         let hello = self.answer(None, &control)?;
-        let cells = hello.get("cells").cloned().unwrap_or(Value::Null);
+        let [cells, tags] = ["cells", "tags"].map(|k| hello.get(k).cloned().unwrap_or(Value::Null));
         let hello = hello.as_object();
         let read = || {
             let hello = hello?;
@@ -402,6 +402,7 @@ impl Owner {
         };
         if let (Ok(_), Some(supply)) = (&done, &shared.supply) {
             supply.hello(&cells);
+            supply.tags(&tags);
         }
         done.map_err(|text| {
             self.end(&text);

@@ -163,6 +163,56 @@ class ClassifyTest(unittest.TestCase):
         grass = np.full((2, 2), 30, np.uint8)
         self.assertTrue((sf.classify(grass, np.zeros((2, 2)), 2.0, np.full((2, 2), 39.3), np.full((2, 2), -76.6)) == sf.GRASS).all())
 
+    def test_shared_blank_masks_survive_repainting_and_link_failure(self):
+        from pathlib import Path
+        import terraincache
+        idx = np.full((32, 32), sf.LAWN, np.uint8)
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(terraincache, "COMPACT_OUTPUT", True):
+            folder = Path(root, "BeamNG.drive", "current", "temp", "beamngEarth", "s1")
+            folder.mkdir(parents=True)
+            with unittest.mock.patch.object(os, "link", side_effect=OSError("no links")) as link:
+                plain = sf.write_masks(idx, str(folder), "plain")
+                self.assertTrue(link.called)
+            linked = sf.write_masks(idx, str(folder), "linked")
+            for a, b in zip(plain, linked, strict=True):
+                self.assertEqual((folder / a).read_bytes(), (folder / b).read_bytes())
+            dirt, snow = (folder / linked[i] for i in (sf.DIRT, sf.SNOW))
+            try:
+                os.link(snow, folder / "probe")
+            except OSError:
+                return  # the fallback was checked above
+            self.assertTrue(dirt.samefile(snow))
+            before = snow.read_bytes()
+            sf._changed_masks(str(folder), linked, np.full_like(idx, sf.DIRT), [sf.DIRT])
+            self.assertFalse(dirt.samefile(snow))
+            self.assertNotEqual(dirt.read_bytes(), before)
+            self.assertEqual(snow.read_bytes(), before)
+
+    def test_deferred_terrain_matches_repaint_including_holes(self):
+        import terraincache
+        from pathlib import Path
+        grid = np.arange(1024, dtype=np.uint16).reshape(32, 32)
+        idx = np.full(grid.shape, sf.LAWN, np.uint8)
+        idx[3:7, :] = sf.SNOW
+        idx[9, 3:9] = heightmap.TER_HOLE
+        rgb = np.full((64, 64, 3), 105, np.uint8)
+        rgb[32:, :, 1] = 200
+        for photo in (rgb, None):
+            with tempfile.TemporaryDirectory() as d:
+                with unittest.mock.patch.object(terraincache, "COMPACT_OUTPUT", True), sf.defer_terrain() as job:
+                    names = sf.write_masks(idx, d, "new", True)
+                    name, used = sf.write_ter(d, "new.ter", grid, idx)
+                self.assertFalse(Path(d, name).exists())
+                info = dict(job, ter=name, mats=used, layers=names)
+                self.assertTrue(sf.finish_terrain(d, info, photo))
+                self.assertNotIn("_terrain", info)
+                ref = sf.write_masks(idx, d, "ref", True)
+                sf.write_ter(d, "ref.ter", grid, idx)
+                if photo is not None:
+                    self.assertGreater(sf.photo_lawns(d, "ref.ter", ref, photo), 0)
+                for a, b in zip([name] + names, ["ref.ter"] + ref, strict=True):
+                    self.assertEqual(Path(d, a).read_bytes(), Path(d, b).read_bytes(), a)
+
     def test_photo_lawns_only_where_the_photo_is_green(self):
         import tempfile
         n = 16

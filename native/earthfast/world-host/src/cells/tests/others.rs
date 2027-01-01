@@ -37,16 +37,21 @@ const PICTURE: &str = "https://c.example/map/ESA_WorldCover_10m_2021_v200_N45E00
 
 /// Files by address. A body of digits is a status.
 #[derive(Default)]
-struct Web {
+pub(super) struct Web {
     files: Mutex<HashMap<String, Vec<u8>>>,
     asked: Mutex<Vec<String>>,
+    /// Holds every whole file back.
+    slow: Mutex<()>,
 }
 
 impl Web {
-    fn has(&self, url: &str, body: &[u8]) {
+    pub(super) fn has(&self, url: &str, body: &[u8]) {
         self.files.lock().unwrap().insert(url.into(), body.into());
     }
-    fn asked(&self) -> Vec<String> {
+    pub(super) fn shut(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.slow.lock().unwrap()
+    }
+    pub(super) fn asked(&self) -> Vec<String> {
         let mut asked = std::mem::take(&mut *self.asked.lock().unwrap());
         asked.sort();
         asked
@@ -66,6 +71,7 @@ impl Web {
 impl Transport for Web {
     fn get(&self, url: &str, _: usize) -> Result<Answer, Lost> {
         self.asked.lock().unwrap().push(url.into());
+        drop(self.slow.lock());
         self.file(url)
     }
     fn range(&self, url: &str, bytes: Range<u64>, _: &str) -> Result<Part, Lost> {
@@ -167,7 +173,7 @@ fn a_square_over_the_edge_of_an_archive_is_what_lies_inside() {
     );
 }
 
-fn supply(set: &Set) -> ForJobs {
+pub(super) fn supply(set: &Set) -> ForJobs {
     let patience = Patience {
         first: Duration::from_millis(1),
         then: Duration::from_millis(1),
@@ -177,7 +183,7 @@ fn supply(set: &Set) -> ForJobs {
 }
 
 /// The answer to the worker's question. Every host here answers at once.
-fn ask(supply: &ForJobs, archive: &str, keys: &[Key]) -> Reply {
+pub(super) fn ask(supply: &ForJobs, archive: &str, keys: &[Key]) -> Reply {
     let (mut order, begin) = (supply.order(archive, keys), Instant::now());
     loop {
         match order.state() {
@@ -189,7 +195,7 @@ fn ask(supply: &ForJobs, archive: &str, keys: &[Key]) -> Reply {
     }
 }
 
-fn failed(why: &str) -> Reply {
+pub(super) fn failed(why: &str) -> Reply {
     let text = "The map data of this place cannot be downloaded: ";
     Reply::Failed(format!("{text}{why}"))
 }

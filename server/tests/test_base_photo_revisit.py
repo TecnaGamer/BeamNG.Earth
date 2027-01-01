@@ -80,6 +80,109 @@ class BasePhotoRevisitTest(unittest.TestCase):
                 with Image.open(out) as got, Image.open(io.BytesIO(original)) as before:
                     self.assertEqual(got.tobytes(), before.tobytes())
 
+    @mock.patch.object(terraincache, "PHOTO_EXT", ".jpg")
+    @mock.patch.object(terraincache, "PHOTO_PNG", False)
+    def test_adaptive_revisit_replays_pre_jpeg_decisions_on_current_materials(self):
+        import surface
+        srv = fake_server(self.tmp.name, 128)
+        srv.layout.block = 63   # exercise padding at the end of each bit plane
+        a = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        rgb = np.random.default_rng(22).integers(135, 215, (128, 128, 3), dtype=np.uint8)
+        name = painted(srv, a, 0., 384., rgb)
+        with mock.patch.object(earthd.staging, "ADAPTIVE", False):
+            old = srv.base_revisit_key(a, 0., 384.)
+        srv._base_kept(a, 0., 384., ())
+        photo = []
+        with mock.patch.object(earthd.staging, "ADAPTIVE", True):
+            bk = srv.base_revisit_key(a, 0., 384.)
+            self.assertNotEqual(old, bk)
+            srv._base_keep(a, 0., 384., bk, name, (revisit.Build(),), rgb=rgb)
+            self.assertIsNone(revisit.load(srv.cache_dir, "basephoto", old))
+            self.assertIsNotNone(srv._base_revisited(a, 0., 384., bk, photo, rev=1))
+        restored = photo[0]
+        self.assertEqual(len(restored.classes), 2 * ((63 * 63 + 7) // 8))
+        # A different road layout on a return visit must keep its asphalt, holes
+        # and native dirt, even if the previous block had a lawn there.
+        lay = np.resize(np.array([surface.LAWN, surface.SNOW, surface.DIRT, surface.LOOSE,
+                                  surface.ASPHALT, 255], np.uint8), (63, 63))
+        def apply(source, missing=False):
+            local = np.arange(256, dtype=np.uint8)
+            if missing:
+                local[surface.DIRT] = 255
+            grid = lay.copy()
+            return surface._photo_changes(grid, local, source), grid.tobytes()
+        self.assertNotEqual(apply(rgb), apply(restored.rgb))
+        for missing in (True, False):
+            self.assertEqual(apply(rgb, missing), apply(restored, missing))
+        truncated = surface.ClassifiedPhoto(restored.rgb, restored.classes[:-1])
+        self.assertEqual(apply(truncated), apply(restored.rgb))
+        with mock.patch.object(earthd.staging, "ADAPTIVE", False):
+            legacy = []
+            self.assertIsNotNone(srv._base_revisited(a, 0., 384., bk, legacy, rev=2))
+            np.testing.assert_array_equal(legacy[0], restored.rgb)
+
+    @mock.patch.object(earthd.staging, "ADAPTIVE", True)
+    @mock.patch.object(terraincache, "PHOTO_EXT", ".jpg")
+    @mock.patch.object(terraincache, "PHOTO_PNG", False)
+    def test_verified_pack_reuse_never_touches_the_shown_source(self):
+        from pathlib import Path
+        srv = fake_server(self.tmp.name, 1024)
+        a = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        rgb = np.zeros((1024, 1024, 3), np.uint8)
+        name = painted(srv, a, 0., 384., rgb)
+        data = bytearray(terraincache._bc7_bytes(1024))
+        data[:4], data[84:88] = b"DDS ", b"DX10"
+        pack = Path(srv._base_pack_path(name))
+        pack.write_bytes(data)
+        Path(srv.cache_dir).mkdir(exist_ok=True)
+        bk = srv.base_revisit_key(a, 0., 384.)
+        srv._base_kept(a, 0., 384., ())
+        srv._base_keep(a, 0., 384., bk, name, (revisit.Build(),), rgb=rgb)
+        blobs, _ = revisit.load(srv.cache_dir, "basephoto", bk)
+        side = Path(blobs["base.dds"].path)
+        self.assertNotIn("base.bc7x16", blobs)
+        self.assertIn("dds.sha256", blobs)
+        shown = Path(srv.out_dir, name)
+        old = shown.stat().st_mtime_ns
+        for rev in (1, 2):
+            with contextlib.ExitStack() as cm:
+                if rev == 2:
+                    cm.enter_context(mock.patch.object(os, "link", side_effect=OSError("different drive")))
+                got = srv._base_revisited(a, 0., 384., bk, [], rev=rev)
+            target = Path(srv._base_pack_path(got))
+            self.assertEqual(target.read_bytes(), data)
+            self.assertLess(Path(srv.out_dir, got).stat().st_mtime_ns, target.stat().st_mtime_ns)
+            if rev == 2:
+                self.assertFalse(target.samefile(side))
+            elif side.samefile(pack):
+                self.assertTrue(target.samefile(side))
+        self.assertEqual(shown.stat().st_mtime_ns, old)
+        self.assertFalse(shown.samefile(blobs["photo"].path))
+        data[-1] = 1
+        side.write_bytes(data)
+        self.assertIsNone(srv._base_revisited(a, 0., 384., bk, [], rev=3))
+
+    def test_compact_pack_restores_the_exact_dds_after_opt_out(self):
+        from pathlib import Path
+        srv = fake_server(self.tmp.name, 1024)
+        a = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        name = painted(srv, a, 0.0, 384.0, np.zeros((1024, 1024, 3), np.uint8))
+        data = bytearray(terraincache._bc7_bytes(1024))
+        data[:4], data[84:88] = b"DDS ", b"DX10"
+        data[148:] = bytes(range(16)) * ((len(data) - 148) // 16)
+        Path(srv._base_pack_path(name)).write_bytes(data)
+        bk = srv.base_revisit_key(a, 0.0, 384.0)
+        srv._base_kept(a, 0.0, 384.0, ())
+        with mock.patch.object(terraincache, "COMPACT_OUTPUT", True):
+            srv._base_keep(a, 0.0, 384.0, bk, name, (revisit.Build(),))
+        blobs, _ = revisit.load(srv.cache_dir, "basephoto", bk)
+        self.assertNotIn("base.dds", blobs)
+        with self.assertRaises(ValueError):
+            terraincache.unpack_base(blobs["base.bc7x16"][:-1], 1024)
+        with mock.patch.object(terraincache, "COMPACT_OUTPUT", False):
+            got = srv._base_revisited(a, 0.0, 384.0, bk, [], rev=1)
+        self.assertEqual(Path(srv._base_pack_path(got)).read_bytes(), data)
+
     def test_kept_and_taken_in_a_new_session(self):
         srv = fake_server(self.tmp.name, 1024)
         a1 = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])

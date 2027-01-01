@@ -79,6 +79,19 @@ class _G:
 class WarmNextTest(unittest.TestCase):
     """blockworker._warm_next: which cell a block process's warm thread takes next."""
 
+    def test_only_speculative_replanning_waits_for_missing_elevation(self):
+        g = _G(_Shared())
+        other = _G(None)
+        retry = {(id(g), "a"): 12.}
+        with mock.patch.object(blockworker.time, "monotonic", return_value=11.):
+            self.assertEqual(blockworker._warm_next([(g, "a"), (g, "b")], False, retry), (g, "b"))
+            self.assertEqual(blockworker._warm_next([(other, "a")], False, retry), (other, "a"))
+            g.shared = _Shared(has={"a"})
+            self.assertEqual(blockworker._warm_next([(g, "a")], True, retry), (g, "a"))
+        g.shared = None
+        with mock.patch.object(blockworker.time, "monotonic", return_value=12.):
+            self.assertEqual(blockworker._warm_next([(g, "a")], False, retry), (g, "a"))
+
     def test_skips_the_cells_another_process_is_planning(self):
         g = _G(_Shared(busy={"a"}), planned={"p"})
         self.assertEqual(blockworker._warm_next([(g, "p"), (g, "a"), (g, "b")], False), (g, "b"))

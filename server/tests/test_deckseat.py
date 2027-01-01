@@ -1039,6 +1039,7 @@ class ReviewTest(unittest.TestCase):
         calls = []
         import roadz
         provider = roadz.RoadZ.__new__(roadz.RoadZ)
+        provider.md = SimpleNamespace(cip=None)  # exercise the local file appearing on retry, even with direct CIP enabled
         provider._lock = threading.Lock()
         provider._off = {("gapans", "lidar", str(self.home)): None}
         provider._dropped = {str(self.home)}

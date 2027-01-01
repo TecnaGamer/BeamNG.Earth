@@ -348,9 +348,10 @@ class RoadWidths:
     """Measured street widths per road id, decided once per server run (thread-safe). cell_fn(key) ->
     the buildings Features of a map cell (None / raises when unavailable: the road keeps its default)."""
 
-    def __init__(self, cell_fn, store_dir=None):
+    def __init__(self, cell_fn, store_dir=None, *, md=None):
         """store_dir: the walls' files (the map data release's own folder), or None (none kept on disk)."""
         self.cell_fn = cell_fn
+        self.md = md
         self.store_dir = store_dir
         self.memo = {}                          # _memo_key -> (carriageway, walk) or None (MEMO_MAX at most)
         self.caps = {}                          # _memo_key -> clearance_row or None (MEMO_MAX at most)
@@ -385,6 +386,22 @@ class RoadWidths:
         with kl:
             return self._build_walls(key)
 
+    def _packed_walls(self, key):
+        if getattr(self.md, "cip", None) is None:
+            return None
+        import plancache
+        if not plancache.CIP_PLANS:
+            return None
+        import cipfacts
+        stamp = self.md.layer_stamp(key, "buildings")
+        identity = cipfacts.walls_key(self.md, key, stamp)
+        if identity is None:
+            return None
+        data = cipfacts.read(self.md.cache_dir, identity)
+        if not data or len(data) % 16 or self.md.layer_stamp(key, "buildings") != stamp:
+            return None
+        return np.frombuffer(data, "<f4").reshape(-1, 4)
+
     def _build_walls(self, key):
         with self.lock:
             got = self.walls.get(str(key))
@@ -395,6 +412,12 @@ class RoadWidths:
         path = (os.path.join(self.store_dir, str(key.z), str(key.x), f"{key.y}.npy")
                 if self.store_dir and hasattr(key, "z") else None)
         segs = _read_segs(path) if path else None
+        # A regional hit replaces all three files. Derive the index with the
+        # same native walls_index as a fresh store, never trust external offsets.
+        if segs is None and path:
+            segs = self._packed_walls(key)
+            if segs is not None:
+                path = None
         complete, stand_in = True, False
         if segs is None:
             parts = []

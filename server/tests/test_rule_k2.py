@@ -472,7 +472,8 @@ LINTED = {
 ALLOWED = {     # (file, function, exception type, n-th such handler of the function): why
     ("blockworker.py", "_base_photo", "imagerymod.ImageryError", 0): "returns None: the server renders the photo",
     ("blockworker.py", "_base_photo", "imagerymod.ImageryError", 1): "returns None: the server renders the photo",
-    ("blockworker.py", "far_tile", "Exception", 0): "the store failed: nothing kept",
+    ("blockworker.py", "far_tile", "Exception", 0): "the finished shape store failed: fall back to the complete Built",
+    ("blockworker.py", "far_tile", "Exception", 1): "the store failed: nothing kept",
     ("blockworker.py", "_far_tile_", "imagerymod.ImageryError", 0): "returns no texture: the server renders it",
     ("blockworker.py", "_far_tile_", "imagerymod.ImageryError", 1): "returns no texture: the server renders it",
     ("blockworker.py", "_far_global_tile", "imagerymod.ImageryError", 0): "returns no texture",
