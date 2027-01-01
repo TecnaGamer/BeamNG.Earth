@@ -25,6 +25,8 @@ use std::{
 mod fetch;
 #[path = "cached_join/messages.rs"]
 mod messages;
+#[path = "cached_join/raw.rs"]
+mod raw;
 #[path = "cached_join/worker.rs"]
 mod worker;
 

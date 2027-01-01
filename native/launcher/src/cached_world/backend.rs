@@ -123,10 +123,12 @@ impl Cached {
     }
 
     fn has_room(&self, r: &Request<'_>) -> bool {
-        let jobs = self.pool.pending() + self.blocked.len();
-        self.pool.busy() + self.blocked.len() < self.capacity
-            && self.pool.can_submit(r.id)
-            && self.files.can_build(r.resources.terrain.held_paths(), jobs)
+        let jobs = self.pool.whole_blocks() + self.blocked.len();
+        let held = r.resources.terrain.held_paths() + self.pool.raw_files();
+        let next = r.kind == "prepare_terrain";
+        self.pool.open() + self.blocked.len() < self.capacity
+            && self.pool.accepts(r.id, next)
+            && self.files.can_build(held, jobs)
     }
 }
 
@@ -196,9 +198,8 @@ impl Backend for Cached {
                     } else if let Some(wet) = &self.wet {
                         wet.pose(&mut r);
                     }
-                    if r.client.active.is_some_and(|id| aid == id as f64) {
-                        // No refresh follows a block of this server.
-                        r.load_progress(true, Instant::now());
+                    if let Some(id) = r.client.active.filter(|&id| aid == id as f64) {
+                        r.load_progress(!self.pool.refining(id), Instant::now());
                     }
                 }
             }
@@ -277,6 +278,9 @@ pub(super) fn finish(host: &mut Host) {
     while let Some(done) = b.pool.try_recv() {
         b.blocked.push_back(done);
     }
+    // If both blocks of a request are there, the game needs only the finished one.
+    let done = b.blocked.make_contiguous();
+    done.sort_by_key(|done| done.is_twin());
     for _ in 0..b.blocked.len() {
         let done = host.service_mut().backend.blocked.pop_front().unwrap();
         let id = done.connection();
@@ -299,6 +303,8 @@ pub(super) fn finish(host: &mut Host) {
             Ok(None) => {}
         }
     }
+    // Now it is known which requests still wait, and which files are left.
+    host.service_mut().backend.pool.advance();
 }
 
 #[cfg(test)]

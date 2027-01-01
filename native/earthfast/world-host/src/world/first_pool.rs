@@ -1,7 +1,9 @@
 //! Bounded anchor and follow terrain jobs. The host owns the reservation until it processes
 //! the completion, even if a disconnect cancels a queued build.
 use super::{
+    beside::Beside,
     first::{free, Completion, First, Worker},
+    pair::{Pair, Source},
     revision::Session,
 };
 use crate::{
@@ -50,6 +52,7 @@ struct Pending {
     /// It waits for downloads and has no worker.
     waits: Flag,
     follow: bool,
+    pair: Pair,
 }
 
 /// Hears of each new block, on the host's thread: it must not wait for anything.
@@ -73,6 +76,8 @@ pub struct Pool {
     clock: (f64, Instant),
     pending: Vec<Pending>,
     watch: Option<Box<dyn Watch>>,
+    /// The raw builder beside the worker, if there is one.
+    pub(super) beside: Option<Box<Beside>>,
 }
 
 /// The queue as the only worker sees it, also in the middle of a job.
@@ -179,7 +184,8 @@ impl Pool {
                     let Ok(mut work) = next else {
                         break;
                     };
-                    let stop = || set(&work.cancelled);
+                    let needless = work.job.needless();
+                    let stop = || set(&work.cancelled) || needless();
                     let result = if stop() {
                         work.job.cancel()
                     } else {
@@ -229,7 +235,8 @@ impl Pool {
                         now: epoch + start.elapsed().as_secs_f64(),
                         budget_mib,
                     };
-                    let stop = || set(&work.cancelled);
+                    let needless = work.job.needless();
+                    let stop = || set(&work.cancelled) || needless();
                     let result = work.job.fetch(&work.needs, &cache, stop);
                     count.fetch_sub(1, Ordering::Relaxed);
                     work.waits.store(false, Ordering::Relaxed);
@@ -340,6 +347,7 @@ impl Pool {
             clock: (epoch, Instant::now()),
             pending: Vec::with_capacity(slots),
             watch: None,
+            beside: None,
         };
         Ok((pool, queue, done))
     }
@@ -351,12 +359,18 @@ impl Pool {
     /// Enable only when the host has budgeted WINDOW_MIB for the entire pool.
     pub fn enable_window(&self) {
         self.reuse.get_or_init(Mutex::default);
+        if let Some(beside) = &self.beside {
+            beside.pool().enable_window();
+        }
     }
 
     /// Avoid blocking the socket loop while a worker updates the window.
     pub fn expire_window(&self) {
         if let Some(mut window) = self.reuse.get().and_then(free) {
             window.expire(self.clock.0 + self.clock.1.elapsed().as_secs_f64());
+        }
+        if let Some(beside) = &self.beside {
+            beside.pool().expire_window();
         }
     }
 
@@ -366,7 +380,11 @@ impl Pool {
     pub fn attach<T: crate::Service>(&self, host: &crate::Server<T>) -> io::Result<()> {
         self.wake
             .set(Box::new(host.host.notifier()))
-            .map_err(|_| io::Error::other("first terrain pool already attached"))
+            .map_err(|_| io::Error::other("first terrain pool already attached"))?;
+        match &self.beside {
+            Some(beside) => beside.pool().attach(host),
+            None => Ok(()),
+        }
     }
 
     pub fn pending(&self) -> usize {
@@ -384,6 +402,11 @@ impl Pool {
             && self.busy() < self.capacity
             && self.pending() < self.slots
             && self.of(id).filter(|p| !set(&p.waits)).count() < self.credits
+    }
+
+    /// The jobs of one player that have not come back.
+    pub fn held(&self, id: u64) -> usize {
+        self.of(id).count()
     }
 
     /// Those of a player that wait keep no credit, so the oldest one ends for a
@@ -405,6 +428,11 @@ impl Pool {
     /// from this client, a teleport also its follow blocks. Finish a rejected
     /// reservation on the host.
     pub fn try_submit(&mut self, job: First) -> Result<(), Box<Completion>> {
+        if let Some(mut beside) = self.beside.take() {
+            let result = beside.try_submit(self, job);
+            self.beside = Some(beside);
+            return result;
+        }
         let id = job.connection();
         if !self.can_submit(id) {
             return Err(Box::new(job.cancel()));
@@ -412,7 +440,8 @@ impl Pool {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (follow, teleport) = (job.is_follow(), job.is_teleport());
         let outline = self.watch.as_ref().map(|_| job.outline());
-        let waits = Flag::default();
+        let (twin, waits) = (job.is_twin(), Flag::default());
+        let pair = job.pair().clone();
         let work = Work {
             job,
             cancelled: cancelled.clone(),
@@ -431,6 +460,10 @@ impl Pool {
             // block still being loaded for the current drive.
             self.press(id);
             self.push(id, cancelled);
+        } else if twin {
+            // It starts late. The older jobs ended at its request, and those
+            // here are newer: the car drives on in the old frame.
+            self.push(id, cancelled);
         } else {
             if teleport {
                 self.cancel(id);
@@ -438,7 +471,7 @@ impl Pool {
             self.admit(id, cancelled);
         }
         let own = self.pending.last_mut().expect("just added");
-        (own.waits, own.follow) = (waits, follow);
+        (own.waits, own.follow, own.pair) = (waits, follow, pair);
         if let (Some(watch), Some(outline)) = (&mut self.watch, outline) {
             watch.begins(id, &outline);
         }
@@ -446,7 +479,7 @@ impl Pool {
     }
 
     fn admit(&mut self, id: u64, flag: Flag) {
-        self.supersede(id);
+        self.end_older(id);
         self.push(id, flag);
     }
 
@@ -456,14 +489,30 @@ impl Pool {
             cancelled,
             waits: Flag::default(),
             follow: false,
+            pair: Pair::only(Source::Raw),
         });
     }
 
-    /// Cancel older anchor preparations only. Until the game commits a rebase or
-    /// a map view, it drives in the current frame and still needs its next block.
+    /// Opening the map prepares a frame without terrain. That ends older preparations only. Until
+    /// the game commits a rebase or a map view, it drives in the current frame and still needs its
+    /// next block, and with two builders the block under the car can still be the raw one.
     pub fn supersede(&mut self, id: u64) {
-        for own in self.of(id).filter(|p| !p.follow) {
-            own.cancelled.store(true, Ordering::Relaxed);
+        match self.beside.take() {
+            Some(mut beside) => {
+                beside.supersede(self, id);
+                self.beside = Some(beside);
+            }
+            None => self.end_older(id),
+        }
+    }
+
+    /// End the preparations that nobody waits for. The player still drives on the
+    /// ground of the current anchor, which can wait for its finished block.
+    pub(super) fn end_older(&mut self, id: u64) {
+        for own in self.of(id) {
+            if !own.follow && !own.pair.answered() {
+                own.cancelled.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -477,10 +526,16 @@ impl Pool {
         if let Some(watch) = &mut self.watch {
             watch.leaves(id);
         }
+        if let Some(beside) = &mut self.beside {
+            beside.cancel(id);
+        }
     }
 
+    /// If both blocks of a request are there, first the finished one. Then the raw one is dropped.
     pub fn try_recv(&mut self) -> Option<Box<Completion>> {
-        let (flag, done) = self.results.try_recv().ok()?;
+        let Ok((flag, done)) = self.results.try_recv() else {
+            return self.beside.as_mut()?.try_recv();
+        };
         self.release(&flag);
         Some(done)
     }
@@ -497,6 +552,10 @@ impl Pool {
     /// Stop admitting work and join all workers. Drain remaining completions
     /// before dropping the pool so the host can release outstanding files.
     pub fn shutdown(&mut self) {
+        // The raw builder ends within a moment, the worker needs up to some seconds.
+        if let Some(beside) = &mut self.beside {
+            beside.shutdown();
+        }
         for own in &self.pending {
             own.cancelled.store(true, Ordering::Relaxed);
         }
@@ -603,6 +662,35 @@ mod tests {
         pool.press(42);
         assert!(set(&new));
         assert!(!others.iter().any(set), "a teleport, and one that computes");
+    }
+
+    #[test]
+    fn a_map_view_ends_no_block_of_the_current_ground() {
+        use crate::world::pair::{Purpose, Rules, Step};
+        let mut pool = Pool::new(session(), PathBuf::new(), 4, 1, 5).unwrap();
+        let pair = || {
+            let rules = Rules::new(true, None, None).unwrap();
+            rules.pair(Purpose::First, Instant::now())
+        };
+        let (answered, open) = (pair(), pair());
+        answered.done(Source::Raw, Step::Answer, true);
+        let mut add = |id, follow, pair: &Pair| {
+            let cancelled = Flag::default();
+            pool.push(id, cancelled.clone());
+            let own = pool.pending.last_mut().unwrap();
+            (own.follow, own.pair) = (follow, pair.clone());
+            cancelled
+        };
+        let kept = [
+            add(42, false, &answered),
+            add(42, true, &open),
+            add(43, false, &open),
+        ];
+        let ended = add(42, false, &open);
+        pool.end_older(42);
+        assert!(set(&ended) && !kept.iter().any(set));
+        pool.cancel(42);
+        assert_eq!(kept.each_ref().map(set), [true, true, false]);
     }
 
     #[test]
