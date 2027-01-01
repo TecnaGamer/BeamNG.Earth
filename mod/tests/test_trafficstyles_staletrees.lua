@@ -82,7 +82,8 @@ local stands, playerStands = { x = 0, y = 0, vx = 0, vy = 0 }, { x = 0, y = 0, v
 for _, c in ipairs({ { 'ahead', player, 150, 5, true }, { 'more than 6 s ahead', player, 190, 0, false }, { 'behind', player, -25, 5, false },
     { 'close behind', player, -10, 0, true }, { 'far to the side', player, 50, 60, false }, { 'in a bend', player, 100, 65, true },
     { 'a car', car, 110, 8, true }, { 'a car, behind it', car, -40, 0, false }, { 'a standing car', stands, 5, 0, false },
-    { 'the player standing, near', playerStands, 5, 0, true }, { 'the player standing, far', playerStands, 30, 0, false },
+    { 'the player standing, near', playerStands, 5, 0, true }, { 'the player standing, 30 m', playerStands, 30, 0, true },
+    { 'the player standing, too far', playerStands, 410, 0, false },
     { 'a slow car looks 60 m ahead', { x = 0, y = 0, vx = 0, vy = -3 }, 0, -55, true },
     { '400 m at most', { x = 0, y = 0, vx = 90, vy = 0 }, 410, 0, false } }) do
   check('meets: ' .. c[1], A.meets(c[2], c[3], c[4]) == c[5])

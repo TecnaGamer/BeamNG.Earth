@@ -8,7 +8,7 @@
 -- Now a removed item counts only when all of this is so:
 --  * nothing is drawn in its place (a tree made again without collision is still there to see: nobody hits "nothing");
 --  * a vehicle drives toward it and is there within AHEAD_S: the player, or any other active vehicle (every one in the
---    game, not only the traffic's own list);
+--    game, not only the traffic's own list). A player that stands counts within AHEAD_MAX_M;
 --  * for a vehicle other than the player's: it stands on or beside a road (ROAD_PAD_M). The player may be off the road.
 -- The others are remembered and looked at again at every scan, until a rebuild, whoever asked for it, has taken them away.
 -- The roll wait is not touched: under STALE_ROLL_MS a hurried rebuild is put off as any other (roads.deferWhileRolling).
@@ -20,7 +20,7 @@ local A = {}
 
 A.AHEAD_S = 6              -- (a look every 0.5 s and a rebuild a second at most: 4 s and more are left to the car)
 A.AHEAD_MIN_M = 60         -- a slow car, or one just set off or put back on the road
-A.AHEAD_MAX_M = 400
+A.AHEAD_MAX_M = 400        -- and every way round the player while it stands
 A.RING_M = 15              -- this near in any direction
 A.SIDE_M = 10              -- to the side of its way, and SIDE_TAN m more for each m ahead (a bend, a turn)
 A.SIDE_TAN = 0.6
@@ -38,7 +38,8 @@ function A.meets(c, x, y)
   local v = math.sqrt(c.vx * c.vx + c.vy * c.vy)
   if v < A.ROLL_MS and not c.player then return false end
   if d2 <= A.RING_M * A.RING_M then return true end
-  if v < A.ROLL_MS then return false end
+  if v < A.ROLL_MS then return d2 <= A.AHEAD_MAX_M * A.AHEAD_MAX_M end   -- (the player: it may set off any way, and then the
+                                            -- rebuild can wait half a minute; standing, none of them is a stutter)
   local reach = math.min(A.AHEAD_MAX_M, math.max(A.AHEAD_MIN_M, v * A.AHEAD_S))
   if d2 > reach * reach then return false end
   local along = (dx * c.vx + dy * c.vy) / v
