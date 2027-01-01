@@ -103,10 +103,18 @@ def wait_for(cond, timeout=10.0):
     return False
 
 
+def areas_ended():
+    """The areas' threads are gone (Windows cannot remove a folder a thread still writes into)."""
+    for t in threading.enumerate():
+        if t.name.startswith(("areas", "presave")) and t is not threading.current_thread():
+            t.join(10)
+
+
 class AreasTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(areas_ended)         # (after the areas are closed, before the folder goes)
         import revisit
         import roadz            # (a Server sets both for the process: put back, the later tests' own)
         self.addCleanup(setattr, roadz, "PROVIDER", roadz.PROVIDER)
