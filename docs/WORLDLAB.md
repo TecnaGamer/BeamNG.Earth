@@ -30,7 +30,7 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
 
 For drive captures with server counters, `report --json` includes process CPU seconds alongside the drive's writes
 when both endpoints were sampled. `missing_elevation` lists XYZ tiles from missing DEM errors in the server log.
-Counts include repeated mentions. Use the IDs to check offline coverage before interpreting missing roads or steps.
+With `BNGE_CIP_ELEVATION=1` this also includes offline Mapterhorn requests even when a parent tile succeeds. Each DEM instance logs up to 4,096 distinct input gaps. Counts include repeated mentions. Use the IDs to check offline coverage before interpreting missing roads or steps.
 For aligned active blocks, `compare` matches ground materials by name so a reordered palette is harmless.
 Holes and out-of-range IDs are excluded from the material count. Check for incomplete loads and late photo or pad
 revisions before attributing a difference to a cache change.
