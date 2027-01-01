@@ -130,6 +130,36 @@ class RuleTest(Base):
                     tr.reskin([self.key])
                     self.assertEqual(tr.retry[self.key], self.stock_after(tr, self.clock.t))
 
+    @mock.patch.object(roads.staging, "ADAPTIVE", True)
+    @mock.patch.object(roads.staging, "REUSE", True)
+    def test_only_confirmed_costly_first_retry_yields_to_unsent_roads(self):
+        k = self.key
+        for case in ("ready", "cheap", "unconfirmed", "deck", "exact", "late", "swap", "changed", "busy"):
+            with self.subTest(case=case):
+                tr = tracker()
+                tr.car = {k} if case == "ready" else {k, (1, 2)}
+                res = result(content_short=True, skin_short=True, exact_short=case == "exact")
+                res["time"]["content_cpu"] = 0.1 if case == "cheap" else 5.
+                self.deliver(tr, res, on=False)
+                token = tr.skin_receipts[k]
+                t = self.clock.t
+                stock = t + roads.short_retry_s(1)
+                self.assertEqual(tr.retry[k], stock)
+                if case == "deck":
+                    tr.deck_first = [k]
+                if case == "late":
+                    self.clock.t += 4
+                if case == "swap":
+                    tr.swap_begin(1)
+                if case == "changed":
+                    tr.reskin([k])
+                tr.confirm_skins(1, [token if case != "unconfirmed" else "bad"])
+                due = t + roads.short_retry_s(4) if case == "busy" else stock
+                self.assertEqual((tr.retry[k], tr.short_due[k]), (due, due))
+                if case == "busy":
+                    tr.reskin([k])
+                    self.assertEqual((tr.retry[k], tr.short_due[k]), (stock, stock))
+
     def test_third_identical_short_result_climbs(self):
         tr = tracker()
         t = self.three(tr, n=2)

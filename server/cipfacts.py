@@ -124,3 +124,34 @@ def layer(md, key, want):
     except Exception as exc:  # as for a damaged local layer
         log.debug("CIP layer %s: %s", key, exc)
         return None
+
+
+def source_key(stamp):
+    return hashlib.sha256(f"road-source1/{stamp}".encode()).hexdigest()
+
+
+def prejoined(md, key, stamp):
+    """Read an immutable layer without inflating its unjoined copy first.
+    The source summary supplies the same two queries as MapData._dec_key.
+    The reader selects the layer using its own settings and versions."""
+    try:
+        if not allowed(key):
+            return None
+        data = read(md.cache_dir, source_key(stamp))
+        if not data or len(data) > 65536:
+            return None
+        h = json.loads(data)
+        n, rail, size, prov = h["count"], h["rail"], h["bytes"], h["provenance"]
+        if (type(n) is not int or n <= 0 or type(rail) is not bool or type(size) is not int
+                or not 0 < size <= 1 << 30 or not isinstance(prov, dict) or h["stamp"] != stamp):
+            return None
+        want, _ = md._dec_key(key, "roads", None, source=(n, rail))
+        if not want or json.loads(want)[2] != stamp:
+            return None
+        f = layer(md, key, want)
+        if f is not None and md._dec_stamp("roads", str(key)) == stamp:
+            log.debug("CIP prejoined roads %s", key)
+            return f, prov, size
+    except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError, RuntimeError):
+        pass
+    return None

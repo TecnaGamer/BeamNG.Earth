@@ -7,6 +7,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -33,7 +34,25 @@ def _sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def elevation(sources, dest, release, level=5):
+def _window(bbox):
+    """Test exact tile intersections using the player's XYZ and longitude wrapping."""
+    if bbox is None:
+        return None
+    if (len(bbox) != 4 or not all(math.isfinite(x) for x in bbox)
+            or not -90 <= bbox[0] <= bbox[2] <= 90 or max(abs(bbox[1]), abs(bbox[3])) > 180):
+        raise ValueError("invalid input bounds, expected S,W,N,E")
+    by_zoom = {}
+
+    def contains(cell):
+        z = cell[0]
+        if z not in by_zoom:
+            by_zoom[z] = set(mapcells.cells_for_bbox(*bbox, z=z, max_cells=200000))
+        return cell in by_zoom[z]
+
+    return contains
+
+
+def elevation(sources, dest, release, level=5, *, bounds=None, replay=None):
     """Only complete, current mirror tiles, never raw stand-ins or national overlays."""
     if not mtrelease.release_ok(release):
         raise ValueError("invalid Mapterhorn release")
@@ -41,6 +60,19 @@ def elevation(sources, dest, release, level=5):
     source = dem._source_cache_id(release, True)
     now = time.time_ns()
     todo = {}
+    included = _window(bounds)
+    # A clean synthetic drive with the clipped pack can reveal requests
+    # far outside the local box. Read only the relative mirror keys. The
+    # trusted preparation caches remain the sole source of exported bytes.
+    extra = set()
+    if replay is not None:
+        if included is None:
+            raise ValueError("an elevation replay requires --elevation-bbox")
+        root = replay / "dem" / "decoded" / version / source
+        if not root.is_dir():
+            raise ValueError("missing replay mirror for the requested release")
+        extra = {p.relative_to(root).as_posix() for p in root.glob("g[01]/*/*/*.f32z") if p.is_file()}
+    restored = set()
     expired = 0
     for cache in sources:
         root = cache / "dem" / "decoded"
@@ -50,10 +82,16 @@ def elevation(sources, dest, release, level=5):
             if (not 0 <= z <= 24 or min(x, y) < 0 or max(x, y) >= 1 << z
                     or rel.parts[-3:] != (str(z), str(x), str(y))):
                 raise ValueError(f"bad elevation key {rel}")
+            outside = included and not included((z, x, y))
+            relative = file.relative_to(root / version / source).as_posix()
+            if outside and relative not in extra:
+                continue
             stamp = file.stat().st_mtime_ns
             if not 0 <= now - stamp <= dem.MIRROR_MAX_AGE_S * 10**9:
                 expired += 1
                 continue
+            if outside:
+                restored.add(relative)
             todo.setdefault(rel.as_posix(), []).append((stamp, file))
     if not todo:
         raise ValueError("no fresh packed mirror tiles for this release")
@@ -93,17 +131,22 @@ def elevation(sources, dest, release, level=5):
         details[identity].update(offset=pack.base + off, length=size)
         if hashlib.sha256(pack.get(identity)).hexdigest() != details[identity]["sha256"]:
             raise ValueError("elevation range verification failed")
-    return dict(file=cipelevation.FILE, release=release, tiles=len(details), expired=expired,
-                duplicates=sum(len(v) - 1 for v in todo.values()), sha256=_sha(path),
-                mirror_bytes=sum(d["mirror_bytes"] for d in details.values()),
-                raw_bytes=len(details) * dem.TILE**2 * 4, packed_bytes=path.stat().st_size,
-                index_bytes=pack.base, ranges=details)
+    report = dict(file=cipelevation.FILE, release=release, tiles=len(details), expired=expired,
+                  duplicates=sum(len(v) - 1 for v in todo.values()), sha256=_sha(path),
+                  mirror_bytes=sum(d["mirror_bytes"] for d in details.values()),
+                  raw_bytes=len(details) * dem.TILE**2 * 4, packed_bytes=path.stat().st_size,
+                  index_bytes=pack.base, ranges=details)
+    if replay is not None:
+        report["replay"] = dict(requested=len(extra), added=len(restored),
+                                unavailable=len(extra - {k.split("/", 2)[2] + ".f32z" for k in details}))
+    return report
 
 
-
-def facts(runs, dest, level):
+def facts(runs, dest, level, *, bounds=None):
     """Combine complete facts without admitting conflicting duplicate identities."""
-    todo = sorted(f for run in runs for f in (run / "cip-facts").glob("*.bin"))
+    included = _window(bounds)
+    todo = sorted(f for run in runs for f in (run / "cip-facts").glob("*.bin")
+                  if not included or included(mapcells.parse(f.name.split(".", 1)[0])))
     if not todo:
         return None
     path = dest / bakepack.SUBDIR / cipfacts.FILE
@@ -115,7 +158,7 @@ def facts(runs, dest, level):
         for file in todo:
             cell, kind, key, checksum, _ = file.name.split(".")
             mapcells.parse(cell)
-            if kind not in ("ranges", "specs", "walls", "layer") or not re.fullmatch("[a-f0-9]{64}", key):
+            if kind not in ("ranges", "specs", "walls", "layer", "shields", "source") or not re.fullmatch("[a-f0-9]{64}", key):
                 raise ValueError("invalid road fact name")
             with file.open("rb") as f:
                 data = f.read(cipfacts.MAX_FACT + 1)
@@ -161,7 +204,29 @@ def check_grids(heights, bbox, zooms, ground_filter):
     return dict(ground_filter=ground_filter, zooms=coverage)
 
 
-def build(runs, output, release, *, level=5, bbox=None, require_complete=False, zooms=(), ground_filter=None):
+def _profile(runs, release):
+    """Refuse to combine coverage from different builds or switches.
+    Older runs can still be exported together without a profile."""
+    profiles = []
+    for run in runs:
+        path = run / "cip-profile.json"
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8") as f:
+            item = json.load(f)
+        if (not isinstance(item, dict) or item.get("elevation_release") != release
+                or any(not isinstance(item.get(k), str) or not item[k] for k in ("plans", "code", "build", "map_release"))):
+            raise ValueError("invalid preparation profile or elevation release")
+        profiles.append(item)
+    if not profiles:
+        return None
+    if len(profiles) != len(runs) or any(p != profiles[0] for p in profiles[1:]):
+        raise ValueError("incompatible or missing preparation profiles")
+    return profiles[0]
+
+
+def build(runs, output, release, *, level=5, bbox=None, require_complete=False, zooms=(), ground_filter=None,
+          elevation_bbox=None, road_input_bbox=None, elevation_replay=None):
     """Stage the whole bundle. A failed verification leaves no published bundle."""
     if output.exists():
         raise FileExistsError(output)
@@ -171,6 +236,7 @@ def build(runs, output, release, *, level=5, bbox=None, require_complete=False, 
         raise ValueError("--require-complete needs --bbox")
     if not runs or any(r.parent.name != "plans" for r in runs):
         raise ValueError("pass finished <cache>/plans/<run> directories")
+    profile = _profile(runs, release)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "bundle"
@@ -190,15 +256,19 @@ def build(runs, output, release, *, level=5, bbox=None, require_complete=False, 
         if require_complete and (missing or not wanted):
             raise ValueError(f"road coverage incomplete ({len(missing)} missing): {missing[:20]}")
         caches = sorted({run.parent.parent for run in runs})
-        heights = elevation(caches, stage, release, level)
+        heights = elevation(caches, stage, release, level, bounds=elevation_bbox, replay=elevation_replay)
         result = dict(format=1, plans=plans, elevation=heights,
                       coverage=dict(requested=len(wanted), missing=missing, skipped_cells=sorted(attempted - complete)))
+        if profile is not None:
+            result["profile"] = profile
         if zooms:
             grids = check_grids(heights, bbox, zooms, ground_filter)
             result["coverage"]["elevation"] = grids
             if require_complete and any(v["missing"] or not v["requested"] for v in grids["zooms"].values()):
                 raise ValueError("elevation coverage incomplete")
-        info = facts(runs, stage, level)
+        if elevation_bbox is not None or road_input_bbox is not None:
+            result["input_bounds"] = dict(elevation=elevation_bbox, facts=road_input_bbox)
+        info = facts(runs, stage, level, bounds=road_input_bbox)
         if info is not None:
             result["facts"] = info
         (stage / "manifest.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -213,6 +283,12 @@ if __name__ == "__main__":
     ap.add_argument("--release", required=True, help="pinned Mapterhorn release")
     ap.add_argument("--level", type=int, choices=range(1, 20), default=5)
     ap.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), help="road coverage S,W,N,E")
+    ap.add_argument("--elevation-bbox", type=lambda s: tuple(map(float, s.split(","))),
+                    help="export only elevation tiles intersecting S,W,N,E (include a margin for neighbouring inputs)")
+    ap.add_argument("--elevation-replay", type=Path,
+                    help="also include prepared grids requested by a clean, dedicated WorldLab cache")
+    ap.add_argument("--road-input-bbox", type=lambda s: tuple(map(float, s.split(","))),
+                    help="export only road facts intersecting S,W,N,E, retaining all complete plans")
     ap.add_argument("--elevation-zoom", action="append", type=int, choices=range(6, 17), default=[],
                     help="also check XYZ coverage at this zoom (repeatable)")
     ap.add_argument("--ground-filter", type=int, choices=(0, 1), help="filter to check with --elevation-zoom")
@@ -220,7 +296,9 @@ if __name__ == "__main__":
     args = ap.parse_args()
     result = build(args.runs, args.output, args.release, level=args.level,
                    bbox=args.bbox, require_complete=args.require_complete,
-                   zooms=args.elevation_zoom, ground_filter=args.ground_filter)
+                   zooms=args.elevation_zoom, ground_filter=args.ground_filter,
+                   elevation_bbox=args.elevation_bbox, road_input_bbox=args.road_input_bbox,
+                   elevation_replay=args.elevation_replay)
     for part in ("plans", "elevation"):
         result[part].pop("ranges")
     if "facts" in result:
