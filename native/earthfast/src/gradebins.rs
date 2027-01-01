@@ -60,6 +60,9 @@ pub const TUNNEL_RAMP: u8 = 8;
 /// no pair further out is sure to be met, and a shorter fade left a steeper ramp where a street goes on along the
 /// open cut and is eased again (Porte Maillot: the last 4 m alone made a 24 % grade 26 %).
 pub const TUNNEL_MOUTH: u8 = 16;
+/// m a road lies over another at a tunnel's mouth, at the least, to be the road over that tunnel: the lowest tube
+/// (roads.TUNNEL_LOW_H, 3.6 m) and the soil on it (roads.TUNNEL_SOIL_M, 1 m). Whole from 1 m more.
+const TUBE_UNDER_M: f64 = 4.6;
 /// m past wall_cut over a ramp's lanes where a road gives way whole.
 const RAMP_FADE_M: f64 = 0.5;
 /// The highest rank that gives way so: an unclassified road's (grading.grade_rank).
@@ -749,8 +752,14 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
             // (nor for the road at the mouth itself onto one a level over it, which runs on over the tunnel: where that one's
             // shoulder reached over the lanes just before the mouth, a strip of them as wide as the shoulder was eased a
             // quarter of the way up to it, a bank 1.1 to 1.5 m high across the outer lane, GitHub #450)
-            let covered = if st.hcar { 0.0 } else {
-                st.mouth * smooth(((target - hz).abs() - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6))
+            // (that one only where it crosses, within 30 degrees of square, fading out by 60, and high enough for a tube under
+            // it, TUBE_UNDER_M: one that runs along beside the trench, or lies lower, is no road over the tunnel, and the trench's
+            // side under its edge fell away up to 1.9 m, Madrid's Plaza de Castilla)
+            let covered = if st.hcar { 0.0 } else if target >= hz {
+                st.mouth * smooth((target - hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6))
+            } else {
+                let c = ((g.abx * hdx + g.aby * hdy) / g.len.max(1e-9)).abs();
+                st.mouth * smooth((hz - target - TUBE_UNDER_M) / 1.0) * (1.0 - smooth((c - 0.5) / (0.866 - 0.5)))
             };
             hyield * rf * align * cross * (1.0 - covered)
         };
@@ -1725,9 +1734,38 @@ mod tests {
         assert!(was > 1.0, "without the mouth the shoulder pulls the lanes up: {was}");
         let now = top(under_a_shoulder(true, 7.0, &lanes));
         assert!(now < 0.05, "{now}");
-        // (one at the road's own level, up to sep_from over it, has its say as before)
-        for up in [0.5, 2.0] {
+        // (one at the road's own level, up to sep_from over it, has its say as before; and one too low over it for a tube
+        // under it: no road over the tunnel, a street the trench comes up through, Madrid)
+        for up in [0.5, 2.0, 2.9, 4.0, TUBE_UNDER_M] {
             assert!(under_a_shoulder(true, up, &lanes) == under_a_shoulder(false, up, &lanes), "{up}");
+        }
+    }
+
+    /// The same road before its mouth, and a street up m over it that runs along beside the trench, not over the tunnel: its
+    /// edge comes down to the trench as it does without the mouth (Madrid: 0.5 m more of a wall at the street's edge).
+    #[test]
+    fn a_street_beside_the_trench_keeps_its_slope_down_to_it() {
+        let nan = f64::NAN;
+        let ground = |flag: bool, up: f64| {
+            let (a, b) = (arr2(&[[0.0, -60.0], [0.0, 0.0], [-14.0, -60.0]]), arr2(&[[0.0, 0.0], [0.0, 4.0], [-14.0, 60.0]]));
+            let z = arr1(&[0.0, 0.0, up]);
+            let (h, rh) = (arr1(&[9.0, 7.0, 7.7]), arr1(&[4.0, 7.0, 6.7]));
+            let (rid, rk) = (arr1(&[0i64, 1, 2]), arr1(&[RANK_HOLD_MAX - 2, -1, RANK_HOLD_MAX + 4]));
+            let (zero, flat) = (arr1(&[0u8, 0, 0]), arr1(&[0.0, 0.0, 0.0]));
+            let st = arr1(&[0u8, if flag { TUNNEL_MOUTH } else { 0 }, 0]);
+            let (cut, abut_d) = (arr2(&[[nan; 6], [nan; 6], [nan; 6]]), arr2(&[[nan, nan], [nan, nan], [nan, nan]]));
+            let s = Segs { a: a.view(), b: b.view(), za: z.view(), zb: z.view(), width_delta: None, h: h.view(), rh: rh.view(),
+                           rid: rid.view(), rk: rk.view(), abut: zero.view(), cut: cut.view(), ba: flat.view(), bb: flat.view(),
+                           steep: st.view(), link: zero.view(), abut_d: abut_d.view() };
+            let pts: Vec<[f64; 2]> = (0..30).flat_map(|i| (0..12).map(move |j| [f64::from(j) - 11.0, f64::from(i) * -0.5])).collect();
+            let px = Array1::from_iter(pts.iter().map(|p| p[0]));
+            let py = Array1::from_iter(pts.iter().map(|p| p[1]));
+            let base = Array1::zeros(pts.len());
+            bucketed(px.view(), py.view(), base.view(), &s, &prm(), None).to_vec()
+        };
+        assert!(ground(false, 5.0).iter().any(|z| *z > 0.5 && *z < 4.5), "nothing of the slope is looked at");
+        for up in [3.0, 5.0, 7.0] {
+            assert!(ground(true, up) == ground(false, up), "{up}");
         }
     }
 }
