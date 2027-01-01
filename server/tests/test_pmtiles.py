@@ -182,6 +182,7 @@ class FakeFetcher:
         # (an ETag of its own per archive: the native side keeps decompressed tiles by release, theme and ETag)
         self.files, self.etag = files, etag or f'"v{next(_ETAGS)}"'
         self.down = set()
+        self.gone = set()           # (hosts without the release: 404 / 410)
         self.seen = []
         self.lock = threading.Lock()
 
@@ -191,6 +192,8 @@ class FakeFetcher:
             self.seen.append((host, url.rsplit("/", 1)[-1], headers.get("Range")))
         if host in self.down:
             raise netfetch.HostUnavailable(f"{host} down", url, host)
+        if host in self.gone:
+            raise netfetch.NotFound(f"{url}: 410", url, host, status=410)
         body = self.files.get(url.rsplit("/", 1)[-1])
         if body is None:
             raise netfetch.NotFound(f"{url}: 404", url, host, status=404)
@@ -601,6 +604,29 @@ class MirrorsTest(Base):
         r2 = pmtiles.Reader(os.path.join(self.tmp, "raw"), f)
         feats, _ = r2.query("roads", CELL)
         self.assertIn("seg-a", list(feats.ids))
+
+    def test_a_release_gone_at_one_host_is_read_from_the_next(self):
+        """The tile CDN dropped every release on 2027-01-01 (410) while the buckets kept them: a running session, and a
+        new one within the kept order's time, go on with the next host and ask the first one once."""
+        r, f = self.reader({"transportation.pmtiles": archive(transportation())})
+        r.query("roads", CELL)
+        for running in (True, False):
+            with self.subTest(running=running):
+                shutil.rmtree(os.path.join(self.tmp, "raw", "overture-pmtiles", pmtiles.overture.RELEASE))
+                f.gone = {"tiles.overturemaps.org"}
+                if running:             # (its measured order stays, the CDN first)
+                    r.clear_memory()
+                    r._arch.clear()
+                else:
+                    r = pmtiles.Reader(os.path.join(self.tmp, "raw"), f)
+                f.seen.clear()
+                self.assertIn("seg-a", list(r.query("roads", CELL)[0].ids))
+                self.assertEqual([h for h, _, _ in f.seen].count("tiles.overturemaps.org"), 1)
+        # gone everywhere: said so, as before; gone at one and the others down: the others' error (it may come back)
+        for down, want in ((set(), pmtiles.PmtilesError), (set(pmtiles.HOSTS[1:]), netfetch.HostUnavailable)):
+            f.gone, f.down = set(pmtiles.HOSTS), down
+            with self.assertRaises(want):
+                pmtiles.Reader(os.path.join(self.tmp, "raw"), f).archive("buildings").head("demand")
 
     def test_a_changed_archive_drops_its_directories(self):
         files = {"transportation.pmtiles": archive(transportation())}
