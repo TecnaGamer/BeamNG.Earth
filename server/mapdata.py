@@ -2363,9 +2363,9 @@ class MapData:
                 self._cell_stats["load_s"] += t1 - t0
                 self._cell_stats["decode_s"] += time.perf_counter() - t1
             if jobtrace.ON:
+                jobtrace.ms_decoded(layer, key)
                 if ready is not None and total in (1, 32, 128, 512):
                     log.info("CIP prejoined roads: %d raw layer decodes avoided (pid %d)", total, os.getpid())
-                jobtrace.ms_decoded(layer, key)
             return entry, hit, t1 - t0
         finally:
             if wc is not None:

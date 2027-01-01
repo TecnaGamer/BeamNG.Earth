@@ -228,6 +228,23 @@ class OrderTest(unittest.TestCase):
         g.ground(1, now=c.t)
         self.assertIs(g.warm_keys(1, keys), keys)
 
+    def test_road_lookahead_never_waits_for_job_admission(self):
+        g, c, _ = gate()
+        keys = [(15, 1, 1), (15, 1, 2)]
+        g.begin(1, cells=keys[:1])
+        result = []
+        with g.cv:
+            t = threading.Thread(target=lambda: result.append(g.warm_keys(1, keys)))
+            t.start()
+            t.join(2)
+            blocked = t.is_alive()
+        t.join(2)
+        self.assertFalse(blocked)
+        self.assertEqual(result, [keys[:1]])
+        self.assertIs(g.warm_keys(1, keys, now=c.t + fg.GROUND_MAX_S), keys)
+        g.drop(1)
+        self.assertIs(g.warm_keys(1, keys), keys)
+
     def test_coarse_cover_keeps_a_slot(self):
         g, c, _ = gate(threads=4)
         g.begin(1)

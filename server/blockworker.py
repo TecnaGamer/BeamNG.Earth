@@ -51,6 +51,7 @@ import mappedpoles
 import netfetch
 import plancache
 import roadwidth as roadwidthmod
+import roadassets
 import roadwear
 import seacarve as seacarvemod
 import serverlog
@@ -2106,6 +2107,8 @@ def _publish_road_file(path, data, source=None):
                         return
         except OSError:
             pass
+        if staging.ADAPTIVE and isinstance(data, roadassets.Asset) and data.place(path):
+            return
         if source is not None:
             try:
                 st = os.lstat(source)
@@ -3483,10 +3486,16 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                                    revisit.sig(buildings=bool(buildings), gas_stations=bool(gas_stations),
                                                **cliff_settings.cache_options,
                                                de_junctions=bool(de_junctions), towns_on=bool(towns_on), road_wear=roadwear.tier_of(wear), md=_md_versions(), pole_profile=pole_profile))
+                sources = {}
+                if staging.REUSE and staging.ADAPTIVE:
+                    sources = {n: None if n in captured else os.path.join(private, n)
+                               for n in blobs if roadassets.eligible(n)}
                 revisit.store(_s.cache_dir, "roadsg", k, packed,
                               {"n": int(n), "info": info,
                                "pads": [[sid, [[np.asarray(la).tolist(), np.asarray(lo).tolist()] for la, lo in rs]]
-                                        for sid, rs in P.fuel_pads]}, where=wh, until=until)
+                                        for sid, rs in P.fuel_pads]}, where=wh, until=until, sources=sources)
+                for name in sources:
+                    blobs[name] = packed[name]
             except Exception as ex:          # (not kept rather than no tile)
                 log.debug("revisit: geotile %s not kept: %s: %s", tile.key, type(ex).__name__, ex)
         # The manifest was inserted last. Keep shared models and textures in
@@ -3813,6 +3822,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
                                   seat=seat, input_dir=input_dir or out_dir)
         if res is None:
             return None
+        blobs = {}
         try:
             with open(os.path.join(private, names["json"]), encoding="utf-8") as f:
                 d = json.loads(f.read())
@@ -3829,7 +3839,11 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
             res[1]["h"] = dg.hexdigest()[:16]
             keep, until = f0.kept_until()
             if use_cache and keep and (seat is None or seat.cacheable):
-                revisit.store(_s.cache_dir, "rskin", k, blobs, {"h": res[1]["h"]}, until=until)
+                sources = {}
+                if staging.REUSE and staging.ADAPTIVE:
+                    sources = {revisit.swap(n, mine): os.path.join(private, n)
+                               for n in names.values() if roadassets.eligible(n)}
+                revisit.store(_s.cache_dir, "rskin", k, blobs, {"h": res[1]["h"]}, until=until, sources=sources)
         except pools.Abandoned:
             raise
         except Exception as ex:
@@ -3839,7 +3853,9 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
             res[1]["complete"] = False
         for p in sorted(Path(private).iterdir(), key=lambda p: (p.name == names["json"], p.name)):
             if p.is_file():
-                _publish_road_file(os.path.join(out_dir, p.name), p.read_bytes(), str(p))
+                saved = blobs.get(revisit.swap(p.name, mine)) if p.suffix == ".cdae" else None
+                data = saved if isinstance(saved, roadassets.Asset) else p.read_bytes()
+                _publish_road_file(os.path.join(out_dir, p.name), data, str(p))
     return res
 
 
@@ -4478,6 +4494,13 @@ def _publish_skin(private, out_dir, vfs_dir, names, info, follow):
     data = json.loads((Path(private) / names["json"]).read_bytes())
     if follow and "road" in data:
         _skin_follow(os.path.join(private, names["road"]), data["road"]["pos"], follow)
+    if staging.REUSE and staging.ADAPTIVE:
+        # The native writer names each immutable shape by SHA-256 and
+        # skips an existing one. Seed these names only after deck edits.
+        for what, name in names.items():
+            entry = data.get(what)
+            if isinstance(entry, dict) and "shape" in entry and roadassets.eligible(name):
+                roadassets.seed_skin(private, out_dir, name)
     path, digest, files = staging._native.publish_skin(private, out_dir, vfs_dir, data, names, staging.replace)
     return path, dict(info, h=digest, names=files)
 

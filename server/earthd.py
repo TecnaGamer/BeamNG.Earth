@@ -7120,7 +7120,8 @@ class Server:
         def current():
             return (anchor is not None and self.anchors.get(key[0]) is anchor
                     and self.hm.get(key) is info and info.get("ter") == original and info.get("base") == base
-                    and key not in self.hm_inflight and not getattr(anchor, "stale", ())
+                    and (key not in self.hm_inflight or (staging.ADAPTIVE and Server.repainting(self, key)))
+                    and not getattr(anchor, "stale", ())
                     and getattr(anchor, "swap_gate", None) is None and self.late_switching is None)
 
         if not current():
@@ -7175,6 +7176,28 @@ class Server:
         job.add_done_callback(publish)
         return job
 
+    def _pair_photo(self, key, info, job, previous):
+        """A terrain request during classification still needs the previous
+        photo. Once the .ter changes, its new photo is immediately visible."""
+        pending = info.get("_pair_photo")
+        if pending and pending[0] == previous and pending[1] == info["ter"]:
+            previous = pending[2]
+        pair = info["_pair_photo"] = (info["base"], info["ter"], previous)
+
+        def finished(f):
+            if info.get("_pair_photo") is not pair:
+                return
+            del info["_pair_photo"]
+            # A nonempty result with no new terrain was discarded by publish
+            # (e.g. a swap began). Its photo must not escape separately.
+            failed = f.cancelled() or f.exception() is not None or f.result() is not None
+            if (failed and self.hm.get(key) is info and info.get("base") == pair[0]
+                    and info.get("ter") == pair[1]):
+                info["base"] = previous
+                self.base_stale.add(key)
+
+        job.add_done_callback(finished)
+
     def _after_photo(self, key, info, job, send_base):
         """Publish a photo with its corrected masks in one terrain_refresh.
         The revision callback runs first. Only a still-current block without
@@ -7222,17 +7245,21 @@ class Server:
                 return  # a newer full photo won while this job waited
 
             def send_base():
+                if staging.ADAPTIVE:
+                    self.note_base(key, name)
                 for c in list(self.connections):
                     c.send({"type": "block_base", "anchorId": key[0], "cx": key[1], "cy": key[2],
                             "base": f"{self.vfs_dir}/{name}", "baseSize": size})
 
-            self.note_base(key, name)
+            if not staging.ADAPTIVE:
+                self.note_base(key, name)
             if info is not None and (not info.get("base") or info["base"] == self.quick_base_name(key)):
-                info["base"] = name
+                previous, info["base"] = info.get("base"), name
                 Server._base_snow_recheck(self, key, info)      # (a late photo: the same re-check, on the loop)
                 if photo and expected is not None and not provisional and snow is None:
                     job = self._photo_revision(key, info, photo[0])
                     if staging.ADAPTIVE and job is not None:
+                        Server._pair_photo(self, key, info, job, previous)
                         self._after_photo(key, info, job, send_base)
                         return
                 elif photo and info.get("layers") and info.get("ter") and key not in self.hm_committed:
@@ -12967,6 +12994,9 @@ class Connection:
         return farfield.cover_block(cands, q, (bx0, by0), heightmap.SQUARE, zbase, scale)
 
     def terrain_msg(self, key, info):
+        pending = info.get("_pair_photo")
+        if pending and pending[:2] == (info.get("base"), info.get("ter")):
+            info = dict(info, base=pending[2])
         fast.require(578, "terrain message")
         out = fast._ef.terrain_message(self, key, info, heightmap.SQUARE,
                                        surfacemod.message_materials(info.get("layers")))
@@ -14106,9 +14136,14 @@ class Connection:
                              _pending_names(after), _pending_names(before))
                 Connection._base_backoff_after(self, key, anchor, info, not kept and ready and not snowed
                                                and after is not None and after == before, gen0, pick)
-                if bk is not None:          # (the place's final photo: a later visit's first takes it, revisit)
-                    await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                        s._base_keep, anchor, key[1], key[2], bk, name, f0, rgb=photo[-1] if photo else None))
+                # Adaptive deliveries can start classifying before the cache
+                # write. Keep the default ordering outside the experiment.
+                save = None
+                if bk is not None:
+                    save = functools.partial(s._base_keep, anchor, key[1], key[2], bk, name, f0,
+                                             rgb=photo[-1] if photo else None)
+                    if not staging.ADAPTIVE:
+                        await self.loop.run_in_executor(s.hm_pool, save)
                 # The original photo may have been skipped or only a partial render.
                 # Use the final full-resolution RGB before JPEG quantisation.
                 revision = None
@@ -14116,11 +14151,13 @@ class Connection:
                         and info is pick["info"] and info.get("ter") and info.get("layers")
                         and not info.get("provisional") and not after and info.get("base") == name):
                     revision = s._photo_revision(key, info, photo[-1])
+                    if staging.ADAPTIVE and revision is not None:
+                        Server._pair_photo(s, key, info, revision, old)
                 # A predicted block still on the server carries this photo in its first terrain message.
                 if key in getattr(s.hm_sent, "ever", s.hm_sent) or key in s.hm_committed:
-                    s.note_base(key, name)
                     def send_base():
                         if not getattr(self, "closing", False):
+                            s.note_base(key, name)
                             self.send({"type": "block_base", "anchorId": key[0], "cx": key[1], "cy": key[2],
                                        "base": f"{s.vfs_dir}/{name}", "baseSize": size})
                     if staging.ADAPTIVE and revision is not None:
@@ -14128,6 +14165,8 @@ class Connection:
                     else:
                         send_base()
                 s.base_skipped.discard(key)
+                if save is not None and staging.ADAPTIVE:
+                    await self.loop.run_in_executor(s.hm_pool, save)
             except Exception:
                 log.exception("base photo refresh %s", key)
                 s.base_stale.discard(key)
