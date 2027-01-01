@@ -242,6 +242,7 @@ ENV_INVENTORY = {
     "BNGE_FIN_WORKER": (ROUTE, "earthd: which process renders the finishes (A/B)"),
     "BNGE_FULL_PIN_GAME": (ROUTE, "earthd: the game's CPU pinning"),
     "BNGE_HELPER_RADIUS_M": (ROUTE, "sharehelper: which cells a helper plans (where, not what)"),
+    "BNGE_FULL_SPEED": (ROUTE, "budget.full_speed: whether Windows may throttle the server's processes"),
     "BNGE_HUNG_DUMP_S": (ROUTE, "pools: when a hung job's stacks are dumped"),
     "BNGE_IDLE_SHED_S": (ROUTE, "budget: when an idle server sheds memory"),
     "BNGE_IGN_RATE": (ROUTE, "netfetch: IGN's request rate"),
@@ -458,7 +459,8 @@ NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_XPROC_WAITS",
                        "BNGE_DEC_STATS", "BNGE_CACHE_WALK_BACKGROUND", "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
-                       "BNGE_RANGE_MAP", "BNGE_SHADER_STAMP", "BNGE_SOURCE_ID", "BNGE_SHAREDMEM"})
+                       "BNGE_RANGE_MAP", "BNGE_SHADER_STAMP", "BNGE_SOURCE_ID", "BNGE_SHAREDMEM",
+                       "BNGE_FULL_SPEED"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
