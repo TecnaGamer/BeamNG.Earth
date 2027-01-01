@@ -701,3 +701,62 @@ The final drives logged six and nine packed plan hits, covering five distinct pl
 **Visual checks.** In all ten pairs the four shared final 1024 × 1024 grids matched at every height and material sample. The four final photos and all shared road surface descriptions matched. Comparing previous and final for the same visit, terrain appearance, normals and height renders at 87 and 203 s were pixel-identical. Comparing first visit to return, 1,346 of 360,000 pixels differed in the early terrain appearance in each series. The later terrain views matched. Full scenes still differed, with fewer roads and buildings on the final cold visit and differences in signs and skyline on return. This verifies shared output against the previous PR under matching drive settings. It does not establish accuracy against field measurements or the full raw online service.
 
 Only the third trial visit settled. Offline source gaps remained. On both final visits WorldLab flagged steps at 45 of 504 points along the terrain edge. On return it also flagged 11 surfaces over 10 cm below ground and two over 60 cm above it without a deck. These counts match the previous return. Keep the experiments off by default pending controlled CPU, coverage, visual and in-game testing.
+
+## Route shields and temporary road surfaces
+
+### What the server can reuse
+
+US route shields need nearby junctions and the weekly route membership index. One profiled Manhattan search sequence covered 42 cells and a second covered 36, enough to overflow the old 32-cell cache. With `BNGE_CIP_ADAPTIVE=1` each source keeps up to 96 lists of candidate signs, including known empty cells. It still clips, thins competing signs and checks for existing signs on each request. Changing the membership index clears the in-memory lists. All modes now reuse the road specifications while scanning consecutive features from one layer. Speed sign rows also share work across styles with the same rounding rule. Drawing, units and country rules stay separate.
+
+For persistent reuse the adaptive reader requires a pinned membership digest, matching code and map versions and the same immutable CIP road sources in the central cell and all eight neighbours. It checks the regional file, then local revisit storage, then builds live. A degraded membership snapshot bypasses reuse. Missing roads, fallback sources and incomplete reads cannot populate a regional record. Keep the live sources available even inside the prepared area.
+
+To repeat this export, start with the previous preparation command, a fresh seed and a locally verified US route membership index. Add `--shield-bbox 40.662,-74.070,40.765,-73.941` to `prepare_cip_region.py`. This separate box includes competitors beyond the route. Check `shields.requested`, `shields.prepared` and `shields.missing` in the output. The optional shield pass does not download a new index. Export without the two optional clipping bounds to retain the full result. If provided, `--road-input-bbox` also clips shield cells. `--require-complete` does **not** require complete shield coverage.
+
+| Offline Manhattan export | Count | Payload bytes before packing | Packed payload bytes |
+|---|---:|---:|---:|
+| Joined road layers | 163 | 403,849,819 | 71,594,242 |
+| Building walls | 87 | 31,487,408 | 13,634,690 |
+| Road specifications | 107 | 18,266,355 | 1,161,284 |
+| Level ranges | 33 | 457,995 | 35,056 |
+| Route shield cells | 18 | 41,784 | 14,280 |
+
+Preparation took 321 s and export took 22.7 s on a shared host. Including indexes, ten plans, 408 road inputs and 845 elevation grids occupied 183.88 MB. The release and code check passed. Whole-file and range hashes matched. As in the earlier pilot, keep this local pending complete input provenance and coverage checks.
+
+Only 18 of 56 requested shield cells were exportable. In an isolated worker the CIP build identity was initially unavailable. Opening one road cell enabled all 18 lookups. With local revisit reads and live builds disabled for the check, six passes over all 18 took 12–22 ms of process CPU each. One live generation took 16.50 CPU s. All 41 candidates and nine empty results matched. This excludes establishing source identities. The drives did not count shield hits separately. Do not extrapolate this saving to the whole drive.
+
+A separate profiled sign worker generated three fixed tiles near 40.71, -74.00 and repeated the first one. Each version used its own road pack and the same 808-grid elevation pack. The candidate read 14 distinct shield records, 129 joined layers and 41 wall records from the pack. It generated junction stations live for the other 28 cells of the first search and none of the next two searches, compared with 42, 36 and 36 live generations in the control. All six output files had identical SHA-256 hashes across versions.
+
+The first sign tile took 123.69 CPU s vs 95.06 in the control. The next two together took 31.41 vs 64.58 CPU s. Repeating the first tile took under 6 ms on both. The sequence totaled 155.11 vs 159.64 CPU s. These single runs include Python profiling and the candidate counted regional reads. They demonstrate reuse and a cold cost, with too little evidence to conclude a speedup.
+
+### Temporary files
+
+With ADAPTIVE and REUSE, jobs requesting road surfaces can compress the private session copy of `.skin.pkl` on generation and restoration. Inputs from 16 KiB through 32 MiB use native Zstandard level 1 only if the result with its header is smaller. The reader accepts the old format, bounds decompression, checks length and CRC and uses the existing restricted loader. Corrupt inputs follow the usual rebuild path. The game files, content hashes and persistent revisit records keep their formats.
+
+In six alternating trials on 36 inputs from the control cache, 4,039,259 bytes became 1,739,923 bytes. Every file decoded to the original bytes. Median Linux process writes fell from 4,104,192 to 1,810,432 bytes (56% less), with 36 writes either way. Median publication CPU rose from 5.5 to 23.3 ms. This measures one private copy on Linux. It does not measure physical SSD wear, and it excludes other road files.
+
+### WorldLab with the same elevation grids
+
+Both series used the drive settings above, a fresh generated cache on the first visit, a server restart for the return, and the earlier 808-grid elevation file. The control ran `9ca2522` with the 179.72 MB pack. The candidate used the new plans and road inputs with the same elevation file for a total of 179.98 MB. The difference also includes 19 more specification records. Installation is excluded from the write counters. An initial trial crossed the 2 GB disk reserve, evicting 2,726 files. We discarded it and restarted from a fresh seed after freeing space.
+
+Each visit used all 16 local LiDAR cells, logged six packed plan hits and ran for about 285 s. None settled. External 3D models were off and the archive lacked some fallback sources. Preparation, tests and other jobs overlapped the runs unevenly on a shared host with a four-core CPU quota. There was one observation per configuration and visit. The server logged one and zero event loop stalls in the controls and five and two in the candidates. These runs expose a regression risk but cannot isolate its cause.
+
+| Visit | Preview s | Grade s | First road s | Terrain ready s | Driving CPU s | Driving MB | Total CPU s | Total MB | Road keys |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Control first | 16.45 | 71.97 | 115.05 | 151.80 | 200.22 | 178.31 | 887.85 | 725.58 | 20 |
+| Candidate first | 23.15 | 87.58 | 166.87 | 176.99 | 239.85 | 260.78 | 947.77 | 609.49 | 8 |
+| Control return | 6.70 | 18.60 | 9.77 | 127.18 | 143.96 | 95.89 | 673.34 | 283.36 | 36 |
+| Candidate return | 17.56 | 37.36 | 21.94 | 146.48 | 223.22 | 85.43 | 982.69 | 345.58 | 31 |
+
+The candidate first visit wrote less overall but delivered only eight of the control's 20 road keys. By the last of those eight deliveries, the control had used 661.35 CPU s and written 624.75 MB in 218.17 s. The candidate used 940.59 CPU s and wrote 608.08 MB in 282.62 s. On return the candidate wrote 10.9% less during motion but 22.0% more overall. At the last of 31 shared keys the control had used 624.57 CPU s and written 279.23 MB in 262.77 s. The candidate used 968.67 CPU s and wrote 341.19 MB in 279.93 s. Other jobs and tiles differed at these points. The initially thinner cache also left more work for the second visit.
+
+The 32 temporary surface inputs in the candidate cache repeated the isolated write reduction (3.68 to 1.61 MB). Median CPU to publish and read that set rose from 84 to 127 ms. Road content dominated the matched road job timings, with placed items and markings particularly expensive. The road surface stage was a small share. Investigate the queue, item generation and markings before enabling this for players.
+
+### Which differences reached WorldLab
+
+Comparing the two first visits, all eight shared road surface descriptions and every height on three common grids matched. The last delivered materials differed at 504,241 samples. Of those, 487,928 were on the candidate block still showing a preview and 16,313 on a block with different photo updates. Neither of the two comparable full photos matched. On return all 31 shared road surfaces, four height grids and four full photos matched. The last materials still differed at 73 samples on the starting block. Both return logs report the 73-sample forecourt correction. The candidate completed it after the next block arrived and did not send that starting block's updated terrain again.
+
+Pairing terrain sent **together with the same JPEG** on the same block gave two matching updates on the first visits and five on return, all with zero material differences. This excludes unmatched updates. Within the candidate series the last materials differed at 504,698 samples between visits, with no common co-delivered photo revision. Within the control series they differed at 1,320 samples. Photo timing still matters.
+
+At 87 s the first-visit terrain renders differed because the candidate was still grading. At 97 s, before motion, all three first-visit terrain views matched pixel for pixel. On return, 1,346 of 360,000 appearance pixels differed at 97 s, with identical heights and normals. At 203 s the two versions matched on all three terrain views for each visit. Full scene appearance still differed at 128,202 pixels on the first visit and 14,913 on return. Comparing the candidate's first and return visits also showed different terrain at 203 s as the blocks arrived at different times.
+
+On the candidate return WorldLab flagged steps at 45 of 504 terrain edge samples, nine road surfaces more than 10 cm below ground and two more than 60 cm above it without a deck. These observations do not establish road accuracy against surveyed data or parity with an online game. Keep this pilot local and experimental. Do not replace the full map service based on these runs.
