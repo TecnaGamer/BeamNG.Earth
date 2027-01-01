@@ -65,6 +65,36 @@ class RegionalGeoTest(unittest.TestCase):
         return bw._geo_content(self.gx, self.gy, 15, str(folder), '/test', True,
                                False, False, False, 0., None, 'FR', profile)
 
+    def test_compact_skin_inputs_are_bounded_plain_data(self):
+        import io
+        obj = {"chunks": [b"road" * 10000], "h": "old"}
+        raw = pickle.dumps(obj, protocol=4)
+        packed = bw._pack_skin_inputs(raw)
+        self.assertLess(len(packed), len(raw))
+        self.assertEqual(bw._pack_skin_inputs(b"small"), b"small")
+        for data in (raw, packed):
+            self.assertEqual(bw._read_skin_inputs(io.BytesIO(data)), obj)
+        for data in (packed[:-1], packed[:4] + bytes([255]) * 4 + packed[8:],
+                     packed[:8] + bytes(4) + packed[12:],
+                     bw._pack_skin_inputs(pickle.dumps([b"x" * 20000, os.system]))):
+            with self.assertRaises(pickle.UnpicklingError):
+                bw._read_skin_inputs(io.BytesIO(data))
+
+    def test_compact_skin_can_be_read_by_another_worker_and_rebuilt(self):
+        out = self.root / "compact"
+        out.mkdir()
+        key = self.tile.key
+        target = out / bw.geo_names(key)["inputs"]
+        obj = {"chunks": [b"strip" * 8000], "h": "first"}
+        packed = bw._pack_skin_inputs(pickle.dumps(obj, protocol=4))
+        target.write_bytes(packed)
+        with patch.object(bw.staging, "REUSE", False):
+            self.assertEqual(bw._skin_inputs(key, out, None), obj)
+        target.write_bytes(packed[:-1])
+        def rebuild(fresh=False):
+            target.write_bytes(pickle.dumps({"h": "second"}))
+        self.assertEqual(bw._skin_inputs(key, out, rebuild), {"h": "second"})
+
     def test_buffered_content_matches_files_and_repeated_build_skips_writes(self):
         # Force two live builds. A revisit hit would bypass the private writer.
         out = self.root / 'live'

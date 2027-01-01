@@ -92,7 +92,7 @@ def record_facts(run, md, inputs):
         if inputs:
             stack.enter_context(patch.object(roadwidth, "polygon_walls", walls))
             stack.enter_context(patch.object(roadlayercache, "_prepare", layer))
-        yield
+        yield save
 
 
 def profile(args):
@@ -135,11 +135,38 @@ def prepare(args):
     state = blockworker._s
     if state.dem.cdn_release != args.release:
         raise ValueError("worker and requested elevation releases differ")
-    with record_facts(run, state.md, args.road_inputs):
+    with record_facts(run, state.md, args.road_inputs) as save:
         result = generate(args, state, run, cells)
+        if getattr(args, "shield_bbox", None) is not None:
+            result["shields"] = prepare_shields(state.md, args.shield_bbox, save)
+            result["facts"] = len(list((run / "cip-facts").glob("*.bin")))
     result["profile"] = profile(args)
     (run / "cip-profile.json").write_text(json.dumps(result["profile"], sort_keys=True), encoding="utf-8")
     return result
+
+
+def prepare_shields(md, bbox, save):
+    """Prepare source cells only. The exporter must include competitors
+    outside the driving area, so the caller specifies their own margin."""
+    import mapcells
+    import streamedroutes
+    if len(bbox) != 4:
+        raise ValueError("expected S,W,N,E for --shield-bbox")
+    cells = mapcells.cells_for_bbox(*bbox, max_cells=4096)
+    source = streamedroutes.Source(md)
+    snapshot = source.relations.prepare(download=False)
+    if snapshot.degraded or snapshot.index is None or not snapshot.index.ready:
+        raise ValueError("a locally pinned, verified route membership index is required")
+    done = set()
+
+    def record(key, kind, identity, data):
+        save(key, kind, identity, data)
+        done.add(key)
+
+    for key in cells:
+        source._prepared(key, snapshot.index, export=record)
+    return dict(digest=snapshot.digest, requested=len(cells), prepared=len(done),
+                missing=[str(k) for k in cells if k not in done])
 
 
 def generate(args, state, run, cells):
@@ -194,6 +221,8 @@ if __name__ == "__main__":
     parser.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), help="S,W,N,E")
     parser.add_argument("--check-manifest", type=Path,
                         help="check the intended build and settings against this local manifest without preparing")
+    parser.add_argument("--shield-bbox", type=lambda s: tuple(map(float, s.split(","))),
+                        help="also prepare US route shield candidates over S,W,N,E with a pinned local index")
     parser.add_argument("--road-inputs", action="store_true",
                         help="also capture newly built joined roads and building walls (use a fresh seed)")
     parser.add_argument("--elevation-zoom", type=int, choices=range(6, 17), action="append", default=[],

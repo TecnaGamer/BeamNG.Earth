@@ -3399,7 +3399,7 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
 
 @profile_step('Road geometry')
 def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                 country, pole_profile=None, de_junctions=False, towns_on=False, wear=None, fresh=False):
+                 country, pole_profile=None, de_junctions=False, towns_on=False, wear=None, fresh=False, compact_inputs=False):
     """Geotile (gx, gy)'s content (_write_geo_content), from the revisit cache (kind "roadsg": its key, settings and
     code; no anchor, no height quantum, no lift) or built in its own frame (fresh: always built, and kept in the cached
     one's place). (vfs path, chunks, info, fuel pads)."""
@@ -3420,6 +3420,8 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             data = blobs[name]
             if name.endswith(".json"):
                 data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
+            if compact_inputs and name == names["inputs"]:
+                data = _pack_skin_inputs(data)
             _publish_road_file(os.path.join(out_dir, name), data)
         _geo_stats["content_hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), extra.get("info") or {},
@@ -3491,6 +3493,8 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         # their original location, even when the tile references them.
         for name, data in blobs.items():
             src = os.path.join(private, name) if name not in captured and name in names.values() else None
+            if compact_inputs and name == names["inputs"]:
+                data, src = _pack_skin_inputs(data), None
             _publish_road_file(os.path.join(out_dir, name), data, src)
         if pf + ph and f0.n == pf + ph and not f0.lidar and not P.surface_short and info.get("complete") is not False:
             # (short of its picnic cells or its rock's photo alone, tq532 B: not kept (the fault is in f0), but whole for
@@ -3521,6 +3525,48 @@ def _picnic_pending_of(res):
     return int(info.get("picnic_pending") or 0) + int(info.get("photo_pending") or 0)
 
 
+# Only the private session copy crosses this boundary. Revisit records,
+# content hashes and files read by the game keep their existing bytes.
+_SKIN_MAGIC = b"SKZ1"
+_SKIN_LIMIT = 32 << 20
+
+
+def _pack_skin_inputs(raw):
+    if not 16384 <= len(raw) <= _SKIN_LIMIT:
+        return raw
+    import fast
+    import zlib
+    body = fast._ef.zstd_pack(raw, 1)
+    if len(body) + 12 >= len(raw):
+        return raw
+    return _SKIN_MAGIC + len(raw).to_bytes(4, "little") + zlib.crc32(raw).to_bytes(4, "little") + body
+
+
+def _read_skin_inputs(f):
+    import plainpickle
+    if f.read(4) != _SKIN_MAGIC:
+        f.seek(0)
+        return plainpickle.load(f)
+    import fast
+    import io
+    import pickle
+    import zlib
+    size = int.from_bytes(f.read(4), "little")
+    crc = int.from_bytes(f.read(4), "little")
+    if not 16384 <= size <= _SKIN_LIMIT:
+        raise pickle.UnpicklingError("bad skin size")
+    body = f.read(size + 1)
+    if not body or len(body) >= size:
+        raise pickle.UnpicklingError("bad compressed skin")
+    try:
+        raw = fast._ef.zstd_unpack(body, size)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise pickle.UnpicklingError("bad compressed skin") from exc
+    if len(raw) != size or zlib.crc32(raw) != crc:
+        raise pickle.UnpicklingError("bad skin checksum")
+    return plainpickle.load(io.BytesIO(raw))
+
+
 def _skin_inputs(key, out_dir, content):
     """The skin inputs of geotile key (_write_geo_content): kept in memory while its session file is the one they came
     from (a content restored from the revisit cache or built again, by any road process, replaces it: the German
@@ -3529,7 +3575,6 @@ def _skin_inputs(key, out_dir, content):
     anything else is made again too, by content(True) when content() left or restored the same one: built anew, neither
     the result it has already nor the revisit cache's."""
     import pickle
-    import plainpickle
     p = os.path.join(out_dir, geo_names(key)["inputs"])
     unread = []         # the last read(): the file is there and is no skin inputs
     def read():
@@ -3545,7 +3590,7 @@ def _skin_inputs(key, out_dir, content):
         try:
             with open(p, "rb") as f:
                 st = os.fstat(f.fileno())
-                got = plainpickle.load(f)
+                got = _read_skin_inputs(f)
         except OSError:
             return None
         except (EOFError, pickle.UnpicklingError) as e:
@@ -4463,7 +4508,8 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
             with buildingsmod.urgent_photos(near):      # (the tiles round the car: their roof photos first)
                 got = _geo_content(gx, gy, gzoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried,
                                    lamp_region, country, pole_profile, de_junctions=de_junctions, towns_on=towns_on,
-                                   wear=wear, fresh=fresh)
+                                   wear=wear, fresh=fresh,
+                                   compact_inputs=skin and staging.REUSE and staging.ADAPTIVE)
             if out["content"] is not None:      # (built anew for the skin: this one's files are in out_dir now)
                 out["content"] = got
             return got

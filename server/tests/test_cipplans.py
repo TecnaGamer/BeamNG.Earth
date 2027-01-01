@@ -113,6 +113,37 @@ class InstructionsTest(unittest.TestCase):
             self.assertIsNone(cipfacts.lookup(str(folder), f, key))
             self.assertFalse((folder / "revisit" / "packs").exists())
 
+    def test_shield_export_requires_snapshot_and_preserves_empty_result(self):
+        import cipfacts
+        import prepare_cip_region
+        import streamedroutes
+        from unittest.mock import Mock
+        src, _, _ = self.mirror()
+        folder = self.source.parent / "region"
+        cell = mapcells.CellKey(*KEY)
+        key = hashlib.sha256(b"shields").hexdigest()
+        source = Mock()
+        snap = source.relations.prepare.return_value
+        snap.degraded = True
+        def save(k, kind, identity, data):
+            self.assertEqual(k, cell)
+            self.fact_file(kind, identity, data)
+        with patch.object(streamedroutes, "Source", return_value=source), \
+                patch.object(mapcells, "cells_for_bbox", return_value=[cell]):
+            with self.assertRaisesRegex(ValueError, "verified route membership"):
+                prepare_cip_region.prepare_shields(self.md, (1, 2, 3, 4), save)
+            snap.degraded, snap.digest = False, "fixed"
+            snap.index.ready = True
+            missing = prepare_cip_region.prepare_shields(self.md, (1, 2, 3, 4), save)
+            self.assertEqual(missing["missing"], [str(cell)])
+            source._prepared.side_effect = lambda k, i, export: export(k, "shields", key, b"[]")
+            result = prepare_cip_region.prepare_shields(self.md, (1, 2, 3, 4), save)
+            source.relations.prepare.assert_called_with(download=False)
+            self.assertEqual(result, dict(requested=1, prepared=1, missing=[], digest="fixed"))
+        report = build_cip_region.build([self.run], folder, src.cdn_release)
+        self.assertEqual(report["facts"]["kinds"], {"shields": 1})
+        self.assertEqual(cipfacts.read(folder, key), b"[]")
+
     def test_packed_walls_replace_files_only_for_matching_source(self):
         import cipfacts
         import mapcells
