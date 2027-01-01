@@ -58,7 +58,7 @@ PARTS = frozenset(p.strip() for p in os.environ.get("BNE_LOCAL_WEATHER", "").low
                   if p.strip())
 ON = bool(PARTS & {"snowfield=om", "snowfield"})
 NATIVE = 655                    # (in the kept ground's paths too: not raised with the kernels below)
-ICE_NATIVE = 790                # snowice.rs, and snowlook.rs's S1 tables of 8 columns
+ICE_NATIVE = 750                # snowice.rs, and snowlook.rs's S1 tables of 8 columns
 
 CELL_DEG = 0.25
 BLOCK_DEG = 1.0

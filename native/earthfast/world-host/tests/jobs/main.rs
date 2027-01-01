@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod questions;
 mod setup;
 use setup::BLOCK;
 

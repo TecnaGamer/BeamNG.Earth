@@ -183,7 +183,7 @@ class Field:
 S1_SNOW_COLS = 6
 S1_COLS = S1_SNOW_COLS + 2
 S1_ROWS = 40
-LOOK_NATIVE = 790               # snowlook.rs with S1 tables of 8 columns
+LOOK_NATIVE = 750               # snowlook.rs with S1 tables of 8 columns
 UNKNOWN = -2
 
 

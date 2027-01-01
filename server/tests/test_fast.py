@@ -53,7 +53,7 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
 
-    def test_startup_wants_790_and_the_species_interface(self):
+    def test_startup_wants_750_and_the_species_interface(self):
         """F2 (Codex on PR #1545): species.rs rode the 702 rebuild (shared with tq334's ledger), and a version number
         alone cannot tell a binary with the species kernels from one without, so the startup guard also names
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
@@ -70,18 +70,19 @@ class RequireTest(unittest.TestCase):
         #2441, #2442 and #2447; BRIDGE_LANE_ABI, DECK_SPANS_ABI and BRIDGE_STEPS_ABI 1, PRs #2449, #2450 and #2452)
         744 (WARM_POLICY_ABI, TEXTURE_GUTTER_ABI, SKIRT_UV_ABI and ROCK_MASK_ABI 1, PRs #2482 and #2485 to #2487)
         745 (TUNNEL_SHAPE_ABI 2, the fifth tunnel batch, PR #2389)
-        and 746 (the traffic models, the offline worker, the late ground and the terrain grids, PRs #2509 to #2522) next,
-        and 790 (a TEST NUMBER until the landing: lake ice, tq728: S1 tables of 8 columns; 713, 733 and 743 on its
-        branch) is it now."""
+        746 (the traffic models, the offline worker, the late ground and the terrain grids, PRs #2509 to #2522)
+        747 (the geotiles, the local road weather and the hourly snow records, PRs #2523 to #2532)
+        748 (the sixth tunnel batch and the ramps' lanes at a bridge's end, PRs #2536 and #2543) next,
+        and 750 (lake ice, tq728: S1 tables of 8 columns; 713, 733, 743 and 790 on its branch) is it now."""
         def ef(**kw):
             kw.setdefault("SNOWLOOK_ABI", 4)
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 790)
+        self.assertEqual(fast.MIN_VERSION, 750)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=790, SPECIES_ABI=1), True), (ef(VERSION=790), False),
-                           (ef(VERSION=790, SPECIES_ABI=2), False), (ef(VERSION=746, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=750, SPECIES_ABI=1), True), (ef(VERSION=750), False),
+                           (ef(VERSION=750, SPECIES_ABI=2), False), (ef(VERSION=748, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -137,11 +138,11 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_790(self):
+    def test_lib_rs_names_species_abi_and_750(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["790"])
+                         ["750"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
         self.assertEqual(re.findall(r'pub const ABI: u32 = (\d+);', (src / "snowlook.rs").read_text(encoding="utf-8")),

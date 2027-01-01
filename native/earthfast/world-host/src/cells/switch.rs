@@ -106,6 +106,17 @@ pub fn choose(env: Env<'_>, switch: &Value, overture: &str) -> Choice {
     }
 }
 
+/// Does this session read the second archives of its Overture release? `set` is
+/// their address by hand (BNGE_BNWT_URL), or "off". Else the switch file says it
+/// (cdn.bnwt_base).
+pub fn second(set: &str, switch: &Value, overture: &str) -> bool {
+    let bnwt = &switch["bnwt"];
+    match set.trim() {
+        "" => truthy(&bnwt["enabled"]) && bnwt["release"] == overture,
+        set => !set.eq_ignore_ascii_case("off"),
+    }
+}
+
 /// The build that a latest.json names.
 pub fn latest(data: &[u8]) -> Option<String> {
     let doc: Value = serde_json::from_slice(data).ok()?;

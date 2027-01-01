@@ -159,6 +159,7 @@ mod ambience;
 mod riverlines;
 mod weather_derive;
 mod snow_tables;
+mod roadlevels;
 mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow.py)
 mod gradeguard;
 mod turbines;
@@ -186,6 +187,7 @@ mod tunnelside;
 mod tunnelbeside;
 mod tunnelstreet;
 mod tunnelsill;
+mod tunnellid;
 mod decktube;
 mod tunnelwhole;
 mod tunnelramp;
@@ -208,6 +210,7 @@ mod ribbons;
 mod markrules;
 mod groundpaint;
 mod medians;
+mod medianseat;
 mod deautobahn;
 mod navprofile;
 mod signgeometry;
@@ -218,6 +221,7 @@ mod townsigns_de;
 mod cacheindex;
 mod dirsigns;
 mod signlayout;
+mod roaddelivery;
 mod dirsigns_face;
 mod threedshape;
 mod threedyaw;
@@ -228,6 +232,7 @@ mod terrainkey;
 mod areacover;
 mod gantryplan;
 mod geo_frame;
+mod tilesearch;
 mod geotiles;
 mod deckpath;
 mod chaingraph;
@@ -253,12 +258,14 @@ mod snow_grid;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
 mod snow_session;
 mod snow_session_py;
+mod roadforcing;
 mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
 #[cfg(feature = "snowpack-inputs")]
 pub mod snowpack_inputs;
 #[cfg(feature = "cloudmodel")]
 pub mod cloudmodel;
 mod roadstate; // local road state L1 (BNE_ROAD_STATE=local): road state per road geotile (server/roadstate.py)
+mod roadsites;
 mod snow_clock;
 mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;
@@ -268,6 +275,7 @@ mod mpwire;
 mod finished_tile;
 mod farglobal;
 mod farowner;
+mod skinholes;
 mod skirtuv;
 mod farlocal;
 mod farcover;
@@ -371,6 +379,7 @@ mod places;
 mod directions;
 mod geocode_providers;
 mod geocode_ranking;
+mod tileownership;
 mod geopoint;
 mod groundahead;
 mod lateareas;
@@ -401,6 +410,7 @@ mod natural;
 mod seacodec;
 mod roadwear;
 mod roadsettings;
+mod roadrevision;
 mod roadtone;
 mod railbeds;
 mod railprof;
@@ -6541,6 +6551,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_askew, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_open_in_lanes, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnellid::tunnel_end_lids, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
     bakepack::register(m)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
@@ -6763,6 +6774,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rtin_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(medians::median_modules, m)?)?;
     m.add_function(wrap_pyfunction!(medians::median_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(medianseat::median_seat, m)?)?;
+    m.add_function(wrap_pyfunction!(skinholes::tris_outside_holes, m)?)?;
     navprofile::register(m)?;
     signgeometry::register(m)?;
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_place, m)?)?;
@@ -6802,6 +6815,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadz::pixel_corridor, m)?)?;
     gantryplan::register(m)?;
     geo_frame::register(m)?;
+    tilesearch::register(m)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_of, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_info, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_quad, m)?)?;
@@ -7037,9 +7051,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(places::roof_corners, m)?)?;
     m.add_function(wrap_pyfunction!(places::grid_marks, m)?)?;
     signlayout::register(m)?;
+    roaddelivery::register(m)?;
     directions::register(m)?;
     geocode_providers::register(m)?;
     geocode_ranking::register(m)?;
+    tileownership::register(m)?;
     geopoint::register(m)?;
     groundahead::register(m)?;
     lateareas::register(m)?;
@@ -7056,6 +7072,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     shieldspacing::register(m)?;
     m.add_function(wrap_pyfunction!(roadwear::wear_plan, m)?)?;
     roadsettings::register(m)?;
+    roadrevision::py::register(m)?;
     // 202: roadwear (wear_plan: tyre polish, concrete joints, cracks, patches, manholes, oil spots along a tile's roads)
     m.add_function(wrap_pyfunction!(roadtone::paint_lines_toned, m)?)?;
     // 203: roadtone (paint_lines_toned: the roads painted into the photo in its own pavement's tone)
@@ -8036,6 +8053,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     snow::py::register(m)?;
     weather_derive::register(m)?;
     snow_tables::py::register(m)?;
+    roadlevels::register(m)?;
     // 640 (W3, see the end): snowroad.rs, server/snowroad.py
     snow_clock::py::register(m)?;
     snowroad::py::register(m)?;
@@ -8107,6 +8125,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     snowice::py::register(m)?;
     snowpack::py::register(m)?;
     snow_session_py::register(m)?;
+    roadforcing::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
     // black ice from a 0.05 mm film (grip pass 2)
@@ -8166,6 +8185,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tilepacks::register(m)?;
     tilevotes::register(m)?;
     roadstate::py::register(m)?;
+    roadsites::register(m)?;
     // 675: the finished road deck partitioned into bounded collision-only pieces.
     m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
     // 676: meshtrim deck_overlay_clamp (legacy deck sidewalk strips clamped to their own trimmed slab).
@@ -8325,9 +8345,15 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // worker's requests and start (jobworker.py): JOB_REQUEST_ABI 1 (PR #2516) and WORKER_INIT_ABI 1 (PR #2521). The late ground
     // (lateground.py): LATE_AREA_ABI 1 (PR #2518) and LATE_CHANGE_ABI 1 (PR #2519). The terrain's sample grids and height steps
     // (heightmap.py, farfield.py): TERRAIN_GRID_ABI 1 (PR #2522). The same results as the Python they replace.
-    // 790: a TEST NUMBER of the lake ice's merge, never shipped: the landing gives the real one (tq728; 713, 733 and 743 on
-    // its branch): lake ice: snowice.rs (snowice_rows / snowice_ims / snowice_heights), snow_lakes_in / snow_ice_as_read,
+    // 747: the geotiles (geotiles.py): GEO_OWNERSHIP_ABI 1 (PR #2523) and TILE_SEARCH_ABI 1 (PR #2524). The local road weather
+    // (roadstate.py): ROAD_DISPLAY_ABI 1 (PR #2525), ROAD_SITES_ABI 1 (PR #2526), ROAD_LEVELS_ABI 1 (PR #2527), ROAD_REVISION_ABI 1
+    // (PR #2531) and ROAD_DELIVERY_ABI 1 (PR #2532). The hourly snow records (snow.py): ROAD_FORCING_ABI 1 (PR #2530). The same
+    // results as the Python they replace. The rails over roads (PR #2534) are found faster, with no new name.
+    // roadsys: one height for a bridge and its ramps (PR #2540), QP_FORMAT 19 and SQ_FORMAT 16.
+    // 748: the sixth tunnel batch (PR #2536): tunnel_end_lids, and the tunnel kernels' other arguments and results. roadsys
+    // handover.rs: no slot in a ramp's lane at a bridge's end (PR #2543); QP_FORMAT 19 and SQ_FORMAT 16 stay.
+    // 750: lake ice (tq728; 713, 733, 743 and 790 on its branch, never shipped): snowice.rs (snowice_rows / snowice_ims / snowice_heights), snow_lakes_in / snow_ice_as_read,
     // far_global_size, and SnowLook with S1 tables of 8 columns, not of 6 (SNOWLOOK_ABI 4).
-    m.add("VERSION", 790)?;  // (790: TEST NUMBER, lake ice, note above; 746: the traffic models, the offline worker, the late ground and the terrain grids, note above; 745: the fifth tunnel batch, note above; 744:the shared road rules, the background imagery's order and the terrain textures' borders, note above; 743: the cliff assets, the provisional terrain, the scheduler and the far field without waits, the bridge decks' kernels, note above; 742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    m.add("VERSION", 750)?;  // (750: lake ice, note above; 748: the sixth tunnel batch and the ramps' lanes at a bridge's end (PRs #2536 and #2543), note above; 747: the geotiles' owners and nearby search, the local road weather's plans and the hourly snow records (PRs #2523 to #2527 and #2530 to #2532), note above; 746: the traffic models, the offline worker, the late ground and the terrain grids, note above; 745: the fifth tunnel batch, note above; 744:the shared road rules, the background imagery's order and the terrain textures' borders, note above; 743: the cliff assets, the provisional terrain, the scheduler and the far field without waits, the bridge decks' kernels, note above; 742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

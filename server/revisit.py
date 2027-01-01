@@ -1066,11 +1066,17 @@ ROADSYS_SURFACE_VERSION = 34
 # BNE_ROADSYS 33, the fifth tunnel batch, 2026-12-30: a lid carried on under a road that leaves along the tunnel's mouth
 # (tunnelcover.rs along_past), a joint of two tunnels under a street is no portal (levelrules.rs tunnel_goes_on), floors
 # joined to their shoulders and to the next tile's (roadmesh._reach_floors, meshtrim.rs seam_at).
+# BNE_ROADSYS 36 (QP_FORMAT 19, SQ_FORMAT 16), 2026-12-31: one bridge, one height, whatever data was there first: twin
+# decks measured at two heights are not held together where measurements are missing on one or both (prof.rs
+# TWIN_OBS_NEAR_M), and a bridge keeps its measured heights where one cell's lidar is missing (roadz.observed partial,
+# GitHub #1584).
+# BNE_ROADSYS 37, 2026-12-31: at a deck's end a terrain node lying lower than the deck, or under a lower deck, is not
+# taken for the deck's ground (handover.rs; was up to 3 m): the ground beside a ramp took a slot out of its lane.
 # BNE_ROADSYS 35, 2026-12-30: a tunnel cut short in one cell's copy read whole, dry tunnels kept, and at their joints'
 # heights, beside an underwater one (roads.TunnelProfiles._cut_cells, subsea.profiles); 34 is another branch's.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 35, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 37, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
