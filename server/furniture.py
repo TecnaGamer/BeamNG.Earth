@@ -147,6 +147,78 @@ def _yaw(dx, dy):
     return math.degrees(dmath.atan2(dy, dx)) % 360.0
 
 
+def _road_arm_lines(roads):
+    """{fid: [centreline (k, 2 or 3)]} of roads (build_tile's, one per ground part) for arm_line_for."""
+    out = {}
+    for fid, _spec, pts, _lon in roads:
+        if len(pts) >= 2:
+            out.setdefault(fid, []).append(np.asarray(pts, np.float64))
+    return out
+
+
+def arm_line_for(arm, arm_lines):
+    """The centreline (k, 2 or 3) of arm's road from its junction outward: the piece that ends at the junction."""
+    pieces = arm_lines.get(arm[0]) if arm_lines else None
+    if not pieces:
+        return None
+    pts = min(pieces, key=lambda q: float(dnp.hypot(*(q[0 if arm[4] else -1, :2] - arm[3][:2]))))
+    return pts if arm[4] else pts[::-1]
+
+
+def arm_station_pose(line, station, u, anchor=None):
+    """(point xy, unit tangent away from the junction) at `station` m along arm centreline `line`, or None.
+
+    line: centreline ordered from the junction outward. u: the arm's unit vector at the junction. anchor: the
+    junction point the station is measured from (default line[0]). A straight arm (vertices within 0.05 m of the
+    junction ray up to station + 12 m) returns anchor + u * station with tangent u, so straight approaches keep the
+    old exact result. A curved arm walks the polyline by arc length from anchor's projection and takes the local
+    segment's tangent; past the line's end it continues along the last segment."""
+    if line is None:
+        return None
+    p = np.asarray(line, np.float64)
+    if p.ndim != 2 or len(p) < 2:
+        return None
+    p = p[:, :2]
+    keep = np.concatenate([[True], dnp.hypot(*np.diff(p, axis=0).T) > 1e-9])
+    p = p[keep]
+    if len(p) < 2:
+        return None
+    u = np.asarray(u, np.float64)[:2]
+    nu = float(dnp.hypot(*u))
+    if nu < 1e-9:
+        return None
+    u = u / nu
+    station = float(station)
+    a = p[0] if anchor is None else np.asarray(anchor, np.float64)[:2]
+    if min(float(dnp.hypot(*(p[0] - a))), float(dnp.hypot(*(p[-1] - a)))) > 1.0:
+        return None                     # (no ground centreline piece at this junction: keep the old ray)
+    d = p[-1] - p[0]
+    if float(dnp.matmul(d, u)) > 1e-6:
+        v = p - p[0]
+        perp = np.abs(v[:, 0] * u[1] - v[:, 1] * u[0])
+        along = dnp.matmul(p - a, u)
+        near = (along >= -0.5) & (along <= station + 12.0)
+        if not np.any(near) or float(perp[near].max()) <= 0.05:
+            return a + u * station, u
+    seg = p[1:] - p[:-1]
+    L = dnp.hypot(seg[:, 0], seg[:, 1])
+    L = np.maximum(L, 1e-12)
+    ss = np.concatenate([[0.0], np.cumsum(L)])
+    dirs = seg / L[:, None]
+    v = a - p[:-1]
+    t = np.clip((v * seg).sum(1) / (L * L), 0.0, 1.0)
+    proj = p[:-1] + t[:, None] * seg
+    k0 = int(dnp.hypot(*(proj - a).T).argmin())
+    target = float(ss[k0] + t[k0] * L[k0]) + station
+    if target <= 0.0:
+        return p[0] + dirs[0] * target, dirs[0]
+    if target >= float(ss[-1]):
+        return p[-1] + dirs[-1] * (target - float(ss[-1])), dirs[-1]
+    k = int(np.clip(np.searchsorted(ss, target, side="right") - 1, 0, len(p) - 2))
+    frac = (target - float(ss[k])) / float(L[k])
+    return p[k] + seg[k] * frac, dirs[k]
+
+
 def _clear(p, others, own):
     """Parking's point-clearance helper; collidable furniture uses RoadClearance instead."""
     import fast
@@ -576,6 +648,250 @@ def mapped_priority_arms(arms, priority, country=None, stop_link=None, toward=No
     return [(a, what_by[id(a)]) for a in arms if id(a) in what_by]
 
 
+US_STOP_EDGE_MIN_M = 1.2        # MUTCD 3B.19: the line at least 4 ft from the crossed road's edge
+US_STOP_EDGE_MAX_M = 9.1        # ... and at most 30 ft without a marked crosswalk
+US_STOP_SIGN_MAX_M = 15.2       # ... the sign at most 50 ft from that edge
+US_STOP_DEFAULT_M = 4.5         # no mapped stop (or mapped closer than 2.5 m to the edge) and no crosswalk
+US_STOP_CLOSE_M = 2.5           # a mapped stop closer than this to the edge takes the default (never nearer than today)
+US_STOP_SIGN_BACK_M = 0.5       # the sign stands this far behind the line, on the driver's side
+US_STOP_AI_EXTRA_M = 2.2        # observed stock-AI front overrun past the stop point
+US_STOP_AI_OFFSET_M = US_STOP_SIGN_BACK_M + US_STOP_AI_EXTRA_M   # AI stop point = S + 2.7 m
+US_STOP_AI_MAX_M = 19.5         # stock signStop getControlledBranches walks 20 m from the junction; 0.5 m margin
+US_STOP_REACH_M = 40.0          # a crosswalk or stop line farther out on an arm is not this junction's
+
+
+def us_stop_station(wide, mapped_s=None, crosswalk_edge=None):
+    """MUTCD 3B.19 station S (m along the approach from the junction centre) of one US stop approach.
+
+    wide: half the widest crossed arm's width (the crossed road's edge). mapped_s: the mapped highway=stop node's
+    distance along the arm (furniture._mapped_along), or None. crosswalk_edge: the driver-side edge of a marked
+    crosswalk across the approach, or None. No crosswalk: a mapped node 2.5-9.1 m from the edge is used; a mapped
+    node closer than 2.5 m and no mapped node keep the 4.5 m default. With a crosswalk: the line is at least 1.2 m
+    before its driver-side edge, and a mapped node farther back wins until the 50 ft sign cap (0.5 m behind the line)
+    applies. The legal edge minimum always wins over the 20 m AI coordination cap (us_stop_ai_station). Pure."""
+    edge = float(wide)
+    cap = edge + US_STOP_SIGN_MAX_M - US_STOP_SIGN_BACK_M
+    floor = edge + US_STOP_CLOSE_M                   # no sign nearer the corner than today's edge + 2.5 m
+    if crosswalk_edge is not None:
+        base = max(float(crosswalk_edge) + US_STOP_EDGE_MIN_M, floor)
+        cand = max(float(mapped_s), base) if mapped_s is not None else base
+        return max(base, min(cand, cap))
+    if mapped_s is None or float(mapped_s) - edge < US_STOP_CLOSE_M:
+        return edge + US_STOP_DEFAULT_M
+    return min(float(mapped_s), edge + US_STOP_EDGE_MAX_M)
+
+
+def us_stop_ai_station(S, crosswalk_edge=None):
+    """AI stop point station for line station S: S + 2.7 m, held under the stock signStop 20 m search when the
+    front bumper can still stay behind the line (and crosswalk); otherwise S + 2.7 is kept behind the line and the
+    stop point is past 20 m (uncapped). Pure."""
+    ai = float(S) + US_STOP_AI_OFFSET_M
+    if ai <= US_STOP_AI_MAX_M:
+        return ai
+    if float(S) + US_STOP_AI_EXTRA_M <= US_STOP_AI_MAX_M:
+        return US_STOP_AI_MAX_M
+    return ai
+
+
+def us_stop_arm_key(arm):
+    """Stable key of an arm for passing its US stop station from the tile props to the sign and the AI."""
+    return (round(float(arm[3][0]), 3), round(float(arm[3][1]), 3), str(arm[0]),
+            bool(arm[4]) if len(arm) > 4 else False)
+
+
+def us_mapped_stop_s(arms, arm, priority):
+    """m along arm of the mapped highway=stop node that signs this approach, or None.
+
+    Junction-only all-way stop nodes (within MAPPED_JUNCTION_M of an arm point) are not an approach station: those
+    arms fall to the crosswalk/default rule, as the plan says. The same _mapped_node_controls picks the arm."""
+    if priority is None or not len(priority):
+        return None
+    rows = np.asarray(priority, np.float64)
+    if not len(rows):
+        return None
+    pts = np.asarray([np.asarray(a[3][:2], np.float64) for a in arms], np.float64)
+    reach = MAPPED_ARM_M + max(a[1].width for a in arms) / 2 + 2.0
+    rows = rows[((rows[:, :2] >= pts.min(axis=0) - reach) & (rows[:, :2] <= pts.max(axis=0) + reach)).all(axis=1)]
+    for row in rows:
+        p = np.asarray(row, np.float64)[:2]
+        if float(dnp.hypot(pts[:, 0] - p[0], pts[:, 1] - p[1]).min()) <= MAPPED_JUNCTION_M:
+            continue
+        s = _mapped_along(arm, row)
+        if s is None:
+            continue
+        if any(a is arm and what == G_STOP for a, what in _mapped_node_controls(arms, row)):
+            return float(s)
+    return None
+
+
+def _crosswalk_mid(cw):
+    a = np.asarray(cw["a"], np.float64)
+    b = np.asarray(cw["b"], np.float64)
+    return 0.5 * (a[:2] + b[:2]), b[:2] - a[:2]
+
+
+def _along_arm(arm, mid, span, stop):
+    """(along m from the junction, lateral m) of a crosswalk or stop line across arm, or None if it is not across it."""
+    p = np.asarray(arm[3], np.float64)[:2]
+    u = np.asarray(arm[2], np.float64)[:2]
+    L = float(dnp.hypot(*span))
+    if L < 0.5 or abs(float(span[0] * u[0] + span[1] * u[1])) / L > 0.6:
+        return None
+    v = mid - p
+    along = float(v[0] * u[0] + v[1] * u[1])
+    if along <= 0.0 or along > US_STOP_REACH_M:
+        return None
+    if len(arm) > 5 and np.isfinite(arm[5]) and along * 2.0 > arm[5]:
+        return None                         # (past the arm's midpoint: it belongs to the junction at its other end)
+    lat = abs(float(v[0] * u[1] - v[1] * u[0]))
+    return along, lat
+
+
+def us_crosswalk_edge(arm, crosswalks):
+    """Driver-side edge distance (m from the junction) of the marked crosswalk across arm, or None."""
+    if not crosswalks:
+        return None
+    half = arm[1].width / 2
+    best = None
+    for cw in crosswalks:
+        if cw.get("stop"):
+            continue
+        mid, span = _crosswalk_mid(cw)
+        got = _along_arm(arm, mid, span, False)
+        if got is None:
+            continue
+        along, lat = got
+        if lat > max(half + 1.5, 2.0):
+            continue
+        edge = along + float(cw.get("w", 0.0)) / 2.0
+        if best is None or edge < best:
+            best = edge
+    return best
+
+
+def us_stop_station_for(arm, arms, wide, priority, crosswalks=None):
+    """The shared US station S of arm from its mapped node / crosswalk / default rule."""
+    return us_stop_station(wide, us_mapped_stop_s(arms, arm, priority), us_crosswalk_edge(arm, crosswalks))
+
+
+def painted_crosswalks(roads, country=None, left_hand=False):
+    """The painted crosswalks junctions.find makes across these roads (the one shared geometry for line, sign and
+    AI stop: roads.build_tile's own junctions.find call and navgraph.build both read the same calculation)."""
+    import junctions
+    import roads as _roads
+    if not roads:
+        return []
+    return junctions.find(roads, _roads.has_sidewalks, None, left_hand=left_hand,
+                          single_lane=_roads._single_lane_fn(country, roads[0][3]))[2]
+
+
+def us_stop_stations(roads, signals=None, country=None, priority=None, crosswalks=None, box=None):
+    """{us_stop_arm_key: S} of every US stop-controlled arm of the tile (the same controls its signs and AI use).
+
+    box: the tile's road-near box (x0, y0, x1, y1); junctions outside it are left out. A tile's roads list holds
+    every road of a junction whose centre lies inside its near box, but can hold one long road passing near while
+    missing the other arms of a junction outside it: its partial station would differ from the owning tile's and
+    navgraph's (seen on real tiles as 7.5 m vs 9.6 m at a partial edge junction)."""
+    if str(country or "").upper() != "US":
+        return {}
+    import islands
+    junctions = _arms(roads)
+    ring = islands.ring_fids(roads)
+    link_ok = _link_check(junctions, signals)
+    stop_link = _stop_link_check(junctions)
+    toward = _toward_check(junctions)
+    out = {}
+    for k, arms in junctions.items():
+        p = arms[0][3]
+        if box is not None and not (box[0] <= p[0] <= box[2] and box[1] <= p[1] <= box[3]):
+            continue
+        wide = max(a[1].width for a in arms) / 2
+        for arm, what in junction_controls(arms, k, link_ok, ring, signals, country, priority, stop_link, toward):
+            if what != G_STOP:
+                continue
+            out[us_stop_arm_key(arm)] = us_stop_station_for(arm, arms, wide, priority, crosswalks)
+    return out
+
+
+def _line_on_bend(a, b, width, u, pose, left_hand=False):
+    """(a, b) xy of a stop line on a bending arm at pose (arm_station_pose at its station): square to the street there,
+    its own length, the outer end 0.3 m inside the edge on the side coming in, as junctions.find draws it on a straight
+    arm (a line across the whole road stays in the middle). a -> b keeps its direction across the arm."""
+    at, t = pose
+    span = b - a
+    h = float(dnp.hypot(*span)) / 2
+    side = np.array([-t[1], t[0]]) * (-1 if left_hand else 1)           # the incoming side: right of -t
+    mid = at + side * max(0.0, width / 2 - 0.3 - h)
+    flip = 1.0 if float(span[0] * -u[1] + span[1] * u[0]) * (-1 if left_hand else 1) >= 0 else -1.0
+    return mid - side * (h * flip), mid + side * (h * flip)
+
+
+def us_align_stop_lines(crosswalks, roads, stations, left_hand=False):
+    """(crosswalks, stats): move the existing stop-line rows (cw['stop']) on US stop arms to their station S.
+
+    Phase 1 moves lines only: no line is added where none exists. A second line on the same US stop arm is dropped
+    (BNE_NODE_MARKINGS on and off must leave at most one). Other rows and other countries are untouched. On an arm
+    that bends near the junction the line follows the street's centreline, as the sign and the AI stop do."""
+    stats = {"moved": 0, "unchanged": 0, "dropped": 0}
+    if not stations:
+        return list(crosswalks), stats
+    arms = []
+    for arms_k in _arms(roads).values():
+        for arm in arms_k:
+            k = us_stop_arm_key(arm)
+            if k in stations:
+                arms.append((k, arm, float(stations[k])))
+    if not arms:
+        return list(crosswalks), stats
+    arm_lines = _road_arm_lines(roads)
+    seen, out = set(), []
+    for cw in crosswalks:
+        if not cw.get("stop"):
+            out.append(cw)
+            continue
+        mid, span = _crosswalk_mid(cw)
+        best = None
+        for k, arm, S in arms:
+            got = _along_arm(arm, mid, span, True)
+            if got is None:
+                continue
+            along, lat = got
+            half = arm[1].width / 2
+            if lat > half + 2.0:
+                continue
+            if best is None or lat < best[0]:
+                best = (lat, k, arm, S, along)
+        if best is None:
+            out.append(cw)
+            continue
+        _lat, k, arm, S, along = best
+        if k in seen:
+            stats["dropped"] += 1
+            continue
+        seen.add(k)
+        a = np.asarray(cw["a"], np.float64).copy()
+        b = np.asarray(cw["b"], np.float64).copy()
+        u = np.asarray(arm[2], np.float64)[:2]
+        delta = S - along
+        p = np.asarray(arm[3], np.float64)[:2]
+        pose = arm_station_pose(arm_line_for(arm, arm_lines), S, u, p)
+        if pose is None or float(dnp.hypot(*(pose[0] - (p + u * S)))) < 1e-6:       # (a straight arm: along its ray)
+            a[:2] += u * delta
+            b[:2] += u * delta
+        else:
+            a0 = a[:2].copy()
+            a[:2], b[:2] = _line_on_bend(a[:2], b[:2], arm[1].width, u, pose, left_hand)
+            delta = float(dnp.hypot(*(a[:2] - a0)))
+        if abs(delta) > 1e-6:
+            stats["moved"] += 1
+        else:
+            stats["unchanged"] += 1
+        row = dict(cw)
+        row["a"], row["b"] = a, b
+        out.append(row)
+    return out, stats
+
+
 def _class_controls(arms, stops, major, minor, stop_link=None):
     """The road-class answer for a non-Nordic junction (junction_controls' ordinary rules, without the map's signs):
     the priority stops (PRIORITY_STOPS), else a stop on every minor arm where a major one meets, else the stem of a
@@ -749,7 +1065,7 @@ SIGN_CLEAR_M = 0.6          # m a junction sign stands clear of every carriagewa
 
 
 def _off_carriageways(c, u, right, along, out, lines, group=G_SIGNAL, base_z=0.0, ground=None, clearance=None,
-                      yaw=None):
+                      yaw=None, extra_out=0.0):
     """First deterministic spot whose full stock collider clears every carriageway (None if none fits).
 
     ground(x, y) -> base z at the candidate, when supplied; otherwise base_z is the junction's support height. The
@@ -759,8 +1075,9 @@ def _off_carriageways(c, u, right, along, out, lines, group=G_SIGNAL, base_z=0.0
     clearance = clearance if clearance is not None else RoadClearance(lines)
     yaw = round(_yaw(right[0], right[1]), 1) if yaw is None else yaw
     height = COLLISION_BOXES[group][0] if group in COLLISION_BOXES else 3.0
+    tries = (0.0, 1.0, 2.0, 3.0) + tuple(3.0 + k for k in range(1, int(extra_out) + 1))
     for da in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0):
-        for do in (0.0, 1.0, 2.0, 3.0):
+        for do in tries:
             q = np.round(c + u * (along + da) + right * (out + do), 2)
             z = float(ground(q[0], q[1])) if ground is not None else float(base_z)
             row = [group, q[0], q[1], round(z, 2), yaw, 1.0, height, 0.0]
@@ -793,15 +1110,17 @@ def approach_pose(u, what, left_hand=False):
     return side, round(_yaw(right[0], right[1]), 1)
 
 
-def signal_spot(c, u, right, wide, half, lines, group=G_SIGNAL, base_z=0.0, ground=None, clearance=None, yaw=None):
+def signal_spot(c, u, right, wide, half, lines, group=G_SIGNAL, base_z=0.0, ground=None, clearance=None, yaw=None,
+                along=None, extra_out=0.0):
     """The shared static/switchable junction spot, off every full segment, not merely nearby vertices.
 
     lines: [(half width, centreline (k, 2 or 3))]. A supplied RoadClearance reuses the tile/graph's index and
     includes structural deck clearance; ground returns the planted origin's height at each candidate. yaw: the
-    model's (approach_pose; None: facing along right).
+    model's (approach_pose; None: facing along right). along: m from the junction (default wide + 2.5).
     """
     c = np.asarray(c, np.float64)[:2]
-    return _off_carriageways(c, u, right, wide + 2.5, half + 1.0, lines, group, base_z, ground, clearance, yaw)
+    return _off_carriageways(c, u, right, (wide + 2.5) if along is None else along, half + 1.0, lines, group,
+                             base_z, ground, clearance, yaw, extra_out=extra_out)
 
 
 def junction_arms(roads):
@@ -846,7 +1165,7 @@ def _vertex_half(half, k):
 
 def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=None, country=None, priority=None,
                    ground=None, clearance=None, sign_obstacles=None, de_on=False, de_ctx=None, de_ctl=None,
-                   driveways=(), turning_circles=()):
+                   driveways=(), turning_circles=(), stop_stations=None):
     """Signals at the junctions with a mapped traffic signal (signals: mapped_signals'; None: at urban junctions of
     two or more major roads), stop signs at urban junctions
     of minor roads (the minor arms meeting a major road; the stem of a T; half the four-way ones, hashed).
@@ -883,13 +1202,20 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
         import designs
         exits = designs.ring_exits(junctions, ring) if ring else {}
 
+    def get_arm_lines():
+        nonlocal arm_lines
+        if arm_lines is None:
+            arm_lines = _road_arm_lines(roads)
+        return arm_lines
+
     def in_circle(point):
         return any(dnp.hypot(point[0] - xy[0], point[1] - xy[1]) <= radius
                    for xy, radius in turning_circles)
 
-    def spot(arm, group, side, yaw, back=0.0, wide=0.0):
+    def spot(arm, group, side, yaw, back=0.0, wide=0.0, along=None, extra_out=0.0, with_yaw=False):
         """(x, y, z) of a sign of group on arm at the junction's edge (signal_spot; wide: half the junction's widest
-        arm, back: m farther out), its foot on the ground there; None where nothing is clear."""
+        arm, back: m farther out), its foot on the ground there; None where nothing is clear. with_yaw: return
+        ((x, y, z), yaw) too (a curved US stop moves the yaw to the local street direction)."""
         fid, spec, u, c = arm[:4]
         # Relocation along a slope uses that spot's height, not the junction node's (PR #629)
         own_line = min(own_lines[fid], key=lambda pts: _seg_dist_min(c[:2], pts[:, :2]))
@@ -903,11 +1229,36 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
                 return last[1]
             at = _project(own_line, np.array([[x, y]]))
             return float(_at(own_line, at)[0][0, 2]) + curb_h
+        if along is not None and what == G_STOP and str(country or "").upper() == "US":
+            line = arm_line_for(arm, get_arm_lines())
+            if line is not None:
+                height = COLLISION_BOXES[group][0] if group in COLLISION_BOXES else 3.0
+                tries = (0.0, 1.0, 2.0, 3.0) + tuple(3.0 + k for k in range(1, int(extra_out) + 1))
+                station = float(along) + back
+                poses = []
+                for da in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0):
+                    pose = arm_station_pose(line, station + da, u, c[:2])
+                    if pose is None:
+                        break
+                    poses.append(pose)
+                if poses:
+                    for pt, u_loc in poses:
+                        side_loc, yaw_loc = approach_pose(u_loc, what, left_hand)
+                        for do in tries:
+                            q = np.round(pt + side_loc * (spec.width / 2 + 1.0 + do), 2)
+                            z = round(float(support(q[0], q[1])), 2)
+                            row = [group, q[0], q[1], z, yaw_loc, 1.0, height, 0.0]
+                            if clearance.clear(row, SIGN_CLEAR_M):
+                                at = (round(float(q[0]), 2), round(float(q[1]), 2), z)
+                                return (at, yaw_loc) if with_yaw else at
+                    return (None, None) if with_yaw else None
         q = signal_spot(c, u, side, wide + back, spec.width / 2, lines, group, float(c[2] + curb_h), support,
-                        clearance, yaw)
+                        clearance, yaw, along=None if along is None else along + back, extra_out=extra_out)
         if q is not None and group.startswith(("de_z205", "de_z206")) and in_circle(q):
-            return None
-        return None if q is None else (round(float(q[0]), 2), round(float(q[1]), 2), round(support(q[0], q[1]), 2))
+            return (None, None) if with_yaw else None
+        at = (None if q is None else
+              (round(float(q[0]), 2), round(float(q[1]), 2), round(float(support(q[0], q[1])), 2)))
+        return (at, yaw) if with_yaw else at
 
     def decided(k, arms, p):
         """(arms, controls' answer) of a junction inside Germany (de_ctl's where the tile decided it), else None."""
@@ -953,6 +1304,12 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
             side, yaw = approach_pose(arm[2], what, left_hand)
             b1 = yellow_b1 and what == G_YIELD
             group = G_B1 if b1 else G_SIGNAL_LEFT if left_hand and what == G_SIGNAL else what
+            sign_along = None
+            if what == G_STOP and str(country or "").upper() == "US":
+                S = stop_stations.get(us_stop_arm_key(arm)) if stop_stations is not None else None
+                if S is None:
+                    S = us_stop_station(wide, us_mapped_stop_s(arms, arm, priority), None)
+                sign_along = float(S) + US_STOP_SIGN_BACK_M
             if sign_obstacles is not None and what in (G_STOP, G_YIELD) and not b1:
                 # (PR #505: the sign where an approaching driver sees it, clear of the mapped obstacles)
                 import signplacement
@@ -960,15 +1317,20 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
                     paved = signplacement.pavement([(w, ln[:, :2]) for w, ln in lines] +
                                                    [(_vertex_half(h, len(pts)), np.asarray(pts, np.float64)[:, :2]) for pts, h in decks
                                                     if len(pts) >= 2])
-                    arm_lines = {}
-                    for afid, _, ap, _ in roads:
-                        if len(ap) >= 2:
-                            arm_lines.setdefault(afid, []).append(np.asarray(ap))
-                line = signplacement.arm_line(arm_lines, arm)
-                q, yaw, z = _visible_sign_spot(line, arm[1], wide, what, left_hand, paved, sign_obstacles, curb_h)
+                line = signplacement.arm_line(get_arm_lines(), arm)
+                if line is None and sign_along is not None and what == G_STOP and \
+                        str(country or "").upper() == "US":
+                    line = arm_line_for(arm, get_arm_lines())
+                q, yaw, z = _visible_sign_spot(line, arm[1], wide, what, left_hand, paved, sign_obstacles, curb_h,
+                                               start=sign_along)
                 at = None if q is None else (round(float(q[0]), 2), round(float(q[1]), 2), round(float(z), 2))
             else:
-                at = spot(arm, group, side, yaw, wide=wide)
+                if sign_along is not None and what == G_STOP and str(country or "").upper() == "US":
+                    at, yaw = spot(arm, group, side, yaw, wide=wide, along=sign_along,
+                                   extra_out=3.0, with_yaw=True)
+                else:
+                    at = spot(arm, group, side, yaw, wide=wide, along=sign_along,
+                              extra_out=3.0 if sign_along is not None else 0.0)
             if at is None or not (x0 - 20 <= at[0] < x1 + 20 and y0 - 20 <= at[1] < y1 + 20):
                 continue
             if what in (G_STOP, G_YIELD) and in_circle(at):
@@ -977,18 +1339,19 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
     return rows
 
 
-def _visible_sign_spot(line, spec, wide, what, left_hand, paved, obstacles, curb_h):
+def _visible_sign_spot(line, spec, wide, what, left_hand, paved, obstacles, curb_h, start=None):
     """Look farther along the same approach, keeping the sign on its kerb side."""
     from signplacement import span
     if line is None:return None,0.,0.
     length = _arclen(line)[-1]
     width = .94 if what == G_STOP else .82  # includes the European sign's metal rim
-    for distance in (wide+2.5,wide+4.5,wide+6.5,wide+8.5,wide+10.5):
+    d0 = (wide + 2.5) if start is None else float(start)
+    for distance in (d0, d0+2.0, d0+4.0, d0+6.0, d0+8.0):
         if distance+.5>length:break
         points, tangents = _at(line,np.array([distance,distance+12.,distance+25.]))
         u = tangents[0]
         side, yaw = approach_pose(u,what,left_hand)
-        for extra in (1.,1.8,2.6,3.5):
+        for extra in ((1., 1.8, 2.6, 3.5, 4.5, 5.5) if start is not None else (1., 1.8, 2.6, 3.5)):
             q = points[0,:2]+side*(spec.width/2+extra)
             a,_,b = span(q,u,width)
             if not paved.visible(a,b,SIGN_CLEAR_M):continue
@@ -1552,7 +1915,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
           signals=None, buried=0.0, region=None, lighting=None, country=None, priority=None, ground=None,
           clearance=None, development=None, pole_profile=None, pole_frame=None,
           sign_obstacles=None, defer_gore=False, obstacles=(), mapped_poles=None, de_on=False, de_ctx=None,
-          de_ctl=None, mapped_lamps=None, bands=None, driveways=(), turning_circles=()):
+          de_ctl=None, mapped_lamps=None, bands=None, driveways=(), turning_circles=(), stop_stations=None):
     """Rows [group, x, y, z, yaw, scale, height, rank] (trees.lua's tile rows) of the lamps and poles of a
     tile box (x0, y0, x1, y1). roads: build_tile's (fid, spec, centreline (k, 3), lon); walks: its sidewalk
     runs (dicts with fid, pts, side, w); decks: the bridge decks over the tile [(centreline (k, 3), half
@@ -1737,7 +2100,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                 lambda out: _yaw(-out[0], -out[1]), optional=True)
     rows.extend(junction_props(roads, box, curb_h, left_hand, decks, signals, country, priority, ground, clearance,
                                 sign_obstacles=sign_obstacles, de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl,
-                                driveways=driveways, turning_circles=turning_circles))
+                                driveways=driveways, turning_circles=turning_circles, stop_stations=stop_stations))
     for fid, spec, line, _ in roads:
         if fid in lit or len(line) < 2:
             continue

@@ -560,6 +560,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     prop_arms = {}          # connector name -> [(fid, spec, unit vector away, point, end, length)] (the props' view)
     road_marks = {}         # fid -> [(node name, x, y)] along the road, start to end
     service_fids = set()    # service/driveway roads: interior points of the road they touch, not real junctions
+    us_roads = []           # the road tiles' roads (US): junctions.find's painted crosswalks for the shared stop station
     pieces = {}             # fid -> [ground part (k, 2)]: the road tiles' roads (designs._arm_line: an arm's own road)
     ring_cands = []         # the roads the road tiles draw (fid, spec, pts, None): roundabout rings (islands.ring_fids)
     ring_ground, ring_cut = [], False   # their ground parts alone, and whether any of them is cut by a deck or tunnel
@@ -632,6 +633,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     if len(ring_ll) < 2:
                         continue
                     ge, gn, _ = frame.geodetic_to_enu(ring_ll[:, 1], ring_ll[:, 0], 0.0)
+                    if str(country or "").upper() == "US":
+                        us_roads.append((fid, rspecs[i], np.column_stack([ge, gn, np.zeros(len(ge))]),
+                                         float(np.mean(ring_ll[:, 0]))))
                     ws = roads.taper_widths(rspecs[i].width, tp, ring_ll[:, 0], ring_ll[:, 1])
                     half = rspecs[i].width / 2 if ws is None else (ws[:-1] + ws[1:]) / 4
                     carriage.append((half, np.column_stack([ge, gn])))
@@ -917,11 +921,16 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             de_ctx = _de_context(frame, feats_list, urban_fn, left_hand, de_routes, priority)
     yields, priorities = [], []
     mapped_yields = []
+    us_crosswalks = None
+    if str(country or "").upper() == "US" and us_roads:
+        import furniture
+        us_crosswalks = furniture.painted_crosswalks(us_roads, country, left_hand)
     signals = _signals(prop_arms, approaches, nodes, left_hand, set(ring), carriage, signals, country, priority,
                        decks=signal_decks, ground=signal_ground, de_ctx=de_ctx, pieces=pieces, yields=yields,
                        priorities=priorities, mapped_yields=mapped_yields, road_marks=road_marks,
                        road_service=service_fids,
-                       road_edges=[(fid, e[0], e[1], int(e[2])) for fid, e in zip(edge_fids, edges)])
+                       road_edges=[(fid, e[0], e[1], int(e[2])) for fid, e in zip(edge_fids, edges)],
+                       crosswalks=us_crosswalks)
     if yields:
         _give_way(edges, approaches, yields)
     if priorities:
@@ -1293,7 +1302,7 @@ def _mapped_give_way(edges, approaches, mapped_yields):
 
 def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), signals=None, country=None, priority=None,
              decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None, mapped_yields=None,
-             road_marks=None, road_edges=(), road_service=()):
+             road_marks=None, road_edges=(), road_service=(), crosswalks=None):
     """[{"j": junction node, "kind": "signal" | "stop", "app": [[approach node, x, y, z, dir x, dir y, phase, prop x,
     prop y, prop z, prop yaw, left shape?]]}] of the urban junctions furniture.junction_controls controls, decided on the arms
     the road tiles' props see (arms) and built for the graph's approaches into them (approaches): per incoming
@@ -1482,7 +1491,25 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                 continue
             inc = -u
             right = np.array([inc[1], -inc[0]]) * (-1 if left_hand else 1)     # the side traffic keeps to
-            q = np.array([jx, jy]) + u * (wide + STOP_BACK_M) + right * (spec.width / 4)
+            if str(country or "").upper() == "US" and what == furniture.G_STOP:
+                mapped_s = furniture.us_mapped_stop_s(farms[name], arm, priority)
+                cw_edge = furniture.us_crosswalk_edge(arm, crosswalks) if crosswalks else None
+                S = furniture.us_stop_station(wide, mapped_s, cw_edge)
+                station = furniture.us_stop_ai_station(S, cw_edge)
+            else:
+                station = wide + STOP_BACK_M
+            if str(country or "").upper() == "US" and what == furniture.G_STOP and pieces and fid in pieces:
+                line = furniture.arm_line_for(arm, pieces)
+                pose = furniture.arm_station_pose(line, station, u, np.array([jx, jy]))
+                if pose is not None:
+                    p_loc, u_loc = pose
+                    inc_loc = -u_loc
+                    right_loc = np.array([inc_loc[1], -inc_loc[0]]) * (-1 if left_hand else 1)
+                    q = p_loc + right_loc * (spec.width / 4)
+                else:
+                    q = np.array([jx, jy]) + u * station + right * (spec.width / 4)
+            else:
+                q = np.array([jx, jy]) + u * station + right * (spec.width / 4)
             app_node = nb
             if interior_fix and names:
                 chain = []
@@ -1541,7 +1568,10 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                 approach.append(1)       # optional app[12]: the reflected left-kerb signal shape
             app.append(approach)
         if app:
-            out.append({"j": name, "kind": kind, "app": app})
+            sg = {"j": name, "kind": kind, "app": app}
+            if kind == "stop" and str(country or "").upper() == "US":
+                sg["calibrated"] = True                   # (the station already carries the front-bumper compensation)
+            out.append(sg)
     return out
 
 

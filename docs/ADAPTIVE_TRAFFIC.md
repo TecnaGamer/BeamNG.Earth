@@ -78,6 +78,42 @@ two-arm junction - a split / divided approach or a mapped vertex with no cross s
 country this applies to (`MAPPED_PRIORITY_COUNTRIES`): the Nordics' and Germany's junctions keep their own rules, and
 elsewhere the class guesses stand as before.
 
+### US stop station (one station for sign, line and AI stop)
+
+Every US stop-controlled approach has one shared stop-line station `S`, in metres along the approach from the
+junction centre, computed by `furniture.us_stop_station`: a mapped `highway=stop` node along the arm
+(`furniture._mapped_along`, not a junction-only all-way node) clamps to MUTCD 3B.19 - no marked crosswalk: the line
+2.5-9.1 m from the widest crossed road's edge (a mapped node closer than 2.5 m to the edge takes the default) and the
+sign at most 15.2 m (50 ft); marked crosswalk: the line at least 1.2 m (4 ft) before the crosswalk's driver-side edge
+(no 30 ft line cap, the 50 ft sign cap still holds); no mapped node but a marked crosswalk: the line at the
+crosswalk's driver-side edge + 1.2 m; neither: the default 4.5 m from the widest edge. The existing stop line sits at
+`S` (moved, never added where there was none; duplicate lines on one arm from `BNE_NODE_MARKINGS` collapse), the stop
+sign at `S + 0.5 m` behind the line (kerb side, existing obstacle/clearance search), and the AI stop point at
+`S + 2.7 m` (0.5 m sign back + 2.2 m observed stock-AI front overrun) on the same kerb half-lane as before.
+On a street that bends near the junction, both the sign and the AI stop follow the approach's own centreline
+polyline: `furniture.arm_station_pose` walks the arm's road piece to the station by arc length, and the kerb-side
+offset (`spec.width / 2` for the sign search, `spec.width / 4` for the AI) is taken from the local tangent there; the
+sign's yaw also turns to that tangent. Straight approaches keep the old junction-ray result exactly (the straight
+case returns the junction point + arm unit vector * station). The line goes with them: `furniture.us_align_stop_lines`
+moves the stop line `junctions.find` painted to the same station, and on a bend turns it square to the street there.
+`furniture.painted_crosswalks` calls `junctions.find` once for the road list the road tiles draw, so the line, sign
+and AI use the same painted crosswalk geometry: `roads.build_tile` computes the stations from its crosswalk and
+priority rows and passes them to `furniture.place`; `navgraph.build` derives the same painted crosswalks itself and
+passes them to `_signals`. A sidewalk's connector on the approach with no painted crosswalk moves nothing: the sign and
+the line could not follow it. A crosswalk (or stop line) only belongs to a junction when it is on that junction's half of the
+road piece (`furniture._along_arm`), so a crosswalk at the other end of a short street does not move this end's line,
+sign or car; and `roads.build_tile` passes its road-near box to `furniture.us_stop_stations`, so a tile does not
+compute a station from a partial set of arms for a junction outside that box (the road tiles and navgraph then agree on
+the same painted crosswalk and station). The stock `signStop` 4-way search walks 20 m from the junction (`getControlledBranches`), not
+from the road edge: `furniture.us_stop_ai_station` keeps the AI point within 19.5 m from the junction where
+`S + 2.2 m <= 19.5 m`, i.e. where the front bumper can still stay behind the line; when a painted crosswalk or a
+very wide no-crosswalk road pushes `S` past 17.3 m from the junction, the MUTCD edge minimum and the crosswalk gap
+win and the point stays at `S + 2.7` behind the line/crosswalk even if it is past 20 m (stock action 3 still stops
+there; the `getControlledBranches` 20 m search does not reach the junction's other stop legs, so all-way-stop
+coordination can be missed at those wide-road stops). US stop signal entries are marked `calibrated`, so Traffic
+Driver Styles' `sighook.moved()` does not apply its 3 m `STOP_BACK_M` shift to them (no double compensation); traffic
+lights and non-US stops keep that shift. Other countries, give-way signs and traffic lights are unchanged.
+
 A roundabout is decided by its ring rule, not the class rule: its entries (the incoming arms off the ring) give way,
 and none of the ring's own arms carries a sign. In the US a mapped `highway=stop` node on an incoming arm that is not
 part of the ring stops there instead of giving way (the map's own sign); a mapped sign never stands on a ring's own arm.

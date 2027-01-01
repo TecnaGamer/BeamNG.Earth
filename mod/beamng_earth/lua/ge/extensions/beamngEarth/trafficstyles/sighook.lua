@@ -12,7 +12,9 @@
 -- Stop line: the AI stops at the plan node nearest the signal's position (ai.lua, "get best plan node"), which can be
 -- past it: the first car of a queue stood 2.1-2.3 m past it, a calm one braking from 25 km/h too (in game 2026-12-06,
 -- Moscow). The position a car reads is moved back along its approach by _tdsStopBack metres (0: as it is).
--- Red (2) and stop signs (3) keep their action.
+-- Red (2) and stop signs (3) keep their action. US stop points are already calibrated with their own front
+-- compensation (navgraph's calibrated entries, _tdsCalibrated positions): an action 3 entry listed there is not
+-- shifted a second time; traffic lights and non-US stops keep the shift.
 --
 -- No debug library (the vehicle sandbox refuses debug.setupvalue): setmetatable on the entries and mapmgr.setSignals,
 -- a plain field, wrapped. Sent to a car with its flags; the wrapper goes in once per version (_tdsSigV).
@@ -38,10 +40,16 @@ if _tdsSigV ~= 2 and type(mapmgr) == 'table' and type(mapmgr.setSignals) == 'fun
     if not (ok and tonumber(x)) then return huge end
     return sqrt((p.x - x) ^ 2 + (p.y - y) ^ 2)
   end
+  local function posKey(p)
+    return string.format('%.2f,%.2f,%.2f', p.x, p.y, p.z)
+  end
   local function moved(t)
     local p = rawget(t, '_tdsP')
+    if p == nil then return p end
+    -- US stop points already carry the front-bumper compensation: action 3 there is not shifted again
+    if rawget(t, '_tdsA') == 3 and _tdsCalibrated and _tdsCalibrated[posKey(p)] then return p end
     local back = tonumber(_tdsStopBack) or 0
-    if p == nil or back <= 0 then return p end
+    if back <= 0 then return p end
     local c = rawget(t, '_tdsPS')
     if c and rawget(t, '_tdsPB') == back then return c end
     local md = mapmgr.mapData
@@ -160,6 +168,7 @@ if _tdsSig and type(mapmgr) == 'table' then
   _tdsSigV, _tdsSig, _tdsSigMeta, _tdsSigWrap, _tdsSigOrig = nil, nil, nil, nil, nil
 end
 _tdsRunYellow, _tdsStopBack = nil, nil
+_tdsCalibrated = nil
 ]]
 
 return SIG

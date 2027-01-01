@@ -765,3 +765,40 @@ class ArrowTest(unittest.TestCase):
         self.assertEqual(uv.min(0).tolist(), [0.25, 0.75])
         self.assertEqual(uv.max(0).tolist(), [0.5, 1.0])
         self.assertEqual(uv[0][1], 1.0)
+
+
+class UsStopLineDedupTest(unittest.TestCase):
+    """BNE_NODE_MARKINGS on and off: the US post-pass leaves at most one stop line on an arm, at the shared station."""
+
+    def test_mapped_and_junction_stop_lines_on_one_us_arm_collapse_to_one(self):
+        import furniture
+        import geodesy
+        frame = geodesy.EnuFrame(33.8740, -117.7660, 0.0)
+        roads_list = []
+        for a, b, width, cls, fid in (((-100.0, 0.0), (0.0, 0.0), 8.6, "primary", "w"),
+                                      ((0.0, 0.0), (100.0, 0.0), 8.6, "primary", "e"),
+                                      ((0.0, -100.0), (0.0, 0.0), 7.2, "residential", "s")):
+            pts = np.array([[a[0], a[1], 0.0], [b[0], b[1], 0.0]])
+            la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+            roads_list.append((fid, roads.Spec(width, "paved", True, cls, False, 2.5, 0), pts, float(np.mean(lo))))
+        fn = getattr(furniture, "us_align_stop_lines", None)
+        self.assertIsNotNone(fn, "the US stop-line pass exists")
+        arms = furniture._arms(roads_list)
+        arms = next(v for v in arms.values() if len(v) == 3)
+        arm = next(a for a in arms if a[0] == "s")
+        pri = np.array([[0.0, -12.0, 1.0, 0.0, 0.0]])
+        stations = furniture.us_stop_stations(roads_list, np.zeros((0, 2)), "US", pri, [])
+        u = np.asarray(arm[2], float)[:2]
+        p = np.asarray(arm[3], float)[:2]
+        side = np.array([-u[1], u[0]])
+        rows = []
+        for along in (6.8, 12.0):          # junctions.find's line and BNE_NODE_MARKINGS' mapped line
+            mid = p + u * along
+            rows.append({"a": np.r_[mid + side * 1.5, 0.0], "b": np.r_[mid - side * 1.5, 0.0], "w": 0.45,
+                         "stop": True})
+        out, stats = fn(rows, roads_list, stations)
+        lines = [c for c in out if c.get("stop")]
+        self.assertEqual(len(lines), 1, "one stop line on the arm with BNE_NODE_MARKINGS on/off")
+        self.assertEqual(stats["dropped"], 1)
+        moved = 0.5 * (np.asarray(lines[0]["a"], float)[:2] + np.asarray(lines[0]["b"], float)[:2])
+        self.assertAlmostEqual(float((moved - p) @ u), stations[furniture.us_stop_arm_key(arm)], delta=1e-6)

@@ -151,6 +151,56 @@ class MappedStopsUsTest(unittest.TestCase):
                 self.assertEqual([ap[0] for ap in out[0]["app"]], [names[fid]],
                                  "the AI's stop is on the mapped arm's approach, and only there")
 
+    def test_hickory_sign_line_and_ai_stop_share_the_mapped_station(self):
+        """The real Hickory fixture (33.873454,-117.768714): the mapped stop node is 11.21 m from the junction (6.91 m
+        from the widest road edge). The sign stands 0.5 m behind that line station (11.71 m), the AI stop point at
+        S + 2.7 = 13.91 m, and an existing stop line moves to S itself - on base the sign is at 6.8 m and the AI stop
+        at 6.3 m, ahead of the mapped node."""
+        spot = FIXTURE["hickory"]
+        roads_list, arms = junction_of(spot)
+        pri = priority_of(spot)
+        jx, jy = spot["junction"]
+        p = np.array([jx, jy], float)
+        arm = next(a for a in arms if furniture._mapped_along(a, pri[0]) is not None)
+        S = float(furniture._mapped_along(arm, pri[0]))
+        self.assertAlmostEqual(S, 11.21, delta=0.02, msg="the mapped stop node's station in the fixture")
+        u = np.asarray(arm[2], float)[:2]
+        rows = furniture.junction_props(roads_list, (-300.0, -300.0, 300.0, 300.0),
+                                        signals=np.zeros((0, 2)), country="US", priority=pri)
+        signs = [r for r in rows if r[0] == furniture.G_STOP]
+        self.assertEqual(len(signs), 1)
+        sign_along = float((np.asarray(signs[0][1:3], float) - p) @ u)
+        self.assertAlmostEqual(sign_along, S + 0.5, delta=0.02,
+                               msg="Hickory stop sign at the mapped station + 0.5 m behind the line (not 6.8 m)")
+        self.assertGreater(sign_along, S, "the sign is never in front of the line")
+        nav = [(a[0], a[1], a[2], a[3], not a[4], a[5]) for a in arms]
+        names = {a[0]: f"n{i}" for i, a in enumerate(nav)}
+        nodes = {"cJ": [float(jx), float(jy), 0.0, 4]}
+        approaches = {}
+        for a in nav:
+            nb = names[a[0]]
+            nodes[nb] = [float(a[3][0] + a[2][0] * 40.0), float(a[3][1] + a[2][1] * 40.0), 0.0, 2]
+            approaches[("cJ", a[0], bool(a[4]))] = (nb, True)
+        out = navgraph._signals({"cJ": nav}, approaches, nodes, signals=np.zeros((0, 2)),
+                                country="US", priority=pri)
+        self.assertEqual([s["kind"] for s in out], ["stop"])
+        self.assertTrue(out[0].get("calibrated"), "US stop entry marked calibrated for the Lua driver styles")
+        ap = next(a for a in out[0]["app"] if a[0] == names[arm[0]])
+        ai_along = float((np.asarray(ap[1:3], float) - p) @ u)
+        self.assertAlmostEqual(ai_along, S + 2.7, delta=0.02,
+                               msg="Hickory AI stop point at the mapped station + 2.7 m (13.91 m, not 6.3 m)")
+        self.assertAlmostEqual(ai_along - sign_along, 2.2, delta=0.02, msg="observed front overrun past the sign")
+        # an existing painted stop line on the mapped arm moves to S (no new line where none exists)
+        stations = furniture.us_stop_stations(roads_list, np.zeros((0, 2)), "US", pri, [])
+        side = np.array([-u[1], u[0]])
+        pa = np.asarray(arm[3], float)[:2]
+        mid = pa + u * 6.8
+        line = {"a": np.r_[mid + side * 1.0, 0.0], "b": np.r_[mid - side * 1.0, 0.0], "w": 0.45, "stop": True}
+        aligned, stats = furniture.us_align_stop_lines([line], roads_list, stations)
+        self.assertEqual(stats["moved"], 1)
+        moved = 0.5 * (np.asarray(aligned[0]["a"], float)[:2] + np.asarray(aligned[0]["b"], float)[:2])
+        self.assertAlmostEqual(float((moved - pa) @ u), S, delta=1e-6, msg="Hickory stop line at the mapped station")
+
     def test_a_mapped_signal_beats_a_mapped_stop(self):
         """A junction with a mapped traffic signal and a mapped stop node: the signal wins, no STOP is added."""
         spot = FIXTURE["dominguez"]
