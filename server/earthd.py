@@ -7349,11 +7349,6 @@ class Server:
                 if provisional:
                     if info is not None:       # the graded block has taken over
                         return
-                elif getattr(getattr(self, "anchors", {}).get(key[0]), "swap_gate", None) is not None:
-                    # (a version swap has the older entry back in hm until the mod's commit, and this photo's render has
-                    # taken the block off the list: on it again, so that base_refresh brings the photo then, in its order)
-                    self.base_stale.add(key)
-                    return
                 elif left > 0 and key in self.hm_inflight:
                     loop.call_later(0.25, apply, left - 1)
                     return
@@ -14667,6 +14662,10 @@ class Connection:
                     # (the mod was sent another photo of the block during the swap, before its commit or after it: which of
                     # the two is shown is not known here. Owed until another is sent)
                     Server._base_snow_list(s, key, s.photo_shown[key])
+                if s.near_visual == "detail" and info.get("base") in (None, s.quick_base_name(key)):
+                    # (still a stand-in: its own photo may have been done meanwhile, its render have taken the block off the
+                    # list and _base_later have dropped it, the older entry being in hm. base_refresh brings it, mostly kept)
+                    s.base_stale.add(key)
                 s.hm_sent.append(key)
                 # (the older block's own files: once the mod no longer needs them for a rollback)
                 s.retire_terrain(block_files(old))

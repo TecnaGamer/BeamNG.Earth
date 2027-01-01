@@ -1510,20 +1510,27 @@ class SwapPhotoTest(unittest.TestCase):
 
     def test_a_photo_for_the_new_block_alone_that_ends_within_its_swap(self):
         """A late photo that waits for its own block (batch 7: _base_later's expected), done while the older entry is back in
-        hm: it is dropped, but its render has taken the block off the list, so it is listed again."""
-        m, key, new, names = self.m, self.m.begin((0, 0)), [], []
+        hm: it is dropped, and its render has taken the block off the list. The block goes in with its stand-in, which has
+        today's snow and owes nothing for it: it is listed all the same."""
+        m, key, new = self.m, self.m.begin((0, 0)), []
         m.weather(m.field_of(8, 0))
 
+        def built():
+            info = m.srv.hm[key]
+            new.append(info)
+            info["base"] = quick = m.paint(key)
+            m.srv.quick_base_name = lambda _key: quick
+
         def staged():
-            self.assertIsNot(m.srv.hm[key], new[0])
-            names.append(m.paint(key))
+            name = m.paint(key)
+            m.late_photo(key, name, expected=new[0])
+            self.assertNotEqual(m.mod[key], name, "not on the older block")
             self.assertNotIn(key, m.srv.base_stale)
-            m.late_photo(key, names[0], expected=new[0])
-            self.assertNotEqual(m.mod[key], names[0], "not on the older block")
-        m.swap(key, "committed", staged=staged, no_photo=True, done=lambda: new.append(m.srv.hm[key]))
+        m.swap(key, "committed", staged=staged, no_photo=True, done=built)
         self.assertIs(m.srv.hm[key], new[0])
+        self.assertFalse(m.srv.photo_shown[key].owed)
         self.assertEqual(m.later, [], "nothing that could come after a newer photo")
-        self.assertTrue(m.listed(key))
+        self.assertIn(key, m.srv.base_stale)
         m.refresh(key)
         self.shown_again(key, m.srv.hm[key]["base"])
 
