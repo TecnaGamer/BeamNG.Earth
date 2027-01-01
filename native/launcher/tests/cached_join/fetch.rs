@@ -581,6 +581,24 @@ fn a_server_that_waits_for_the_host_still_stops_at_once() {
 }
 
 #[test]
+fn a_game_whose_download_hangs_still_hears_from_the_server() {
+    let root = empty();
+    let Session(mut server, _, mut player) = stalled(&root);
+    for beat in 1..3 {
+        let msg = frame::read_frame(&mut player).unwrap().unwrap();
+        let msg: Value = serde_json::from_slice(&msg).unwrap();
+        assert_eq!(msg["type"], "anchor_progress");
+        assert_eq!(
+            (&msg["requestId"], &msg["stage"]),
+            (&json!(1), &json!("terrain"))
+        );
+        let late = msg["elapsed"].as_f64().unwrap() - 2. * f64::from(beat);
+        assert!((0. ..1.).contains(&late), "{msg}");
+    }
+    stop(&mut server);
+}
+
+#[test]
 fn a_teleport_does_not_wait_for_the_old_place() {
     let root = empty();
     let Session(mut server, _, mut player) = stalled(&root);

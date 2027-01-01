@@ -4,7 +4,8 @@
 All are real processes of this checkout, offline, on copies of one synthetic cache (test_jobworker.make_cache). There
 are two hosts, so this needs Rust and the server's Python packages: native/earthfast/world-host/examples/job_worker.rs,
 whose worker is also killed and stopped during a job, and the native server itself (earth-launcher --server), asked by
-the same messages as the Python server. Every file of each block, its numbers and the server's replies must be equal.
+the same messages as the Python server. Every file of each block, its numbers and the server's replies must be equal,
+and the messages about progress must have the same fields and types.
 
     .venv/bin/python tools/native_worker_check.py [--host PROGRAM] [--server PROGRAM] [--keep FOLDER]
 """
@@ -52,6 +53,7 @@ def entry(folder, msg):
 class Peer:
     def __init__(self, port):
         self.s = socket.create_connection(("127.0.0.1", port), timeout=WAIT_S)
+        self.progress = {}      # {type of a message about progress: the forms it had}
 
     def send(self, **msg):
         data = json.dumps(msg).encode()
@@ -69,23 +71,29 @@ class Peer:
     def until(self, kind):
         while True:
             msg = json.loads(self.exact(struct.unpack("<I", self.exact(4))[0]))
+            if msg["type"].endswith("_progress"):
+                self.progress.setdefault(msg["type"], []).append(form(msg))
             if msg["type"] == kind:
                 return msg
             if msg["type"] in ("anchor_error", "terrain_error"):
                 raise RuntimeError(msg)
 
 
+def form(msg):
+    """The names of a message's fields in their order, with their types. The numbers are each server's own."""
+    return [(k, [type(x).__name__ for x in v] if isinstance(v, list) else type(v).__name__) for k, v in msg.items()]
+
+
 def compared(msg, stem):
     """A reply as both servers must give it. Not compared: the session's id and the number of the block's name (they
-    differ by their meaning), and the climate class, which the native server does not send."""
-    msg = {k: v for k, v in msg.items() if k != "koppen"}
+    differ by their meaning)."""
     text = json.dumps(msg, sort_keys=True).replace(stem, "STEM")
     return json.loads(re.sub(r"/temp/beamngEarth/[^/\"]+/", "/SESSION/", text))
 
 
 def session(command, top, place, env, provisional=False):
-    """The first block of a server and its next one, and the replies. provisional: the first block comes twice, before
-    and after the roads."""
+    """The first block of a server and its next one, the replies and the forms of the messages about progress.
+    provisional: the first block comes twice, before and after the roads."""
     user = top / "game"
     user.mkdir()
     with open(top / "server.log", "wb") as log:
@@ -113,7 +121,11 @@ def session(command, top, place, env, provisional=False):
         peer.send(type="prepare_terrain", requestId=2, anchorId=aid, cx=512, cy=0)
         then = peer.until("terrain_ready")
         out.append(entry(folder, then))
-        return out, [compared(msg, block["stem"]) for msg, block in ((first, out[0]), (then, out[-1]))]
+        peer.send(type="pose", anchorId=aid, x=0, y=0, z=0)
+        peer.until("load_progress")
+        assert all(f == forms[0] for forms in peer.progress.values() for f in forms), peer.progress
+        progress = {kind: forms[0] for kind, forms in peer.progress.items()}
+        return out, [compared(msg, block["stem"]) for msg, block in ((first, out[0]), (then, out[-1]))], progress
     finally:
         p.terminate()
         p.wait(60)
@@ -192,7 +204,7 @@ def main():
             shutil.copytree(top / f"cache{k}", top / f"{tag}{k}" / "cache")
             return top / f"{tag}{k}"
 
-        want, replies = session(python, folder("server"), place, env, provisional=True)
+        want, replies, _ = session(python, folder("server"), place, env, provisional=True)
         ground = replies[0]["groundZ"]
         runs = [("native", None)]
         if os.name != "nt":         # (Windows has no way to stop a process like this)
@@ -212,7 +224,7 @@ def main():
             report(serials == ([0, 2, 4] if harm else [0, 1, 2]), f"{tag}: attempts, by the names' numbers: {serials}")
 
         # Whole sessions of both servers. Without its provisional block, the Python server's first one is finished too.
-        want2, replies = session(python, folder("finished"), place, dict(env, BNGE_PROVISIONAL="0"))
+        want2, replies, progress = session(python, folder("finished"), place, dict(env, BNGE_PROVISIONAL="0"))
         report(want2[0]["files"] == want[1]["files"], "the Python server's first block is the finished one")
         native = folder("whole")
         dem = next(p for p in (native / "cache" / "dem").rglob("14") if p.is_dir()).parent
@@ -220,8 +232,9 @@ def main():
                     BNGE_PINNED_DEM=str(dem))
         for tag, where, more in (("whole", native, []),
                                  ("control: without grading", folder("raw"), ["--grading", "off"])):
-            got, answers = session([str(launcher), "--server", *more], where, place, mine)
+            got, answers, seen = session([str(launcher), "--server", *more], where, place, mine)
             same = not more
+            report(seen == progress and len(seen) == 2, f"{tag}: the form of {', '.join(sorted(seen))}")
             for i, name in enumerate(("anchor_ready", "terrain_ready")):
                 equal = all(got[i][key] == want2[i][key] for key in ("files", "numbers", "layers"))
                 report(equal == same, f"{tag}: place {place}, the block of {name}: {len(got[i]['files'])} files, "
