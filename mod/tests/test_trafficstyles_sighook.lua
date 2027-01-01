@@ -65,6 +65,35 @@ _tdsStopBack = 3
 sig.pos = vec3(90, 0, 1)
 check('a new position written: moved from it', sig.pos.x == 87)
 
+-- calibrated US stop entries: action 3 with a position listed in _tdsCalibrated is not shifted a second time;
+-- traffic lights and unlisted stop entries keep the shift
+_tdsCalibrated = { ['95.00,0.00,1.00'] = true }
+mapmgr.setSignals({ a = { b = { { action = 3, pos = vec3(95, 0, 1) } } } })
+local cs = mapmgr.signalsData.a.b[1]
+check('calibrated US stop entry action 3: not shifted again', cs.action == 3 and cs.pos.x == 95 and cs.pos.z == 1, cs.pos.x)
+updateSignals('a', 'b', 1, 2)
+check('a traffic light at the same position still shifts back 3 m', cs.action == 2 and cs.pos.x == 92, cs.pos.x)
+_tdsCalibrated = { ['1.00,1.00,1.00'] = true }
+mapmgr.setSignals({ a = { b = { { action = 3, pos = vec3(95, 0, 1) } } } })
+check('an unlisted stop entry still shifts back 3 m', mapmgr.signalsData.a.b[1].pos.x == 92)
+-- after a graph reload an already-hooked car gets new signals at new positions: the new calibrated US stop stays
+-- unshifted once the reload's calibration list arrives, while a traffic light and an unlisted (non-US) stop shift
+_tdsCalibrated = { ['95.00,0.00,1.00'] = true }           -- stale list before the reload update
+mapmgr.setSignals({ a = { b = { { action = 3, pos = vec3(77, 0, 1) },
+                                  { action = 2, pos = vec3(77, 0, 1) },
+                                  { action = 3, pos = vec3(88, 0, 1) } } } })
+local r1, r2, r3 = mapmgr.signalsData.a.b[1], mapmgr.signalsData.a.b[2], mapmgr.signalsData.a.b[3]
+check('stale list: new stop position would shift before the reload update', r1.pos.x == 74, r1.pos.x)
+_tdsCalibrated = { ['77.00,0.00,1.00'] = true }           -- the reload command updates the already-hooked car
+check('reload: new calibrated US stop position remains unshifted', r1.action == 3 and r1.pos.x == 77 and r1.pos.z == 1,
+  r1.pos.x)
+check('reload: traffic light at the same position still shifts back 3 m', r2.action == 2 and r2.pos.x == 74, r2.pos.x)
+check('reload: an unlisted (non-US) stop still shifts back 3 m', r3.action == 3 and r3.pos.x == 85, r3.pos.x)
+_tdsCalibrated = nil
+mapmgr.setSignals({ a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } })
+sig = mapmgr.signalsData.a.b[1]
+_tdsStopBack = 3
+
 -- a new signals table later (a new road graph): wrapped too; c (0, 0) -> d (0, 50)
 _tdsRunYellow = true
 mapmgr.setSignals({ c = { d = { { action = 1, pos = vec3(0, 45, 0) } } } })
@@ -96,7 +125,7 @@ do
   mapmgr.setSignals = plain
   _tdsSigV, _tdsSig = nil, nil
   mapmgr.signalsData = { a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } }
-  assert(load(src .. '\n_tdsRunYellow = true\n_tdsStopBack = 3'))()
+  assert(load(src .. '\n_tdsRunYellow = true\n_tdsStopBack = 3\n_tdsCalibrated = {}'))()
   local e = mapmgr.signalsData.a.b[1]
   e.action = 2
   check('in: wrapped, moved', mapmgr.setSignals ~= plain and getmetatable(e) ~= nil and e.pos.x == 92)
@@ -104,7 +133,8 @@ do
   check('out: the game setSignals back', mapmgr.setSignals == plain)
   check('out: the entry plain, its last action and own position', getmetatable(e) == nil and rawget(e, 'action') == 2
     and rawget(e, 'pos').x == 95 and rawget(e, '_tdsA') == nil and rawget(e, '_tdsP') == nil and rawget(e, '_tdsN1') == nil)
-  check('out: flags cleared', _tdsSig == nil and _tdsSigV == nil and _tdsRunYellow == nil and _tdsStopBack == nil)
+  check('out: flags cleared', _tdsSig == nil and _tdsSigV == nil and _tdsRunYellow == nil and _tdsStopBack == nil
+    and _tdsCalibrated == nil)
   mapmgr.setSignals({ a = { b = { { action = 1, pos = vec3(95, 0, 1) } } } })
   check('out: a new table stays plain', getmetatable(mapmgr.signalsData.a.b[1]) == nil)
   assert(load(SIG.UNHOOK))()

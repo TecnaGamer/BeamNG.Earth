@@ -73,6 +73,32 @@ local function saveSettings()
   pcall(jsonWriteFile, SETTINGS_FILE, out, true)
 end
 
+-- Positions of navgraph's calibrated US stop entries (graph.signals[].calibrated): their action-3 stop points already
+-- include the front-bumper compensation, so sighook.moved() must not shift them back a second time.
+function M._calibratedStopKeys()
+  local keys = {}
+  local ng = package.loaded['beamngEarth/navgraph']
+  local g = ng and ng.currentGraph and ng.currentGraph()
+  if g and type(g.signals) == 'table' then
+    for _, sg in ipairs(g.signals) do
+      if sg.calibrated and sg.kind == 'stop' and type(sg.app) == 'table' then
+        for _, a in ipairs(sg.app) do
+          if type(a[2]) == 'number' then
+            keys[string.format('%.2f,%.2f,%.2f', a[2], a[3] or 0, a[4] or 0)] = true
+          end
+        end
+      end
+    end
+  end
+  return keys
+end
+function M._calibratedStopCode()
+  local keys, parts = M._calibratedStopKeys(), {}
+  for k in pairs(keys) do parts[#parts + 1] = string.format('%q', k) .. '=true' end
+  table.sort(parts)
+  return '_tdsCalibrated={' .. table.concat(parts, ',') .. '}'
+end
+
 ------------------------------------------------------------------------------------------------------------------------
 -- The road
 
@@ -3561,7 +3587,7 @@ function API.equip(vid, d)
   d = type(d) == 'table' and d or { style = 'normal' }
   local runYellow = st.runYellow and d.style == 'reckless'
   local ok = send(vid, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = '
-    .. tostring(tonumber(S.STOP_BACK_M) or 0) .. '\n' .. OB.REV_LOAD)
+    .. tostring(tonumber(S.STOP_BACK_M) or 0) .. '\n' .. M._calibratedStopCode() .. '\n' .. OB.REV_LOAD)
   if ok then
     guests[vid] = d
     sigHooked[vid] = true
@@ -3815,7 +3841,7 @@ local function tick()
         -- line (sighook.lua: the wrapper goes in once, the flags every new driver)
         local runYellow = st.runYellow and c.d.style == 'reckless'
         if send(id, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = ' .. tostring(tonumber(S.STOP_BACK_M) or 0)
-            .. '\n_tdsTopSpeed = ' .. tostring(st.topSpeed ~= false) .. '\n' .. M._topSpec(model, cfgKey)) then
+            .. '\n' .. M._calibratedStopCode() .. '\n_tdsTopSpeed = ' .. tostring(st.topSpeed ~= false) .. '\n' .. M._topSpec(model, cfgKey)) then
           sigHooked[id] = true
         end
         -- (every car, not only the mod cars: BeamNG.Earth's own launch made soft too (thrusters.applyVelocity over 0.5 s at
@@ -4995,6 +5021,10 @@ function M.onClientEndMission() cars = {} modCars.ids, modCars.rest, modCars.spa
 function hookFns.onNavgraphReloaded()
   graphReloadAt = clock
   M._parkedGraph()
+  -- already-hooked cars keep their old per-vehicle calibration list otherwise: send the new graph's calibrated US
+  -- stop positions so a newly positioned stop is not shifted back by _tdsStopBack after the reload
+  local code = M._calibratedStopCode()
+  for id in pairs(sigHooked) do send(id, code) end
   if st.log then pcall(LOG.onReload, trafficData()) end
 end
 -- A witness does not stop in its lane. The stock traffic role pulls over and stops every car that saw another crash or
