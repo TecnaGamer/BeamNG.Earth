@@ -232,13 +232,14 @@ def proc_name(name):
 
 
 def _named_init(name, init, *initargs):
-    """A pool's initializer, after naming its process (proc_name)."""
+    """A pool's initializer, after naming its process (proc_name) and asking Windows for its full speed."""
     if sys.platform.startswith("linux"):
         try:
             import ctypes
             ctypes.CDLL(None, use_errno=True).prctl(15, proc_name(name).encode(), 0, 0, 0)     # PR_SET_NAME
         except (OSError, AttributeError):
             pass
+    budget.full_speed()             # (Windows: each process asks for itself)
     if jobtrace.ON:                 # (BNGE_JOBTRACE: which pool this process serves)
         jobtrace.proc(name)
     if init is not None:

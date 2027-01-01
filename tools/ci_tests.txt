@@ -52,6 +52,7 @@ skip windows test_bmplaunch.StopTiedTest.test_tie_without_windows_is_false | Win
 skip linux test_bnwt_stac.RealBundleOffTest.test_bundle_off_same_bytes | real Overture data: set BNGE_BNWT_REAL=1
 skip linux test_build_station_tags.BuildTest | osmium not installed
 skip linux test_buildings.ElsewhereParityTest | no origin/dev buildings.py to compare with
+skip linux test_budget.FullSpeedTest.test_windows_keeps_it | Windows only: reads the setting back from Windows
 skip linux test_cache.ThreadTest.test_background_io_on_windows | Windows' I/O priority
 skip linux test_cache_pruning.MirrorPruneFixTest.test_windows_delete_while_mapped | delete-while-mapped is a Windows question (F6)
 skip linux test_cache_pruning.MirrorWindowsTest | Windows: a real mapping, junctions and the directory pin (the Windows PC)
