@@ -2174,8 +2174,8 @@ function confirmArea() {
   const b = a.box
   const hold = areaHold.value, fast = areaFast.value && !hold
   const call = a.route
-    ? `beamngEarth_settings.uiRouteAdd and beamngEarth_settings.uiRouteAdd(${a.half}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${fast ? "true" : "false"}, ${Number.isInteger(a.plan.routeVer) ? a.plan.routeVer : "nil"}, ${Number.isInteger(a.gpsRev) ? a.gpsRev : "nil"}, ${hold ? "true" : "false"})`
-    : `beamngEarth_settings.uiAreaAdd and beamngEarth_settings.uiAreaAdd(${b.s}, ${b.w}, ${b.n}, ${b.e}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${fast ? "true" : "false"}, ${hold ? "true" : "false"})`
+    ? `beamngEarth_settings.uiRouteAdd and beamngEarth_settings.uiRouteAdd(${a.half}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${fast ? "true" : "false"}, ${Number.isInteger(a.plan.routeVer) ? a.plan.routeVer : "nil"}, ${Number.isInteger(a.gpsRev) ? a.gpsRev : "nil"}${hold ? ", true" : ""})`
+    : `beamngEarth_settings.uiAreaAdd and beamngEarth_settings.uiAreaAdd(${b.s}, ${b.w}, ${b.n}, ${b.e}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${fast ? "true" : "false"}${hold ? ", true" : ""})`
   engineLua(`beamngEarth_settings and ${call} or nil`, r => {
     if (!areaLive(seq)) return
     if (r && r.stale && a.route) { askRoute(a.half); return }   // (the GPS changed: estimated again)
