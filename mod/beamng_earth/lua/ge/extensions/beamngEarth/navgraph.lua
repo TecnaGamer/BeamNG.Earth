@@ -376,6 +376,7 @@ function M.toNodes(g, b, edgeM, leftHand, yieldEvery, halo, fastHalo)
     if sg.j then cut[sg.j] = true end
     for _, app in ipairs(sg.app or {}) do if app[1] then cut[app[1]] = true end end
   end
+  for id in pairs(g.stopNodes or {}) do cut[id] = true end   -- (merged away, the AI would drive through the stop again)
   local removed, ids = M.compactShortEdges(nodes, cut, step)
   removed = removed + M.compactJunctionApproaches(nodes, cut, step, ids)
   return nodes, nn - removed, ne - removed, cutList
@@ -457,6 +458,7 @@ function M.onMessage(msg, currentAnchor)
             signals = type(g.signals) == 'table' and g.signals or {}, rules = type(g.rules) == 'table' and g.rules or nil,
             lines = type(g.lines) == 'table' and g.lines or nil,      -- (tunnel stretches: the minimap's, minimaproads)
             trafficProfile = type(g.trafficProfile) == 'table' and g.trafficProfile or nil,  -- (M.ADAPTIVE)
+            stopNodes = type(g.stopNodes) == 'table' and g.stopNodes or nil,  -- (M.stopEnds)
             mph = g.mph }       -- (the country's speed signs: api.speedLimit)
   dirty = true
   return true
@@ -1521,13 +1523,21 @@ function M.transform(xf, anchorId, stay)
     end
   end
   graph = { anchor = anchorId, serial = graph.serial, nodes = nodes, edges = graph.edges, signals = graph.signals,
-            rules = graph.rules, lines = lines, trafficProfile = graph.trafficProfile, mph = graph.mph, moved = true }
+            rules = graph.rules, lines = lines, trafficProfile = graph.trafficProfile, stopNodes = graph.stopNodes,
+            mph = graph.mph, moved = true }
   dirty, rebase = true, xf
   if applied then applied.box = nil end
   return true
 end
 
 function M.currentGraph() return graph end      -- (tests)
+
+-- { far end, end nearer the junction } of the road edge that node id splits at a US stop point (the server's
+-- _stop_nodes: the stock AI stops only at a node of its plan), or nil for any other node.
+function M.stopEnds(id)
+  local new, now = graph and graph.stopNodes, applied and applied.stopNodes
+  return new and new[id] or now and now[id] or nil      -- (now: the graph in the game's map, until the new one is in)
+end
 
 -- Pure: the height of the lowest road of graph g (currentGraph()) over the point (x, y), nil when no road covers it. A
 -- node on a bridge is at its deck's height, so this is a deck where nothing drivable is under it (core.deckCheck).
@@ -1961,7 +1971,7 @@ function M.update(aid, b, gov)
   end
   if gov and gov.noteFrame then gov:noteFrame(sw()) end
   if okA then
-    applied = { anchor = aid, serial = graph.serial, box = b and { b[1], b[2], b[3], b[4] } or {} }
+    applied = { anchor = aid, serial = graph.serial, stopNodes = graph.stopNodes, box = b and { b[1], b[2], b[3], b[4] } or {} }
     if not started then startTraffic() end
     if respawnAll then
       respawnAll = false

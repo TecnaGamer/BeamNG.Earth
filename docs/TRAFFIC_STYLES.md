@@ -72,7 +72,9 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   `hwt_articulated*.pc` in its own zip; nothing of it is included here), only while the player is on a road of 60 km/h and
   more or with two lanes one way; none in BeamMP with shared traffic. Distances are measured to their tail (`MC.tail`).
 - **At traffic lights** (`sighook`, in each car): the AI stops at the line, not 2 m past it; a reckless driver runs a
-  yellow only when it cannot stop in comfort and the line is under 3 s away. BeamNG.Earth's junctions keep their cycle
+  yellow only when it cannot stop in comfort and the line is under 3 s away. US stop entries from navgraph are marked
+  `calibrated` (their position already carries the front-bumper compensation); `sighook.moved()` does not apply the
+  3 m stop shift to those action-3 entries, while traffic lights and non-US stops keep it. BeamNG.Earth's junctions keep their cycle
   when the road graph is applied again (`onTrafficSignalsReset`: every `bne_*` sequence put back where its own clock
   says, instead of starting over at its first step on each apply). Red runs and late stops go to the log (`stopline`).
 - **Stuck cars cleared**: witnesses of a crash do not stop in their lane; insurance stops between two traffic cars, and

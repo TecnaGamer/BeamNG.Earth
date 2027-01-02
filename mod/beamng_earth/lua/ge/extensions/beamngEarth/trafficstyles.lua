@@ -73,6 +73,33 @@ local function saveSettings()
   pcall(jsonWriteFile, SETTINGS_FILE, out, true)
 end
 
+-- Positions of navgraph's calibrated US stop entries (graph.signals[].calibrated): their action-3 stop points already
+-- include the front-bumper compensation, so sighook.moved() must not shift them back a second time.
+function M._calibratedStopKeys()
+  local keys = {}
+  local ng = package.loaded['beamngEarth/navgraph']
+  local g = ng and ng.currentGraph and ng.currentGraph()
+  if g and type(g.signals) == 'table' then
+    for _, sg in ipairs(g.signals) do
+      if sg.calibrated and sg.kind == 'stop' and type(sg.app) == 'table' then
+        for _, a in ipairs(sg.app) do
+          if type(a[2]) == 'number' then
+            keys[string.format('%.2f,%.2f,%.2f', a[2], a[3] or 0, a[4] or 0)] = true
+          end
+        end
+      end
+    end
+  end
+  return keys
+end
+function M._calibratedStopCode()
+  local keys, parts = M._calibratedStopKeys(), {}
+  for k in pairs(keys) do parts[#parts + 1] = string.format('%q', k) .. '=true' end
+  if #parts == 0 then return '_tdsCalibrated=nil' end     -- (none, as everywhere outside the US: no lookup in the car)
+  table.sort(parts)
+  return '_tdsCalibrated={' .. table.concat(parts, ',') .. '}'
+end
+
 ------------------------------------------------------------------------------------------------------------------------
 -- The road
 
@@ -105,6 +132,12 @@ local function linksOf(nodes, n)
   return node and node.links or {}
 end
 M._linksOf = linksOf     -- (tests)
+
+-- Whether node n only splits its road at a US stop point (navgraph.stopEnds: that edge's ends; nil for other nodes).
+local function stopEnds(n)
+  local ng = package.loaded['beamngEarth/navgraph']
+  return ng and ng.stopEnds and ng.stopEnds(n) or nil
+end
 
 -- An edge's limit (m/s): its posted limit (BeamNG.Earth: > 0 the sign, < 0 the road class's default), else the
 -- road graph's speed limit. nil: none known.
@@ -860,7 +893,17 @@ local function launchCommand(v)
 end
 
 local function nearJunction(nodes, tr)
-  for _, nid in ipairs({ tr.n1, tr.n2 }) do
+  -- (a US stop's own node is no end of its road: on to the next node that is one)
+  local function past(n, from)
+    while stopEnds(n) do
+      local on
+      for o in pairs(linksOf(nodes, n)) do if o ~= from then on = o end end
+      if not on then break end
+      n, from = on, n
+    end
+    return n
+  end
+  for _, nid in ipairs({ past(tr.n1, tr.n2), past(tr.n2, tr.n1) }) do
     local n = nodes[nid]
     if n and n.pos and tr.pos then
       local k = 0
@@ -870,6 +913,8 @@ local function nearJunction(nodes, tr)
   end
   return false
 end
+
+M._nearJunction = nearJunction     -- (tests)
 
 -- The sharpest turn (degrees) of the road within dist m ahead of pos on n1 -> n2 (the straightest way on at each
 -- junction, as lowestAhead). nil: the road not known.
@@ -2430,27 +2475,44 @@ local function roadSegs(nodes, tr)
       segs[#segs + 1] = { na.pos.x, na.pos.y, nb.pos.x, nb.pos.y, ((na.radius or 0) + (nb.radius or 0)) * 0.5 }
     end
   end
+  -- (on from n to other, and past a US stop's own node to the end of that road edge: the node is no end of its own)
+  local seen = { [tr.n1] = true, [tr.n2] = true }
+  local function on(n, other)
+    while true do
+      add(n, other)
+      seen[other] = true
+      local past
+      if stopEnds(other) then
+        for o in pairs(linksOf(nodes, other)) do if o ~= n and not seen[o] then past = o end end
+      end
+      if not past then return other end
+      n, other = other, past
+    end
+  end
   add(tr.n1, tr.n2)
   -- (two edges on from each end: a hit is in a car's way only on a segment's own stretch, OB.inPath, and 150 m ahead
   -- lies past the next edge as often as not)
-  local seen = { [tr.n1] = true, [tr.n2] = true }
-  local ring = { tr.n1, tr.n2 }
+  local ring = {}
+  for _, n in ipairs({ tr.n1, tr.n2 }) do
+    if stopEnds(n) then
+      for other in pairs(linksOf(nodes, n)) do if not seen[other] then n = on(n, other) break end end
+    end
+    ring[#ring + 1] = n
+  end
   for _ = 1, 2 do
     local nextRing = {}
     for _, n in ipairs(ring) do
       local nn = nodes[n]
       for other in pairs(nn and linksOf(nodes, n) or {}) do
-        if not seen[other] then
-          add(n, other)
-          seen[other] = true
-          nextRing[#nextRing + 1] = other
-        end
+        if not seen[other] then nextRing[#nextRing + 1] = on(n, other) end
       end
     end
     ring = nextRing
   end
   return segs
 end
+
+M._roadSegs = roadSegs     -- (tests)
 
 local function askRebuild(x, y)
   local roads = earthRoads()
@@ -3573,7 +3635,7 @@ function API.equip(vid, d)
   d = type(d) == 'table' and d or { style = 'normal' }
   local runYellow = st.runYellow and d.style == 'reckless'
   local ok = send(vid, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = '
-    .. tostring(tonumber(S.STOP_BACK_M) or 0) .. '\n' .. OB.REV_LOAD)
+    .. tostring(tonumber(S.STOP_BACK_M) or 0) .. '\n' .. M._calibratedStopCode() .. '\n' .. OB.REV_LOAD)
   if ok then
     guests[vid] = d
     sigHooked[vid] = true
@@ -3827,7 +3889,7 @@ local function tick()
         -- line (sighook.lua: the wrapper goes in once, the flags every new driver)
         local runYellow = st.runYellow and c.d.style == 'reckless'
         if send(id, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = ' .. tostring(tonumber(S.STOP_BACK_M) or 0)
-            .. '\n_tdsTopSpeed = ' .. tostring(st.topSpeed ~= false) .. '\n' .. M._topSpec(model, cfgKey)) then
+            .. '\n' .. M._calibratedStopCode() .. '\n_tdsTopSpeed = ' .. tostring(st.topSpeed ~= false) .. '\n' .. M._topSpec(model, cfgKey)) then
           sigHooked[id] = true
         end
         -- (every car, not only the mod cars: BeamNG.Earth's own launch made soft too (thrusters.applyVelocity over 0.5 s at
@@ -5007,6 +5069,10 @@ function M.onClientEndMission() cars = {} modCars.ids, modCars.rest, modCars.spa
 function hookFns.onNavgraphReloaded()
   graphReloadAt = clock
   M._parkedGraph()
+  -- already-hooked cars keep their old per-vehicle calibration list otherwise: send the new graph's calibrated US
+  -- stop positions so a newly positioned stop is not shifted back by _tdsStopBack after the reload
+  local code = M._calibratedStopCode()
+  for id in pairs(sigHooked) do send(id, code) end
   if st.log then pcall(LOG.onReload, trafficData()) end
 end
 -- A witness does not stop in its lane. The stock traffic role pulls over and stops every car that saw another crash or

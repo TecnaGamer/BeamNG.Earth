@@ -18975,6 +18975,13 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         teeth = teeth + rb_marks
         for fid_, cut_ in rb_cuts.items():
             jlines.setdefault(fid_, []).extend(cut_)
+    us_stop_stations = {}
+    if str(country or "").upper() == "US":
+        # one shared MUTCD stop station per US stop approach: move the existing stop lines to it (never add a line),
+        # and hand the stations to the stop signs below. Duplicate lines on the same arm (BNE_NODE_MARKINGS) collapse.
+        import furniture as _fu
+        us_stop_stations = _fu.us_stop_stations(roads, signals, country, priority, crosswalks, box=near)
+        crosswalks, _us_stats = _fu.us_align_stop_lines(crosswalks, roads, us_stop_stations, left_hand)
     # (no curb extensions: they were on every town street with parking, after Fells Point's, and most streets have none:
     # the corners stuck out into the road in Tustin's suburbs, GitHub #208)
     # small road loops (roundabouts, turnaround loops): no sidewalks facing their inside, a curbed island instead
@@ -19603,6 +19610,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                      de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl,
                                      driveways=driveway_ids,
                                      turning_circles=tuple((line[0], radius) for line, radius in circle_cuts),
+                                     stop_stations=us_stop_stations,
                                      lighting={fid: str(f.attrs["osm_lit"][i]).strip().lower()
                                                for fid, (f, i, _sp) in seen.items() if "osm_lit" in f.attrs}))
     if props is not None and walks is not None and isl and roundabouts.enabled():     # what grows on an island's planting

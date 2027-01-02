@@ -278,6 +278,12 @@ local function held(g,remaining)
   local e=g.e
   local row=M.signals and M.signals[e.a]
   local signal=row and row[e.b] and row[e.b][1]
+  if M.signals and e.via then       -- (a road the map has in pieces, split at a US stop: the signal is on one of them)
+    for i=#e.via-1,1,-1 do
+      row=M.signals[e.via[i]]
+      signal=signal or (row and row[e.via[i+1]] and row[e.via[i+1]][1])
+    end
+  end
   local action=signal and signal.action or (e.stop and 3 or 0)
   if action==2 then return true end
   if action==1 then return remaining>g.v*g.v/7+2 or g.v<1 end
