@@ -483,6 +483,50 @@ class GeoTrackerTreeTest(unittest.TestCase):
         self.assertLess(ke, kw, "going east: the cell ahead first")
         self.assertGreater(kw, 1.5 * earthd.warm_cell_key(frame, west, x, y, 0.0, 0.0), "behind: counted farther")
 
+    def test_adaptive_plans_skip_only_speculative_corners(self):
+        import queue
+        from unittest.mock import patch
+        import earthd
+        import geodesy
+        import mapcells
+        import roadz
+        lat, lon = 40.71678, -74.00043
+        anchor = SimpleNamespace(id=1, lat=lat, lon=lon, frame=geodesy.EnuFrame(lat, lon, 0.))
+        q = queue.Queue()
+        server = SimpleNamespace(grader_for=lambda a: object(), layout=SimpleNamespace(block=1024),
+                                 block_pools=[(object(), q)], road_pool=object())
+        read = []
+        provider = SimpleNamespace(lidar_wanted=lambda k: True, prefetch=lambda keys, _: read.append(list(keys)))
+
+        def run(adaptive=True, plans=True, first=None, tree=None):
+            with patch.object(earthd.staging, "ADAPTIVE", adaptive), patch.object(earthd.plancachemod, "CIP_PLANS", plans), \
+                    patch.object(roadz, "PROVIDER", provider), patch.object(roadz, "PREFETCH_ON", True), \
+                    patch.object(earthd.Server, "late_focus", return_value=None):
+                earthd.Server.warm_roads(server, anchor, 0., 0., 0., 0., first=first, tree=tree)
+                return q.get_nowait()[3]
+
+        corner = mapcells.CellKey(14, 4825, 6158)
+        old = run(False)
+        self.assertIn(corner, old)
+        self.assertEqual(run(plans=False), old)
+        new = run()
+        self.assertEqual(read[-1], old)
+        self.assertNotIn(corner, new)
+        self.assertIn(mapcells.CellKey(14, 4825, 6159), new)  # near edge inside, centre outside
+        self.assertEqual(new, [k for k in old if k in new])
+        self.assertIn(corner, run(first=[tuple(corner)]))
+        path = SimpleNamespace(points_at=lambda steps: [(0., 0.), (1600., 1600.)])
+        self.assertIn(corner, run(tree=path))
+
+    def test_warm_radius_wraps_across_date_line(self):
+        import earthd
+        import mapcells
+        bounds = (-.02, 179.985, .02, 180.025)
+        keys = mapcells.cells_for_bbox(*bounds)
+        west = mapcells.cell_of(0., -179.999)
+        self.assertIn(west, earthd._warm_radius(keys, [(bounds, keys)], None))
+        self.assertEqual(earthd._warm_radius(keys, [], None), keys)
+
     def test_intent_from_the_poses(self):
         it = reach.Intent()
         self.assertEqual(it.value(), (0.0, 0.0))

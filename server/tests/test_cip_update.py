@@ -204,6 +204,10 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(overlay.meta, pack.meta)
         for k in ("c", "b", "a", "absent"):
             self.assertEqual(overlay.get(k), pack.get(k))
+        for k, (off, n) in overlay.items.items():
+            for prefix in (0, 32, 40, n):
+                self.assertEqual(overlay.overlay.get(path, overlay.base + off, n, prefix=prefix),
+                                 pack.get(k)[:prefix])
         with self.assertRaises(ValueError):
             bakepack.Pack(str(path), regional=True, max_index=4)
         with self.assertRaises(ValueError):

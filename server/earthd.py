@@ -1325,6 +1325,38 @@ def warm_first(keys, n_own, first):
     return _warm_kernel().warm_first(keys, n_own, _lane_cells(first))
 
 
+def _warm_radius(keys, boxes, first):
+    """Limit only speculative road planning to the neighbourhood around the car.
+
+    warm_plan (WARM_PRIORITY_ABI 1) asks for each graded footprint along
+    the path, then one enclosing box for WARM_AROUND. Use that box's own
+    scales, including its longitude correction. Keep any cell intersecting
+    the radius, even if its centre is far outside. Never trim the path or
+    the bridge lane. The ordered list for LiDAR remains unchanged.
+    """
+    if not boxes:
+        return keys
+    (s, w, n, e), ring = boxes[-1]
+    dy, dx = (n - s) * .5, (e - w) * .5
+    if not (dy > 0 and dx > 0):
+        return keys
+    lat, lon = s + dy, w + dx
+    keep = set(first or ())
+    for _, cells in boxes[:-1]:
+        keep.update(cells)
+    for k in ring:
+        if k in keep:
+            continue
+        west, south, east, north = k.bounds()
+        # Unwrap the cell centre around the car before testing its nearest edge.
+        offset = abs(((west + east) * .5 - lon + 180.) % 360. - 180.)
+        x = max(0., offset - (east - west) * .5) / dx
+        y = max(0., south - lat, lat - north) / dy
+        if x * x + y * y <= 1.000000001:
+            keep.add(k)
+    return [k for k in keys if k in keep]
+
+
 def _lane_cells(first):
     cells = (tuple(int(v) for v in c) for c in first)
     return [c for c in cells if len(c) == 3]
@@ -5283,10 +5315,18 @@ class Server:
         if g is None:
             return
         reach = self.layout.block * heightmap.SQUARE / 2 + gradingmod.T_MAX + 40.0
+        lane_cells = _lane_cells(first) if first else None
+        boxes = []
+
+        def record_box(*bounds):
+            cells = mapcells.cells_for_bbox(*bounds)
+            boxes.append((bounds, cells))
+            return cells
+
+        bbox = record_box if staging.ADAPTIVE and plancachemod.CIP_PLANS else mapcells.cells_for_bbox
         keys = _warm_kernel().warm_plan(
             anchor.frame.origin, anchor.frame.rot, (x, y, vx, vy), (reach, WARM_AROUND, WARM_BEHIND_K),
-            WARM_STEPS_S, WARM_STEPS_MIN_M, tree, _lane_cells(first) if first else None,
-            mapcells.cells_for_bbox, math.hypot)
+            WARM_STEPS_S, WARM_STEPS_MIN_M, tree, lane_cells, bbox, math.hypot)
         import roadz        # (their lidar read ahead, nearest the player first: no plan waits for it, roadz.prefetch)
         prov = roadz.PROVIDER
         if prov is not None and roadz.PREFETCH_ON:
@@ -5299,6 +5339,8 @@ class Server:
         # graded block, under one interpreter lock: 21 cells' plans, ~30 CPU-s, in the process whose block and whose
         # road tiles waited for 4 of them, the prefetch lane's process beside it planning none; York PA, 2026-11-12)
         # (first ground first: while the anchor's graded first block is awaited, that block's own cells only)
+        if boxes:
+            keys = _warm_radius(keys, boxes, lane_cells)
         keys = firstgroundmod.GATE.warm_keys(anchor.id, keys)
         bp = self.block_pools
         split = WARM_SPLIT and len(bp) > LANE_PREFETCH and bp[LANE_PREFETCH][0] is not bp[LANE_REQUEST][0]

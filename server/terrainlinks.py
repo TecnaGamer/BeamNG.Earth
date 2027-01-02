@@ -13,6 +13,7 @@ import uuid
 import staging
 
 _root = None
+_MAX_ENTRIES = 8
 _LIMITS = {"height": (32, 3 << 20), "terrain": (32, 4 << 20), "mask": (128, 128 << 10),
            "building": (128, 1 << 20)}
 
@@ -62,6 +63,36 @@ def _restore(folder, prefix, names, path, limit):
     return False
 
 
+def _make_room(folder, names, prefix, remaining):
+    """Keep recent small outputs together within the original per-bucket byte limit.
+
+    Never touch a hit to record recency. Use creation writes (mtime) so
+    re-linking files on a drive doesn't generate more bookkeeping writes.
+    """
+    entries = []
+    for name in names:
+        if not re.fullmatch(r"[0-9a-f]{64}-[0-9a-f]{64}\.b", name):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            entries.append((info.st_mtime_ns, name, info.st_size))
+    left = _MAX_ENTRIES - 1
+    for _, name, size in sorted(entries, reverse=True):
+        # A matching key here failed verification. Never keep that copy.
+        if left and not name.startswith(prefix) and 0 < size <= remaining:
+            left -= 1
+            remaining -= size
+            continue
+        try:
+            os.unlink(os.path.join(folder, name))
+        except FileNotFoundError:
+            pass
+
+
 def publish(kind, path, key, write):
     """Call write(tmp) on a miss. Only retain a hard link, never a copy."""
     slots, limit = _LIMITS[kind]
@@ -84,14 +115,9 @@ def publish(kind, path, key, write):
             if not digest:
                 raise ValueError("uncacheable output")
             name = prefix + digest + ".b"
-            # Retire old slot entries. Concurrent writers may coexist until
-            # the next miss or the block cache's normal size/age pruning.
-            for old in names:
-                if re.fullmatch(r"[0-9a-f]{64}-[0-9a-f]{64}\.b", old):
-                    try:
-                        os.unlink(os.path.join(folder, old))
-                    except FileNotFoundError:
-                        pass
+            # Concurrent writers can briefly overshoot until the next
+            # miss or the block cache's regular size/age pruning.
+            _make_room(folder, names, prefix, limit - os.stat(tmp).st_size)
             os.link(tmp, os.path.join(folder, name), follow_symlinks=False)
         except (OSError, NotImplementedError, ValueError):
             pass

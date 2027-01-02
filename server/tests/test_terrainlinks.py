@@ -78,6 +78,29 @@ class TerrainLinksTest(unittest.TestCase):
         self.assertEqual(a.read_bytes(), data)
         self.assertEqual(b.read_bytes()[-1:], b"x")
 
+    def test_bucket_shares_bytes_and_evicts_oldest_without_touching_live_links(self):
+        def save(i, size):
+            key = f"{i:064x}"  # same bucket
+            dst = self.path / f"mask-{i}"
+            data = bytes([i]) * size
+            terrainlinks.publish("mask", str(dst), key, lambda tmp: Path(tmp).write_bytes(data))
+            self.assertEqual(dst.read_bytes(), data)
+            return dst
+
+        first = save(1, 65536)
+        os.utime(first, (10, 10))
+        second = save(2, 65536)
+        save(3, 32768)
+        self.assertEqual(first.stat().st_nlink, 1)
+        self.assertEqual(first.read_bytes(), bytes([1]) * 65536)
+        other = self.path / "repeat"
+        terrainlinks.publish("mask", str(other), f"{2:064x}", lambda _: self.fail("evicted newer entry"))
+        self.assertTrue(second.samefile(other))
+        self.assertEqual(sum(p.stat().st_size for p in Path(self.cache).rglob("*.b")), 98304)
+        for i in range(4, 17):
+            save(i, 16)
+        self.assertEqual(len(list(Path(self.cache).rglob("*.b"))), 8)
+
     def test_encoder_inputs(self):
         z = np.arange(64 * 64, dtype=float).reshape(64, 64)
         a, b = self.path / "a.png", self.path / "b.png"
@@ -141,6 +164,53 @@ class BanksTest(unittest.TestCase):
         with patch.object(staging, "ADAPTIVE", False):
             old, _ = blockworker._walk_meshes(builder, (0., 0., 0.), ground)
         np.testing.assert_array_equal(old[0], p)
+
+    def test_walk_clears_a_bank_below_one_metre(self):
+        # A 0.9 m rise over a slab can hide its middle even when all the
+        # original vertices clear the ground. Check both meshes and the
+        # actual face centres, as in WorldLab.
+        from types import SimpleNamespace
+
+        def mesh():
+            p = np.array([[0., 0., .18], [2., 0., 1.08], [0., 1., .18]])
+            return p, np.array([[0, 1, 2]]), p[:, :2].copy(), np.array([1])
+
+        def ground(x, y):
+            return np.minimum(.96 * x, .9)
+
+        builder = SimpleNamespace(arrays=mesh, col=SimpleNamespace(arrays=mesh))
+        with patch.object(staging, "ADAPTIVE", True):
+            visual, lean = blockworker._walk_meshes(builder, (0., 0., 0.), ground)
+        for points, faces, uv, _ in (visual, lean):
+            self.assertGreater(len(faces), 1)
+            np.testing.assert_array_equal(points[:3], mesh()[0])
+            np.testing.assert_array_equal(points[:, :2], uv)
+            x, y, z = points[faces].mean(axis=1).T
+            self.assertTrue(np.all(z - ground(x, y) >= -.10))
+        np.testing.assert_array_equal(visual[0], lean[0])
+
+    def test_long_collision_face_crossing_a_bank(self):
+        # The simplified slab can bridge a rise between level endpoints.
+        # Keep the adjacent triangle conforming and preserve its material.
+        from types import SimpleNamespace
+
+        def mesh():
+            p = np.array([[0., 0., .15], [4., 0., .15], [0., 1., .15], [4., 1., .15]])
+            return p, np.array([[0, 1, 2], [1, 3, 2]]), p[:, :2].copy(), np.array([1, 3])
+
+        builder = SimpleNamespace(arrays=mesh, col=SimpleNamespace(arrays=mesh))
+        with patch.object(staging, "ADAPTIVE", True):
+            _, flat = blockworker._walk_meshes(builder, (0., 0., 0.), lambda x, y: x * 0.)
+            _, lean = blockworker._walk_meshes(builder, (0., 0., 0.),
+                                                lambda x, y: np.minimum(x, 4 - x) * .3)
+        np.testing.assert_array_equal(flat[1], mesh()[1])
+        p, t, uv, m = lean
+        self.assertEqual(set(m), {1, 3})
+        self.assertGreater(len(t), 2)
+        np.testing.assert_array_equal(uv, p[:, :2])
+        np.testing.assert_allclose(p[p[:, 0] == 2., 2], .75)
+        shared = set(t[m == 1].ravel()) & set(t[m == 3].ravel())
+        self.assertTrue(any(p[i, 0] == 2. and p[i, 1] == .5 for i in shared))
 
     def test_steep_brick_next_to_concrete(self):
         # Distinct slab materials within a single tile. The middle of each
