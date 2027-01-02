@@ -530,6 +530,25 @@ class NetfetchNotModifiedTest(unittest.TestCase):
         self.assertEqual(len(n.tr.calls), 8, "the breaker stayed closed")
 
 
+class RemoveMessageTest(unittest.TestCase):
+    def test_which_install(self):
+        """addon_run's "uninstall:<removal>" reaches run_op in two parts; the other actions carry nothing."""
+        import asyncio
+        import types
+        import earthd
+        calls, sent = [], []
+        service = types.SimpleNamespace(run_op=lambda aid, op, progress, removal: calls.append((aid, op, removal)))
+
+        async def listed():
+            pass
+        c = types.SimpleNamespace(s=types.SimpleNamespace(addons=lambda: service), send=sent.append, addons_list=listed)
+        for op in ("uninstall:ab12", "uninstall:", "uninstall", "stop", "stop:ab12", "uninstallx", None, {"a": 1}):
+            asyncio.run(earthd.Connection.addon_run(c, "tool", op))
+        self.assertEqual(calls, [("tool", "uninstall", "ab12"), ("tool", "uninstall", ""), ("tool", "uninstall", None),
+                                 ("tool", "stop", None)])
+        self.assertEqual([m["text"] for m in sent], ["Removed."] * 3 + ["Stopped."])
+
+
 class SessionTest(Base):
     """The messages through a real server Connection (earthd.py's handlers), with the Addons service on the fake
     GitHub: the list, an add-on's page, Install (progress, then the hand-over for the mod), the mod's answer (logged,

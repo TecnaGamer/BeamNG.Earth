@@ -669,7 +669,7 @@
   "addon_run": {
    "fields": {
     "id": {"type": "str"},
-    "op": {"type": "str", "doc": "a program beside the game: start / stop / uninstall / autostart"}
+    "op": {"type": "str", "doc": "a program beside the game: start / stop / uninstall (uninstall:<the card's removal> names the install the player saw) / autostart"}
    }
   },
   "addon_add": {

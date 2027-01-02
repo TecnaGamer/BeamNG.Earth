@@ -1412,7 +1412,7 @@ function M.uiAddonsRefresh() return M.addonsCall('request', true) end
 function M.uiAddonOpen(id, refresh) return M.addonsCall('requestDetail', id, refresh) end
 function M.uiAddonDetail(id) return M.addonsCall('uiDetail', id) end
 function M.uiAddonInstall(id, agreed, offer) return M.addonsCall('install', id, agreed, offer) end
-function M.uiAddonManage(id, op) return M.addonsCall('manage', id, op) end
+function M.uiAddonManage(id, op, removal) return M.addonsCall('manage', id, op, removal) end
 function M.uiAddonAdd(repo) return M.addonsCall('add', repo) end
 function M.uiAddonForget(id) return M.addonsCall('forget', id) end
 function M.uiAddonOptions(id, values) return M.addonsCall('setOptions', id, values) end
