@@ -1534,7 +1534,7 @@ class OverTunnels(unittest.TestCase):
         was = plain.copy()
         lines = [(xyz, hw - grading.TUNNEL_KEEP_M + grading.OPEN_CLEAR_M) for xyz, hw in zones]
         fast._ef.tunnel_clear_lanes(plain, e, n, base, np.full(len(e), np.nan), roof, roof, floor, -under, foot, foot_, roads.a, roads.b, roads.za, roads.zb,
-                                    roads.rh, lines, grading.TUNNEL_KEEP_IN_M, grading.OPEN_CLEAR_M, grading.OPEN_DROP_M)
+                                    roads.rh, roads.rh, lines, grading.TUNNEL_KEEP_IN_M, grading.OPEN_CLEAR_M, grading.OPEN_DROP_M)
         grading.Grader._clear_opens(g, keep, e, n, base, roads)
         np.testing.assert_array_equal(keep, plain)
         self.assertGreater(int((was & ~plain).sum()), 100)

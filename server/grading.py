@@ -9714,10 +9714,12 @@ class _Planner:
         reach = 2.0 * (float(np.max(pack.rh)) + OPEN_CLEAR_M) + 1.0 + float(np.max(dnp.hypot(*(pack.b - pack.a).T)))
         lines = [(np.ascontiguousarray(xy if xy.shape[1] > 2 else np.c_[xy, np.full(len(xy), np.nan)], np.float64),
                   float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M)) for xy, hw in _zones_near(covers, ee, nn, reach)]
+        # (a tunnel road's own tube stands round its shoulder too, which Plan.road_half leaves out: TUNNEL_EDGE_M)
+        wide = np.where(pack.st & (PLAN_TUNNEL_RAMP | PLAN_TUNNEL_MOUTH), pack.h, pack.rh).astype(np.float64)
         lid = np.full(len(keep), np.inf)
         lid[at] = fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at],
                                     np.full(len(at), np.nan) if out is None else np.asarray(out, np.float64)[at], roof, tubes, floor, -under, foot, foot_, pack.a,
-                                    pack.b, pack.za, pack.zb, pack.rh, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
+                                    pack.b, pack.za, pack.zb, pack.rh, wide, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
         keep[at] = kept
         return lid
 
