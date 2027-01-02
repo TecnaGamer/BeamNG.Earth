@@ -10,8 +10,10 @@ pub const NEAR_ICE_ABI: u32 = 1;
 
 /// Points a side of a tile.
 const SIDE: usize = 9;
-/// The lake under the snow (sRGB): the photo mixes over its own texel, a sheet over this.
+/// The lake where it is open (sRGB): the photo has its own texel there, a sheet this. (Under the snow: ICE_BED, both.)
 const WINTER_WATER: [f64; 3] = [40.0, 52.0, 56.0];
+/// The photo past the sheets' end is a far tile's, of about this many metres a texel: its patches are drawn as there.
+const SEEN_TEXEL_M: f64 = 7.0;
 /// A tile's mean ice_white from which it gets a sheet, and how much of the water its snow must hide.
 const ICE_LEAST: f64 = 0.9;
 const HIDE_LEAST: f64 = 0.2;
@@ -52,23 +54,40 @@ pub fn near_ice_points<'py>(py: Python<'py>, tiles: PyReadonlyArray2<'py, f64>)
 
 impl SnowLook {
     /// (how white the ice is 0..1, how much of the water the snow on it hides 0..1, the colour) of still water at a frame
-    /// point, flat at z: apply_core's of a texel WINTER_WATER the map calls still water, its patches an even share.
+    /// point, flat at z: apply_core's of a texel WINTER_WATER the map calls still water, SEEN_TEXEL_M wide.
     fn still_water(&self, x: f64, y: f64, z: f64) -> (f64, f64, [f64; 3]) {
         let p = &self.p;
         let q = self.point_on(x, y, z, 0.0, 0.0);
         let ice = ice_white(q.rd[ICE_SLOT], q.rd[ICE_WIDE], q.wlake);
-        let a = if q.c > 1e-4 { p.even(q.c, p.even_scale()) } else { 0.0 };
+        let a = if q.c > 1e-4 { self.seen_share(x, y, q.c) } else { 0.0 };
         if a <= 0.0 {
             return (ice, 0.0, WINTER_WATER);    // (frozen, its snow too thin to be drawn)
         }
         // (the open look and the all frozen one, and evenly between them with the ice, as apply_core's)
         let (hide, open) = (a * self.opacity(q.d), 1.0 - p.open_dark * q.c.min(1.0));
-        let lum = (LUM.0 * WINTER_WATER[0] + LUM.1 * WINTER_WATER[1] + LUM.2 * WINTER_WATER[2]) / 255.0;
-        let (colour, sh) = (p.snow_colour(q.g.clamp(0.0, 3.0)), p.snow_shade(lum, 1.0));
+        let (colour, sh) = (p.snow_colour(q.g.clamp(0.0, 3.0)), p.snow_shade(0.0, 1.0));
+        let bed = smooth(hide, 0.0, ICE_BED_BY);
         (ice, hide * ice, [0usize, 1, 2].map(|ch| {
-            let (wet, iced) = (WINTER_WATER[ch] * open, WINTER_WATER[ch] + (colour[ch] * sh - WINTER_WATER[ch]) * hide);
+            let under = WINTER_WATER[ch] + (ICE_BED[ch] - WINTER_WATER[ch]) * bed;
+            let (wet, iced) = (WINTER_WATER[ch] * open, under + (colour[ch] * sh - under) * hide);
             wet + (iced - wet) * ice
         }))
+    }
+
+    /// apply_core's share of a texel SEEN_TEXEL_M wide that a cover c hides at a frame point: its patches as far as such a
+    /// texel shows them, else an even share.
+    fn seen_share(&self, x: f64, y: f64, c: f64) -> f64 {
+        let p = &self.p;
+        let fade = |scale: f64| (1.0 - 1.5 * SEEN_TEXEL_M / scale).clamp(0.0, 1.0);
+        let (w1, w2) = (p.patch_w * fade(p.patch_m.0), (1.0 - p.patch_w) * fade(p.patch_m.1));
+        let (wn, even) = ((w1 + w2).min(1.0), p.even(c, p.even_scale()));
+        if wn <= 0.0 {
+            return even;
+        }
+        let m_lat = 111320.0;
+        let (ex, ny) = (self.origin.1 * m_lat * self.origin.0.to_radians().dcos() + x, self.origin.0 * m_lat + y);
+        let n = w1 * vnoise(ex / p.patch_m.0, ny / p.patch_m.0, 11) + w2 * vnoise(ex / p.patch_m.1, ny / p.patch_m.1, 12);
+        wn * ((c * p.gain - p.bias - n / wn) / p.soft + 0.5).clamp(0.0, 1.0) + (1.0 - wn) * even
     }
 
     /// Each tile's sheet (r, g, b, 255), or zeros (it stays water), from its per_tile points.
@@ -139,6 +158,32 @@ mod tests {
                 assert!((got[ch] as i32 - want).abs() <= 2, "ice {ice}: {got:?}, the photo's channel {ch} is {want}");
             }
             assert_eq!(got[3], 255);
+        }
+    }
+
+    /// Whatever the lake's summer colour, and under thin snow or part of a cover (Gull Lake's 7/8 of depth 2): the sheet
+    /// beside the far photo shows no edge.
+    #[test]
+    fn a_sheet_meets_the_photo_of_every_lake() {
+        let px = (SIZE / SEEN_TEXEL_M).round() as usize;
+        for (cover, depth) in [(8, 4), (8, 2), (7, 2), (8, 1), (6, 2)] {
+            let mut look = lake(8);
+            for row in look.field.as_mut().unwrap().s1.as_mut().unwrap()[0].iter_mut() {
+                (row[1], row[2], row[3], row[4]) = (cover as f64, depth as f64, cover as f64, depth as f64);
+            }
+            let got = sheet(&look, &[TILE], |_| false)[0];
+            assert_eq!(got[3], 255, "{cover}/8 of depth {depth}");
+            look.water = Some(Array2::from_elem((px, px), WATER_STILL));
+            for summer in [[40u8, 52, 56], [75, 86, 86], [60, 110, 115], [120, 125, 110]] {
+                let img = Array3::from_shape_fn((px, px, 3), |(_, _, ch)| summer[ch]);
+                let photo = look.apply_core(img.view(), None).expect("snow");
+                let mid = photo.slice(numpy::ndarray::s![px / 2 - 30..px / 2 + 30, px / 2 - 30..px / 2 + 30, ..]);
+                for ch in 0..3 {
+                    let v = mid.index_axis(numpy::ndarray::Axis(2), ch);
+                    let want = v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64;
+                    assert!((got[ch] as f64 - want).abs() <= 3.0, "{cover}/8 of depth {depth} over {summer:?}: {got:?}, channel {ch} is {want}");
+                }
+            }
         }
     }
 

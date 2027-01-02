@@ -256,6 +256,12 @@ impl SnowParams {
     }
 }
 
+/// A frozen lake under its snow (sRGB), the same for every lake: thin snow lets it through, never the summer photo's water
+/// (the sheets near the car have no photo: they were 17 levels darker than the photo beside them, Gull Lake 2027-01-01).
+const ICE_BED: [f64; 3] = [75.0, 86.0, 86.0];
+/// How much of it the snow hides before the photo's own colour is all gone from under it (bare ice keeps the photo's).
+const ICE_BED_BY: f64 = 0.2;
+
 /// How white a lake is (0..1): by the small lakes' share, the wide ones' in a wide body (wlake: WaterShare.lake), to its shore.
 fn ice_white(small: f64, wide: f64, wlake: f64) -> f64 {
     smooth(small + (wide - small) * smooth(wlake, WIDE_LAKE.0, WIDE_LAKE.1), 0.0, ICE_WHITE)
@@ -2021,11 +2027,13 @@ impl SnowLook {
                     let bt = bare_t * c.min(1.0);
                     // (a bare stand keeps its texture: crowns and gaps, lighter and darker than the stand's mean)
                     let bare_tex = (v / vml).clamp(0.5, 1.4);
+                    let bed = ice_w * smooth(amt, 0.0, ICE_BED_BY);
                     for (ch, part) in look.iter_mut().enumerate() {
                         let snow = colour[ch] * sh;
                         let col = snow + (p.bare[ch] * bare_tex - snow) * bt;
                         let sv = photo[ch];
-                        let mut x = (sv + (col - sv) * amt) * dim;
+                        let under = sv + (ICE_BED[ch] - sv) * bed;
+                        let mut x = (under + (col - under) * amt) * dim;
                         if over > 0.0 {         // (an open lake's water is never brighter than what it hides)
                             x += ((sv * (1.0 - p.open_dark * c.min(1.0))).min(x) - x) * over;
                         }
