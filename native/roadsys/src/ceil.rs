@@ -6,7 +6,7 @@
 //! position alone, whoever asks: `Ceil::ground` = min(the ground less the hand-over's drop, the ceiling there).
 //!
 //! The ceiling under a deck part at arc t: its top there less `need`, need = the depth + CLEAR_UNDER_M, eased in from a
-//! free end (an end no other deck goes on from): none for the first D0_SQUARES lattice squares (the hand-over's own,
+//! free end (an end no other deck goes on from, at a hand-over's end one passing over or under it by more than ON_ONTO_M counting as none): none for the first D0_SQUARES lattice squares (the hand-over's own,
 //! where the deck meets its ground on the terrain's nodes), then the hand-over's DROP_M up to FULL_M, then deeper by
 //! RAMP per m (a 1:2 abutment slope) until the whole need. A node on another ground road's surface (a road under the
 //! deck, a twin beside it) or on a railway keeps its ground, as the drop's does, and the lattice square round
@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const CLEAR_UNDER_M: f64 = 0.3;  // m under the soffit the ground stays at least (G5)
 pub const RAMP: f64 = 0.5;           // m of need per m along the deck past FULL_M from a free end (1:2)
 pub const COVER_M: f64 = 0.5;        // a deck end within another deck's half width + this goes on onto it (not free)
+pub const ON_ONTO_M: f64 = 3.0;      // m ... its top this near that end's at most: a ramp passing far over the end carries nothing on
 pub const RAIL_HW_M: f64 = 4.0;      // a railway's bed (double track and its ballast shoulders): its line + this keeps its ground
 pub const KEEP_PAST_M: f64 = 1.0;    // m past a ground road's surface (half width + CLEAR_M) + one lattice square its
                                      // ground is kept whole (its drawn surface wider than the plain width, the
@@ -120,6 +121,15 @@ fn seg_near(q: P2, a: P2, b: P2) -> (f64, f64, f64) {
     (norm(sub(q, lerp(a, b, u))), u, raw)
 }
 
+/// Does deck d carry on another deck's end at p? p within its band, and (z: that end's top) its top there not ON_ONTO_M
+/// over or under it.
+fn carries_on(d: &DeckC, p: P2, z: Option<f64>) -> bool {
+    d.line.p.windows(2).enumerate().any(|(s, w)| {
+        let (dist, u, _raw) = seg_near(p, w[0], w[1]);
+        dist <= d.hw + COVER_M && z.map_or(true, |z| absf(d.h[s] + (d.h[s + 1] - d.h[s]) * u - z) <= ON_ONTO_M)
+    })
+}
+
 /// The ceiling where the ground stands `over` m over a deck's top, with no step in the ground's height: DROP_M under the
 /// top, the hand-over's own (at the top itself the two surfaces were one, the ground a few cm through the drawn deck). In
 /// the first squares eased from the ground's own height at END_TOL_M over the top (None: within that, where the deck is
@@ -138,12 +148,6 @@ fn beside(q: P2, p: &[P2]) -> bool {
         if best.map_or(true, |b| d < b.0) { best = Some((d, s, raw)); }
     }
     best.map_or(false, |(_d, s, raw)| !(s == 0 && raw <= 0.0) && !(s + 2 == p.len() && raw >= 1.0))
-}
-
-fn line_dist(q: P2, p: &[P2]) -> f64 {
-    let mut best = f64::INFINITY;
-    for w in p.windows(2) { best = best.min(seg_near(q, w[0], w[1]).0); }
-    best
 }
 
 impl Ceil {
@@ -170,12 +174,12 @@ impl Ceil {
             line: Line::new(d.pts.clone()), h: d.h.clone(), hw: d.hw, depth: d.depth, free: [true, true],
             end_of: [None, None], skip: BTreeSet::new(), lost: [BTreeSet::new(), BTreeSet::new()],
         }).collect();
-        // (an end on another deck's band goes on onto it: not free)
+        // (an end on another deck's band goes on onto it: not free. Not one that only lies under a deck or over one: in
+        // Pittsburgh a street's bridge ends right under a ramp 11 m above, GitHub #1457; its ground was cut to the whole
+        // need up to the mapped end, and the skewed end's other side, which no deck covers, was a pit 1.3 m deep in the lane)
         for i in 0..out.len() {
             for side in 0..2 {
                 let p = if side == 0 { out[i].line.p[0] } else { *out[i].line.p.last().unwrap() };
-                let covered = (0..out.len()).any(|j| j != i && line_dist(p, &out[j].line.p) <= out[j].hw + COVER_M);
-                out[i].free[side] = !covered;
                 // the hand-over's end there (its skew; its approaches)
                 let mut best: Option<(f64, usize)> = None;
                 for (k, e) in ends.ends.iter().enumerate() {
@@ -183,6 +187,10 @@ impl Ceil {
                     if dd < JOIN_M && best.map_or(true, |b| dd < b.0) { best = Some((dd, k)); }
                 }
                 out[i].end_of[side] = best.map(|b| b.1);
+                // (an end that is no hand-over's keeps the whole cut under any deck: nothing builds its first squares to
+                // the ground, which would stand over it there)
+                let z = best.map(|_| if side == 0 { out[i].h[0] } else { *out[i].h.last().unwrap() });
+                out[i].free[side] = !(0..out.len()).any(|j| j != i && carries_on(&out[j], p, z));
                 if let Some((_, k)) = best {
                     out[i].skip.extend(ends.ends[k].approach.iter().copied());
                     out[i].skip.extend(ends.ends[k].junction.iter().copied());
@@ -707,11 +715,50 @@ mod tests {
         let gr = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 5.0 }];
         let low = Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.0; 3], hw: 5.0, depth: 1.2 };
         let up = Deck { pts: vec![[1.0, -30.0], [1.0, 30.0]], h: vec![16.0; 2], hw: 5.0, depth: 1.2 };
-        // (the lower deck's own end lies in the upper's plan: not free, so its whole need holds there, as before)
+        // (the lower deck's own end lies in the upper's plan, 6 m under it: a free end like any other, its ground cut to
+        // DROP_M under its top there and to the whole need farther in)
         let c = Ceil::new(Ends::new(&br, gr.clone(), &[], 1.0), &[low.clone(), up.clone()], &[]);
-        assert!((c.ground(1.0, 0.0, 12.0) - 8.5).abs() < 1e-12);
+        assert!((c.ground(1.0, 0.0, 12.0) - 9.7).abs() < 1e-12);
+        assert!((c.ground(3.0, 0.0, 12.0) - 9.7).abs() < 1e-12);
+        assert!((c.ground(8.0, 0.0, 12.0) - 8.5).abs() < 1e-12);
         let c = Ceil::new(Ends::new(&br, gr, &[], 1.0), &[up], &[]);
         assert_eq!(c.ground(1.0, 0.0, 12.0), 12.0);
+    }
+
+    /// (#1457) A street's bridge ends along a skewed line right under a ramp far above it. Where the line lies inside the
+    /// mapped end no deck covers the ground: it stays there, as without the ramp. A deck at the end's own height carries
+    /// the road on: the ground under both is cut whole.
+    #[test]
+    fn a_ramp_far_over_a_skewed_end_digs_no_pit_before_it() {
+        let b = vec![[0.3, 0.2], [40.3, 0.2]];
+        let gr = vec![Part { pts: vec![[-40.0, 0.2], [0.3, 0.2]], hw: 4.0 },
+                      Part { pts: vec![[20.3 - 25.0, 0.2 - 43.30127018922193], [20.3 + 25.0, 0.2 + 43.30127018922193]], hw: 3.5 }];
+        let over = vec![[0.3, -30.0], [0.3, 30.0]];
+        let run = |h: Option<f64>| {
+            let ends = Ends::new_skewed(&[Part { pts: b.clone(), hw: 4.0 }], gr.clone(), &[], 1.0, Some((&Vec::new(), &[], &[])));
+            assert!(ends.ends.iter().any(|e| e.sk != 0.0));
+            let mut decks = vec![Deck { pts: b.clone(), h: vec![10.0; 2], hw: 4.0, depth: 1.0 }];
+            if let Some(h) = h { decks.push(Deck { pts: over.clone(), h: vec![h; 2], hw: 5.0, depth: 1.0 }); }
+            Ceil::new(ends, &decks, &[])
+        };
+        let (alone, far) = (run(None), run(Some(21.0)));
+        for (x, y) in [(0.5, 3.0), (1.0, 3.0), (1.5, 3.0), (1.0, 2.0)] { assert_eq!(far.ground(x, y, 10.0), 10.0, "{x} {y}"); }
+        for i in 0..80 { for j in -8..9 {
+            let (x, y) = (i as f64 * 0.5, j as f64 * 0.5);
+            assert_eq!(far.ground(x, y, 10.0).to_bits(), alone.ground(x, y, 10.0).to_bits(), "{x} {y}");
+            // (a ramp passing under the end is none that goes on either; the ground is under that one too)
+            assert!(run(Some(4.0)).ground(x, y, 10.0) <= alone.ground(x, y, 10.0));
+        } }
+        // (a ramp that winds round: the turn at the end's own height carries on, whichever turn is nearer)
+        let ends = Ends::new(&[Part { pts: b.clone(), hw: 4.0 }], gr.clone(), &[], 1.0);
+        let wind = Deck { pts: vec![[0.3, -30.0], [0.3, 30.0], [-2.7, 30.0], [-2.7, -30.0]], h: vec![18.0, 18.0, 10.0, 10.0], hw: 5.0, depth: 1.0 };
+        let c = Ceil::new(ends, &[Deck { pts: b.clone(), h: vec![10.0; 2], hw: 4.0, depth: 1.0 }, wind], &[]);
+        assert!(c.ground(1.0, 0.0, 12.0) <= 8.71);
+        // (no ground road from the end: no hand-over there, the ground over the deck is cut under the ramp as before)
+        let low = Deck { pts: b.clone(), h: vec![10.0; 2], hw: 4.0, depth: 1.0 };
+        let c = Ceil::new(Ends::new(&[Part { pts: b.clone(), hw: 4.0 }], vec![], &[], 1.0), &[low, Deck { pts: over.clone(), h: vec![21.0; 2], hw: 5.0, depth: 1.0 }], &[]);
+        for x in [0.5, 1.0, 1.4] { assert!(c.ground(x, 0.0, 14.0) <= 8.71, "{x}"); }
+        for h in [10.0, 10.0 + ON_ONTO_M, 10.0 - ON_ONTO_M] { assert!(run(Some(h)).ground(1.0, 3.0, 10.0) <= 8.71, "{h}"); }
     }
 
     #[test]
