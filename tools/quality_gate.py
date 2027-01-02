@@ -98,6 +98,7 @@ MODULES = (
     "test_traffic_parts",
     "test_ambientagent", "test_ambientstock",
     "test_ambientmesh",
+    "test_smoothroads",
 )
 
 

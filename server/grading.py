@@ -5381,8 +5381,7 @@ class _Planner:
         for ch in chains:
             parts, order = ch
             xy, s, pi, br, fe = _cw.sample(parts, order)
-            la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
-            raw = np.asarray(self.elev(np.asarray(la, f64), np.asarray(lo, f64)), f64).ravel()
+            raw = self._z_raw(xy)
             ok = np.isfinite(raw)
             if not ok.any():
                 raw = np.zeros(len(raw))
@@ -5433,31 +5432,30 @@ class _Planner:
             return np.asarray(self.elev(np.asarray(a, f64), np.asarray(b_, f64)), f64).ravel()
         # the other roads on the ground (under the decks: they dip to clear them, except on low ground, where the
         # deck rises instead: a dug road there is under the water table, Wezep's street under the A28)
-        streets = [(np.asarray(line, f64)[:, :2], float(half)) for c in cs for line, half, gc in c["ground"]
-                   if _cw.family(gc) is None and gc not in _xs.PATHS and gc not in UNGRADED and len(line) >= 2]
+        by_cell = [self._cw_streets(c) for c in cs]
+        streets = [st for rows, _box in by_cell for st in rows]
+        cands = {}
 
         def nearest(n, part_i, q):
-            xy, s, pi, br, raw = samples[n]
-            cand = np.flatnonzero(pi == part_i)
-            return int(cand[np.argmin(dnp.hypot(*(xy[cand] - q).T))])
+            if (n, part_i) not in cands:
+                on = np.flatnonzero(samples[n][2] == part_i)
+                cands[n, part_i] = on, samples[n][0][on]
+            on, at = cands[n, part_i]
+            return int(on[np.argmin(dnp.hypot(*(at - q).T))])
         # (bounding boxes: a deck meets only the streets and tracks near it, a scan of them all at each crossing was
         # most of a region's time: 43 s of a Perth cell's 110, 2026-11-02)
-        def boxes_of(ls):
-            if not ls:
-                return np.zeros((0, 2)), np.zeros((0, 2))
-            return np.array([l_.min(0) for l_ in ls]), np.array([l_.max(0) for l_ in ls])
-        st_lo, st_hi = boxes_of([st[0] for st in streets])
-        rl_lo, rl_hi = boxes_of(rails)
+        st_box, rl_box = np.concatenate([_line_boxes([]), *(box for _rows, box in by_cell)]), _line_boxes(rails)
 
-        def near_of(lo_, hi_, line, pad=2.0):
-            a, b_ = line.min(0) - pad, line.max(0) + pad
-            return np.flatnonzero(((lo_ <= b_) & (hi_ >= a)).all(1))
+        def near_of(box, line, pad=2.0):
+            return np.flatnonzero(_boxes_meet(box, line.min(0) - pad, line.max(0) + pad))
         for n, ch in enumerate(chains):
             parts = ch[0]
+            whole = np.concatenate([p_[1] for p_ in parts])     # (a few of all of them for a chain, of those for each part)
+            rl_n, st_n = near_of(rl_box, whole), near_of(st_box, whole)
             for i, p_ in enumerate(parts):
                 clear = CW_HEADROOM_M + roadsmod.deck_depth(roadsmod.geom_span([p_[1]])) + ROAD_LIFT
-                rails_n = [rails[m] for m in near_of(rl_lo, rl_hi, p_[1])] if p_[2] and rails else []
-                streets_n = [streets[m] for m in near_of(st_lo, st_hi, p_[1])] if p_[2] and streets else []
+                rails_n = [rails[m] for m in rl_n[near_of(rl_box[rl_n], p_[1])]] if p_[2] else []
+                streets_n = [streets[m] for m in st_n[near_of(st_box[st_n], p_[1])]] if p_[2] else []
                 if p_[2] and rails_n:
                     for c in roadsmod._crossings([p_[1]], rails_n):
                         j = nearest(n, i, np.asarray(c[2], f64))
@@ -5494,27 +5492,30 @@ class _Planner:
             B = np.concatenate([d[1:] for d in decks_all])
             AB = B - A
             L2 = np.maximum((AB * AB).sum(1), 1e-12)
+            box = np.concatenate([np.minimum(A, B), np.maximum(A, B)], axis=1)
             for n, (xy, s_, pi, br, raw) in enumerate(samples):
                 g_ = np.flatnonzero(~br)
-                if not len(g_):
-                    continue
-                lo_q, hi_q = xy[g_].min(0) - 30.0, xy[g_].max(0) + 30.0
-                near = np.flatnonzero(~((np.maximum(A, B) < lo_q).any(1) | (np.minimum(A, B) > hi_q).any(1)))
-                if not len(near):
-                    continue
-                q = xy[g_]
-                t_ = np.clip(((q[:, None, :] - A[near][None]) * AB[near][None]).sum(2) / L2[near][None], 0.0, 1.0)
-                d = dnp.hypot(*(q[:, None, :] - (A[near][None] + t_[..., None] * AB[near][None])).transpose(2, 0, 1)).min(1)
-                u = np.clip((d - CW_UNDER_M) / CW_UNDER_M, 0.0, 1.0)
-                data[n]["w"][g_] *= u * u * (3.0 - 2.0 * u)
+                # (a stretch of the road at a time, each with the decks near it: past 2 CW_UNDER_M a deck is nothing to it)
+                on = near_of(box, xy[g_], 30.0) if len(g_) else g_
+                for k in range(0, len(g_) if len(on) else 0, 48):
+                    some = g_[k:k + 48]
+                    q = xy[some]
+                    near = on[near_of(box[on], q, 30.0)]
+                    if not len(near):
+                        continue
+                    t_ = np.clip(((q[:, None, :] - A[near][None]) * AB[near][None]).sum(2) / L2[near][None], 0.0, 1.0)
+                    d = dnp.hypot(*(q[:, None, :] - (A[near][None] + t_[..., None] * AB[near][None])).transpose(2, 0, 1)).min(1)
+                    u = np.clip((d - CW_UNDER_M) / CW_UNDER_M, 0.0, 1.0)
+                    data[n]["w"][some] *= u * u * (3.0 - 2.0 * u)
         # couplings: ends at a branch point equal; one carriageway over another
         couplings = []
         ends = []
         for n, (xy, s, pi, br, raw) in enumerate(samples):
             ends += [(n, 0, xy[0]), (n, len(xy) - 1, xy[-1])]
+        tips = np.array([p for _n, _i, p in ends])
         for a in range(len(ends)):
-            for b in range(a + 1, len(ends)):
-                na, ia, pa = ends[a]
+            na, ia, pa = ends[a]
+            for b in (a + 1 + np.flatnonzero((np.abs(tips[a + 1:] - pa) < _cw.COUPLE_M + 0.01).all(1))).tolist():
                 nb, ib, pb = ends[b]
                 if na != nb and dnp.hypot(*(pa - pb)) <= _cw.COUPLE_M:
                     couplings.append((na, ia, nb, ib, "eq", 0.0))
@@ -5678,6 +5679,17 @@ class _Planner:
                       np.round(data[n]["lo"][np.isfinite(data[n]["lo"])], 1)[:5],
                       np.round(data[n]["hi"][np.isfinite(data[n]["hi"])], 1)[:5], [(p_[2], len(p_[1])) for p_ in chains[n][0]])
         return out
+
+    @staticmethod
+    def _cw_streets(c):
+        """The streets of cell c (its _cell_enu) a motorway's deck may stand over, [(line (n, 2), half width)], and their
+        _line_boxes. Looked at once and kept in c: a region reads some forty cells, its neighbour most of them again."""
+        got = c.get("_cw_streets")
+        if got is None:
+            rows = [(np.asarray(line, np.float64)[:, :2], float(half)) for line, half, gc in c["ground"]
+                    if _cw.family(gc) is None and gc not in _xs.PATHS and gc not in UNGRADED and len(line) >= 2]
+            got = c["_cw_streets"] = rows, _line_boxes([ln for ln, _h in rows])
+        return got
 
     def _cw_overlap(self, chains, samples, nearest, x, a_up):
         """The clearance couplings of crossing x = (na, ia, nb, ib, q, sin, ua), a over b when a_up: (upper chain, its
@@ -8054,7 +8066,8 @@ class _Planner:
         blo = np.min([b.min(0) for b in spans], axis=0)
         bhi = np.max([b.max(0) for b in spans], axis=0)
         lines, halves, lo_l, hi_l, first, last = self._ground_table(keys, cs)
-        near = np.flatnonzero(~((hi_l < lo_b).any(1) | (lo_l > hi_b).any(1)))   # (the rest nowhere near the bridge)
+        near = np.flatnonzero(~((hi_l[:, 0] < lo_b[0]) | (hi_l[:, 1] < lo_b[1])         # (the rest nowhere near the bridge)
+                                | (lo_l[:, 0] > hi_b[0]) | (lo_l[:, 1] > hi_b[1])))
         tch = np.minimum(dnp.hypot(first[near, 0] - xy[0], first[near, 1] - xy[1]),
                          dnp.hypot(last[near, 0] - xy[0], last[near, 1] - xy[1])) <= APPROACH_TOUCH_M
         box = ~((hi_l[near] < blo).any(1) | (lo_l[near] > bhi).any(1))
@@ -12137,3 +12150,7 @@ class DeckGroundDem:
 
     def __getattr__(self, name):
         return getattr(self._dem, name)
+
+
+import smoothroads     # noqa: E402  (the setting smoothRoads: wraps functions of this module while it is on)
+smoothroads.attach("grading")

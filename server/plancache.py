@@ -1009,3 +1009,7 @@ def prune(root, keep_s=KEEP_S, now=None):
         except OSError:
             continue
     return n
+
+
+import smoothroads     # noqa: E402  (the setting smoothRoads: wraps functions of this module while it is on)
+smoothroads.attach("plancache")

@@ -279,7 +279,10 @@ def apply(environ, user_dir, d=None):
     tint = roadappearance.cache_value(d)
     if tint is not None:
         environ.setdefault(roadappearance.ENV, tint)
-    return _apply(environ, d)
+    ids = _apply(environ, d)
+    import smoothroads
+    smoothroads.apply(environ, d)       # (after the switches: not with the revamped roads)
+    return ids
 
 
 def _apply(environ, d):

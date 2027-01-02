@@ -2839,3 +2839,7 @@ def gate_meshes(mesh):
             tris = T[M == k]
             out[what] = (P, tris, UV, [CONCRETE if what == GATE_PANEL else COLLIDER], np.zeros(len(tris), np.int64))
     return out, routes if out or routes.get("tracks") else None
+
+
+import smoothroads     # noqa: E402  (the setting smoothRoads: wraps functions of this module while it is on)
+smoothroads.attach("railways")
