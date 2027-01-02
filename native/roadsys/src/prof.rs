@@ -203,7 +203,7 @@ fn portal_cap(net: &Net, ends: &[Vec<(usize, bool)>], g: &[Vec<f64>], h: &[f64],
 
 /// Is a lower deck's measured height all[i], under another deck, its own? It is where the deck's clear measurements (ob,
 /// none under another deck) lead to it from a side, HIDDEN_GAP_M off at most, knot by knot, no step steeper than the
-/// class's grade; and with clear ones on both sides, no steeper from either than that in all, and no farther from the line
+/// class's grade, nor steeper than that in all; and with clear ones on both sides, no farther from the line
 /// between them than OWN_LINE_M. Where the road ends under the other deck (a ramp into another) one side is all there is.
 /// Left out with what may be the upper deck's top, two ramps of a large interchange hung up to 1.5 m under their own lidar
 /// for 90 m.
@@ -222,8 +222,8 @@ fn own_under(ob: &[f64], all: &[f64], i: usize, h: f64, grade: f64) -> bool {
             absf(v - ob[a]) <= g * da + OWN_STEP_M && absf(v - ob[b]) <= g * db + OWN_STEP_M && absf(v - line) <= OWN_LINE_M
         }
         // (to the road's end, or near it: no gap of its own past which it could be another's)
-        (Some(k), None) => all.len() - 1 - k <= most && steps(k, i),
-        (None, Some(k)) => k <= most && steps(i, k),
+        (Some(k), None) => all.len() - 1 - k <= most && steps(k, i) && absf(v - ob[k]) <= g * (i - k) as f64 * h + OWN_STEP_M,
+        (None, Some(k)) => k <= most && steps(i, k) && absf(v - ob[k]) <= g * (k - i) as f64 * h + OWN_STEP_M,
         _ => false,
     }
 }
@@ -2351,6 +2351,43 @@ mod tests {
         assert!(absf(z - 24.0) < 0.25, "{z}");
         let (gap, z) = (solve_with(true, 0.05, &|_| f64::NAN), solve_with(true, 0.05, &|_| 27.0));
         assert!(absf(z - gap) < 1e-9, "{z} {gap}");
+    }
+
+    /// Three decks over each other at one place, the survey sees the top one there: neither the middle one nor the lowest is
+    /// taken up to it, nor the lowest to the middle one's height, which the survey sees beside the top one.
+    #[test]
+    fn the_lowest_of_three_decks_takes_no_other_ones_height() {
+        let solve3 = |seen: &dyn Fn(f64) -> f64| {
+            let lo = seg("lo", &[[-600.0, 0.0], [600.0, 0.0]], Some((0.25, 0.75)));
+            let mut mid = seg("mid", &[[0.0, -400.0], [0.0, 400.0]], Some((0.05, 0.95)));
+            mid.level = vec![(0.05, 0.95, 2.0)];
+            let mut top = seg("top", &[[-300.0, -300.0], [300.0, 300.0]], Some((0.05, 0.95)));
+            top.level = vec![(0.05, 0.95, 3.0)];
+            let net = crate::net::build(&crate::io::Place { segs: vec![lo, mid, top], ..Default::default() }, &[0, 1, 2]);
+            store_clear();
+            let g = |p: &[P2]| -> Vec<f64> { vec![14.0; p.len()] };
+            let obs = |runs: &[ObsRun]| -> Vec<Vec<f64>> {
+                runs.iter().map(|r| r.pts.iter().map(|q| {
+                    let under = absf(q[0]) < 25.0 && absf(q[1]) < 25.0;
+                    if r.level > 2.5 { 38.0 } else if r.level > 1.5 { if under { 38.0 } else { 31.0 } } else if under { seen(q[0]) } else { 24.0 }
+                }).collect()).collect()
+            };
+            let pr = solve_obs(&net, &g, Some(&obs), None, None);
+            let at = |d: P2| {
+                let si = net.strokes.iter().position(|st| absf(crate::geom::cross(st.line.at(1.0).1, d)) < 0.01).unwrap();
+                let (s, _) = net.strokes[si].line.project([0.0, 0.0], 0.0, net.strokes[si].len());
+                pr.at(si, s)
+            };
+            (at([1.0, 0.0]), at([0.0, 1.0]))
+        };
+        let (lo, mid) = solve3(&|_| f64::NAN);
+        assert!(lo < 25.0 && mid < 33.0, "{lo} {mid}");
+        for other in [31.0, 38.0] {
+            let (l, m) = solve3(&|_| other);
+            assert!(absf(l - lo) < 1e-9 && absf(m - mid) < 1e-9, "{other}: {l} {m} for {lo} {mid}");
+        }
+        let (l, _) = solve3(&|_| 24.0);
+        assert!(absf(l - 24.0) < 0.25, "{l}");
     }
 
     /// A bridge to the road's very end is asked for its height at the last station too, whatever the road's length.

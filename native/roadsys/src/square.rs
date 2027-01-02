@@ -1452,6 +1452,22 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         let zd = decks.iter().sum::<f64>() / decks.len() as f64;
         for a in arms.iter().filter(|&a| !on(a)) { near_ends.push((net.strokes[a.stroke].line.at(at(a)).0, zd, FILL_NEAR_M, 1.0, a.stroke)); }
     }
+    // (the same where the junction counts as the ground's and a bridge goes on through it on the next one (deck.rs
+    // deck_goes_on): its deck stays up, so the roads on the ground that join there come up to it)
+    for (cl, arms) in lay.arms.iter().enumerate() {
+        if arms.is_empty() || crate::deck::zone_struct(&net, &lay, cl) { continue; }
+        let end = |a: &part::ArmInfo| if a.start { 0.0 } else { net.strokes[a.stroke].len() };
+        let node = |a: &part::ArmInfo| { let st = &net.strokes[a.stroke]; if a.start { st.n0 } else { st.n1 } };
+        let on = |a: &part::ArmInfo| net.strokes[a.stroke].support_at(end(a)).kind == SUP_STRUCT;
+        for a in arms.iter().filter(|&a| on(a) && !pr.z[a.stroke].is_empty()) {
+            let way = scale(net.strokes[a.stroke].line.at(end(a)).1, if a.start { 1.0 } else { -1.0 });
+            if !crate::deck::deck_goes_on(&net, &lay, cl, a.stroke, node(a), way, &|_, _| true) { continue; }
+            let zd = pr.at(a.stroke, end(a));
+            for b in arms.iter().filter(|&b| node(b) == node(a) && net.strokes[b.stroke].support_at(end(b)).kind == SUP_GROUND) {
+                near_ends.push((net.strokes[b.stroke].line.at(end(b)).0, zd, FILL_NEAR_M, 1.0, b.stroke));
+            }
+        }
+    }
     let fitted = crate::fitdepth::depths(&net, &pr, g_of, &|p| sq_of(p) == sq);
     let mut sis: Vec<usize> = Vec::new();       // (each kept stroke's index in net.strokes: keep_ends)
     let mut offs = Vec::new();
@@ -2023,6 +2039,38 @@ mod tests {
         let (near, far) = past(true);
         assert!(near > 0.5 && far == 0.0, "{near} {far}");
         assert_eq!(past(false).0, 0.0);
+    }
+
+    /// Side roads on the ground at a junction that counts as the ground's, under a bridge that goes on there on another,
+    /// short one: its deck stays up (deck.rs deck_goes_on), and both roads are raised to it; where the next piece is no
+    /// bridge nothing is.
+    #[test]
+    fn side_roads_come_up_to_a_bridge_that_goes_on_past_their_junction() {
+        // (left: m of step at the side road's mouth, its ground raised by the share; the same rule's at a whole junction on a
+        // bridge, deck.rs SIDE_STEP_M)
+        let past = |on: bool, side: f64, low: f64| {
+            let dip = |p: &[P2]| -> Vec<f64> { p.iter().map(|q| if absf(q[0] + 300.0) < 7.0 { 100.0 - low } else { 100.0 }).collect() };
+            let p = Place { segs: vec![
+                seg("a|0", &[[-600.0, 0.0], [-360.0, 0.0]], 1, 1, 100.0, &[("n1", 1)], None),
+                seg("b|0", &[[-360.0, 0.0], [-300.0, 0.0]], 1, 1, 100.0, &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+                seg("c|0", &[[-300.0, 0.0], [-292.0, 2.0]], 1, 1, 100.0, &[("n2", 0), ("n3", 1)], if on { Some((0.0, 1.0)) } else { None }),
+                seg("d|0", &[[-292.0, 2.0], [0.0, 20.0]], 1, 1, 100.0, &[("n3", 0)], None),
+                seg("t|0", &[[-300.0, 0.0], [-300.0, 150.0]], 4, 0, 30.0, &[("n2", 0)], None),
+                seg("u|0", &[[-300.0, 0.0], [-300.0, -150.0]], 4, 0, 30.0, &[("n2", 0)], None),
+            ], ..Default::default() };
+            prof::store_clear();
+            let s = solve(&p, (-1, -1), &dip, Opts::default());
+            let w = s.fill_at([-300.0, side * 6.0], Some([0.0, 1.0]));
+            (w, s.fill_at([-300.0, side * 100.0], Some([0.0, 1.0])), (1.0 - w) * low)
+        };
+        for side in [1.0, -1.0] {
+            for low in [0.5, 1.0] {
+                let (near, far, left) = past(true, side, low);
+                assert!(far == 0.0 && left < crate::deck::SIDE_STEP_M, "{side} {low} {near} {far} {left}");
+                let (none, _, left) = past(false, side, low);
+                assert!(none == 0.0 && left > 0.45, "{side} {low} {none}");
+            }
+        }
     }
 
     fn crossings_between(p: &Place, a: &str, b: &str) -> usize {
