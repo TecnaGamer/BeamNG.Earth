@@ -431,6 +431,27 @@ class GradePointsTest(unittest.TestCase):
         # ripples, Vienna's Rautenweg)
         self.assertLess(low(False, ramp=False), 5.2)
 
+    def test_a_street_has_no_step_where_the_ramp_beside_it_begins(self):
+        # The motorway's ramp down to the tunnel begins 30 m before the mouth: beside the road before it the street slopes
+        # down, beside the ramp it keeps its lanes, and the edge went from one to the other in a step of up to 3 m.
+        y = np.arange(-60.0, -0.05, 0.1)
+        rank = {c: grading.grade_rank(roads.Spec(w, "paved", True, c)) for c, w in (("motorway", 13.2), ("primary", 15.2))}
+        for up in (3.0, 4.6, 7.0):
+            before, ramp = (grading.Plan(np.array([[0.0, a], [0.0, b]]), np.array([0.0, 0.0]), 7.6, road_half=6.6)
+                            for a, b in ((-200.0, -30.0), (-30.0, 0.0)))
+            mouth = grading.Plan(np.array([[0.0, 0.0], [0.0, 4.0]]), np.array([0.0, 0.0]), 7.6)
+            street = grading.Plan(np.array([[-16.0, -200.0], [-16.0, 200.0]]), np.array([up, up]), 10.6, road_half=7.6)
+            before.rank = ramp.rank = rank["motorway"]
+            street.rank, mouth.rank = rank["primary"], grading.GRADE_RANK_NONE
+            ramp.tunnel_ramp = mouth.tunnel_mouth = True
+            plans = [before, ramp, mouth, street]
+            for i, p in enumerate(plans):
+                p.rid = i + 1
+            for x in (-13.0, -10.0, -8.5):
+                z = grading.grade_points(np.full(len(y), x), y, np.full(len(y), up), plans)
+                self.assertLess(float(np.abs(np.diff(z)).max()), 0.12, (up, x))
+                self.assertTrue(up < 4.6 or abs(float(z[-50]) - up) < 0.05, (up, x, z[-50]))
+
     def test_a_small_tunnel_at_a_larger_ones_floor_does_not_hide_it(self):
         # A service tunnel's open section level with the motorway's or just under it, a street 5 m over both: the
         # motorway's lanes stay clear whichever plan comes first (the lowest section's rank decided, then the first's).
