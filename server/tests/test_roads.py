@@ -2727,6 +2727,34 @@ class TunnelReachTest(unittest.TestCase):
             got = [r for r in roads.level_ranges(f, 0) if r[2] == "bridge"]
             self.assertAlmostEqual(got[-1][1], 1.0, places=6)
 
+    def test_a_bridge_s_reach_leaves_the_next_road_s_tunnel_as_it_is(self):
+        """A bridge mapped up to x = 0, lengthened over the road under it onto the next road, which goes into a tunnel of its own
+        near there: bridge up to that tunnel. The next road became a tunnel from the bridge's end on."""
+        def after(*tunnels, turned=False):
+            """The next road's ranges (m from the bridge's end), its tunnels given so; turned: drawn towards the bridge."""
+            road = [(0.0, 0.0), (200.0, 0.0)]
+            f = features([[(-200.0, 0.0), (0.0, 0.0)], road[::-1] if turned else road, [(-1.0, -100.0), (-1.0, 100.0)]],
+                         ["secondary"] * 3, flags=[(0, "is_bridge", 0.7, 1.0), *((1, "is_tunnel", *(
+                             (1.0 - b / 200.0, 1.0 - a / 200.0) if turned else (a / 200.0, b / 200.0))) for a, b in tunnels)])
+            got = [(a * 200.0, b * 200.0, k) for a, b, k in roads.level_ranges(f, 1)]
+            return [(200.0 - b, 200.0 - a, k) for a, b, k in got[::-1]] if turned else got
+        for turned in (False, True):
+            far = after(turned=turned)
+            self.assertEqual([r[2] for r in far], ["bridge"])
+            reach = far[0][1]
+            self.assertGreater(reach, 7.0)
+            # (inside the reach, right at its end, a short gap past it, which is bridged too; and a short one wholly inside it)
+            for tunnels in ([(5.0, 120.0)], [(reach, 120.0)], [(reach + 3.0, 120.0)], [(3.0, 6.0)]):
+                with self.subTest(turned=turned, tunnels=tunnels), mock.patch.object(roads, "MAPPED_RANGES", lambda: False):
+                    got = after(*tunnels, turned=turned)
+                    self.assertEqual(got[0][2], "bridge", got)
+                    self.assertAlmostEqual(got[0][0], 0.0, places=3)
+                    first = tunnels[0][0]
+                    self.assertAlmostEqual(got[0][1], first, places=2)
+                    self.assertAlmostEqual(got[1][0], first, places=2)
+                    self.assertAlmostEqual(got[1][1], tunnels[0][1], places=2)
+                    self.assertEqual([r[2] for r in got], ["bridge", "tunnel"])
+
     def test_a_bridge_past_a_tunnel_ends_with_both_corners_clear(self):
         """Its road turns along the tunnel just past it: the end of a straight road's reach left one corner over the cutting, a
         hole between deck and road, 7 m over the lanes (a dense city centre)."""
