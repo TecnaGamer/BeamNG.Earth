@@ -149,7 +149,7 @@ The fixtures under `tests/fixtures/road-*.mvt` are synthetic gzip MVT transporta
 
 ## Jobs in a Python worker
 
-`jobs` runs the terrain jobs that are still Python: `jobs::Owner` starts one worker process (`launcher.py --job-worker`, `server/jobworker.py`) and gives it one job at a time over two pipes. `world::first_pool::Pool::with_worker` builds all terrain blocks of a session with it, finished, instead of the native provisional ones. The launcher does so with `BNGEARTH_JOB_WORKER`.
+`jobs` runs the terrain jobs that are still Python: `jobs::Owner` starts one worker process (`launcher.py --job-worker`, `server/jobworker.py`) and gives it one job at a time over two pipes. `world::first_pool::Pool::with_worker` builds all terrain blocks of a session with it, finished, instead of the native provisional ones. `Pool::with_both` adds one native thread. It builds a raw block if the worker is late or fails, and `pair` decides which block answers the request and which one follows as `terrain_refresh`. Call `Pool::advance` at least a few times a second, because it starts the raw blocks that are due. The launcher uses this with `BNGEARTH_JOB_WORKER`.
 
 - One thread owns one `Owner` and calls `ready` early, then `survey` once per anchor, `build` for each block and `tidy` after each answer. These calls block. The `Control` flags cancel a job or end the wait. All owners of a session use the same `Shared`.
 - The host names the files. After `build` returns an error none of them is left, except those in `retry`, which something still held open. After a success all of `Built::paths` belong to the host, also names without a file: up to 23 for each block.
