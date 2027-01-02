@@ -1168,15 +1168,28 @@ impl<'a> Layer<'a> {
                     break;
                 }
                 let f = pmin(best, pmax(self.prm.skew_max, PAST_MAX_M)) / len;       // (each part of it capped already: make_reach)
-                add.push(if end == 0 { (0.0, pmin(f, 1.0), BRIDGE) } else { (pmax(1.0 - f, 0.0), 1.0, BRIDGE) });
+                // (up to this road's own first tunnel from that end, which stays as it is)
+                let tunnels = rngs.iter().filter(|r| r.2 == TUNNEL);
+                let (a, b) = if end == 0 {
+                    (0.0, tunnels.fold(pmin(f, 1.0), |b, t| pmin(b, t.0)))
+                } else {
+                    (tunnels.fold(pmax(1.0 - f, 0.0), |a, t| pmax(a, t.1)), 1.0)
+                };
+                if b > a {
+                    add.push((a, b, BRIDGE));
+                }
             }
         }
         if add.is_empty() {
             return Ok(rngs);
         }
-        rngs.extend(add);
-        // (overlapping a range already there: joined, as level_ranges does)
-        Ok(join_sorted(rngs, |a, b| if a == TUNNEL || b == TUNNEL { TUNNEL } else { BRIDGE }))
+        // (joined with the bridges already there, never with a tunnel: that made the road a tunnel from the bridge's end on)
+        let (tunnels, mut bridges): (Vec<R>, Vec<R>) = rngs.into_iter().partition(|r| r.2 == TUNNEL);
+        bridges.extend(add);
+        let mut out = join_sorted(bridges, |_, _| BRIDGE);
+        out.extend(tunnels);
+        out.sort_by(cmp_r);
+        Ok(out)
     }
 
     /// roads._portal_decks(feats, i, rngs).
