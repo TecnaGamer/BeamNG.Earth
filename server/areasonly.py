@@ -194,6 +194,7 @@ class Runner:
             self.done = True
 
     def write(self):
+        """The status for the launcher; False: not written."""
         doc = {"began": self.began, "at": time.time(), "notes": self.notes[-50:], "count": len(self.notes),
                "now": self.look()[0] if self.ready.is_set() and not self.done and self.alone() else [],
                "done": self.done, "ok": self.why is None and not self.left}
@@ -203,20 +204,24 @@ class Runner:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(doc, f)
             os.replace(tmp, self.status)
+            return True
         except OSError as e:            # (the launcher reads it at that moment, on Windows: the next one)
             log.debug("status: %s", e)
+            return False
 
     def _run(self):
         while not self.areas.closed:
+            told = False
             try:
-                self.tick()
-                self.write()
+                if not self.done:
+                    self.tick()
+                told = self.write()
             except Exception:
                 log.exception("areas without the game")
             if self.areas.current is not None:
                 self.made = time.monotonic()
             keep_awake(not self.done and self.alone() and time.monotonic() - self.made < IDLE_S)
-            if self.done:
+            if self.done and told:      # (the launcher waits for that last word: said until it is written)
                 break
             time.sleep(TICK_S)
         keep_awake(False)

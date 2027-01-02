@@ -103,6 +103,26 @@ class OnlyTest(unittest.TestCase):
         self.assertFalse(s.fast[-1])
         self.assertEqual(a.message()["fast"], "")
 
+    def test_the_last_word_is_said_again_until_it_is_written(self):
+        """Windows refuses to replace a file that the launcher reads at that moment: it waited for ever for "done"."""
+        self.saved_areas(BOX)
+        real, refused = os.replace, []
+
+        def replace(src, dst):
+            if dst == self.status and not refused:
+                with open(src, encoding="utf-8") as f:
+                    if json.load(f)["done"]:
+                        refused.append(1)
+                        raise PermissionError(13, "read by the launcher")
+            return real(src, dst)
+        with mock.patch.object(areasonly.os, "replace", side_effect=replace):
+            a, s = self.run_areas()
+            stop = threading.Timer(20.0, a.close)
+            stop.start()
+            self.addCleanup(stop.cancel)
+            self.assertTrue(self.watch(a)[1])
+        self.assertEqual(refused, [1])
+
     def test_what_is_done_or_paused_is_left(self):
         p = mock.patch.object(areas.Areas, "validity", lambda self, x: "v")
         p.start()
