@@ -25,7 +25,7 @@ def graph(roads=None, country="US"):
 
 def without_stop_nodes(roads):
     orig = navgraph._stop_nodes
-    navgraph._stop_nodes = lambda nodes, edges, stops: edges
+    navgraph._stop_nodes = lambda nodes, edges, stops, made=None: edges
     try:
         return graph(roads)
     finally:
@@ -94,6 +94,27 @@ class StopNodesTest(unittest.TestCase):
         self.assertEqual(nodes["a"], [8.5, 0.0, 4.25, 3.58], "on the edge's own slope and width")
         self.assertEqual([e[2:7] + e[9:] for e in out], [edge[2:7] + edge[9:]] * 3)
         self.assertEqual([e[7:9] for e in out], [[4.0, 3.58], [3.58, 3.33], [3.33, 3.0]])
+
+    def test_the_graph_lists_its_stop_nodes_with_their_edge(self):
+        g = graph()
+        was, = (e for e in without_stop_nodes(t_roads())["edges"] if e[1] == "cJ" and e[0].startswith(("sid002", "cS")))
+        self.assertEqual(g["stopNodes"], {"sid002_stopb": was[:2]}, "the far end, then the junction's")
+        short = navgraph.short_ids(g)
+        (name, ends), = short["stopNodes"].items()
+        self.assertTrue({name, *ends} <= set(short["nodes"]), "under the names the game gets")
+        self.assertEqual(name, stops(short)[0][1][0])
+        self.assertNotIn("stopNodes", graph(country="DE"))
+        self.assertNotIn("stopNodes", navgraph.short_ids(graph(country="DE")))
+
+    def test_a_node_behind_a_bend_is_listed_too(self):
+        roads = t_roads()
+        roads[2]["pts"] = [(-4.0, -80.0), (0.0, -6.0), (0.0, 0.0)]
+        g = graph(roads)
+        (_j, a), = stops(g)
+        self.assertNotEqual(a[0], "sid002_stopb", "the approach's own node is the bend")
+        (far, near), = g["stopNodes"].values()
+        self.assertEqual(near, a[0])
+        self.assertIn([far, near], [e[:2] for e in without_stop_nodes(roads)["edges"]])
 
     def test_two_stops_at_one_spot_share_a_node(self):
         nodes = {"cA": [0.0, 0.0, 0.0, 4.0], "cB": [20.0, 0.0, 0.0, 4.0]}

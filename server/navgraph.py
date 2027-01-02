@@ -959,11 +959,15 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 e.append(bool(rough))      # (false, not null: no hole before the rumble flag in the mod's array)
             if rumble:
                 e.append(True)
+    stop_ends = {}
     if stop_points:
-        uniq = _stop_nodes(nodes, uniq, stop_points)
+        uniq = _stop_nodes(nodes, uniq, stop_points, stop_ends)
     lines = [ln for ln in lines if max(abs(ln[0] - cx), abs(ln[1] - cy), abs(ln[2] - cx), abs(ln[3] - cy)) <= window]
-    return {"nodes": nodes, "edges": uniq, "signals": signals, "lines": lines,
-            "trafficProfile": _traffic_profile(frame, density_lines, cx, cy), "mph": bool(mph)}
+    out = {"nodes": nodes, "edges": uniq, "signals": signals, "lines": lines,
+           "trafficProfile": _traffic_profile(frame, density_lines, cx, cy), "mph": bool(mph)}
+    if stop_ends:
+        out["stopNodes"] = stop_ends
+    return out
 
 
 # Adaptive traffic (PR #728 / #773, ProxyFirewall202; traffic.py, docs/ADAPTIVE_TRAFFIC.md): the graph carries a
@@ -1159,12 +1163,14 @@ STOP_NODE_BACK_M = 0.5
 STOP_NODE_GAP_M = 1.1
 
 
-def _stop_nodes(nodes, edges, stops):
+def _stop_nodes(nodes, edges, stops, made=None):
     """In place: a node on the approach's edge at each US stop point, and the edges list with those edges split there.
     stops: _signals' [(the road's nodes from the junction out, node name, approach row)]. A new node lies on its edge's
     straight line and both parts keep the edge's lanes, speeds, widths and flags, so nothing else about the road
     changes. Its name comes from the road and its end: the same one in every graph. On the approach's own edge the node
-    becomes the approach node (app[0]), which the game side never merges away."""
+    becomes the approach node (app[0]). made: filled with {new node: [its edge's far end, the end nearer the junction]},
+    the graph's "stopNodes": the game side merges none of them away, and what reads a road edge by edge (ghost traffic,
+    the driver styles' junction and obstacle checks) takes the edge as it was."""
     at = {(min(e[0], e[1]), max(e[0], e[1])): e for e in edges}
     cuts = {}
     for chain, name, row in stops:
@@ -1194,6 +1200,8 @@ def _stop_nodes(nodes, edges, stops):
         if any(abs(t - t2) * L < STOP_NODE_GAP_M for t2, _ in here):
             continue                                    # (the other end's stop on a short block has one here)
         here.append((t, name))
+        if made is not None:
+            made[name] = [b, a]
         if a == chain[0] or row[0] == b:
             row[0] = name
     if not cuts:
@@ -1801,7 +1809,7 @@ def short_ids(graph):
     keeps the same short name in every graph (gps.lua and the traffic follow node names from one graph to the next).
     The names were most of the file (a Times Square graph: 577 KB, 3,163 nodes named again in 3,353 edges and the
     signals), and the game decodes the file at every rebuild (every REBUILD_M): its Lua garbage, 2026-11-09. In the
-    nodes' keys, the edges' first two fields, the signals' junction "j" and each approach's first field."""
+    nodes' keys, the edges' first two fields, the signals' junction "j", each approach's first field and stopNodes."""
     import hashlib
     memo = {}
 
@@ -1816,6 +1824,8 @@ def short_ids(graph):
     if graph.get("signals"):
         out["signals"] = [dict(sg, j=sid(sg["j"]), app=[[sid(a[0])] + list(a[1:]) for a in sg.get("app", ())])
                           for sg in graph["signals"]]
+    if graph.get("stopNodes"):
+        out["stopNodes"] = {sid(k): [sid(n) for n in v] for k, v in graph["stopNodes"].items()}
     return out
 
 

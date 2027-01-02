@@ -31,6 +31,10 @@ local function connect(net, row, reverse)
   local link = {a=a, b=b, start=start, finish=finish, lanes=lanes, dx=x/run, dy=y/run,
     dz=z/run, len=sqrt(run*run+z*z), run=run, speed=max(3,min(row[6] or 12,39)),
     width=r1, taper=r2-r1, rough=row[11]==true}
+  if row.via then
+    link.via = {}
+    for i, id in ipairs(row.via) do link.via[reverse and #row.via+1-i or i] = id end
+  end
   start.to[b] = link
   finish.incoming=(finish.incoming or 0)+1
   start.exits[#start.exits+1] = link
@@ -41,14 +45,54 @@ local function connect(net, row, reverse)
   end
 end
 
+-- The graph's edges with the roads split at a US stop point (graph.stopNodes) in one piece again: a ghost looks for a
+-- stop on the link it is on, and the piece past the stop point is too short to brake on. Such a row keeps its nodes
+-- (via): the game's map has the pieces, and its signals hang on those.
+function M.whole(graph)
+  local split = graph.stopNodes
+  if not split or not next(split) then return graph.edges end
+  local rows, at = {}, {}
+  for _, row in ipairs(graph.edges) do
+    if split[row[1]] or split[row[2]] then
+      for i=1,2 do
+        if split[row[i]] then
+          at[row[i]] = at[row[i]] or {}
+          at[row[i]][i] = row          -- ([1]: the piece that leaves the node, [2]: the one that ends there)
+        end
+      end
+    else
+      rows[#rows+1] = row
+    end
+  end
+  for _, row in ipairs(graph.edges) do
+    if split[row[2]] and not split[row[1]] then       -- (the first piece: on through its nodes to the last one)
+      local last, via = row, { row[1], row[2] }
+      while last and split[last[2]] do
+        last = at[last[2]][1]
+        if last then via[#via+1] = last[2] end
+      end
+      if last then
+        local one = {}
+        for i=1,12 do one[i] = row[i] end
+        one[2] = last[2]
+        if last[9] ~= nil then one[9] = last[9] end
+        one.via = via
+        rows[#rows+1] = one
+      end
+    end
+  end
+  return rows
+end
+
 function M.build(graph, nav, step)
   local net = {source=graph, left=(graph.rules or nav.rules or {}).rightHandDrive==true,
     edges={}, nodes={}, cells={}}
+  local split = graph.stopNodes or {}
   for id, p in pairs(graph.nodes) do
-    net.nodes[id] = {x=p[1], y=p[2], z=p[3], r=p[4] or 3, exits={}, to={}}
+    if not split[id] then net.nodes[id] = {x=p[1], y=p[2], z=p[3], r=p[4] or 3, exits={}, to={}} end
     step()
   end
-  for _, row in ipairs(graph.edges) do
+  for _, row in ipairs(M.whole(graph)) do
     local a, b = graph.nodes[row[1]], graph.nodes[row[2]]
     if a and b and (row[7] or 1)>0 and not nav.tooSteep(a,b) then
       connect(net,row,false)
@@ -63,6 +107,11 @@ function M.build(graph, nav, step)
       if link then link.stop = junction.kind ~= 'signal' end
     end
     step()
+  end
+  for _, ends in pairs(split) do
+    local from = net.nodes[ends[1]]
+    local link = from and from.to[ends[2]]
+    if link then link.stop = true end
   end
   return net
 end
