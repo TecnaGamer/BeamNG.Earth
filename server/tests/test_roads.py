@@ -2719,6 +2719,14 @@ class TunnelReachTest(unittest.TestCase):
         # (a service road's, one car wide: as mapped. One that went on took the street behind it up 1.7 m, a ledge)
         self.assertAlmostEqual(ends(1.0, 2.0, cls="service"), 1.0, places=1)
 
+    def test_a_bridge_range_past_its_road_s_end_is_read(self):
+        """A range that ends past its road's own end (1.9 of its length) over a tunnel: to the road's end, no error."""
+        for line, tail in (([(-200.0, 0.0), (1.0, 0.0)], []), ([(-200.0, 0.0), (1.0, 0.0)], [[(1.0, 0.0), (100.0, 0.0)]])):
+            f = features([line, *tail, [(2.0, -100.0), (2.0, 100.0)]], ["secondary"] * (2 + len(tail)),
+                         flags=[(0, "is_bridge", 0.8, 1.9), (1 + len(tail), "is_tunnel", 0.42, 0.58)])
+            got = [r for r in roads.level_ranges(f, 0) if r[2] == "bridge"]
+            self.assertAlmostEqual(got[-1][1], 1.0, places=6)
+
     def test_a_bridge_past_a_tunnel_ends_with_both_corners_clear(self):
         """Its road turns along the tunnel just past it: the end of a straight road's reach left one corner over the cutting, a
         hole between deck and road, 7 m over the lanes (a dense city centre)."""

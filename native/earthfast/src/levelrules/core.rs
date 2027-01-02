@@ -653,17 +653,21 @@ impl<'a> Layer<'a> {
         let whole: Vec<P> = if end == 1 { m.to_vec() } else { m.iter().rev().copied().collect() };
         let s = arcs(&whole);
         let l = s[s.len() - 1];
-        let from = if end == 1 { at } else { l - at };
+        let from = pmin(pmax(if end == 1 { at } else { l - at }, 0.0), l);     // (a range may end past its road's own end)
         let back = pmin(from, PAST_MAX_M);
         let (xs, ys) = cols(&whole);
         let mut line = vec![interp2(from - back, &s, &xs, &ys)];
         line.extend((0..whole.len()).filter(|&v| s[v] > from - back + 1e-6).map(|v| whole[v]));
         let n = whole.len();
         let long = PAST_MAX_M + up_w;
+        // (its last two points: of its own or of the road it goes on as)
+        let (mut a, mut b) = (whole[n - 2], whole[n - 1]);
         if s[n - 1] - from < long {
-            line.extend(self.goes_on(i, whole[n - 2], whole[n - 1], o, kx, ky));
+            for q in self.goes_on(i, a, b, o, kx, ky) {
+                (a, b) = (b, q);
+                line.push(q);
+            }
         }
-        let (a, b) = (line[line.len() - 2], line[line.len() - 1]);
         let dl = pmax((b[0] - a[0]).dhypot(b[1] - a[1]), 1e-9);
         line.push([b[0] + (b[0] - a[0]) / dl * long, b[1] + (b[1] - a[1]) / dl * long]);
         let start = interp2(from, &s, &xs, &ys);
