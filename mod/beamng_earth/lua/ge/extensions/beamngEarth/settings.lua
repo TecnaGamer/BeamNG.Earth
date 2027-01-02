@@ -1792,9 +1792,10 @@ function M.uiAreaPlanResult(id)
   return core and core.takeAreaPlan and core.takeAreaPlan(tonumber(id)) or nil
 end
 -- fast: the fast pre-cache (the game paused, every core: server areas.py fast mode)
-function M.uiAreaAdd(s, w, n, e, name, mode, fast)
+-- hold: nothing of it is made until the game is closed (server areas.py, held areas)
+function M.uiAreaAdd(s, w, n, e, name, mode, fast, hold)
   return areaSend('areaAdd', tonumber(s), tonumber(w), tonumber(n), tonumber(e), tostring(name or ''), areaMode(mode),
-    fast == true)
+    fast == true, hold == true)
 end
 -- A saved route: the GPS's planned route with half m each side (the estimate, then the download, as an area's).
 -- routeVer: the estimate's (its plan's routeVer): a route planned since (the next stop's leg) is refused, stale.
@@ -1808,11 +1809,12 @@ function M.uiRoutePlan(half, mode)
   r.gpsRev = gps.stopsRev()
   return r
 end
-function M.uiRouteAdd(half, name, mode, fast, routeVer, gpsRev)
+function M.uiRouteAdd(half, name, mode, fast, routeVer, gpsRev, hold)
   if gpsRev ~= require('beamngEarth/gps').stopsRev() then
     return { error = 'The GPS changed meanwhile: estimate again', stale = true }
   end
-  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true, tonumber(routeVer))
+  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true, tonumber(routeVer),
+    hold == true)
 end
 function M.uiAreaCmd(area, op)
   return areaSend('areaCmd', tostring(area or ''), tostring(op or ''))
