@@ -1911,7 +1911,11 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
             bsk, _bsw, short = _structure_pair(feats, tup[1])     # (_bridge_reach's of the bridges joined at an end)
             if not short and (st.get("_structure_w") or (None,))[0] is bsk:
                 st["_structure_w_bridges"] = (tup[1], frozenset(tup[1]))    # (the installed pair, these bridges)
-        sk, sw, _s = _structure_pair(feats, idx, short)
+        if steps & _STEP_SKEW:          # (and of the tunnels with no road on the ground: levelrules.rs past_tunnels)
+            idx_w = np.union1d(idx, _tunnels_only(feats, specs, tup))
+        else:
+            idx_w = idx
+        sk, sw, _s = _structure_pair(feats, idx_w, short)
     layer = tup[0] if mk.reason is None else _level_twin(st, feats, tup, mk.reason)
     if lidar is None:
         lid_off, lid_pts = np.zeros(0, np.int64), np.zeros((0, 4))
@@ -1923,6 +1927,13 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
         spec, prm = _spec_classes(feats, specs), np.r_[prm, 0.0, _cell_bounds(feats) or [np.nan] * 4]
     return _ranges_lists(*layer.rules(spec, _spec_widths(feats, specs), sk, sw,
                                       np.asarray(idx, np.int64), *_ranges_flat(inputs), lid_off, lid_pts, steps, prm))
+
+
+def _tunnels_only(feats, specs, tup):
+    """The features with a tunnel on the map and no road on the ground (specs, _road_specs_kept); tup: _level_layer's."""
+    off, _rng, kinds = tup[2:5]
+    of = np.repeat(np.arange(len(feats)), np.diff(off))[np.asarray(kinds) == _KIND_CODES["tunnel"]]
+    return np.unique(of[_spec_mask(feats, specs)[of] == 0])
 
 
 RAMP_JOINTS = True          # a tunnel's joint beside a ramp stays a portal, with standard roads (levelrules.rs ramp_joint)
@@ -2420,14 +2431,14 @@ def _portals_elsewhere(feats, idx, base):
         for (i, j, ring, m), moved in zip(found, theirs):
             was = [r for r in rows[j] if r[2] == "tunnel"]
             moved = [r for r in moved if r[2] == "tunnel"]
-            if was == moved:
-                continue
+            inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
+                            for p in (m.point(r[0]), m.point(r[1]))) for r in was]
+            if was == moved and not any(a and b and (r[0] <= 1e-9 or r[1] >= 1.0 - 1e-9) for (a, b), r in zip(inside, was)):
+                continue                # (one up to the road's end may be left out here: the tunnel it goes on in is there)
             mine = _single_ring(feats, i)
             here = [[map_ranges(ring, mine, [r]) for r in rs] for rs in (was, moved)]
             if any(len(q) != 1 for rs in here for q in rs):
                 continue                # (cut by the other extent of this copy)
-            inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
-                            for p in (m.point(r[0]), m.point(r[1]))) for r in was]
             length = max(_range_kernel().road_ring_metric(mine).length, 1.0)
             if i not in out:
                 out[i] = _level_steps(feats, [i], [raw[i]], _STEP_SKEW)[0]
@@ -6930,6 +6941,7 @@ ASKEW_FIT_M = 0.5 if os.environ.get("BNE_TUNNEL_ASKEW_FIT", "on") != "off" else 
 RAMP_CUTS = os.environ.get("BNE_TUNNEL_RAMP_CUTS", "on") != "off"      # a tunnel ends where a ramp in its lanes goes below its roof
 LID_STREET_MAX_M = 40.0  # m: a covered piece between two open ones up to this long is a street's, one with the lid of a road
                          # along the tunnel's mouth round it
+STREET_IN_SOIL_M = 0.5    # m a street's lanes reach into the soil over a low tube beside them (_open_beside_streets)
 LID_STREET_MIN_SIN = 0.4  # a street across it: about 24 degrees or more (the road along the mouth leaves it at less)
 BORE_FIT_MAX_M = 250.0  # m: covered sections up to this long are fitted under the roads over them
 TUNNEL_FULL_H = 6.8     # m: roadmesh.TUNNEL_H (a full tube's height: the shorter ones are kept in heights)
@@ -11198,7 +11210,7 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     import fast
     if sides is not None and BURY_ON:
         fast.require(248, "tunnel_sections_buried")
-        fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sections_buried")
+        fast.require_abi("TUNNEL_SHAPE_ABI", 3, "tunnel_sections_buried")
         gc = g if cover_g is None else np.ascontiguousarray(cover_g, np.float64)
         f, k, buried = fast._ef.tunnel_sections_buried(
             s, g, gc, np.ascontiguousarray(sides[0], np.float64), np.ascontiguousarray(sides[1], np.float64),
@@ -11208,7 +11220,8 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
             None if street is None else np.ascontiguousarray(street, np.float64))
         if flags is not None:
             flags["buried"] = bool(buried)
-        return _short_piece(s, gc, np.asarray(f), np.array(k, np.int64), oc, fc, cover_g is not None, min_m)
+        return _from_joints(s, gc, *_short_piece(s, gc, np.asarray(f), np.array(k, np.int64), oc, fc, cover_g is not None, min_m),
+                            oc, fc, cover_g is not None, portals, flags)
     if cover_g is None:
         fast.require(28, "tunnel_sections")
         f, k = fast._ef.tunnel_sections(s, g, float(oc), float(fc), int(min_n))
@@ -11216,7 +11229,8 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     fast.require(248, "tunnel_sections_cover")
     cover_g = np.ascontiguousarray(cover_g, np.float64)
     f, k = fast._ef.tunnel_sections_cover(s, g, cover_g, float(oc), float(fc), int(min_n))
-    return _short_piece(s, cover_g, np.asarray(f), np.array(k, np.int64), oc, fc, True, min_m)
+    return _from_joints(s, cover_g, *_short_piece(s, cover_g, np.asarray(f), np.array(k, np.int64), oc, fc, True, min_m),
+                        oc, fc, True, portals, flags)
 
 
 def _short_piece(s, gc, f, k, oc, fc, pinned, min_m=0.0):
@@ -11230,6 +11244,22 @@ def _short_piece(s, gc, f, k, oc, fc, pinned, min_m=0.0):
             float(s[-1] - s[0]) <= min_m and 2 * int((cv >= oc).sum()) >= len(cv))):
         k[:] = 2 if (cv >= fc).any() and (cv >= oc).all() else 1
     return _shallow_full_low(s, gc, f, k)
+
+
+def _from_joints(s, gc, f, k, oc, fc, pinned, portals, flags=None):
+    """(f, k) with a pinned piece's first metres from a joint inside the hill (portals: False there) covered as far as the
+    hill goes over them, however short: tunnellid.rs joint_cover. flags["unjoined"]: the kinds without that, where they
+    differ. Pure."""
+    if not pinned or all(portals) or not len(k):
+        return f, k
+    import fast
+    fast.require(0, "tunnel_joint_cover")
+    got = np.asarray(fast._ef.tunnel_joint_cover(
+        np.ascontiguousarray(k, np.int64), np.ascontiguousarray(s, np.float64), np.ascontiguousarray(gc - f, np.float64),
+        (not portals[0], not portals[1]), float(oc), float(fc), float(LOW_HOLE_M), float(SECTION_MIN_M)))
+    if flags is not None and (got != k).any():
+        flags["unjoined"] = np.array(k, np.int64)
+    return f, got
 
 
 def _ground_lines_near(xy, ground):
@@ -12066,7 +12096,7 @@ class TunnelProfiles(BridgeProfiles):
             return out
         import fast
         fast.require(248, "tunnel_chain_nodes")
-        fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_chain_nodes")
+        fast.require_abi("TUNNEL_SHAPE_ABI", 3, "tunnel_chain_nodes")
         gfn = self._raw_ground if self.raw is not None else self._ground
         nk = _EndJoin(CHAIN_JOIN_M)     # (wider than the chain's own 0.5 m: Tromsø's roundabout pieces end ~1 m apart)
         ea, eb, starts, ss, gs, ends_xy = [], [], [0], [], [], {}
@@ -12610,6 +12640,11 @@ class TunnelProfiles(BridgeProfiles):
                         lows[a:b] = lows[a:b].min()
                     if bare_kinds is not None:
                         bare_kinds = np.where(got == 0, 0, bare_kinds)
+                got = self._open_beside_streets(k, pool[k][0], xy, s, floor, kinds, ground, (not pinned[0], not pinned[1]))
+                if got is not None:
+                    kinds, lows[got == 0] = got, np.nan
+                    if bare_kinds is not None:
+                        bare_kinds = np.where(got == 0, 0, bare_kinds)
             cut = np.isfinite(lows)
             if bare_ is not None and cut.any() and not cut.all():
                 # (a lid's piece at an end shorter than a mouth's own flat band is no section of its own: the tube behind it had
@@ -12823,6 +12858,9 @@ class TunnelProfiles(BridgeProfiles):
         floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl, portals=(not pinned[0], not pinned[1]),
                                        net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()),
                                        street=self._streets(k, xy, s, ground) if sides is not None else None)
+        if "unjoined" in fl:
+            on = self._level_beside(k, pool[k][0], xy, floor, ground, kinds != fl["unjoined"])
+            kinds = np.where(on, fl["unjoined"], kinds)
         return [g, gc, pinned, np.asarray(floor, np.float64), kinds, bool(fl.get("buried"))]
 
     @staticmethod
@@ -12892,7 +12930,7 @@ class TunnelProfiles(BridgeProfiles):
         joint = [number.setdefault(q, len(number)) if q is not None and met[q] >= 2 and met[q] == (jdeg or {}).get(q)
                  else -1 for q in ends]
         fast.require(0, "tunnel_level_joined")
-        fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_level_joined")
+        fast.require_abi("TUNNEL_SHAPE_ABI", 3, "tunnel_level_joined")
         z = np.asarray(fast._ef.tunnel_level_joined(
             pack([v.reshape(-1) for v in xys]), pack([laid[k][3][a:b] for k, a, b in runs]),
             pack([np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(v, axis=0).T))] for v in xys]), offs,
@@ -13396,12 +13434,9 @@ class TunnelProfiles(BridgeProfiles):
             float(TUNNEL_ROAD_MIN_SIN if min_sin is None else min_sin), float(TUNNEL_PORTAL_END_M),
             min_sin is not None, float(own)), np.float64)
 
-    def _open_at_ramps(self, k, spec, xy, s, floor, kinds, ground, ends):
-        """(kinds with the last stretch before a mouth, ends: which ends are, open where a ramp mapped into part k's lanes has
-        come down below its lowest roof beside it, the room under that ramp at the samples before, NaN: enough or none)
-        (earthfast tunnelramp.rs), or (None, None): no such ramp."""
-        if spec is None or not any(ends) or not np.any(np.asarray(kinds) != 0):
-            return None, None
+    def _roads_along(self, k, spec, xy, floor, ground, over=None):
+        """(samples, roads, room) where a road on the ground runs beside part k in its lanes (over: earthfast tunnelramp.rs feet's),
+        room: how high the ground there stands over the part's floor; None: nowhere."""
         lines, halves = [], []
         for gk, lns in sorted((ground or {}).items(), key=lambda q: str(q[0])):
             hw = self._hw.get(gk)
@@ -13413,16 +13448,63 @@ class TunnelProfiles(BridgeProfiles):
                     lines.append(ln)
                     halves.append(hw)
         if not lines:
-            return None, None
+            return None
         import fast
         fast.require(0, "tunnel_ramp_feet")
         at = fast._ef.tunnel_ramp_feet(
             np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), float(spec.width) / 2, np.concatenate(lines),
-            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), np.asarray(halves, np.float64))
+            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), np.asarray(halves, np.float64), over)
         if not at:
-            return None, None
+            return None
         q, road = (np.array([v[n] for v in at], np.int64) for n in (0, 1))
         room = np.asarray(self._ground(np.array([v[2:] for v in at], np.float64)), np.float64) - np.asarray(floor, np.float64)[q]
+        return q, road, np.ascontiguousarray(room)
+
+    def _level_beside(self, k, spec, xy, floor, ground, at):
+        """The runs of part k's samples at (a mask) where a road on the ground runs in its lanes at its level (lower over its
+        floor than the lowest tube, no more than LOW_HOLE_M under it), as a mask. A roof over them stood in that road's lanes as a
+        wall 6 m high, where its lane leaves the tunnel's (the 3rd Street Tunnel's south end, Washington)."""
+        at, out = np.asarray(at, bool), np.zeros(len(at), bool)
+        on = None if spec is None else self._roads_along(k, spec, xy, floor, ground)
+        if on is not None:
+            level = np.zeros(len(at), bool)
+            level[on[0][(on[2] < TUNNEL_LOW_H) & (on[2] > -LOW_HOLE_M)]] = True
+            edge = np.flatnonzero(np.diff(np.r_[False, at, False].astype(np.int8)))
+            for a, b in edge.reshape(-1, 2):
+                out[a:b] = level[a:b].any()
+        return out
+
+    def _open_beside_streets(self, k, spec, xy, s, floor, kinds, ground, ends):
+        """kinds with a low tube's first metres behind a mouth (ends: which ends are) open where its roof and the soil on it
+        (arch_raise) would stand in the lanes of a street beside it (earthfast tunnelramp.rs opened_beside), or None: as
+        they are."""
+        kinds = np.ascontiguousarray(kinds, np.int64)
+        if spec is None or not any(ends) or not (kinds == 1).any():
+            return None
+        import roadmesh
+        at = self._roads_along(k, spec, xy, floor, ground, STREET_IN_SOIL_M - roadmesh.TUNNEL_SHOULDER - ARCH_SIDE_M)
+        if at is None:
+            return None
+        import fast
+        fast.require(0, "tunnel_open_beside_streets")
+        marks = self._streets(k, xy, s, ground, (), LID_STREET_MIN_SIN, float(spec.width) / 2)
+        got = np.asarray(fast._ef.tunnel_open_beside_streets(
+            kinds, np.ascontiguousarray(s, np.float64), np.zeros(len(s), bool) if marks is None else marks > 0, *at,
+            (MAJOR_LOW_H if spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + ARCH_SOIL_MIN,
+            roadmesh.TUNNEL_H + ARCH_SOIL_MIN, tuple(bool(e) for e in ends), float(SECTION_MIN_M)))
+        return got if (got != kinds).any() else None
+
+    def _open_at_ramps(self, k, spec, xy, s, floor, kinds, ground, ends):
+        """(kinds with the last stretch before a mouth, ends: which ends are, open where a ramp mapped into part k's lanes has
+        come down below its lowest roof beside it, the room under that ramp at the samples before, NaN: enough or none)
+        (earthfast tunnelramp.rs), or (None, None): no such ramp."""
+        if spec is None or not any(ends) or not np.any(np.asarray(kinds) != 0):
+            return None, None
+        at = self._roads_along(k, spec, xy, floor, ground)
+        if at is None:
+            return None, None
+        import fast
+        q, road, room = at
         marks = self._streets(k, xy, s, ground, (), LID_STREET_MIN_SIN, float(spec.width) / 2)
         got, fit = fast._ef.tunnel_open_at_ramps(
             np.ascontiguousarray(kinds, np.int64), np.ascontiguousarray(s, np.float64), np.ascontiguousarray(floor, np.float64),
@@ -18260,7 +18342,7 @@ def _decks_over_tubes(decks, tunnel_chunks):
         return
     tubes = np.ascontiguousarray(np.concatenate(tubes))
     fast.require(0, "deck_tube_room")
-    fast.require_abi("TUNNEL_SHAPE_ABI", 2, "deck_tube_room")
+    fast.require_abi("TUNNEL_SHAPE_ABI", 3, "deck_tube_room")
     for ch in decks:
         if not ch.get("deck") or ch.get("tunnel") or len(ch["n"]) < 2:
             continue

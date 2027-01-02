@@ -2551,6 +2551,34 @@ class LevelBores(unittest.TestCase):
             t._level_bores(laid, pool)
         return laid[("A", 0)][3], laid[("B", 0)][3]
 
+    def test_no_roof_over_a_joint_in_a_level_roads_lane(self):
+        """The 3rd Street Tunnel's south end, Washington: 36 m before its fork lie under high ground but open to a road beside
+        them at their level, whose lane leaves theirs. Covered from the joint, a wall 6 m high stood in it."""
+        import geodesy
+        x = np.arange(0.0, 65.0, 2.0)
+        xy = np.c_[x, np.zeros(len(x))]
+        ground = np.where(x <= 4.0, 11.0, 6.5)
+        def kinds(level, off=7.0):
+            t = roads.TunnelProfiles(geodesy.EnuFrame(46.6, 8.6), lambda key: None, None)
+            gfn = lambda q: np.interp(np.asarray(q)[:, 0], x, ground)       # noqa: E731
+            t._ends_ground = t._raw_ground = gfn
+            t._ground = lambda q: np.full(len(q), 6.0 + level)
+            t._hw = {("R", "g"): 4.0}
+            pool = {("A", 0): (Spec(8.0, "paved", False, "trunk"), xy, 8.6, -1.0, len(x), "")}
+            beside = {("R", "g"): [np.array([[-20.0, off], [64.0, off]])]}
+            return np.asarray(t._dry_floor(("A", 0), pool, beside, gfn, {("A", 0): (6.0, np.nan)})[4])
+        self.assertTrue((kinds(0.0, off=30.0)[:3] > 0).all())
+        self.assertTrue((kinds(0.0) == 0).all())
+        self.assertTrue((kinds(5.0)[:3] > 0).all())         # (a street on the ground over it)
+        self.assertTrue((kinds(-20.0)[:3] > 0).all())       # (a road far under it)
+        # (only the joint that road runs beside loses its roof)
+        t = roads.TunnelProfiles(geodesy.EnuFrame(46.6, 8.6), lambda key: None, None)
+        t._ground, t._hw = (lambda q: np.full(len(q), 6.0)), {("R", "g"): 4.0}
+        at = np.r_[True, True, np.zeros(len(x) - 5, bool), np.ones(3, bool)]
+        got = t._level_beside(("A", 0), Spec(8.0, "paved", False, "trunk"), xy, np.full(len(x), 6.0),
+                              {("R", "g"): [np.array([[-20.0, 7.0], [30.0, 7.0]])]}, at)
+        self.assertEqual(np.flatnonzero(got).tolist(), [0, 1])
+
     def test_side_by_side_bores_share_the_lower_floor(self):
         a0, b0 = self.floors(False, 2.0)
         self.assertGreater(float(np.abs(a0 - b0)[35:-35].max()), 1.5)

@@ -6549,10 +6549,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelramp::tunnel_ramp_feet, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelramp::tunnel_open_at_ramps, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelramp::tunnel_open_beside_streets, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_askew, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_open_in_lanes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnellid::tunnel_end_lids, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnellid::tunnel_joint_cover, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
     bakepack::register(m)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
@@ -6569,7 +6571,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_squares_across, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_nodes_between, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelwhole::tunnel_whole_line, m)?)?;
-    m.add("TUNNEL_SHAPE_ABI", 2)?;    // (fast.ROAD_ABIS: the tunnel kernels' results by name; 2: LevelLayer.rules' tunnel ends too)
+    m.add("TUNNEL_SHAPE_ABI", 3)?;    // (fast.ROAD_ABIS: the tunnel kernels' results by name; 2: LevelLayer.rules' tunnel ends too; 3: bridges past an underpass's middle, tunnel_clear_lanes' arrays, the grading at mouths)
     m.add_function(wrap_pyfunction!(tunnelsill::tunnel_sill, m)?)?;
     m.add_function(wrap_pyfunction!(decktube::deck_tube_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
