@@ -3359,7 +3359,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
     import heightmap as heightmapmod
     import snowroad
     return revisit.key("rskin", ckey, *revisit.frame_parts(lat, lon), int(zoom), bool(sidewalks),
-                       *(("banks1",) if sidewalks and staging.ADAPTIVE else ()),
+                       *(("banks2",) if sidewalks and staging.ADAPTIVE else ()),
                        float(lift), None if q is None else float(q), ("rules", _ground_rules()),
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
@@ -3905,6 +3905,41 @@ def _fit_walk_banks(visual, collision, origin, ground):
         points[valid, 2] += excess[valid] / (1. + 50. * np.abs(excess[valid])) - excess[valid]
 
 
+def _refine_walk_banks(mesh, collision):
+    """Split steep slab edges, carrying UV and material through the native conforming split.
+
+    Its 2 m vertical step becomes 1 m here. No split for the normal kerb
+    profile. Return the input unchanged for a flat or empty tile.
+    """
+    import fast
+    p, t, uv, m = mesh
+    if not len(t) or np.ptp(p[:, 2]) <= 1.:
+        return mesh
+    scaled = np.array(p, dtype=np.float64, copy=True)
+    scaled[:, 2] *= 2.
+    pts, tris, tex, mats = fast._ef.cliff_detail_subdivide(
+        scaled, np.ascontiguousarray(t, np.int64), np.ascontiguousarray(uv, np.float64),
+        np.ascontiguousarray(m, np.int32), 0 if collision else 1)
+    if len(pts) == len(p):
+        return mesh
+    pts[:, 2] *= .5
+    return pts, tris, tex, mats.astype(m.dtype, copy=False)
+
+
+def _walk_meshes(builder, origin, ground):
+    visual, lean = builder.arrays(), builder.col.arrays()
+    if staging.ADAPTIVE:
+        _fit_walk_banks(visual[0], lean[0], origin, ground)
+        a, b = len(visual[0]), len(lean[0])
+        visual = _refine_walk_banks(visual, False)
+        lean = _refine_walk_banks(lean, True)
+        # A slab's endpoints can be right while its middle runs through a
+        # bank. Sample just the new vertices, in one call for both meshes.
+        if len(visual[0]) != a or len(lean[0]) != b:
+            _fit_walk_banks(visual[0][a:], lean[0][b:], origin, ground)
+    return visual, lean
+
+
 def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None, seat=None, input_dir=None):
     """Anchor aid's skin of geotile (gx, gy): the draped road surfaces (the road mesh and plazas: roadmesh.build on the
     anchor's lattice and height quantum q, follow) and the sidewalks (curbs on the drawn ground, their lean collision
@@ -4011,10 +4046,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
             b.add_walk(wk, roadsmod.SIDEWALK["w"])
         mark("walks")
         if not b.empty():
-            P_, T_, UV_, M_ = b.arrays()
-            lean = b.col.arrays()
-            if staging.ADAPTIVE:
-                _fit_walk_banks(P_, lean[0], origin, walk_ground)
+            (P_, T_, UV_, M_), lean = _walk_meshes(b, origin, walk_ground)
             wm = _clip_mesh((P_, T_, UV_, list(b.materials), M_), origin, quad)
             if wm is not None and snow is not None:
                 wm = snowroad.remap_walks(wm, snow_lines, origin, snow)
@@ -5304,7 +5336,12 @@ def _far_geo_build(kind, tile, gzoom, out_dir, vfs_dir, lamp_region):
             data["parts"] = pieces
         return data, shapes, len(parts) if pieces else 0
     if mesh is not None:
-        buildingsmod.write(os.path.join(out_dir, names["shape"]), mesh)
+        import terrainlinks
+        path = os.path.join(out_dir, names["shape"])
+        if terrainlinks.enabled(path):
+            terrainlinks.building(path, buildingsmod.write(None, mesh))
+        else:
+            buildingsmod.write(path, mesh)
         data["shape"] = f"{vfs_dir}/{names['shape']}"
         data["pos"] = [x0, y0, 0.0]
         data.update(_shape_info(os.path.join(out_dir, names["shape"]), data["pos"], kind))
@@ -5367,6 +5404,12 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
         for name, data in blobs.items():
             if name.endswith(".json"):
                 data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
+            elif name == names["shape"] and staging.ADAPTIVE and staging.REUSE:
+                import terrainlinks
+                path = os.path.join(out_dir, name)
+                if terrainlinks.enabled(path):
+                    terrainlinks.building(path, data)
+                    continue
             _write_bytes(os.path.join(out_dir, name), data)
         _far_geo_stats["hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), frame_ll, float(extra.get("pivot", 0.0)),

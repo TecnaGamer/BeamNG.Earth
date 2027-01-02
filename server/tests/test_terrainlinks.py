@@ -67,6 +67,17 @@ class TerrainLinksTest(unittest.TestCase):
             terrainlinks.publish("terrain", str(a), key, lambda p: open(p + "/missing", "wb"))
         self.assertEqual(a.read_bytes(), b"ok")
 
+    def test_building_reuses_only_complete_equal_bytes(self):
+        a, b = self.path / "one.cdae", self.path / "two.cdae"
+        data = b"b" * 65536
+        for path in (a, b):
+            terrainlinks.building(str(path), data)
+        self.assertTrue(a.samefile(b))
+        terrainlinks.building(str(b), data[:-1] + b"x")
+        self.assertFalse(a.samefile(b))
+        self.assertEqual(a.read_bytes(), data)
+        self.assertEqual(b.read_bytes()[-1:], b"x")
+
     def test_encoder_inputs(self):
         z = np.arange(64 * 64, dtype=float).reshape(64, 64)
         a, b = self.path / "a.png", self.path / "b.png"
@@ -106,6 +117,30 @@ class BanksTest(unittest.TestCase):
         self.assertEqual(p[2, 2], .12)
         self.assertGreater(p[0, 2], -.06)
         self.assertLess(p[-1, 2], .26)
+
+    def test_steep_slab_splits_in_both_meshes_with_uvs(self):
+        from types import SimpleNamespace
+        p = np.array([[0., 0., .12], [2., 0., 2.12], [0., 1., .12]])
+        def mesh(material):
+            return p.copy(), np.array([[0, 1, 2]]), p[:, :2].copy(), np.array([material])
+        def ground(x, y):
+            return x + (x == 1) * .7
+        builder = SimpleNamespace(arrays=lambda: mesh(1), col=SimpleNamespace(arrays=lambda: mesh(0)))
+        with patch.object(staging, "ADAPTIVE", True):
+            visible, lean = blockworker._walk_meshes(builder, (0., 0., 0.), ground)
+        np.testing.assert_array_equal(visible[0], lean[0])
+        for material, (pts, tris, uv, mats) in enumerate((lean, visible)):
+            self.assertGreater(len(tris), 1)
+            self.assertTrue((mats == material).all())
+            self.assertEqual(len(tris), len(mats))
+            np.testing.assert_array_equal(uv, pts[:, :2])
+            np.testing.assert_array_equal(pts[:len(p)], p)
+            middle = pts[pts[:, 0] == 1.]
+            self.assertTrue(len(middle))
+            self.assertTrue((middle[:, 2] > 1.64).all())
+        with patch.object(staging, "ADAPTIVE", False):
+            old, _ = blockworker._walk_meshes(builder, (0., 0., 0.), ground)
+        np.testing.assert_array_equal(old[0], p)
 
     def test_revisit_key(self):
         def key(adaptive, walks):

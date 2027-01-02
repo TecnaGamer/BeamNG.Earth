@@ -13,7 +13,8 @@ import uuid
 import staging
 
 _root = None
-_LIMITS = {"height": (32, 3 << 20), "terrain": (32, 4 << 20), "mask": (128, 128 << 10)}
+_LIMITS = {"height": (32, 3 << 20), "terrain": (32, 4 << 20), "mask": (128, 128 << 10),
+           "building": (128, 1 << 20)}
 
 
 def configure(cache):
@@ -100,3 +101,18 @@ def publish(kind, path, key, write):
             os.unlink(tmp)
         except FileNotFoundError:
             pass
+
+def building(path, data):
+    """Share exact skyline and far building bytes, even for a provisional tile.
+
+    No geometry or source checks are skipped. Only the file write is saved.
+    """
+    def write(tmp):
+        with open(tmp, "wb") as f:
+            f.write(data)
+
+    if 32768 <= len(data) <= _LIMITS["building"][1]:
+        publish("building", path, hashlib.sha256(data).hexdigest(), write)
+    else:
+        with staging.staged_write(path) as tmp:
+            write(tmp)
