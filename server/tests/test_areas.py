@@ -609,11 +609,11 @@ class AreasTest(unittest.TestCase):
             self.assertEqual(steps[:len(lidar)], lidar, "before every geotile")
             self.assertEqual(a.phase_steps("data", BOX), a.steps(BOX), "data areas read none")
             prov.fail = 1                       # one failed read: the area says so, the next pass reads it
-            with mock.patch.object(areas, "PASS_RETRY_S", 0.01):
+            with mock.patch.object(areas, "PASS_RETRY_S", 0.5):     # (the note stands this long: at 0.01 s a slow machine missed it)
                 ok, aid = a.add(*BOX, name="Harbour", mode="world")
                 self.assertTrue(ok, aid)
                 self.assertTrue(wait_for(lambda: "1 items failed" in a.message()["areas"][0]["msg"]))
-                time.sleep(0.02)
+                time.sleep(0.6)
                 a.wake.set()
                 self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done"))
             self.assertEqual({("lidar", st[1:]) for st in lidar}, {(src, k) for src, k in prov.read})
