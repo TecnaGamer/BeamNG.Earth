@@ -351,6 +351,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Places with a long elevated railway or a large interchange should load faster with Revamped roads (the first tile at Chicago 140 s instead of 167 s, #1785).
 - Revamped roads: there should no longer be wedge-shaped slots across the lanes where a slip road leaves or joins on a bridge (Mounts Bay Road in Perth, #514, and Cincinnati, #1743).
 - Revamped roads: where a bridge ends right before the top of its wall, there should no longer be a mound of earth in the lane under it, and the bridge should now reach the ground at the other end (9th Street Bridge in Pittsburgh, #1457).
+- Revamped roads: where a street's bridge ends right under a high ramp, there should no longer be a pit in the lane before the end of the bridge, in which a slow car got stuck (Pittsburgh, #1457). Not yet checked in a game.
 - Revamped roads: where a short link leaves a motorway on a bridge, the motorway should now go on without a hole in its outer lane, and without a step between the two bridges there. The link was taken for the motorway because it runs a little straighter (Perth, #514).
 - Where a street crosses a junction right behind a bridge, it should no longer dip at the junction: the climb before Chicago's Randolph Street bridge over the Kennedy Expressway goes from 1.3 m to 0.4 m (#1785). Measured offline.
 - Revamped roads: side streets should run down to a road that is dug out under a bridge instead of ending in a wall up to 2 m high (Changhua, Taiwan, #1127, and Perth, #511). Measured offline.
