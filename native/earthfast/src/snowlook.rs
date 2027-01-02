@@ -1884,7 +1884,10 @@ impl SnowLook {
                     let a_noise = ((c * p.gain - p.bias - n / wn) / p.soft + 0.5).clamp(0.0, 1.0);
                     wn * a_noise + (1.0 - wn) * a_lin
                 };
-                if a <= 0.0 {
+                // (a lake's ice has no patches, at no texel size: its share is the even one, as a sheet's near the car, or far
+                // tiles of two sizes and the sheets beside them differ: 11 levels at Gull Lake, 2027-01-01)
+                let a_ice = p.even(c, lin_k);
+                if a <= 0.0 && (a_ice <= 0.0 || ice_white(hr(ICE_SLOT), hr(ICE_WIDE), hl(18)) <= 0.0) {
                     continue;
                 }
                 // the colour the crown and texture rules read: the texel's own, or at coarse texels its window's
@@ -1933,6 +1936,9 @@ impl SnowLook {
                 // sky, darker than the summer photo's
                 // (a road over a lake, a bridge or a causeway, is none of its ice: it is drawn as if the lake were open)
                 let frozen = if calm > 0.0 && road_zone.is_none() { ice() } else { 0.0 };
+                if a <= 0.0 && frozen <= 0.0 {
+                    continue;
+                }
                 // A lake's texel has two looks, as it is open and as it is all frozen, and between them goes evenly with its ice:
                 // no step of the snow sees half a state, so the photo's seams and crowns show no more at some ice than at none
                 // or full, and no texel darkens as the ice grows unless it is darker frozen.
@@ -1955,6 +1961,10 @@ impl SnowLook {
                         _ => lake,
                     };
                     let (ice_w, open_w) = water_split(water, lake, still, state);
+                    let a = a + (a_ice - a) * ice_w;
+                    if a <= 0.0 {
+                        continue;       // (this look is the photo's own)
+                    }
                     // (and over the map's lake it keeps the photo's own colour, neither white nor as dark as the water)
                     let over_lake = road_zone.is_some() && wmask.is_some_and(|wm| wm[i * px + j] == WATER_STILL);
                     // (how far the further open water lies over all that is drawn below, so that the two open shares add up)
