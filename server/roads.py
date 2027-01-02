@@ -8455,7 +8455,7 @@ def _drape_mapped_walks(frame, elev, walks, ground):
         walk["drop"] = top + slope - levels[:, -1] + sidewalks.SINK
 
 
-def drape_walks(frame, elev, walks, ground=None, beside=()):
+def drape_walks(frame, elev, walks, ground=None, beside=(), *, banks=False):
     """The sidewalk runs and corner pieces of build_tile's walks put on the ground, in place: z = elev at the curb line,
     as the road mesh's draped edges there. The runs carried the road's centreline z, sampled at its vertices only and
     interpolated along straight stretches (simplify keeps the xy bends), so a sidewalk crossing a dip ran as a chord
@@ -8498,9 +8498,13 @@ def drape_walks(frame, elev, walks, ground=None, beside=()):
             xy.append(arc[:, :2])
             continue
         pts = densify(np.asarray(wk["pts"], np.float64), WALK_DRAPE_M if ground is None else WALK_GROUND_M)
-        curb, _ = sidewalks.run_geometry(pts, wk["side"], wk.get("w", SIDEWALK["w"]))
+        width = wk.get("w", SIDEWALK["w"])
+        curb, out = sidewalks.run_geometry(pts, wk["side"], width)
         items.append((wk, pts))
         xy.append(curb[:, :2])
+        if banks:
+            # A straight, level curb can still run along a changing bank.
+            xy.append(curb[:, :2] + out * width)
     if not items:
         return
     xy = np.concatenate(xy)
@@ -8530,7 +8534,11 @@ def drape_walks(frame, elev, walks, ground=None, beside=()):
             continue
         pts = pts.copy()
         pts[:, 2] = z
-        wk["pts"] = densify(pts[sidewalks.simplify(pts, WALK_DRAPE_TOL_M)])
+        profile = pts
+        if banks:
+            profile = np.column_stack((pts, u[k:k + len(pts)]))
+            k += len(pts)
+        wk["pts"] = densify(pts[sidewalks.simplify(profile, WALK_DRAPE_TOL_M)])
 
 
 def split(pts, n=MAX_NODES):

@@ -974,3 +974,35 @@ Repeated the Lower Manhattan setup above on `dc39f47`, using the same control ca
 | Distinct road tiles | 29 / 48 | 58 / 61 |
 
 Installation of local roads wrote another 80.23 MB. Regional files were already on disk. At delivery of the last shared road, the candidate had written 386.57 and 206.32 MB against 724.07 and 216.60 MB. The return drive settled at 274.4 s and recorded one 2.1 s event loop delay during distant cover preparation. Other drives ran for about 285 s without settling. The candidate visits matched on all four final height and material grids, all four full photos and 58 common road surfaces. Offline source warnings, 45 of 504 ground edge samples over 0.75 m and some road clearance warnings remained on both candidate visits. Agreement measures repeatability, not survey accuracy.
+
+## Reusing finished terrain on a return drive
+
+With both `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_REUSE=1`, the server can publish the same terrain file again through a hard link. The existing block cache retains a reference when the game drops a slot. This works across server restarts on the same filesystem. It costs directory entries, reads for verification and space to retain recently used outputs. The block cache budget and pruning still apply. Turning off the block cache disables these links.
+
+* Height PNGs use the exact quantized samples, dimensions and encoder version. Native terrain also keys on the server version, material indices, palette and source IDs. Identical data at a different world height can share file bytes. Each message still carries its own height range and position.
+* There are 32 buckets each for terrain and height and 128 for nonblank masks. Each normally retains one output. Hash collisions evict entries and races can temporarily leave more. Files above 4 MiB for terrain, 3 MiB for heights or 128 KiB for masks bypass retention. Only grids up to 1024 per side qualify for height and terrain reuse.
+* Publication checks the linked file's SHA-256 before replacing the game path. A cache miss, damaged file, race or unavailable hard link falls back to the encoder. Keep linked files immutable. An external edit through a hard link also changes other live names of that inode.
+
+With adaptive mode, draped sidewalk runs take the bank behind the curb into account when simplifying their profile. The worker samples the drawn terrain for the visible and collision vertices together before clipping to the tile. Ordinary top surfaces stay unchanged. A different skin key prevents an older sweep from answering this request. This does not change the road plan or elevation data. Check steep slopes, curb collision and ramp transitions in game before wider use.
+
+WorldLab compares block edges at the footprint used for far-tile coverage. The south and west have boundary samples. The north and east require projecting one grid interval. The former six-metre slope estimate could flag continuous curved terrain. The 0.75 m threshold and 1% share remain in place. A passing join check cannot rule out a gap between samples.
+
+## Incremental regional updates
+
+Use two complete, immutable [region builds](../tools/build_cip_region.py) and a new output name. The publisher can provide a single data file per supported base and target pair through the existing distribution channel.
+
+```sh
+python tools/cip_update.py build regions/previous regions/current updates/previous-current.cipd
+python tools/cip_update.py apply regions/previous updates/previous-current.cipd regions/installed --sha256 "$TRUSTED_UPDATE_SHA256"
+```
+
+1. Keep the publisher's JSON output. Authorize its base manifest digest, target manifest digest and update SHA-256 through authenticated release metadata. Offer the full region if the base differs or the delta is larger. Authenticate the expected digest independently of the downloaded file.
+2. The update contains the new manifest, changed pack indexes and instructions for complete records in physical order. A record can be literal, a copy by base record number, or a copy with a replacement stamp and digest. Omitted records disappear. Only the fixed plan, elevation and optional road fact packs participate. Never distribute private revisit files.
+3. Apply into a new sibling directory with room for the changed packs. The installer checks the transfer, exact old manifest, every old pack, bounds, and every new pack's length and SHA-256. It publishes by directory rename only after success. Unchanged packs share immutable files where possible. Changed packs are assembled in full, even for a header-only change. Keep the old directory for rollback. Select the new region between sessions, with the same profile and freshness checks as a full install.
+4. This is offline tooling. It does not fetch updates, switch the running game or change the production CDN. The update format supports manifests and indexes up to 32 MiB, records up to 64 MiB and packs up to 4 GiB. Client-specific reader limits and data licences still apply.
+
+An offline Manhattan build grew the elevation region from 808 to 845 grids. The update transferred 4,369,110 bytes for a 184,310,665-byte bundle, reusing 808 elevation and 359 fact payloads plus the complete plan pack. A rebuild from the previous 845-grid region transferred 223,522 bytes. Both reconstructed every file byte for byte. Applying them took 1.69 and 1.07 CPU seconds respectively and wrote about 181 MB each on Linux, excluding the transfer itself. These measurements cover the same map release. They do not predict how much of a future map release will change.
+
+```sh
+python tools/run_tests.py test_cip_update test_terrainlinks test_worldlab test_staging test_terrain_files test_blockcache test_sidewalk_collision
+```

@@ -481,6 +481,8 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     few cores (2026-10-19: at 180 mph the next block waited 6 s behind the road tiles ahead and a ball fell off the
     block's edge)."""
     global _s
+    import terrainlinks
+    terrainlinks.configure(cache_dir)
     # A helper may serve clients with different choices. Never use its own launcher
     # preference for a client's job, or mix painted and mesh roads within one world.
     if roads_in_ground is not None:
@@ -3357,6 +3359,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
     import heightmap as heightmapmod
     import snowroad
     return revisit.key("rskin", ckey, *revisit.frame_parts(lat, lon), int(zoom), bool(sidewalks),
+                       *(("banks1",) if sidewalks and staging.ADAPTIVE else ()),
                        float(lift), None if q is None else float(q), ("rules", _ground_rules()),
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
@@ -3886,6 +3889,22 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
                                (x0 - m, y0 - m, x1 + m, y1 + m), bridges, whole=not ground_only or bridges)
 
 
+def _fit_walk_banks(visual, collision, origin, ground):
+    """Sample both sweeps together before the geotile cut, in the same frame as the road.
+
+    Leave the usual curb, ramp and crossfall intact. Compress excessive
+    offsets smoothly towards a 6 cm sink or 26 cm reveal. A hard clamp
+    would collapse vertical faces on a steep bank.
+    """
+    xy = np.concatenate((visual[:, :2], collision[:, :2])) + origin[:2]
+    z = ground(xy[:, 0], xy[:, 1]) - origin[2]
+    for points, base in ((visual, z[:len(visual)]), (collision, z[len(visual):])):
+        offset = points[:, 2] - base
+        excess = offset - np.clip(offset, -.04, .24)
+        valid = np.isfinite(excess) & (excess != 0.)
+        points[valid, 2] += excess[valid] / (1. + 50. * np.abs(excess[valid])) - excess[valid]
+
+
 def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None, seat=None, input_dir=None):
     """Anchor aid's skin of geotile (gx, gy): the draped road surfaces (the road mesh and plazas: roadmesh.build on the
     anchor's lattice and height quantum q, follow) and the sidewalks (curbs on the drawn ground, their lean collision
@@ -3985,7 +4004,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
         def walk_ground(x, y):
             return roadmeshmod.drawn_ground(frame, drawn, np.c_[x, y], q)
 
-        roadsmod.drape_walks(frame, elev, walks, walk_ground)
+        roadsmod.drape_walks(frame, elev, walks, walk_ground, banks=staging.ADAPTIVE)
         mark("drape")
         b = sidewalksmod.Builder(origin, collision=True, ground=walk_ground)
         for wk in walks:
@@ -3993,6 +4012,9 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
         mark("walks")
         if not b.empty():
             P_, T_, UV_, M_ = b.arrays()
+            lean = b.col.arrays()
+            if staging.ADAPTIVE:
+                _fit_walk_banks(P_, lean[0], origin, walk_ground)
             wm = _clip_mesh((P_, T_, UV_, list(b.materials), M_), origin, quad)
             if wm is not None and snow is not None:
                 wm = snowroad.remap_walks(wm, snow_lines, origin, snow)
@@ -4002,7 +4024,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
                 data["walk"] = {"shape": f"{vfs_dir}/{names['walk']}", "pos": list(origin)}
                 if sidewalksmod.V2 and np.any(wm[4] == sidewalksmod.BRICK):
                     data["walk"]["townBrick"] = True
-                P_, T_, UV_, M_ = b.col.arrays()
+                P_, T_, UV_, M_ = lean
                 cm = _clip_mesh((P_, T_, UV_, [sidewalksmod.MATERIALS[0]], M_), origin, quad)
                 if cm is not None:
                     sidewalksmod.write_mesh(os.path.join(out_dir, names["walkcol"]), *cm[:3],

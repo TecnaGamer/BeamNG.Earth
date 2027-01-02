@@ -15519,6 +15519,8 @@ async def main_async(args, restart=None):
     await asyncio.get_running_loop().run_in_executor(None, spainhouses.start_run)    # (off: nothing asked)
     log.info("startup: opening the download cache")
     disk = cachemod.Cache(args.cache_dir, args.cache_cap)
+    import terrainlinks
+    terrainlinks.configure(args.cache_dir)
     blockcachemod.configure(disk.cap)       # (the block cache's share of the cap, for the workers too: before they start)
     blockcachemod.warm()
     # (this run's generation in the revisit cache's list: a later version shows this one's places while it builds its own)

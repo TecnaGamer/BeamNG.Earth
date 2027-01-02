@@ -564,6 +564,25 @@ class ChecksTest(Base):
     def test_a_sound_world_has_no_findings(self):
         self.assertEqual(checks.run(self.sound().done()), [])
 
+    def test_edge_compares_the_join_and_still_finds_steps_on_a_curve(self):
+        for spacing in (1., 2.):
+            def hill(x, y):
+                return .017 * (x * x + y * y)
+
+            y, x = np.indices((64, 64)) * spacing
+            b = SimpleNamespace(src=1, n=64, s=spacing, x0=0., y0=0., z=hill(x, y), holes=None)
+            sc = SimpleNamespace(block=b, origin=1, near_visual="terrain", ground=hill,
+                                 latlon_of=lambda x, y: (y, x))
+            self.assertFalse(checks._block_edge(sc))
+            for side in range(4):
+                def step(x, y):
+                    outside = (y < 0, y >= b.n * b.s, x < 0, x >= b.n * b.s)
+                    return hill(x, y) + outside[side]
+                sc.ground = step
+                result, = checks._block_edge(sc)
+                self.assertEqual(result["severity"], "warning")
+                self.assertGreater(result["examples"][0]["step_m"], .8)
+
     def test_hole(self):
         w = self.sound()
         w.add({"type": "far_swap", "anchorId": 1, "add": [], "remove": ["3_2_0"]})
