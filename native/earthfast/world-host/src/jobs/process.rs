@@ -41,7 +41,7 @@ pub fn program(text: &str) -> Result<Vec<String>, String> {
 
 /// Not for the worker: a secret of the Python server, what only native code reads (every unknown
 /// BNGE_* name would change the cache keys), and what earthd.py drops at its start.
-const KEPT_HERE: [&str; 17] = [
+const KEPT_HERE: [&str; 18] = [
     "BNGE_DEM_LEDGER_KEY",
     "BNGE_PINNED_DEM",
     "BNGE_ROAD_RELEASE",
@@ -54,6 +54,7 @@ const KEPT_HERE: [&str; 17] = [
     "BNGE_PICK_TITLE",
     "BNE_CUSTOM",
     "BNGEARTH_ASK_CELLS",
+    "BNGEARTH_ASK_ELEVATION",
     "BNGEARTH_ASK_TAGS",
     PROGRAM,
     "BNGE_DEC_NS",
@@ -255,6 +256,12 @@ mod tests {
     #[test]
     fn only_the_host_tells_the_worker_to_ask_for_cells() {
         let own = [("BNGEARTH_ASK_CELLS".into(), "1".into())];
+        assert_eq!(environment(own, &[]), []);
+    }
+
+    #[test]
+    fn nor_for_elevation() {
+        let own = [("BNGEARTH_ASK_ELEVATION".into(), "1".into())];
         assert_eq!(environment(own, &[]), []);
     }
 

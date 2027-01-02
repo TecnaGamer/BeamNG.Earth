@@ -42,8 +42,8 @@ pub(super) fn program(
     jobs::program(value).map(Some).map_err(|e| invalid(&e))
 }
 
-/// This server fetches the map cells for the worker: then it needs no --offline. Nothing else is
-/// fetched for it, and the worker itself never uses the network.
+/// This server fetches the map cells for the worker: then it needs no --offline. Without
+/// BNGEARTH_FETCH_ELEVATION its elevation must be on disk. The worker itself never uses the network.
 fn fits(plan: &Plan, cells: bool) -> io::Result<bool> {
     let quiet = matches!(plan.get("--imagery"), Some(Value::Imagery(None)))
         && text(plan, "--weather")? == "off"
