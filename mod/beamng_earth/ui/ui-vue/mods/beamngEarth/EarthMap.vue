@@ -486,8 +486,11 @@
         <input type="checkbox" :checked="areaWorld" :disabled="areaAsk.busy" @change="setAreaWorld($event.target.checked)" />
         {{ t('map.buildTheWorldToo') }} <span class="layer-hint">{{ t('map.roadsAndBuildingsReadyWhen') }}</span></label>
       <label class="layer-opt area-world" :title="t('map.pausesTheGameAndGives')">
-        <input type="checkbox" v-model="areaFast" :disabled="areaAsk.busy" />
+        <input type="checkbox" v-model="areaFast" :disabled="areaAsk.busy || areaHold" />
         {{ criticalText("map.fast", "Fast") }} <span class="layer-hint">{{ criticalText("map.pauseTheGameUseEvery", "(pause the game, use every CPU core)") }}</span></label>
+      <label class="layer-opt area-world">
+        <input type="checkbox" v-model="areaHold" :disabled="areaAsk.busy" />
+        {{ t('map.hold') }} <span class="layer-hint">{{ t('map.holdHint') }}</span></label>
       <div v-if="areaAsk.error" class="confirm-warn">{{ mapMessage(areaAsk.error) }}</div>
       <div class="confirm-btns">
         <button class="map-btn primary" :disabled="!areaEstimate || areaAsk.busy" @click="confirmArea">{{ areaButton('map.preCache', 'Pre-cache', 'X') }}</button>
@@ -2090,6 +2093,9 @@ const areaWorld = ref(false)
 // the fast pre-cache (server areas.py fast mode: the game paused, every CPU core; Tann2019 2026-11-05), remembered
 const areaFast = ref(stored("beamngEarthAreaFast", "0") === "1")
 watch(areaFast, on => store("beamngEarthAreaFast", on ? "1" : "0"))
+// nothing of it is made until the game is closed (server areas.py, held areas), remembered
+const areaHold = ref(stored("beamngEarthAreaHold", "0") === "1")
+watch(areaHold, on => store("beamngEarthAreaHold", on ? "1" : "0"))
 const fastArea = computed(() => {
   const id = areas.value && areas.value.fast
   return id ? toArray(areas.value.areas).find(a => a.id === id) || null : null
@@ -2166,9 +2172,10 @@ function confirmArea() {
   const seq = areaSeq      // (Cancel stays enabled while busy: its answers then come too late, as do a newer estimate's)
   areaAsk.value = { ...a, busy: true }
   const b = a.box
+  const hold = areaHold.value, fast = areaFast.value && !hold
   const call = a.route
-    ? `beamngEarth_settings.uiRouteAdd and beamngEarth_settings.uiRouteAdd(${a.half}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"}, ${Number.isInteger(a.plan.routeVer) ? a.plan.routeVer : "nil"}, ${Number.isInteger(a.gpsRev) ? a.gpsRev : "nil"})`
-    : `beamngEarth_settings.uiAreaAdd and beamngEarth_settings.uiAreaAdd(${b.s}, ${b.w}, ${b.n}, ${b.e}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"})`
+    ? `beamngEarth_settings.uiRouteAdd and beamngEarth_settings.uiRouteAdd(${a.half}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${fast ? "true" : "false"}, ${Number.isInteger(a.plan.routeVer) ? a.plan.routeVer : "nil"}, ${Number.isInteger(a.gpsRev) ? a.gpsRev : "nil"}${hold ? ", true" : ""})`
+    : `beamngEarth_settings.uiAreaAdd and beamngEarth_settings.uiAreaAdd(${b.s}, ${b.w}, ${b.n}, ${b.e}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${fast ? "true" : "false"}${hold ? ", true" : ""})`
   engineLua(`beamngEarth_settings and ${call} or nil`, r => {
     if (!areaLive(seq)) return
     if (r && r.stale && a.route) { askRoute(a.half); return }   // (the GPS changed: estimated again)
@@ -2183,7 +2190,7 @@ function confirmArea() {
         if (!res.ok) { areaAsk.value = { ...a, busy: false, error: res.error ? String(res.error) : translatedNotice('map.error.areaNotSaved') }; return }
         cancelSelect()
         showPlaces()
-        areaMsg.value = areaFast.value ? translatedNotice('map.preCacheFastRunning')
+        areaMsg.value = hold ? t('map.preCacheHeld') : fast ? translatedNotice('map.preCacheFastRunning')
           : a.route ? t('map.preCacheRouteRunning') : t('map.preCacheAreaRunning')
         areaMsgError.value = false
         pollAreas()
@@ -2226,9 +2233,11 @@ const areaStates = {
   queued: "map.area.queued", checking: "map.area.checking", running: "map.area.running",
   paused: "map.area.paused", waiting: "map.area.waiting", done: "map.area.done",
 }
+// (what a running area builds, once its downloads are there: server areas.py PHASE_OF)
+const areaPhases = { world: "map.area.world", trees: "map.area.trees", far: "map.area.far" }
 function areaStateText(a) {
   const pct = `${areaPct(a)} %`
-  const key = areaStates[a.state]
+  const key = a.held ? "map.area.held" : areaPhases[a.phase] || areaStates[a.state]
   const what = key ? t(key) : a.state
   return a.msg ? `${pct} · ${what}: ${a.msg}` : `${pct} · ${what}`
 }

@@ -100,6 +100,7 @@ import credits as creditsmod  # noqa: E402
 import secrossings  # noqa: E402
 import covermap as covermapmod  # noqa: E402
 import areas as areasmod  # noqa: E402
+import areasonly as areasonlymod  # noqa: E402
 import surface as surfacemod  # noqa: E402
 import navgraph as navgraphmod  # noqa: E402
 import distanttraffic          # noqa: E402
@@ -2071,6 +2072,7 @@ class Server:
         self.perf = perfstats.Collector()   # the anonymous performance data of the reports (telemetry.py, perfstats.py)
         self.areas = None               # saved areas downloaded ahead (areas.Areas; main_async, with a Cache)
         self.fast_pool = None           # the saved areas' fast mode: its own road processes (fast_precache)
+        self.areas_half = False         # ... half as many (--cache-areas half)
         self.make_fast_pool = None      # n -> such a pool (main_async: the road pool's initializer), or None
         self.models_ahead = None        # threedmr.Ahead (main: the 3dmr models' outlines asked for ahead of the tiles)
         self.models_looked = -math.inf  # time.monotonic() of models_look's last look
@@ -3910,6 +3912,8 @@ class Server:
             if on:
                 if self.fast_pool is None and self.make_fast_pool is not None:
                     n = fast_pool_size()
+                    if self.areas_half:         # (--cache-areas half)
+                        n = max(1, n // 2)
                     try:
                         self.fast_pool = self.make_fast_pool(n)
                         log.info("fast pre-cache: %d road processes of its own", n)
@@ -3947,6 +3951,36 @@ class Server:
             lamps, country, "/temp/beamngEarth/areas_scratch", pole_profile=Server.pole_profile(self),
             wait_gaps=fast is not None, de_junctions=designsmod.enabled(self.dej_on),
             towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self)), timeout)
+
+    SCENERY_TIMEOUT_S = 900.0       # s a map cell's trees or far tiles built ahead may take
+
+    def _prebuild_scenery(self, fn, *args):
+        """One of areascenery's jobs in a road process, as prebuild_geo's."""
+        fast = self.fast_pool
+        submit = fast.submit if fast is not None else getattr(self.road_pool, "submit_low", self.road_pool.submit)
+        return poolsmod.result_running(submit(fn, *args), self.SCENERY_TIMEOUT_S)
+
+    def prebuild_trees(self, x, y):
+        """Saved areas' scenery phase: the trees geotiles of map cell (x, y) (z14) built into the revisit cache, in the
+        form and at the DEM zoom build_veg_geo has them. -> [revisit key or None (not complete)]."""
+        import areascenery
+        import geotiles
+        lat, lon = geotiles.centre(x, y, areascenery.CELL_Z)
+        flat = all(getattr(c, "veg_flat", True) for c in list(self.connections) if c.active is not None)
+        return self._prebuild_scenery(areascenery.trees_job, -1 - (x << 14 | y), lat, lon,
+                                      demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM), x, y,
+                                      os.path.join(self.root, "areas_scenery"), flat)
+
+    def prebuild_far(self, kind, z, x, y):
+        """Saved areas' scenery phase: the far geotiles of kind under tile (z, x, y) built into the revisit cache, with
+        build_far_geo's rules. -> [revisit key or None (not complete)]."""
+        import areascenery
+        tz = blockworker.far_geo_zoom(kind)
+        tiles = []
+        for gx, gy in areascenery.under(z, x, y, tz):
+            _lh, _mph, _buried, lamps, _country, gzoom = self.geo_rules(gx, gy, tz)
+            tiles.append((gx, gy, gzoom, lamps))
+        return self._prebuild_scenery(areascenery.far_job, kind, tiles, os.path.join(self.root, "areas_scenery"))
 
     LATE_TIMEOUT_S = 1200.0         # s a late build may take (its process waits for the lidar it lacks itself)
 
@@ -12303,6 +12337,7 @@ class Connection:
         name = name if isinstance(name, str) else ""
         mode = msg.get("mode") if isinstance(msg.get("mode"), str) else areasmod.DEFAULT_MODE
         fast = msg.get("fast") is True      # (fast mode: areas.py; the mod pauses the game while it runs)
+        hold = msg.get("hold") is True      # (held until the game is closed: areas.py)
         route = self._area_route(msg)
         ver = msg.get("routeVer")
         if route is not None and ver is not None and ver != getattr(self, "route_points_ver", 0):
@@ -12312,15 +12347,16 @@ class Connection:
             return
         if route is not None:
             ok, info = await asyncio.get_running_loop().run_in_executor(
-                None, self.s.areas.add_route, route[0], route[1], msg.get("half"), name, mode, fast)
+                None, self.s.areas.add_route, route[0], route[1], msg.get("half"), name, mode, fast, hold)
         else:
             ok, info = await asyncio.get_running_loop().run_in_executor(
-                None, self.s.areas.add, msg.get("s"), msg.get("w"), msg.get("n"), msg.get("e"), name, mode, fast)
+                None, self.s.areas.add, msg.get("s"), msg.get("w"), msg.get("n"), msg.get("e"), name, mode, fast,
+                hold)
         res = {"id": msg.get("id"), "ok": ok, ("area" if ok else "error"): info}
         self.send(self.s.areas_message(res))
 
     async def area_cmd(self, msg):
-        """{"id", "area", "op": pause | resume | delete | fast | slow} -> areas {..., "result": {"id", "ok"}}."""
+        """{"id", "area", "op": pause | resume | delete | fast | slow | hold} -> areas {..., "result": {"id", "ok"}}."""
         if self.s.areas is None:
             return
         area, op = msg.get("area"), msg.get("op")
@@ -13027,6 +13063,8 @@ class Connection:
                  "pixel error %s", self.lod_scale, self.veg.send_m, self.bldfar.send_m, self.s.base_px,
                  "to the horizon" if self.view_cap is None else f"{self.view_cap / 1000:.0f} km",
                  f"{self.lod_px_now():g} px" if self.lod_px_now() > 0 else "off")
+        if self.s.areas is not None:
+            self.s.areas.set_far_scale(self.building_scale)
         if far and self.active is not None:
             self.update_far()
 
@@ -16025,7 +16063,11 @@ async def main_async(args, restart=None):
                     c.send(m)
         loop.call_soon_threadsafe(send)
     try:            # saved areas downloaded ahead (areas.py): the list, its pins, the download thread
-        server.areas = areasmod.Areas(args.cache_dir, server, notify=areas_changed).start()
+        server.areas = areasmod.Areas(args.cache_dir, server, notify=areas_changed)
+        if areasonlymod.mode():         # (no game: launcher.py --cache-areas)
+            server.areas_half = areasonlymod.mode() == "half"
+            server.areas.only = areasonlymod.Runner(server.areas, args.user_dir).start()
+        server.areas.start()
     except Exception as e:      # (no saved areas; never the server)
         log.warning("saved areas: %s", e)
     try:            # the map's cache view: its index built in the background from the cache's keys (covermap.py)
@@ -16211,7 +16253,7 @@ async def main_async(args, restart=None):
         # (only a server the launcher started: a test's or a tool's own server never starts the player's add-ons; the
         # 2026-11-08 drive test started the real Live GPS add-on from the player's folder)
         own_addons = await asyncio.get_running_loop().run_in_executor(None, server.addons) \
-            if os.environ.get("BNGEARTH_PARENT") else None
+            if os.environ.get("BNGEARTH_PARENT") and not areasonlymod.mode() else None      # (nor one without a game)
     except Exception as e:      # (an add-on that does not start never stops the server)
         log.warning("add-ons: autostart: %s: %s", type(e).__name__, e)
         own_addons = None

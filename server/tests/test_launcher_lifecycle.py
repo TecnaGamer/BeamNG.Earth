@@ -1945,11 +1945,12 @@ class RunFlagTest(unittest.TestCase):
 
     def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
                      alive=True, fail=False, mode=None, start=None, options="%command% -console", beammp=None,
-                     flags=1, session=None, closed=True):
+                     flags=1, session=None, closed=True, cache_areas=None, held=None):
         """session: what the game does until it has ended well (its process then gives code 0); then the launcher sees
         its end. flags: how many copies of the flag the game's argv has (0: a proven start's, ours left out)."""
         popens, rows, ended = [], [], []
         self.order = []         # (what is stopped and recorded at the end)
+        self.modes = []         # (each server's --cache-areas)
 
         def wait_for_game(proc, server):
             if session is not None:
@@ -1971,7 +1972,8 @@ class RunFlagTest(unittest.TestCase):
             launcher.gameinstall.Install(game_root, "steam", "steam"), "native", os.path.dirname(self.user), mode,
             mode, self.exe)
         args = argparse.Namespace(user_dir=self.user, build="native", keep_mod=keep_mod, game_dir=None,
-                                  no_game=no_game, extra=[], cache_dir=None, clear_cache=False, no_gcpatch=True,
+                                  no_game=no_game, cache_areas=cache_areas, extra=[], cache_dir=None,
+                                  clear_cache=False, no_gcpatch=True,
                                   gfx="", gpu="off", no_update_check=True, no_beammp=True)
         server = mock.Mock()
         server.poll.return_value = None
@@ -2009,8 +2011,11 @@ class RunFlagTest(unittest.TestCase):
             p("cache_dir_arg", return_value=None)
             p("server_port_busy", return_value=False)
             p("data_dir", return_value=self._d.name)
-            p("start_server", return_value=server)
+            p("start_server", side_effect=lambda *a, **k: self.modes.append(os.environ.get("BNGEARTH_CACHE_AREAS")) or server)
             p("wait_server_ready", return_value=True)
+            p("follow_areas", side_effect=lambda s: self.order.append("areas") or True)
+            p("held_areas", return_value=["Harbour"] if held else [])
+            p("offer_held", return_value=held)
             p("beammp_up", return_value=beammp)
             p("wait_for_game", side_effect=wait_for_game)
             p("stop_server", side_effect=lambda s: self.order.append("server"))
@@ -2170,6 +2175,26 @@ class RunFlagTest(unittest.TestCase):
                          ("update re-entry", {"update": True})):
             with self.subTest(name):
                 self.assertEqual(self.run_launcher(**kw), ([], [], []))
+
+    def test_cache_areas(self):
+        for mode in ("full", "half"):
+            self.assertEqual(self.run_launcher(cache_areas=mode), ([], [], []), "no game, no BeamMP")
+            self.assertEqual((self.modes, self.order), ([mode], ["areas", "server"]))
+        self.run_launcher()
+        self.assertEqual((self.modes, self.order[0]), ([None], "server"), "the next start: a server as ever")
+
+    def test_held_areas_after_the_game(self):
+        self.run_launcher(held="half")
+        self.assertEqual(self.modes, [None, "held:half"])
+        self.assertEqual(self.order[0], "server", "the game's server is stopped first")
+        self.assertEqual(self.order[-2:], ["areas", "server"])
+        self.assertNotIn("BNGEARTH_CACHE_AREAS", os.environ)
+        with mock.patch.object(launcher, "own_window", return_value=True), mock.patch.object(launcher, "pause") as p:
+            self.run_launcher(held="full")
+            self.run_launcher(cache_areas="full")
+        self.assertEqual(p.call_count, 2, "a window of our own stays until its lines are read")
+        self.run_launcher(held="full", closed=False)
+        self.assertEqual(self.modes, [None], "the server ended, not the game: nothing is made")
 
     def test_beammp_start(self):
         # (own pass r13: BeamMP's launcher runs with --no-launch beside the game; the game itself is still the

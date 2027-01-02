@@ -103,10 +103,18 @@ def wait_for(cond, timeout=10.0):
     return False
 
 
+def areas_ended():
+    """The areas' threads are gone (Windows cannot remove a folder a thread still writes into)."""
+    for t in threading.enumerate():
+        if t.name.startswith(("areas", "presave")) and t is not threading.current_thread():
+            t.join(10)
+
+
 class AreasTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(areas_ended)         # (after the areas are closed, before the folder goes)
         import revisit
         import roadz            # (a Server sets both for the process: put back, the later tests' own)
         self.addCleanup(setattr, roadz, "PROVIDER", roadz.PROVIDER)
@@ -262,6 +270,96 @@ class AreasTest(unittest.TestCase):
         self.assertTrue(b.command(aid, "resume"))
         self.assertEqual(b.areas[0]["failedPasses"], 0, "Resume: new tries")
         self.assertEqual(b.message()["areas"][0]["msg"], "")
+
+    def test_unavailable_items_are_asked_again_when_the_player_asks(self):
+        """Not at a server's start, nor in the run a held area gets when the game closes: it is done, else every close
+        would start another run. Once more in a run the player starts, and after an update."""
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+        import launcher
+        s, tries, stamp = StubServer(), [], ["v"]
+        s.fast_precache = lambda on: None
+        bad = next(st[1:] for st in areas.Areas(self.tmp.name, s).steps(BOX) if st[0] == "dem")
+        real = s.dem.predownload
+
+        def predownload(*k):
+            if k == bad:
+                tries.append(k)
+                raise OSError("404 from every host")
+            return real(*k)
+        s.dem.predownload = predownload
+
+        def run(asked=None):
+            """A server's start, with the game (None) or without; until the areas are looked at and nothing is left."""
+            n = len(tries)
+            a, _ = self.make(server=s)
+            if asked is not None:
+                a.only = mock.Mock(asked=asked, may_start=lambda: True, take=lambda x: None)
+            a.start()
+
+            def over():
+                with a.lock:
+                    x = a.areas[0]
+                    return x.get("_checked") if x["complete"] else a.waits(x)
+            self.assertTrue(wait_for(over), a.areas[0])
+            a.close()
+            return len(tries) - n
+        with mock.patch.object(areas, "PASS_RETRY_S", 0.0), \
+                mock.patch.object(areas.Areas, "validity", lambda self, a: stamp[0]):
+            self.make(server=s)[0].add(*BOX, name="Held", hold=True)
+            self.assertEqual(run(), 0)
+            self.assertEqual(launcher.held_areas(self.tmp.name), ["Held"])
+            self.assertEqual(run(asked=False), areas.MAX_FAILED_PASSES)
+            for _ in range(2):
+                self.assertEqual(run(), 0)
+                self.assertEqual(launcher.held_areas(self.tmp.name), [], "no run at the next close")
+                self.assertEqual(run(asked=False), 0)
+            self.assertEqual(run(asked=True), 1)
+            stamp[0] = "w"              # (an update)
+            run()
+            self.assertEqual(launcher.held_areas(self.tmp.name), ["Held"])
+            self.assertEqual(run(asked=False), areas.MAX_FAILED_PASSES)
+            self.assertEqual(launcher.held_areas(self.tmp.name), [])
+            s.dem.predownload = real
+            run(asked=True)
+        self.assertEqual(self.make(server=s)[0].message()["areas"][0]["msg"], "", "had now: the note is gone")
+
+    def test_archive_blocks_pinned_by_one_thread(self):
+        """os.replace as Windows does it: refused while another thread is at the file. Every step of a fast pass goes well
+        and every block is pinned."""
+        import decisions
+        s = StubServer()
+        s.cache_dir, s.grading = self.tmp.name, True
+        s.mapdata.versions = lambda: {"v": 1}
+        s.fast_precache = lambda on: None
+        replace, busy, refused = os.replace, threading.Lock(), [2]
+
+        def windows(a, b):
+            if os.path.basename(b) != decisions.PINS:
+                return replace(a, b)
+            if refused[0] or not busy.acquire(blocking=False):
+                refused[0] = max(0, refused[0] - 1)
+                raise PermissionError(13, "Access is denied", b)
+            try:
+                time.sleep(0.002)
+                replace(a, b)
+            finally:
+                busy.release()
+        box = (39.0, -76.9, 39.4, -76.3)
+        with mock.patch.object(os, "replace", windows), mock.patch.object(areas, "PIN_WAIT_S", 0.001), \
+                mock.patch.object(decisions, "enabled", return_value=True), \
+                mock.patch.object(decisions, "vkey", return_value=("vk", b"")), \
+                mock.patch.object(decisions, "region_block_present", return_value=False), \
+                mock.patch.object(decisions.Store, "manifest", return_value=None):
+            a, _ = self.make(server=s)
+            blocks = [st[2:4] for st in a.steps(box) if st[0] == "dec"]
+            self.assertGreater(len(blocks), 20)
+            a.start()
+            self.addCleanup(a.close)
+            a.add(*box, fast=True)
+            self.assertTrue(wait_for(lambda: a.areas[0]["complete"], 60), a.areas[0])
+        self.assertEqual((a.areas[0]["failedPasses"], a.areas[0]["unavailable"]), (0, 0))
+        with open(os.path.join(self.tmp.name, decisions.SUBDIR, decisions.PINS), encoding="utf-8") as f:
+            self.assertEqual({tuple(r[:2]) for r in json.load(f)["vk"]}, set(blocks))
 
     def test_refused_requests_wait_and_budgets_wait_for_tomorrow(self):
         s = StubServer()
