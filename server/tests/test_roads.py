@@ -2712,22 +2712,41 @@ class TunnelReachTest(unittest.TestCase):
         self.assertAlmostEqual(ends(1.0, 0.5), 0.5 + past, places=1)
         self.assertAlmostEqual(ends(1.0, 0.5, 3.0), ends(1.0, 3.0, 0.5), places=3)
         self.assertGreaterEqual(ends(1.0, 0.5, 3.0), 3.0 + past - 0.05)
+        # (past three, one after the other: farther than SKEW_MAX_M)
+        self.assertAlmostEqual(ends(1.0, 2.0, 14.0, 26.0), 26.0 + past, places=1)
+        self.assertGreater(25.0 + past, roads.SKEW_MAX_M)
         # (a service road's, one car wide: as mapped. One that went on took the street behind it up 1.7 m, a ledge)
         self.assertAlmostEqual(ends(1.0, 2.0, cls="service"), 1.0, places=1)
 
     def test_a_bridge_past_a_tunnel_ends_with_both_corners_clear(self):
         """Its road turns along the tunnel just past it: the end of a straight road's reach left one corner over the cutting, a
         hole between deck and road, 7 m over the lanes (a dense city centre)."""
-        line = np.array([(-200.0, 0.0), (8.0, 0.0), (108.0, 100.0)])
-        f = features([line.tolist(), [(2.0, -100.0), (2.0, 100.0)]], ["secondary"] * 2,
-                     flags=[(0, "is_bridge", 0.4, 201.0 / (208.0 + 100.0 * 2 ** 0.5)), (1, "is_tunnel", 0.42, 0.58)])
-        spec, tube = roads.road_specs(f)
-        b = [r for r in roads.level_ranges(f, 0) if r[2] == "bridge"][0][1] * (208.0 + 100.0 * 2 ** 0.5) - 208.0
-        self.assertGreater(b, 0.0)
-        corner = 8.0 + (b - spec.width / 2) * 0.5 ** 0.5        # (the near one's x)
-        clear = corner - 2.0 - tube.width / 2
-        self.assertGreater(clear, roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M / 2 - 0.1)
-        self.assertLess(clear, roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M / 2 + 0.6)
+        def past(bend, turn, parted=None):
+            """(m the bridge, mapped to x = 1 over a tunnel at x = 2, goes on; how far its near corner stands from the lanes), on
+            a road that turns by turn degrees at x = bend (parted: in two features there)."""
+            c, s = np.cos(np.radians(turn)), np.sin(np.radians(turn))
+            full = [(-200.0, 0.0), (bend, 0.0), (bend + 150.0 * c, 150.0 * s)]
+            lines = [full] if parted is None else [[full[0], (parted, 0.0)], [(parted, 0.0), *full[1 if parted < bend else 2:]]]
+            lens = [float(np.hypot(*np.diff(np.array(ln), axis=0).T).sum()) for ln in lines]
+            f = features([*lines, [(2.0, -100.0), (2.0, 100.0)]], ["secondary"] * (len(lines) + 1),
+                         flags=[(0, "is_bridge", 0.2, 201.0 / lens[0]), (len(lines), "is_tunnel", 0.42, 0.58)])
+            far = sum(r[1] * lens[i] - (201.0 if i == 0 else 0.0) for i in range(len(lines)) for r in roads.level_ranges(f, i)
+                      if r[2] == "bridge")
+            spec, tube = roads.road_specs(f)[0], roads.road_specs(f)[-1]
+            t = 1.0 + far - bend
+            x = 1.0 + far if t <= 0 else bend + t * c - spec.width / 2 * s
+            return far, x - 2.0 - tube.width / 2
+        want = roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M / 2
+        straight = past(200.0, 0.0)[0]
+        far, clear = past(8.0, 45.0)
+        self.assertGreater(far, straight + 1.0)
+        self.assertTrue(want - 0.1 < clear < want + 0.6, clear)
+        # (the same where the map parts the road at the bend, or before it)
+        for at in (3.0, 8.0):
+            self.assertAlmostEqual(past(8.0, 45.0, at)[0], far, places=1)
+        # (a road that runs along the tunnel from there never gets its bridge clear of it: no 20 m more for nothing)
+        for bend in (6.0, 9.0, 13.0):
+            self.assertAlmostEqual(past(bend, 90.0)[0], straight, places=1)
 
     def test_a_bridge_ending_over_a_joined_or_deep_tunnel_ends_as_mapped(self):
         """Tunnels mapped as features of their own: an underpass between its open approaches is passed as the same one in one

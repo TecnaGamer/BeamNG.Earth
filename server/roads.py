@@ -1577,7 +1577,7 @@ def _cell_ranges_claimed(feats, st, tried, load_only):
 SKEW_ON = os.environ.get("BNE_SKEW_DECKS", "on") != "off"
 SKEW_MARGIN_M = 1.5         # m past the lower road's carriageway edge kept level (its shoulder)
 SKEW_SLOPE_M = 6.0          # m for the abutment's slope up to the upper road, under the deck
-SKEW_MAX_M = 30.0           # m a bridge range grows at most at each end
+SKEW_MAX_M = 30.0           # m a bridge range grows at most at each end (past an underpass it ends over, 40: levelrules PAST_MAX_M)
 SKEW_MIN_SIN = dmath.sin(math.radians(20.0))    # flatter crossings are taken as this (the reach would run away)
 
 
@@ -2518,8 +2518,8 @@ END_REACH_MARGIN_M = 2.5    # (the cutting's slope: at 1.5 m a notch of 1.2 m st
 # service road's junction, which leaves at 18 degrees: the bridge went on the whole 30 m, over a motorway embankment that
 # road's grading then cut 6 m down).
 END_NODE_M = 0.75
-END_NEAR_M = 60.0           # m: a bridge's end in another cell this near is as that cell finds it (twice SKEW_MAX_M: what is
-# built in this cell reads no copy's end farther off). Every end asked for loads that cell: at 500 m a 20 km viaduct
+END_NEAR_M = 70.0           # m: a bridge's end in another cell this near is as that cell finds it (the most it grows, 40 m past
+# an underpass, and SKEW_MAX_M: what is built in this cell reads no copy's end farther off). Every end asked for loads that cell: at 500 m a 20 km viaduct
 # was followed from cell to cell (#1371: 421 cell loads for 203, 408 s for 129)
 END_HOME_M = 500.0          # m, of a road whose home cell this is (_home_cells): its whole deck is drawn from this copy.
 # Ended as the map has it, the deck of the 9th Street Bridge in Pittsburgh lay 3.7 m short of the ground, which the cell

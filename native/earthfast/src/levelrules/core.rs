@@ -45,6 +45,9 @@ const PORTAL_NEAR_M: f64 = 20.0;
 /// m a bridge goes on so at most: past two tunnels side by side, and its corners clear of the second (at Porte Maillot 34 m: at
 /// Prm.skew_max, 30 m, one corner hung over the lanes)
 const PAST_MAX_M: f64 = 40.0;
+/// Sine of the least angle (30 degrees) at which the road leaves a tunnel passed for the bridge to go on until its corners are
+/// clear of it
+const AWAY_SIN: f64 = 0.5;
 /// m: a bridge narrower than this, one car wide (a service road's), ends where the map ends it (Layer::past_tunnels). (One at
 /// Porte Maillot gained nothing by going on, and took the street behind it up 1.7 m, a ledge at the next bridge's end)
 const ONE_CAR_M: f64 = 4.5;
@@ -638,7 +641,7 @@ impl<'a> Layer<'a> {
     /// arc at, when it ends over the lanes of a tunnel within PORTAL_NEAR_M of one of the tunnel's portals: to the far side
     /// of it, and of the next one it then ends over, PAST_MAX_M at most; else 0. There is no wall for a bridge to end on
     /// in a tunnel's lanes: where such a tunnel lies open (the lidar has no roof over it) the street behind the bridge stood
-    /// on a mound in it, 8 m high. The road goes on straight past its own end. Not over a tunnel that the road is joined to
+    /// on a mound in it, 8 m high. Past its own end the road goes on as the one joined to it (goes_on). Not over a tunnel that the road is joined to
     /// there (one map point: they are at one height), nor one that runs along it (under Prm.skew_min_sin).
     #[allow(clippy::too_many_arguments)]
     fn past_tunnels(&self, i: usize, m: &[P], end: usize, at: f64, o: P, kx: f64, ky: f64, up_w: f64) -> f64 {
@@ -646,7 +649,7 @@ impl<'a> Layer<'a> {
             return 0.0;
         }
         let p = self.prm;
-        // (the road from skew_max before the bridge's end outward, to skew_max and a lane's width past its own)
+        // (the road from PAST_MAX_M before the bridge's end outward, to PAST_MAX_M and the bridge's width past its own)
         let whole: Vec<P> = if end == 1 { m.to_vec() } else { m.iter().rev().copied().collect() };
         let s = arcs(&whole);
         let l = s[s.len() - 1];
@@ -656,10 +659,13 @@ impl<'a> Layer<'a> {
         let mut line = vec![interp2(from - back, &s, &xs, &ys)];
         line.extend((0..whole.len()).filter(|&v| s[v] > from - back + 1e-6).map(|v| whole[v]));
         let n = whole.len();
-        let d = [whole[n - 1][0] - whole[n - 2][0], whole[n - 1][1] - whole[n - 2][1]];
-        let dl = pmax(d[0].dhypot(d[1]), 1e-9);
         let long = PAST_MAX_M + up_w;
-        line.push([whole[n - 1][0] + d[0] / dl * long, whole[n - 1][1] + d[1] / dl * long]);
+        if s[n - 1] - from < long {
+            line.extend(self.goes_on(i, whole[n - 2], whole[n - 1], o, kx, ky));
+        }
+        let (a, b) = (line[line.len() - 2], line[line.len() - 1]);
+        let dl = pmax((b[0] - a[0]).dhypot(b[1] - a[1]), 1e-9);
+        line.push([b[0] + (b[0] - a[0]) / dl * long, b[1] + (b[1] - a[1]) / dl * long]);
         let start = interp2(from, &s, &xs, &ys);
         let pad = [(long + 1.0) / kx, (long + 1.0) / ky];
         let c = [start[0] / kx + o[0], start[1] / ky + o[1]];
@@ -740,7 +746,8 @@ impl<'a> Layer<'a> {
                 }
             }
             // (that is for a straight road: where it turns past the tunnel, on until both corners of its end stand clear of
-            // the cutting too. One had a corner 7 m over the lanes, a hole between deck and road)
+            // the cuttings passed too. One had a corner 7 m over the lanes, a hole between deck and road. Only as far as
+            // that takes it away from them: along a road beside the underpass the bridge went on 20 m for nothing)
             let clear = p.skew_margin + p.skew_slope / 2.0;
             passed.extend(on);
             while far > was && far < PAST_MAX_M {
@@ -748,7 +755,9 @@ impl<'a> Layer<'a> {
                 let d = [q[0] - r[0], q[1] - r[1]];
                 let u = up_w / 2.0 / pmax(d[0].dhypot(d[1]), 1e-9);
                 let corners = [[q[0] - d[1] * u, q[1] + d[0] * u], [q[0] + d[1] * u, q[1] - d[0] * u]];
-                if !passed.iter().any(|(half, tube)| seg_dist_min(&corners, tube) < half + clear) {
+                let next = interp2(back + far + 0.5, &sl, &lx, &ly);
+                if !passed.iter().any(|(half, tube)| seg_dist_min(&corners, tube) < half + clear
+                    && seg_dist_min(&[next], tube) - seg_dist_min(&[q], tube) >= 0.5 * AWAY_SIN) {
                     break;
                 }
                 far += 0.5;
@@ -756,6 +765,32 @@ impl<'a> Layer<'a> {
             far = pmin(PAST_MAX_M, far);
             tubes = rest;
         }
+    }
+
+    /// The points after b, its end, of the road that road i (its last stretch a to b, m from o) goes on as there: the drawn
+    /// road with an end at b that turns least, by less than a right angle; none where there is no such road.
+    fn goes_on(&self, i: usize, a: P, b: P, o: P, kx: f64, ky: f64) -> Vec<P> {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let c = [b[0] / kx + o[0], b[1] / ky + o[1]];
+        let (mut best, mut out) = (0.0f64, Vec::new());
+        for (j, bx) in self.boxes.iter().enumerate() {
+            if j == i || self.road.spec[j] == 0 || !(bx[0] <= c[0] + JOINT_M / kx && bx[2] >= c[0] - JOINT_M / kx
+                && bx[1] <= c[1] + JOINT_M / ky && bx[3] >= c[1] - JOINT_M / ky) {
+                continue;
+            }
+            for g in self.geo.rings(j).iter().filter(|g| g.len() > 1) {
+                let mut g = to_m(g, o, kx, ky);
+                for _ in 0..2 {
+                    let u = [g[1][0] - g[0][0], g[1][1] - g[0][1]];
+                    let cos = (d[0] * u[0] + d[1] * u[1]) / pmax(d[0].dhypot(d[1]) * u[0].dhypot(u[1]), 1e-9);
+                    if (g[0][0] - b[0]).dhypot(g[0][1] - b[1]) <= JOINT_M && cos > best {
+                        (best, out) = (cos, g[1..].to_vec());
+                    }
+                    g.reverse();
+                }
+            }
+        }
+        out
     }
 
     /// m from tunnel j's end (its last point, else its first) to the next portal, on through the tunnels that the map joins
