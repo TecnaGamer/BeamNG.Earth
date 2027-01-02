@@ -33,6 +33,8 @@ DEFAULT_ON = ("roadSigns", "expDropRails", "expCliffWalls", "expWinter", "expWet
 DEFAULT_ENV = {"BNE_ROADSIGNS": "on", "BNE_DROP_RAILS": "on", "BNE_CLIFF_WALLS": "on", "BNE_WINTER": "on",
                "BNE_WET_ROADS": "on", "BNE_LEAF_CYCLE": "on", "BNE_LOCAL_WEATHER": "snowfield=om",
                "BNE_ROAD_STATE": "local"}
+# the switches a shared reader reads by name (drivefeat's df_settings, revisit.switch_on): no reader line of their own
+SHARED_READER = frozenset({"BNE_NODE_MARKINGS", "BNE_ROAD_ENDS", "BNE_CALMING", "BNE_3DMR_LOD"})
 WEATHER = ("expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow", "expLocalRoadState")
 WEATHER_ENV = {k: v for sid in WEATHER for k, v in BY_ID[sid].items()}
 NEEDS = {sid: needs for sid, _env, needs in experimental.FEATURES}
@@ -231,7 +233,7 @@ class ChoiceTest(unittest.TestCase):
         server = ROOT / "server"
         variables = sorted({k for f in experimental.FEATURES for k in f[1]})
         self.assertEqual(set(experimental.env_rules()), set(variables))
-        variables = [k for k in variables if k not in experimental.OWN_VARS]    # (OwnVarsTest: no reader line to read)
+        variables = [k for k in variables if k not in SHARED_READER]    # (SharedReaderTest: no reader line to read)
         derive = {     # (a reader line whose value is the raw text: the module's own test of it)
             ("snow.py", "_RAW"): lambda r, ns: r in ns["_YES"] or r in ns["PRESETS"],
             ("snowroad.py", "_W"): lambda r, ns: r in ("on", "1", "yes", "true", "real", "light", "heavy", "ice"),
@@ -318,7 +320,7 @@ class ChoiceTest(unittest.TestCase):
     def test_every_variable_is_read_by_the_server(self):
         src = "".join(Path(p).read_text(encoding="utf-8", errors="replace")
                       for p in glob.glob(str(SERVER / "*.py")) if not p.endswith("experimental.py"))
-        for k in sorted(set(ALL_VARS) - experimental.OWN_VARS):     # (OwnVarsTest has those)
+        for k in sorted(set(ALL_VARS) - SHARED_READER):     # (SharedReaderTest has those)
             self.assertRegex(src, r"environ\.get\(\s*['\"]" + re.escape(k) + r"['\"]", k)
 
     def test_the_mod_has_each_setting_off_by_default(self):
@@ -342,34 +344,33 @@ class ChoiceTest(unittest.TestCase):
         self.assertEqual(srvrestart.GROUND_SOURCE_SINCE, 4)
 
 
-class OwnVarsTest(unittest.TestCase):
-    """The switches experimental.py reads itself (OWN_VARS): the mapped road features and the models' detail levels."""
+class SharedReaderTest(unittest.TestCase):
+    """The switches of SHARED_READER: the mapped road features and the models' detail levels (native since 751)."""
     WANT = {"expNodeMarkings": "BNE_NODE_MARKINGS", "expRoadEnds": "BNE_ROAD_ENDS", "expCalming": "BNE_CALMING",
             "expModelLod": "BNE_3DMR_LOD"}
     PROBES = (None, "", "on", "ON", " on ", "1", "true", "True", "yes", "off", "0", "false", "no", "2", "x")
 
     def test_the_rows(self):
-        self.assertEqual({sid: env for sid, env, _n in experimental.OWN}, {s: {k: "on"} for s, k in self.WANT.items()})
-        self.assertEqual(experimental.FEATURES[-len(experimental.OWN):], experimental.OWN, "last: the ids in page order")
-        for sid, env, needs in experimental.OWN:
+        rows = experimental.FEATURES[-len(self.WANT):]
+        self.assertEqual({sid: env for sid, env, _n in rows}, {s: {k: "on"} for s, k in self.WANT.items()})
+        self.assertEqual(SHARED_READER, set(self.WANT.values()))
+        for sid, _env, needs in rows:
             self.assertIsNone(needs)
             self.assertNotIn(sid, experimental.DEFAULT_ON)
             self.assertNotIn(sid, experimental.SINCE_VERSION)
             self.assertNotIn(sid, experimental.NEEDS.values())
-        self.assertEqual(experimental.OWN_VARS, {k for _s, env, _n in experimental.OWN for k in env})
 
     def test_off_is_as_without_them(self):
-        native = experimental._rules()
         for d in ({}, {"version": 5}, {"version": 5, "expPitches": True}):
             for off in ({}, {sid: False for sid in self.WANT}, {sid: "yes" for sid in self.WANT}):
                 with self.subTest(d=d, off=off):
                     f = {**d, **off}
-                    a = (experimental.DEFAULT_ON_SINCE, experimental.SINCE_VERSION)
-                    self.assertEqual(experimental.env_for(f), native.settings(d, *a, True))
-                    self.assertEqual(experimental.chosen(f), native.chosen(d, *a))
+                    self.assertEqual(experimental.env_for(f), experimental.env_for(d))
+                    self.assertEqual(experimental.chosen(f), experimental.chosen(d))
                     env, want = {"PATH": "x"}, {"PATH": "x"}
-                    self.assertEqual(experimental.apply(env, None, d=f), native.apply(want, d, *a))
+                    self.assertEqual(experimental.apply(env, None, d=f), experimental.apply(want, None, d=d))
                     self.assertEqual(env, want)
+                    self.assertFalse(SHARED_READER & set(env))
 
     def test_on_is_the_variable_on(self):
         for sid, k in self.WANT.items():

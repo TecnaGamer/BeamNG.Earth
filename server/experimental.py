@@ -115,13 +115,6 @@ FEATURES = (
     ("expModelLod", {"BNE_3DMR_LOD": "on"}, None),                        # threedmr.lod_enabled (PR #1640; road tile keys)
 )
 IDS = tuple(f[0] for f in FEATURES)
-# The variables read here and not by the native table (experiment/core.rs rule() refuses one it does not know, and a
-# player's built module is not remade for a setting). All have one grammar, revisit.switch_on's and drivefeat's
-# (df_settings). Their rows need no other setting, are off by default and come last in FEATURES, so the order of the
-# ids is the page's. tests/test_experimental.py holds all of this.
-OWN_VARS = frozenset({"BNE_NODE_MARKINGS", "BNE_ROAD_ENDS", "BNE_CALMING", "BNE_3DMR_LOD"})
-OWN = tuple(f for f in FEATURES if OWN_VARS.issuperset(f[1]))
-_OWN_ENV = {f[0]: f[1] for f in OWN}
 # A setting that counts only in a file of this version or newer (settings.lua M.VERSION): the Road signs switch was on
 # by default (and hidden) before version 3, its true then was the old default, not the player's choice
 SINCE_VERSION = {"roadSigns": 3}
@@ -178,14 +171,10 @@ def read_settings(user_dir):
 @cache
 def _rules():
     import fast
-    fast.require(726, "experimental settings")
+    fast.require(751, "experimental settings")      # (751: rule() knows the mapped driving features and BNE_3DMR_LOD)
     if getattr(fast._ef, "EXPERIMENT_ABI", None) != 1:
         raise fast.NativeMissing(f"experimental settings needs EXPERIMENT_ABI 1: {fast.REBUILD}")
-    return fast._ef.ExperimentRules(tuple(f for f in FEATURES if f not in OWN))
-
-
-def _own_on(environ, sid):
-    return all(env_on(environ, k) for k in _OWN_ENV[sid])
+    return fast._ef.ExperimentRules(FEATURES)
 
 
 def file_version(settings):
@@ -217,38 +206,28 @@ def effective(settings, sid):
 
 def settings_view(settings):
     """Effective saved values of every feature in page order."""
-    out = _rules().settings(settings, DEFAULT_ON_SINCE, SINCE_VERSION, False)
-    out.update((sid, value(settings, sid)) for sid in _OWN_ENV)
-    return out
+    return _rules().settings(settings, DEFAULT_ON_SINCE, SINCE_VERSION, False)
 
 
 def chosen(settings):
-    return _rules().chosen(settings, DEFAULT_ON_SINCE, SINCE_VERSION) + [s for s in _OWN_ENV if value(settings, s)]
+    return _rules().chosen(settings, DEFAULT_ON_SINCE, SINCE_VERSION)
 
 
 def env_for(settings):
-    out = _rules().settings(settings, DEFAULT_ON_SINCE, SINCE_VERSION, True)
-    for sid, env in _OWN_ENV.items():
-        if value(settings, sid):
-            out.update(env)
-    return out
+    return _rules().settings(settings, DEFAULT_ON_SINCE, SINCE_VERSION, True)
 
 
 def env_rules():
-    """{variable of FEATURES: whether environ has it on, by the variable's own reader} (experiment/core.rs rule(), OWN_VARS;
+    """{variable of FEATURES: whether environ has it on, by the variable's own reader} (experiment/core.rs rule();
     tests/test_experimental.py)."""
     return {key: env_on for _, fields, _ in FEATURES for key in fields}
 
 
 def env_on(environ, k):
-    if k in OWN_VARS:
-        return str(environ.get(k) or "").strip().lower() in ("on", "1", "true", "yes")
     return _rules().env_on(environ, k)
 
 
 def env_value(environ, sid):
-    if sid in _OWN_ENV:
-        return _own_on(environ, sid)
     return _rules().env_value(environ, sid, False)
 
 
@@ -260,26 +239,17 @@ GATES = {"expLocalRoadState": _road_state_eligible}
 
 
 def env_effective(environ, sid):
-    if sid in _OWN_ENV:
-        return _own_on(environ, sid)
     return _rules().env_value(environ, sid, True)
 
 
 def env_view(environ):
     """In-force values, including runtime gates and parent dependencies."""
-    out = _rules().env_view(environ)
-    out.update((sid, _own_on(environ, sid)) for sid in _OWN_ENV)
-    return out
+    return _rules().env_view(environ)
 
 
 def fixed(settings, env, base):
     """Settings the page cannot change due to manual overrides and gates."""
-    ids = _rules().fixed(env, base, settings, DEFAULT_ON_SINCE, SINCE_VERSION)
-    for sid, own in _OWN_ENV.items():
-        on = value(settings, sid)
-        if any(base.get(k) or env.get(k) != (v if on else None) for k, v in own.items()):
-            ids.append(sid)
-    return ids
+    return _rules().fixed(env, base, settings, DEFAULT_ON_SINCE, SINCE_VERSION)
 
 
 def default_env():
@@ -310,11 +280,4 @@ def apply(environ, user_dir, d=None):
 
 
 def _apply(environ, d):
-    ids = _rules().apply(environ, d, DEFAULT_ON_SINCE, SINCE_VERSION)
-    for sid, own in _OWN_ENV.items():
-        if value(d, sid):
-            for k, v in own.items():
-                environ.setdefault(k, v)
-            if _own_on(environ, sid):
-                ids.append(sid)
-    return ids
+    return _rules().apply(environ, d, DEFAULT_ON_SINCE, SINCE_VERSION)
