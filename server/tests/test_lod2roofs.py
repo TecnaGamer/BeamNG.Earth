@@ -20,10 +20,11 @@ import pagesdata  # noqa: E402
 LAT, LON = 50.9, 9.1
 BUILT = "2026-12-01"
 MANIFEST = ('{"built": "%s"}' % BUILT).encode()     # (a revision's manifest on the site: its build)
-# Every country switched to the new shards: what these tests are about. Today's countries (rev 1): TodaysFoldersTest
+# Every country switched to the new shards: what these tests are about. Countries still on rev 1: TodaysFoldersTest
 # and test_lod2roofs_today.py.
 NEW = tuple(c._replace(rev=lr.BUILD_REV) for c in lr.SOURCES)
-TODAY = lr.SOURCES
+TODAY = tuple(c._replace(rev=1) for c in lr.SOURCES)
+REAL = lr.SOURCES
 
 
 def shard(rows, ridge=True):
@@ -652,15 +653,28 @@ class TodaysFoldersTest(unittest.TestCase):
 
     def setUp(self):
         pagesdata.session_reset()
+        p = mock.patch.object(lr, "SOURCES", TODAY)
+        p.start()
+        self.addCleanup(p.stop)
 
     def one_new(self, key="de"):
         p = mock.patch.object(lr, "SOURCES", tuple(c._replace(rev=lr.BUILD_REV) if c.key == key else c for c in TODAY))
         p.start()
         self.addCleanup(p.stop)
 
-    def test_no_country_is_switched_yet(self):
-        """The new shards are not published: a country's rev is raised only after they are (lod2roofs.SOURCES)."""
-        self.assertEqual({c.key: c.rev for c in lr.SOURCES}, {"de": 1, "ch": 1, "ee": 1, "wien": 1})
+    def test_only_germany_is_switched(self):
+        """A country's rev is raised only after its new shards are published (lod2roofs.SOURCES)."""
+        self.assertEqual({c.key: c.rev for c in REAL}, {"de": 3, "ch": 1, "ee": 1, "wien": 1})
+
+    def test_what_germany_asks_the_site_for(self):
+        """Its revision's manifest on Pages, then the shard at the address that manifest names."""
+        data = "https://tiles.example/data/lod2/r3/2026_12_01-0123456789ab"
+        f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 40)]),
+                    manifest=('{"built": "%s", "data": "%s"}' % (BUILT, data)).encode())
+        x, y = lr.tile_of(LAT, LON)
+        with mock.patch.object(lr, "SOURCES", REAL):
+            self.assertIsNotNone(lr.Source(None, f).tile(geodesy.EnuFrame(LAT, LON), -200, -200, 200, 200))
+        self.assertEqual(f.urls, [f"{pagesdata.PAGES}/lod2/r3/manifest.json", f"{data}/{x}/{y}.npz"])
 
     def test_only_a_switched_country_names_a_build(self):
         from types import SimpleNamespace

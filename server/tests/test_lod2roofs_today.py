@@ -1,6 +1,7 @@
-"""The measured roofs of a country whose new shards (lod2roofs.BUILD_REV) are not switched on: exactly what the code
+"""The measured roofs of countries whose new shards (lod2roofs.BUILD_REV) are not switched on: exactly what the code
 before PRs #1577 and #1578 read, kept, asked for and drew. The digests below were made by that code (dev b122d9cae,
-2026-12-27) running this very file; a change of them while every Country.rev is 1 is a change of today's roofs.
+2026-12-27) running this very file, with every Country.rev 1 (Germany's too, which reads r3 since 2027-01: set back to 1
+here); a change of them is a change of the roofs of the countries still on rev 1.
 ROOFS moved on purpose on 2027-01-01 (cf76ef24 before): of the 812 entries the 85 with a measured rise but no shape
 (roof_survey) and the 15 flat roofs of several levels (LEVELS_M) changed, none else."""
 import hashlib
@@ -11,6 +12,7 @@ import random
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -109,7 +111,8 @@ def digest(v):
 
 class TodayTest(unittest.TestCase):
     def test_roofs_requests_and_files_are_todays(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+                lr, "SOURCES", tuple(c._replace(rev=1) for c in lr.SOURCES)):
             out, urls, kept = drawn(d)
         got = [o for o in out if o[1] is not None and (o[3].get("roof_shape") or o[3]["height"] != 7.5)]
         self.assertGreater(len(got), 500)           # (the scene has roofs to compare)
