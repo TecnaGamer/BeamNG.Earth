@@ -49,6 +49,9 @@ LEVEL = 1                       # zstd level of a record
 PACK_BYTES = 32 << 20           # a pack this big is closed and the next one started
 SMALL_BYTES = 8 << 20           # earlier runs' packs smaller than this are merged at the server's start ...
 MERGE_MIN = 3                   # ... when there are at least this many of them
+KEEP_MIN_BYTES = 256 << 10      # adaptive: avoid copying substantial packs just to reduce the file count
+KEEP_SMALL = 16                 # at most this many idle pairs outside the usual merge
+KEEP_PACK_LIMIT = 64            # resume normal merging when there are already many open pack files
 REFRESH_S = 0.02                # a missing key looks at the other processes' new entries at most this often
 PROMOTE_FROM = 0.6              # an item read from the oldest packs is copied forward when the next prune would ...
 PROMOTE_MIN = 0.5               # ... reach that pack (cut to LOW_WATER) or once the packs are over this of the cap
@@ -733,7 +736,13 @@ def copy_out(cache_dir, name, ents, keep):
         return 0, 0
     n = b = 0
     lock = threading.Lock()
+    # Multiple appends of a key can also be in the same pack. Read those
+    # newest first. An unreadable or corrupt copy leaves the key pending.
     try:
+        newest_only = len(keep) < len(ents) and os.environ.get("BNGE_CIP_ADAPTIVE") == "1"
+        if newest_only:
+            keep = set(keep)
+            ents = reversed(ents)
         for k, tag, codec, off, size, raw_n, crc in ents:
             if k not in keep:
                 continue
@@ -745,6 +754,10 @@ def copy_out(cache_dir, name, ents, keep):
                 continue
             st._append(tag, k, codec, stored, raw_n, crc)
             n, b = n + 1, b + REC.size + size + ENT.size
+            if newest_only:
+                keep.remove(k)
+                if not keep:
+                    break
     finally:
         os.close(fd)
     return n, b
@@ -969,6 +982,13 @@ def _merge_small(cache_dir, idle_packs, gone):
         return 0
     small_names = {n for _m, n in small}
     packs, _orphans = list_packs(cache_dir)
+    # The cap and pinned-item prune have already run. Leave the largest useful
+    # packs alone when possible, without changing the order of duplicate keys.
+    # The file budget includes active packs (two handles per pair per reader).
+    retain = set()
+    if os.environ.get("BNGE_CIP_ADAPTIVE") == "1" and len(packs) < KEEP_PACK_LIMIT:
+        candidates = sorted(((s, n) for n, s, _ in idle_packs if KEEP_MIN_BYTES <= s < SMALL_BYTES), reverse=True)
+        retain = {n for _, n in candidates[:KEEP_SMALL]}
     newer = {}                  # key20 -> the newest mtime of a pack (not merged) holding it
     for n, _s, m in packs:
         if n in small_names or n in gone:
@@ -981,6 +1001,11 @@ def _merge_small(cache_dir, idle_packs, gone):
     for m, n in reversed(small):        # (newest first: an item kept twice is taken from its latest pack)
         ents = entries_of(cache_dir, n)
         keep = {e[0] for e in ents if e[0] not in done and newer.get(e[0], -1.0) <= m}
+        if n in retain and keep and len(keep) == len(ents) and keep.isdisjoint(newer):
+            # Every record survives. Mark these keys so an older copy still
+            # drops out below, even if that pack was also a candidate.
+            done.update(keep)
+            continue
         try:
             copy_out(cache_dir, n, ents, keep)
         except OSError:

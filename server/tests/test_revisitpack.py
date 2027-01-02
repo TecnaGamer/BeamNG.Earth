@@ -285,6 +285,83 @@ class PackTest(unittest.TestCase):
         st = rp.store_for(self.cache)
         self.assertEqual([st.get("roads", f"own{i}") for i in range(4)], [b"o0", b"o1", b"o2", b"o3"])
 
+    def _idle_packs(self, records):
+        now = time.time()
+        for i, items in enumerate(records):
+            rp.reset()
+            with mock.patch.object(rp, "_START", 1000 + i):
+                for key, data in items:
+                    rp.store_for(self.cache).put("roads", key, data)
+        rp.reset()
+        names = self._packs_by_seq_all()
+        for i, name in enumerate(names):
+            self._age(name, now - 5000 + i)
+        return names
+
+    @mock.patch.dict(os.environ, BNGE_CIP_ADAPTIVE="1")
+    def test_adaptive_repeated_prune_does_not_rewrite_unique_packs(self):
+        data = os.urandom(rp.KEEP_MIN_BYTES)
+        names = self._idle_packs([[(str(i), data)] for i in range(4)])
+        with mock.patch.object(rp, "copy_out") as copy:
+            for _ in range(2):
+                self.assertEqual(rp.prune(self.cache, 1e9)[:2], (0, 0))
+                self.assertEqual(self._packs_by_seq_all(), names)
+            copy.assert_not_called()
+
+    @mock.patch.dict(os.environ, BNGE_CIP_ADAPTIVE="1")
+    def test_adaptive_keeps_unique_packs_and_drops_old_duplicates(self):
+        data = os.urandom(rp.KEEP_MIN_BYTES)
+        old, unique, latest = self._idle_packs([
+            [("shared", b"old"), ("only", data)],
+            [("unique", data)],
+            [("shared", data)]])
+        with mock.patch.object(rp, "copy_out", wraps=rp.copy_out) as copy:
+            self.assertEqual(rp.prune(self.cache, 1e9)[:2], (0, 1))
+            self.assertEqual([c.args[1] for c in copy.call_args_list], [old])
+        self.assertTrue({unique, latest}.issubset(self._packs_by_seq_all()))
+        rp.reset()
+        for key in ("shared", "only", "unique"):
+            self.assertEqual(rp.store_for(self.cache).get("roads", key), data)
+
+    @mock.patch.dict(os.environ, BNGE_CIP_ADAPTIVE="1")
+    def test_adaptive_copies_latest_valid_entry_once_within_a_pack(self):
+        first, _, _ = self._idle_packs([[("shared", b"old"), ("shared", b"new"),
+                                         ("recover", b"good"), ("recover", b"broken")],
+                                        [("x", b"x")], [("y", b"y")]])
+        entries = rp.entries_of(self.cache, first)
+        with open(os.path.join(self.packdir(), first + rp.PACK_SUFFIX), "r+b") as f:
+            f.seek(entries[-1][3] + rp.REC.size)
+            f.write(b"!")
+        self._age(first, time.time() - 5000)
+        self.assertEqual(rp.prune(self.cache, 1e9)[:2], (0, 3))
+        rp.reset()
+        merged, = self._packs_by_seq_all()
+        self.assertEqual(len(rp.entries_of(self.cache, merged)), 4)
+        st = rp.store_for(self.cache)
+        self.assertEqual(st.get("roads", "shared"), b"new")
+        self.assertEqual(st.get("roads", "recover"), b"good")
+
+    @mock.patch.dict(os.environ, BNGE_CIP_ADAPTIVE="1")
+    def test_adaptive_merge_is_bounded_and_cap_still_wins(self):
+        data = os.urandom(rp.KEEP_MIN_BYTES)
+        names = self._idle_packs([[(str(i), data)] for i in range(5)])
+        with mock.patch.object(rp, "KEEP_SMALL", 2):
+            self.assertEqual(rp.prune(self.cache, 1e9)[:2], (0, 3))
+        self.assertEqual(len(set(names).intersection(self._packs_by_seq_all())), 2)
+        rp.reset()
+        self.assertEqual(rp.prune(self.cache, 1, now=time.time() + 1000)[0], 3)
+        self.assertEqual(self._packs_by_seq_all(), [])
+
+    def test_merge_unchanged_without_adaptive_or_with_many_handles(self):
+        data = os.urandom(rp.KEEP_MIN_BYTES)
+        names = self._idle_packs([[(str(i), data)] for i in range(3)])
+        with mock.patch.dict(os.environ, BNGE_CIP_ADAPTIVE="1"), mock.patch.object(rp, "KEEP_PACK_LIMIT", 3):
+            self.assertEqual(rp.prune(self.cache, 1e9)[:2], (0, 3))
+        self.assertFalse(set(names).intersection(self._packs_by_seq_all()))
+        with mock.patch.dict(os.environ, BNGE_CIP_ADAPTIVE="0"):
+            self._idle_packs([[("x", data)], [("y", data)]])
+            self.assertEqual(rp.prune(self.cache, 1e9)[:2], (0, 3))
+
     def _packs_by_seq_all(self):
         packs, _ = rp.list_packs(self.cache)
         return sorted(p[0] for p in packs)

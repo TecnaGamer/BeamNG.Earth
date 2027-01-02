@@ -1149,3 +1149,9 @@ Use `python tools/worldlab check CAPTURE --only log` on each visit. WorldLab rep
 If the disk crosses the reserve, the cache can evict source files that an offline replay cannot download again. Keep that run as a low-space test. For the usual comparison, free space elsewhere, restore the same input set and restart the series from the first visit. Include room for WorldLab's own capture files on the same drive.
 
 For render comparisons, use `render --require-visible` with a camera at the actual route endpoint. Check the terrain alone as well as the whole scene. A pass verifies that the camera saw geometry. Compare the shared terrain samples, material indices and road surfaces separately.
+
+### Limiting startup writes on repeat visits
+
+The server normally merges three or more idle revisit packs below 8 MiB. That can copy tens of megabytes before a car moves, even when all the records are current. With `BNGE_CIP_ADAPTIVE=1`, the startup prune first applies the usual size limit and saved-area protection. It then considers leaving up to 16 of the largest small packs in place, starting at 256 KiB including their indexes. A pack qualifies when all its entries survive, each key occurs once in that pack and none of its keys overlap a pack outside the merge. Older copies in other merge candidates still drop out.
+
+Keeping more files costs directory lookups and up to two open handles per retained pack per reader. At 64 packs in the directory the usual merge runs. When copying out repeated entries from a single pack, adaptive mode takes the newest readable copy that passes the stored length and CRC checks. The disk reserve, record format and on-read checks are unchanged.
