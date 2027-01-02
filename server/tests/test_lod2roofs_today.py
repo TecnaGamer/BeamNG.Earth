@@ -1,6 +1,8 @@
 """The measured roofs of a country whose new shards (lod2roofs.BUILD_REV) are not switched on: exactly what the code
 before PRs #1577 and #1578 read, kept, asked for and drew. The digests below were made by that code (dev b122d9cae,
-2026-12-27) running this very file; a change of them while every Country.rev is 1 is a change of today's roofs."""
+2026-12-27) running this very file; a change of them while every Country.rev is 1 is a change of today's roofs.
+ROOFS moved on purpose on 2027-01-01 (cf76ef24 before): of the 812 entries the 85 with a measured rise but no shape
+(roof_survey) and the 15 flat roofs of several levels (LEVELS_M) changed, none else."""
 import hashlib
 import io
 import json
@@ -23,7 +25,7 @@ import pagesdata  # noqa: E402
 PLACES = {"muc": (48.137, 11.575), "zrh": (47.376, 8.541), "tll": (59.437, 24.753), "vie": (48.208, 16.372),
           "bsl": (47.561, 7.592), "par": (48.857, 2.352)}
 CODES = [0, 1000, 2100, 2200, 3100, 3100, 3100, 3200, 3300, 3400, 3500, 3700, 3900, 4000, 5000, 9999]
-ROOFS = "cf76ef242c0cbfd9670e83192a4dda0e57f5c6f4decdabd1bcfd55407f4c89a5"
+ROOFS = "ee8a6a13da70a468d41e8e03f379a205820e09546d31dd30a6b608079b152e84"
 REQUESTS = "26a57d7e0e80b30b2e48d5c56f4d1d3201409b6a7ed22ca0ad9119d1d5ccc46d"
 
 
