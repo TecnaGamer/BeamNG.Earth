@@ -1037,3 +1037,11 @@ RANGES=$(.venv/bin/python -c 'import json; print(json.load(open("ranges.json"))[
 ```
 
 Inspect `missing` and `errors` in ranges.json separately from grid and plan coverage. Only ordinary persistent results from the requested cells can enter the second run. An empty cell can have no ranges. A cell relying on temporary data must still take the normal retry path. The exporter rejects conflicting results under the same key.
+
+## Road plans outside the driving path
+
+With both `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_PLANS=1`, the speculative plan queue uses the two-kilometre radius around the car. The native planner still collects the physics block footprints along the predicted path, followed by the surrounding square. The server keeps every path cell, every listed bridge priority and every surrounding cell whose nearest edge or corner reaches the radius, using the same local latitude and longitude scales as the square. LiDAR prefetch still gets the original list. Direct requests, source validation, rendering distances and cache formats are unchanged.
+
+In Lower Manhattan a corner of the square reached 14/4825/6158. The recorded drive never needed a road plan there. Preparing it in the background cost 59.29 CPU seconds on the first visit and 49.99 on return. It was provisional both times. With the radius check the two drives skipped that work, and all 16 LiDAR cells still loaded. Steering toward the cell can bring it back into the queue. This change cannot make a missing source complete. A sudden turn toward a corner can leave less preparation time.
+
+To check a new route, compare WorldLab job traces for completed plan events, provisional source warnings, the first road and terrain times, and the number of delivered tiles. A shorter queue alone does not establish equivalent coverage. Compare final terrain heights, material indices, photos and shared road surfaces as well.
