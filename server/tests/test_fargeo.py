@@ -306,17 +306,22 @@ class LeftOutTest(unittest.TestCase):
 
     def drive(self, tr, conn, seconds, step=0.5, at=(0.0, 0.0), aid=1):
         """Poses every step s of the clock."""
-        from concurrent.futures import wait
-        loop = Loop()
         for _ in range(round(seconds / step)):
-            # (as in the server, whose loop takes a build in after the pass that started it, never during it)
+            # The real event loop finishes each tracker callback before the next
+            # pose. A completed Future can still be running its callbacks, and
+            # the tracker removes a key from building before recording failure.
+            loop = Loop()
             self.passed.clear()
             tr.on_pose(conn, aid, *at, loop, self.build, frame=self.frame)
+            finished = []
+            for f in loop.futs:
+                done = threading.Event()
+                f.add_done_callback(lambda _, event=done: event.set())
+                finished.append(done)
             self.passed.set()
-            wait(loop.futs)
-            end = time.monotonic() + 30.0       # (each taken in by the tracker: its own callback, on the worker's thread)
-            while tr.building and time.monotonic() < end:
-                time.sleep(0.0005)
+            for done in finished:
+                self.assertTrue(done.wait(30.0), "tracker completion callback timed out")
+            self.assertFalse(tr.building)
             self.now[0] += step
 
     def nearest(self, n, geo=True):
