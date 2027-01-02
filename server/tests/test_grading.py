@@ -380,8 +380,8 @@ class GradePointsTest(unittest.TestCase):
         # round its end at the mouth and from beside the cut, and the side ease took the street's two outer lanes a
         # third of the way down to it: up to 1.9 m for 38 m. Round a mouth a road a level up is on the tunnel's cover
         # or on top of the cutting's wall: no ease, within half of T_MAX of the mouth plan's core, fading out by T_MAX.
-        # (a street that turns over the tunnel at 50 degrees; one along the cut keeps its lanes without the flag too,
-        # test_a_street_along_a_cutting_keeps_its_lanes)
+        # (a street that turns over the tunnel at 50 degrees; one along the tunnel's own open ramp keeps its lanes without the
+        # flag too, test_a_street_along_a_cutting_keeps_its_lanes)
         z, y, plans = self.mouth_case(True, deg=50.0)
         was = self.mouth_case(False, deg=50.0)[0]
         lanes = (slice(0, 2), y <= 6.0)    # (left of the mouth, over no lane of the motorway)

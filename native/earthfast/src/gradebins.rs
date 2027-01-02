@@ -195,7 +195,7 @@ pub struct Pt {
     hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64, hlat: f64, hrh: f64,
     // (rank) the next deepest other road of that rank: how deep, its road, height, hyield and direction there (pass 1's
     // side ease turns from the one road to the other)
-    h2deep: f64, h2id: i64, h2z: f64, h2yield: f64, h2dx: f64, h2dy: f64, h2open: bool,
+    h2deep: f64, h2id: i64, h2z: f64, h2yield: f64, h2dx: f64, h2dy: f64, h2open: bool, h2ramp: bool,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL)
     hopen: bool,
     // how near a tunnel's mouth the point lies (TUNNEL_MOUTH): 1 within t_max / 2 of a mouth plan's core, 0 from t_max
@@ -234,7 +234,7 @@ impl Pt {
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             mdeep: 0.0, mz: f64::NAN, mid: -1, mleft: 0.0, cdx: 0.0, cdy: 0.0, hramp: false, keeps: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
-            h2deep: f64::INFINITY, h2id: -1, h2z: f64::NAN, h2yield: 0.0, h2dx: 0.0, h2dy: 0.0, h2open: false,
+            h2deep: f64::INFINITY, h2id: -1, h2z: f64::NAN, h2yield: 0.0, h2dx: 0.0, h2dy: 0.0, h2open: false, h2ramp: false,
             hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, mouth: 0.0, rampz: f64::NAN, ramprk: -1, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
             adeep: f64::INFINITY, aid: -1, ark: i64::MIN, ahz: f64::NAN, adx: 0.0, ady: 0.0,
             hd: f64::INFINITY, ad: f64::INFINITY, aend: f64::INFINITY, ends: [(-1, 0.0, false); ENDS_MAX], nends: 0,
@@ -244,7 +244,7 @@ impl Pt {
 
     /// Between the passes: a cutting's top raises the ground the blend starts from (sharp: any cut among the segments)
     #[inline(always)]
-    fn between(&mut self, sharp: bool) {
+    fn between(&mut self, p: &Prm, sharp: bool) {
         // (a tunnel's floor behind its mouth is no carriageway on the ground where a road lies over the tube: over_tube. Over
         // it in part, the point is either's in that measure: one of them whole was a step of 1.4 m in the lanes at 3.6 m)
         if self.mid >= 0 && (self.mdeep < self.cdeep || self.carz.is_nan()) {
@@ -259,7 +259,7 @@ impl Pt {
         // lies deeper in it)
         if self.hramp && self.hcar && self.carid >= 0 && self.carid != self.hid && self.carid != self.mid {
             let c = (self.cdx * self.hdx + self.cdy * self.hdy).abs();
-            self.keeps = over_tube(self.carz - self.hz) * smooth((c - 0.707) / (0.866 - 0.707));
+            self.keeps = over_tube(self.carz - self.hz) * smooth((c - 0.707) / (0.866 - 0.707)) * ramp_share(self, p);
         }
         // (the road the point is held to leads onto a bridge itself and its approach is the nearer part of it: held at
         // the approach's height. The approach's last metres are left out of the highest road's search, so the next piece
@@ -553,7 +553,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
             (st.h2deep, st.h2id) = (f64::INFINITY, -1);
         } else if st.hid != g.rid {
             (st.h2deep, st.h2id, st.h2z) = (st.hdeep, st.hid, st.hz);
-            (st.h2yield, st.h2dx, st.h2dy, st.h2open) = (st.hyield, st.hdx, st.hdy, st.hopen);
+            (st.h2yield, st.h2dx, st.h2dy, st.h2open, st.h2ramp) = (st.hyield, st.hdx, st.hdy, st.hopen, st.hramp);
         }
         st.hdeep = d - hs0;
         if g.rk > st.hrank || (st.hid != g.rid && g.rk == st.hrank) {
@@ -575,7 +575,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.hrh = q.rh;
     } else if g.rk >= 0 && !g.abut && !drop0 && g.rk == st.hrank && g.rid != st.hid && d - hs0 < p.rank_fade.min(st.h2deep) {
         (st.h2deep, st.h2id, st.h2z, st.h2yield) = (d - hs0, g.rid, target, rank_yield(d, hs0, q.rh, p));
-        (st.h2dx, st.h2dy, st.h2open) = (g.abx / g.len.max(1e-9), g.aby / g.len.max(1e-9), g.open);
+        (st.h2dx, st.h2dy, st.h2open, st.h2ramp) = (g.abx / g.len.max(1e-9), g.aby / g.len.max(1e-9), g.open, g.ramp);
     }
     // (past the other effects' reach only the rank's own: the rest of pass 0 changes nothing there, and running it
     // for the rank's wider reach cost ~10 % of a city block's grading)
@@ -643,6 +643,18 @@ fn note_side(st: &mut Pt, rid: i64, off: f64) {
     } else {
         st.side2 = st.side2.min(off);
     }
+}
+
+/// How far the point is beside hid, a tunnel's open section, alone: 0 where the road that goes on from it at its level, no such
+/// section, is as near (their joint), 1 where that road no longer reaches the point (Prm.rank_fade). A street along both keeps
+/// its lanes level beside the one and slopes down beside the other: switched at the joint, its edge had a step of 2 to 3 m.
+#[inline(always)]
+fn ramp_share(st: &Pt, p: &Prm) -> f64 {
+    if st.h2id < 0 || st.h2ramp || !(st.h2z - st.hz).is_finite() {
+        return 1.0;
+    }
+    let level = 1.0 - smooth((st.h2z - st.hz).abs() - 0.5);
+    1.0 - level * (1.0 - smooth((st.h2deep - st.hdeep) / (p.rank_fade - st.hdeep).max(1e-6)))
 }
 
 /// m the point lies past the painted edge of the nearest built road but the one of the highest rank there.
@@ -845,8 +857,8 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
             // (that one only where it crosses, from 45 degrees on, none within 30, and high enough for a tube under it,
             // TUBE_UNDER_M: one that runs along beside the trench, or lies lower, is no road over the tunnel, and the trench's
             // side under its edge fell away up to 1.9 m, Madrid's Plaza de Castilla. Malaga's ramp crosses at 48 degrees)
-            // (and a built road that runs along the open ramp of a covered tunnel (TUNNEL_RAMP), high enough over it for a tube,
-            // within 30 degrees, none from 45 degrees on, keeps its own painted lanes along the whole ramp, not only near the
+            // (and a built road that runs along the open ramp of a covered tunnel (TUNNEL_RAMP), in full where it is high enough over
+            // it for a tube and fading in from LANES_RISE_M less, within 30 degrees, none from 45 degrees on, keeps its own painted lanes along the whole ramp, not only near the
             // mouth: two streets beside a slip road that comes up between them leaned up to 3.7 m down to it, GitHub #201. One
             // lower over the ramp slopes down to it as before: no wall there where their edges meet. Only in a cutting, the land
             // itself higher than the ramp. Every piece of the street by how far the point lies past the street's own edge, not
@@ -857,7 +869,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
                 let c = ((g.abx * hdx + g.aby * hdy) / g.len.max(1e-9)).abs();
                 let lanes = if g.rk < RANK_BUILT || !st.hramp || st.hopen { 0.0 } else {
                     smooth((c - 0.707) / (0.866 - 0.707)) * (1.0 - smooth(past_side(st) / LANES_FADE_M))
-                        * smooth((target - hz - TUBE_UNDER_M) / LANES_RISE_M + 1.0) * smooth(st.bs - hz - CUT_M)
+                        * smooth((target - hz - TUBE_UNDER_M) / LANES_RISE_M + 1.0) * smooth(st.bs - hz - CUT_M) * ramp_share(st, p)
                 };
                 lanes.max(st.mouth * smooth((target - hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6)))
             } else {
@@ -989,7 +1001,7 @@ pub fn bucketed(px: ArrayView1<f64>, py: ArrayView1<f64>, base: ArrayView1<f64>,
     for pass in 0..2 {
         if pass == 1 {
             for q in st.iter_mut() {
-                q.between(sharp);
+                q.between(p, sharp);
             }
         }
         for g in segs.iter() {
@@ -1351,7 +1363,7 @@ fn bins_part_impl(c: &BinCtx, b0: usize, b1: usize, res: &mut [f64]) {
             // not hold every segment its square 0 meets, so it is left without pairs)
             if !(x.is_finite() && y.is_finite()) {
                 let mut st = Pt::new(base[i]);
-                st.between(sharp);
+                st.between(p, sharp);
                 res[pa + k - r0] = st.finish(p.lift);
                 continue;
             }
@@ -1403,7 +1415,7 @@ fn bins_part_impl(c: &BinCtx, b0: usize, b1: usize, res: &mut [f64]) {
             }
             if pass == 0 {
                 for st in sts.iter_mut() {
-                    st.between(sharp);
+                    st.between(p, sharp);
                 }
             }
         }
@@ -1993,6 +2005,32 @@ mod tests {
             let base = Array1::from_elem(33, 5.1);
             let got = bucketed(px.view(), py.view(), base.view(), &s, &prm(), None);
             assert!(got.iter().all(|z| (z - 5.1).abs() < 0.02), "{off}: {got:?}");
+        }
+    }
+
+    /// Where the ramp begins, at its joint with the road before it, the street's edge goes over from the one rule to the other
+    /// without a step, and keeps its level beside the rest of the ramp.
+    #[test]
+    fn a_street_s_edge_has_no_step_where_the_ramp_begins() {
+        for up in [3.0, 3.6, 4.6, 7.0] {
+            for x in [5.5, 8.5, 10.0, 12.0] {
+                let n = 401;
+                let (px, py) = (Array1::from_elem(n, x), Array1::from_iter((0..n).map(|i| -20.0 + 0.1 * i as f64)));
+                let nan = f64::NAN;
+                let (a, b) = (arr2(&[[0.0, -90.0], [0.0, 0.0], [16.0, -90.0]]), arr2(&[[0.0, 0.0], [0.0, 90.0], [16.0, 90.0]]));
+                let (z, h, rh, flat) = (arr1(&[0.0, 0.0, up]), arr1(&[8.0; 3]), arr1(&[7.0, 7.0, 7.0]), arr1(&[0.0; 3]));
+                let (rid, rk) = (arr1(&[1i64, 2, 3]), arr1(&[RANK_HOLD_MAX + 4, RANK_HOLD_MAX + 4, RANK_HOLD_MAX - 2]));
+                let (abut, link, flags) = (arr1(&[0u8; 3]), arr1(&[2u8, 1, 3]), arr1(&[0, TUNNEL_RAMP, 0]));
+                let (cut, abut_d) = (Array2::from_elem((3, 6), nan), Array2::from_elem((3, 2), nan));
+                let s = Segs { a: a.view(), b: b.view(), za: z.view(), zb: z.view(), width_delta: None, h: h.view(), rh: rh.view(),
+                               rid: rid.view(), rk: rk.view(), abut: abut.view(), cut: cut.view(), ba: flat.view(), bb: flat.view(),
+                               steep: flags.view(), link: link.view(), abut_d: abut_d.view() };
+                let base = Array1::from_elem(n, up);
+                let got = bucketed(px.view(), py.view(), base.view(), &s, &prm(), None);
+                let most = got.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+                assert!(most < 0.12, "{up} {x}: {most}");
+                assert!(up < 4.6 || x < 9.0 || (got[n - 1] - up).abs() < 0.01, "{up} {x}: {}", got[n - 1]);
+            }
         }
     }
 

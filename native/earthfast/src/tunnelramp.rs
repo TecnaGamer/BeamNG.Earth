@@ -142,8 +142,8 @@ fn opened(kinds: &[i64], s: &[f64], floor: &[f64], street: &[bool], at: &[(usize
 /// kinds with the first metres behind each mouth open where a low roof (1) does not fit under a street that runs beside it
 /// (at, as opened's) yet, full m for the lowest roof and the soil on it (tall: for a full tube's, where
 /// that is what follows), and does within MOUTH_M. The ground raised over the
-/// roof from the mouth on stood up to 1.7 m high in such a street's lanes, a wall across them over the mouth. Not where a street
-/// crosses there, nor where less than min_m would stay covered.
+/// roof from the mouth on stood up to 1.7 m high in such a street's lanes, a wall across them over the mouth. Not for a street
+/// at most STREET_LEDGE_M too low, nor where one crosses there, nor where less than min_m would stay covered.
 #[allow(clippy::too_many_arguments)]
 fn opened_beside(kinds: &[i64], s: &[f64], street: &[bool], at: &[(usize, usize, f64)], full: f64, tall: f64, ends: [bool; 2], min_m: f64) -> Vec<i64> {
     let mut out = kinds.to_vec();
