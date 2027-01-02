@@ -352,6 +352,12 @@ and its workers each second, Linux only; `pss_mb` counts shared memory once), `j
 which grows with each new place and can be deleted. `--extra` may not name another. It writes only to a new or empty
 folder, or over an earlier capture with `--force`.
 
+### Comparing drive costs
+
+Run `python tools/worldlab compare A B` with two capture directories. Alongside the terrain and object differences, check the capture length, distinct tile counts, gross server writes, writes during motion and CPU seconds during motion. The comparison warns about different drive headings, speeds or durations. Check that both captures settled and covered the same area before interpreting a lower total as a saving.
+
+With `--json`, the two entries of `performance` correspond to A and B in order. Each includes the available drive, tile, motion, write and road plan measurements. `motion.cpu_s` uses the nearest CPU readings independently of Linux write counters. Its sample times can differ from `writes.drive` when I/O counters were intermittent. The comparison shows `n/a` for a missing measurement opposite a recorded value, including zero. `plans.builder_cpu_s` sums thread CPU for completed plan events where the process owned the work. These events can overlap other job timers and exclude work still running at cutoff.
+
 ### Measuring writes on Linux
 
 When `/proc/PID/io` is readable, `usage.jsonl` also includes `write_bytes`, `cancelled_write_bytes`, `syscw` and

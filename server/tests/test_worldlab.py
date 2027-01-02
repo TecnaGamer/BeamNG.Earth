@@ -1493,6 +1493,45 @@ class ReportTest(Base):
         b.ground = None
         self.assertIsNone(report.material_delta(a, b))
 
+    def test_compare_drive_counters_and_builder_work(self):
+        a, b = [self.sound(name).done() for name in ("a", "b")]
+        for cap in (a, b):
+            cap.meta.update(seconds=12, drive=dict(started_s=3, seconds=5, heading=10, speed=11))
+            samples = []
+            for t, cpu in ((3, 10), (8, 16), (12, 30)):
+                row = dict(t=t, cpu_s=cpu, procs=2, rss_mb=128)
+                if cap is a:
+                    row.update(write_bytes=1000000 if t < 12 else 4000000,
+                               cancelled_write_bytes=0, syscw=2, wchar=10)
+                samples.append(json.dumps(row))
+            (Path(cap.path) / "usage.jsonl").write_text("\n".join(samples))
+        jt = Path(a.path) / "jobtrace"
+        jt.mkdir(exist_ok=True)
+        rows = [dict(ev="plan", mine=mine, whole=mine, wall=8, cpu=7) for mine in (True, False)]
+        (jt / "jt-sample.jsonl").write_text("\n".join(map(json.dumps, rows)))
+        d = json.loads(json.dumps(report.compare(a, b)))
+        first, second = d["performance"]
+        self.assertEqual(d["server_cpu_s"], [30, 30])
+        self.assertEqual(first["plans"]["builder_cpu_s"], 7)
+        self.assertEqual(first["writes"]["drive"]["write_bytes"], 0)
+        self.assertNotIn("writes", second)
+        self.assertEqual(second["motion"], dict(from_s=3, to_s=8, cpu_s=6))
+        self.assertEqual(first["tiles"]["road surfaces"], 9)
+        text = report.compare_text(d)
+        self.assertIn("writes while driving  0.00 -> n/a MB", text)
+        self.assertIn("gross server writes  4.00 -> n/a MB", text)
+        self.assertNotIn("drive heading", text)
+        b.meta["drive"]["speed"] = 24
+        self.assertIn("drive heading", report.compare_text(report.compare(a, b)))
+        self.assertIn("server CPU while driving", report.text(report.build(b)))
+
+    def test_cpu_only_motion_rejects_missing_or_reversed_samples(self):
+        drive = dict(started_s=2, seconds=4)
+        samples = [dict(t=2, cpu_s=11), dict(t=6, cpu_s=10)]
+        self.assertIsNone(report._motion_cpu(samples, drive))
+        self.assertIsNone(report._motion_cpu(samples[1:], drive))
+        self.assertIsNone(report._motion_cpu(samples, {}))
+
     def test_sent_again_unchanged(self):
         w = self.sound()
         key, skin = centre_key(), {"road": (sheet(4, material="asphalt"), (0, 0, Z + 0.02))}
