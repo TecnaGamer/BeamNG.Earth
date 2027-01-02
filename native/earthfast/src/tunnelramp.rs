@@ -138,11 +138,12 @@ fn opened(kinds: &[i64], s: &[f64], floor: &[f64], street: &[bool], at: &[(usize
 }
 
 /// kinds with the first metres behind each mouth open where a low roof (1) does not fit under a street that runs beside it
-/// (at, as opened's) yet, full m for the lowest roof and the soil on it, and does within MOUTH_M. The ground raised over the
+/// (at, as opened's) yet, full m for the lowest roof and the soil on it (tall: for a full tube's, where
+/// that is what follows), and does within MOUTH_M. The ground raised over the
 /// roof from the mouth on stood up to 1.7 m high in such a street's lanes, a wall across them over the mouth. Not where a street
 /// crosses there, nor where less than min_m would stay covered.
 #[allow(clippy::too_many_arguments)]
-fn opened_beside(kinds: &[i64], s: &[f64], street: &[bool], at: &[(usize, usize, f64)], full: f64, ends: [bool; 2], min_m: f64) -> Vec<i64> {
+fn opened_beside(kinds: &[i64], s: &[f64], street: &[bool], at: &[(usize, usize, f64)], full: f64, tall: f64, ends: [bool; 2], min_m: f64) -> Vec<i64> {
     let mut out = kinds.to_vec();
     let n = kinds.len();
     for (e, _) in ends.iter().enumerate().filter(|q| *q.1) {
@@ -158,7 +159,7 @@ fn opened_beside(kinds: &[i64], s: &[f64], street: &[bool], at: &[(usize, usize,
         }
         let low = (first..=last).take_while(|&j| room[j] < full && room[j] >= STREET_UP_M && out[ix(j)] == 1).count();
         let to = first + low;
-        if low == 0 || to > last || !(room[to] >= full) || m(first, to) > MOUTH_M || m(to, last) < min_m
+        if low == 0 || to > last || !(room[to] >= if out[ix(to)] == 1 { full } else { tall }) || m(first, to) > MOUTH_M || m(to, last) < min_m
             || (first..to).any(|j| street[ix(j)]) {
             continue;
         }
@@ -172,7 +173,7 @@ fn opened_beside(kinds: &[i64], s: &[f64], street: &[bool], at: &[(usize, usize,
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_open_beside_streets<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, s: PyReadonlyArray1<'py, f64>,
                                        street: PyReadonlyArray1<'py, bool>, sample: PyReadonlyArray1<'py, i64>,
-                                       road: PyReadonlyArray1<'py, i64>, room: PyReadonlyArray1<'py, f64>, full: f64,
+                                       road: PyReadonlyArray1<'py, i64>, room: PyReadonlyArray1<'py, f64>, full: f64, tall: f64,
                                        ends: (bool, bool), min_m: f64) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let (k, s, st) = (kinds.as_array().to_vec(), s.as_array().to_vec(), street.as_array().to_vec());
     let (q, r, z) = (sample.as_array(), road.as_array(), room.as_array());
@@ -181,7 +182,7 @@ pub fn tunnel_open_beside_streets<'py>(py: Python<'py>, kinds: PyReadonlyArray1<
         return Err(sizes());
     }
     let at: Vec<(usize, usize, f64)> = q.iter().zip(r).zip(z).map(|((&i, &r), &z)| (i as usize, r as usize, z)).collect();
-    Ok(opened_beside(&k, &s, &st, &at, full, [ends.0, ends.1], min_m).into_pyarray(py))
+    Ok(opened_beside(&k, &s, &st, &at, full, tall, [ends.0, ends.1], min_m).into_pyarray(py))
 }
 
 fn sizes() -> PyErr {
@@ -250,7 +251,7 @@ mod tests {
             let at: Vec<_> = (0..=20).map(|i| (i, 0, up + i as f64)).collect();
             let mut st = vec![false; 21];
             street.iter().for_each(|&i| st[i] = true);
-            opened_beside(&[k; 21], &arcs(), &st, &at, 5.6, ends, 8.0).iter().take_while(|&&k| k == 0).count()
+            opened_beside(&[k; 21], &arcs(), &st, &at, 5.6, 7.4, ends, 8.0).iter().take_while(|&&k| k == 0).count()
         };
         assert_eq!(run(1, 3.8, &[], [true, false]), 2);
         // (it fits, the road is at the tunnel's own level, a full tube, a street across it there, no mouth, too far in)
@@ -259,11 +260,23 @@ mod tests {
         assert_eq!(run(2, 3.8, &[], [true, false]), 0);
         assert_eq!(run(1, 3.8, &[1], [true, false]), 0);
         assert_eq!(run(1, 3.8, &[], [false, true]), 0);
-        assert_eq!(opened_beside(&[1; 21], &arcs(), &[false; 21], &[(0, 0, 4.0), (1, 0, 4.0)], 5.6, [true, false], 8.0), [1; 21]);
+        assert_eq!(opened_beside(&[1; 21], &arcs(), &[false; 21], &[(0, 0, 4.0), (1, 0, 4.0)], 5.6, 7.4, [true, false], 8.0), [1; 21]);
         // (and from the other end, the lower of two streets)
         let at: Vec<_> = (0..=20).flat_map(|i| [(i, 0, 9.0), (i, 1, 3.8 + (20 - i) as f64)]).collect();
-        let got = opened_beside(&[1; 21], &arcs(), &[false; 21], &at, 5.6, [false, true], 8.0);
+        let got = opened_beside(&[1; 21], &arcs(), &[false; 21], &at, 5.6, 7.4, [false, true], 8.0);
         assert!(got[..19].iter().all(|&k| k == 1) && got[19..] == [0, 0]);
+    }
+
+    /// Where the tunnel goes on with its full height, that height needs the room.
+    #[test]
+    fn a_low_start_before_a_full_tube_needs_room_for_that_one() {
+        let kinds: Vec<i64> = (0..21).map(|i| if i < 2 { 1 } else { 2 }).collect();
+        let run = |room: f64| {
+            let at: Vec<(usize, usize, f64)> = (0..21).map(|i| (i, 0, if i < 2 { 4.0 } else { room })).collect();
+            opened_beside(&kinds, &arcs(), &[false; 21], &at, 5.6, 7.4, [true, false], 8.0)
+        };
+        assert_eq!(run(7.0), kinds);
+        assert_eq!(run(7.5)[..3], [0, 0, 2]);
     }
 
     #[test]

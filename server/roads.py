@@ -13462,7 +13462,7 @@ class TunnelProfiles(BridgeProfiles):
         got = np.asarray(fast._ef.tunnel_open_beside_streets(
             kinds, np.ascontiguousarray(s, np.float64), np.zeros(len(s), bool) if marks is None else marks > 0, *at,
             (MAJOR_LOW_H if spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + ARCH_SOIL_MIN,
-            tuple(bool(e) for e in ends), float(SECTION_MIN_M)))
+            roadmesh.TUNNEL_H + ARCH_SOIL_MIN, tuple(bool(e) for e in ends), float(SECTION_MIN_M)))
         return got if (got != kinds).any() else None
 
     def _open_at_ramps(self, k, spec, xy, s, floor, kinds, ground, ends):
