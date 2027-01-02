@@ -6049,16 +6049,19 @@ class Server:
         base = None
         detail = self.near_visual == "detail"
         pool = _provisional_pool(self)
-        defer_photo = False
+        defer_photo = warm = False
         if native.provisional_photo(detail, detail and self.imagery is not None, None):
             # On a cold CIP start the detailed photo and the provisional worker
             # both decode and join the same city roads. Let the worker publish
             # its joins before starting the full photo. The preview still runs
             # beside the heights. Warm photos keep their original head start.
-            defer_photo = (staging.DEFER_PHOTO and pool is not None and PROVISIONAL_ELSEWHERE
-                           and getattr(getattr(self, "mapdata", None), "cip", None) is not None
-                           and getattr(self, "speed", 0.) < QUICK_SYNC_MAX_V
-                           and not Server.base_kept(self, anchor, x, y))
+            if (pool is not None and PROVISIONAL_ELSEWHERE
+                    and getattr(getattr(self, "mapdata", None), "cip", None) is not None
+                    and getattr(self, "speed", 0.) < QUICK_SYNC_MAX_V
+                    and (staging.DEFER_PHOTO or staging.ADAPTIVE)):
+                kept = Server.base_kept(self, anchor, x, y)
+                defer_photo = staging.DEFER_PHOTO and not kept
+                warm = staging.ADAPTIVE and kept
             if not defer_photo:
                 base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
                 anchor.first_base = ((x, y), base)
@@ -6069,14 +6072,22 @@ class Server:
                                                  ground_at=ground_at, ground=True)
             _provisional_log("provisional block %s in %.2f s (%s)", key, time.perf_counter() - t0, info)
             return info
-        if defer_photo or (base is not None and native.provisional_photo(
+        if defer_photo or (not warm and base is not None and native.provisional_photo(
                 True, True, (getattr(self, "speed", 0.), QUICK_SYNC_MAX_V))):
             self.quick_futs[key] = self.quick_early.submit(
                 self._quick_once, anchor, x, y, lambda: self.write_quick_base(anchor, cx, cy, first_photo=True)
                 if defer_photo else self.write_quick_base(anchor, cx, cy))
         sent = time.time()
         with self.writing_block(key) as names:
-            info = _provisional_heights(pool, self, anchor, x, y, q, names, ground_at=tuple(ground_at))
+            # A cached photo usually wins the race against provisional heights. Let
+            # that photo classify the pending .ter before its first publication.
+            options = {"defer_ter": True} if warm and terraincache.COMPACT_OUTPUT else {}
+            info = _provisional_heights(pool, self, anchor, x, y, q, names, ground_at=tuple(ground_at), **options)
+            if warm and not base.done():
+                # A hit is only a hint. Keep the bounded preview wait if validation
+                # or replacement of the cached photo is still in progress.
+                self.quick_futs[key] = self.quick_early.submit(
+                    self._quick_once, anchor, x, y, lambda: self.write_quick_base(anchor, cx, cy))
             if defer_photo:
                 base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
                 anchor.first_base = ((x, y), base)
@@ -7006,7 +7017,7 @@ class Server:
             else:
                 base.add_done_callback(skip)
             base_wait = 0.0                 # (waited for already: the rest below at once)
-        if "_terrain" in info and (base is None or ground):
+        if "_terrain" in info and base is None:
             surfacemod.finish_terrain(self.out_dir, info)
         if base is not None:
             t1 = time.perf_counter()
@@ -7035,6 +7046,8 @@ class Server:
                 # (a teleport's first block, no imagery stand-in (its imagery not on disk, or the early one late): the
                 # stand-in from its own ground layers, l0roads.py; the car is placed now and the photo comes as
                 # block_base)
+                if "_terrain" in info:
+                    surfacemod.finish_terrain(self.out_dir, info)
                 quick = self.write_ground_base(anchor, cx, cy, info)
                 info["stages"]["baseGround"] = time.perf_counter() - t1
             if not base.done() and not quick and early is None and getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V \

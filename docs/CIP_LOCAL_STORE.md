@@ -1088,3 +1088,11 @@ With both `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_PLANS=1`, the speculative plan que
 In Lower Manhattan a corner of the square reached 14/4825/6158. The recorded drive never needed a road plan there. Preparing it in the background cost 59.29 CPU seconds on the first visit and 49.99 on return. It was provisional both times. With the radius check the two drives skipped that work, and all 16 LiDAR cells still loaded. Steering toward the cell can bring it back into the queue. This change cannot make a missing source complete. A sudden turn toward a corner can leave less preparation time.
 
 To check a new route, compare WorldLab job traces for completed plan events, provisional source warnings, the first road and terrain times, and the number of delivered tiles. A shorter queue alone does not establish equivalent coverage. Compare final terrain heights, material indices, photos and shared road surfaces as well.
+
+## Cached photos on the first terrain block
+
+With `BNGE_CIP_ADAPTIVE=1`, a low-speed CIP start in detail mode checks whether the local store has the first block’s full photo. The photo job still verifies its inputs and runs alongside the provisional height worker. A hit gives it until the heights arrive before scheduling a stand-in. A pending photo still gets a preview with the usual bounded wait. A cold start keeps its early preview, including when `BNGE_CIP_DEFER_PHOTO=1` delays painting the full photo.
+
+With `BNGE_CIP_OUTPUT=1` as well, the worker can send back up to 3 MiB of height and layer arrays for an eligible first block. A ready photo classifies the samples before the first terrain write. If a ground stand-in or cutbank needs the file sooner, the server publishes it first. The preview, graded terrain and live refresh paths keep their existing material and snow rules. No new persistent file or CDN format is needed.
+
+For a repeat test, compare the `anchor_ready` terrain, masks and ground photo by digest as well as the later graded blocks. Compare process writes before motion and while driving separately. The first block can save a preview JPEG and its packed DDS even when later speculation varies enough to obscure that change in a whole-drive total.
