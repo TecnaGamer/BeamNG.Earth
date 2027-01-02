@@ -439,8 +439,8 @@ def _cells():
     import roadlayercache
     real = mapdata.MapData.layer_arrays
 
-    def layer_arrays(self, key, layer, kind="demand"):
-        got, hit = real(self, key, layer, kind)
+    def layer_arrays(self, key, layer, kind="demand", *a, **k):
+        got, hit = real(self, key, layer, kind, *a, **k)
         if layer not in ("roads", "road_routes") or isinstance(got, mapdata.StandIn) or not self._pmt(layer):
             return got, hit
         try:

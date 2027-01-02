@@ -564,6 +564,25 @@ class ChecksTest(Base):
     def test_a_sound_world_has_no_findings(self):
         self.assertEqual(checks.run(self.sound().done()), [])
 
+    def test_edge_compares_the_join_and_still_finds_steps_on_a_curve(self):
+        for spacing in (1., 2.):
+            def hill(x, y):
+                return .017 * (x * x + y * y)
+
+            y, x = np.indices((64, 64)) * spacing
+            b = SimpleNamespace(src=1, n=64, s=spacing, x0=0., y0=0., z=hill(x, y), holes=None)
+            sc = SimpleNamespace(block=b, origin=1, near_visual="terrain", ground=hill,
+                                 latlon_of=lambda x, y: (y, x))
+            self.assertFalse(checks._block_edge(sc))
+            for side in range(4):
+                def step(x, y):
+                    outside = (y < 0, y >= b.n * b.s, x < 0, x >= b.n * b.s)
+                    return hill(x, y) + outside[side]
+                sc.ground = step
+                result, = checks._block_edge(sc)
+                self.assertEqual(result["severity"], "warning")
+                self.assertGreater(result["examples"][0]["step_m"], .8)
+
     def test_hole(self):
         w = self.sound()
         w.add({"type": "far_swap", "anchorId": 1, "add": [], "remove": ["3_2_0"]})
@@ -1434,15 +1453,51 @@ class DriveTest(Base):
                                    ("railcol2", "railcol2", True), ("tunnel", "", True), ("barrier", "", True), ("road", "", False),
                                    ("wire", "", False), ("speeds", "", False), ("cliff2", "", False), ("cliffStrip1", "", False),
                                    ("cliffCol1", "", True), ("buscol", "", True),
-                                   ("boundary2", "", True), ("hedge", "", False), ("hedge3", "", False)):
+                                   ("boundary2", "", True), ("hedge", "", False), ("hedge3", "", False),
+                                   ("modelRamp", "modelRamp modelRampCol", False), ("modelRampCol", "modelRamp modelRampCol", True)):
             self.assertEqual(drive.solid_part(what, set(parts.split())), solid, (what, parts))
 
 
 class ReportTest(Base):
+    def test_write_counts_cover_only_the_driving_interval(self):
+        def point(t, n):
+            return dict(t=t, write_bytes=n, wchar=n+1, syscw=n//10, cancelled_write_bytes=0)
+        samples = [point(5.1, 100), point(15.2, 140), point(21, 200)]
+        drive = {"started_s": 5, "seconds": 10}
+        got = report.write_counts(samples, drive)
+        self.assertEqual(got["write_bytes"], 200)
+        self.assertEqual(got["drive"]["write_bytes"], 40)
+        self.assertEqual(got["drive"]["syscw"], 4)
+        self.assertNotIn("drive", report.write_counts(samples[1:], drive))
+        self.assertNotIn("drive", report.write_counts([point(5, 200), point(15, 140)], drive))
+        self.assertEqual(report.write_counts([{"t": 5}], drive), {})
+
+    def test_motion_cpu_and_missing_elevation(self):
+        usage = [dict(t=i, write_bytes=0, cancelled_write_bytes=0, syscw=0, wchar=0, cpu_s=i*2)
+                 for i in (1, 2, 4, 6)]
+        drive = dict(started_s=2, seconds=2)
+        self.assertEqual(report.write_counts(usage, drive)["drive"]["cpu_s"], 4)
+        usage[2]["cpu_s"] = 1
+        self.assertNotIn("cpu_s", report.write_counts(usage, drive)["drive"])
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(report.missing_elevation(tmp), {})
+            with open(os.path.join(tmp, "server.log"), "w") as f:
+                f.write("dem.DemUnavailable: DEM tile 5/12/3: offline\n" * 2)
+                f.write("DemUnavailable: DEM tile 5/32/3: invalid\n")
+                f.write("INFO earthd.dem: offline elevation input 16/14890/25065\n")
+            self.assertEqual(report.missing_elevation(tmp), {"5/12/3": 2, "16/14890/25065": 1})
+
+    def test_ground_materials_use_names_and_skip_holes(self):
+        a = SimpleNamespace(ground=np.array([[0, 1, 255, 0]], np.uint8), materials=["grass", "dirt"])
+        b = SimpleNamespace(ground=np.array([[1, 0, 0, 0]], np.uint8), materials=["dirt", "grass"])
+        self.assertEqual(report.material_delta(a, b), {"changed": 1, "compared": 3})
+        b.ground = None
+        self.assertIsNone(report.material_delta(a, b))
+
     def test_sent_again_unchanged(self):
         w = self.sound()
         key, skin = centre_key(), {"road": (sheet(4, material="asphalt"), (0, 0, Z + 0.02))}
-        w.road(key, skin, "roads_skin")
+        w.road(key, skin, "roads_skin", skinReceipt="c0ffeedecaf12345")
         w.road(key, {"road": (sheet(5, material="asphalt"), (0, 0, Z + 0.02))}, "roads_skin")
         r = report.build(w.done())
         self.assertEqual(r["loading"]["road surfaces"]["sent_again"], {"tiles": 1, "messages": 2, "unchanged": 1})
@@ -1899,6 +1954,20 @@ class CaptureTest(Base):
         return capture.Player(SimpleNamespace(send=sent.append), SimpleNamespace(add=lambda *a: None, start=lambda: None),
                               SimpleNamespace(**kw), capture.Settings(capture.SERVER))
 
+    def test_skin_receipts_only_after_the_files_were_recorded(self):
+        w = self.world()
+        token = "c0ffeedecaf12345"
+        msg = dict(type="roads_skin", key=centre_key(), anchorId=1, skinReceipt=token,
+                   path=capture.VFS + "missing.json")
+        player = self.player([])
+        player.rec, player.c.recv = w.rec, lambda timeout: msg
+        player.recv(1)
+        self.assertFalse(player.skin_receipts)
+        msg["path"] = w.file(b"{}", "json")
+        player.recv(1)
+        self.assertEqual(player.skin_receipts, {(1, centre_key()): token})
+        w.rec.close()
+
     def test_the_player_answers_a_generation_swap(self):
         sent = []
         self.player(sent).on({"type": "swap_end", "gen": 3})
@@ -1926,6 +1995,24 @@ class CaptureTest(Base):
         self.assertEqual((ask["lat"], ask["lon"], ask["cx"], ask["cy"]), (39.28, -76.59, -256.0, 384.0))
         np.testing.assert_allclose([ask["px"], ask["py"]], [p.x, p.y])
         np.testing.assert_allclose([p.x, p.y], [-293.4, 377.5], atol=1.0)
+
+    def test_follow_does_not_request_an_extra_block_while_approaching_the_new_centre(self):
+        sent = []
+        p = self.player(sent)
+        p.aid, p.block = 1, (0., 384., 1024.)
+        p._origin = lambda *args: False
+        # 24 m/s north, just committed the block at y=384. A symmetric distance
+        # check alone requests y=512, even though the player is driving into 384.
+        for p.y in (249., 256., 384., 512.):
+            p.follow(0., 24.)
+        self.assertFalse(sent)
+        p.y = 513.
+        p.follow(0., 24.)
+        self.assertEqual([m["cy"] for m in sent], [768.])
+        self.assertTrue(capture.centre_ahead(0, 0, 0, 3, 0, 384))
+        for args in ((0, 2, 0, 384), (0, -24, 0, 384), (24, 0, 0, 384),
+                     (0, 51.2, 0, 384), (0, 24, 0, 385), (0, 24, 0, 384, True)):
+            self.assertFalse(capture.centre_ahead(0, 0, *args))
 
     def test_the_origin_moves_as_the_mods(self):
         """rebase.lua: asked for 300 m before the distance, shown at it, asked again 5 s after an error, and again when

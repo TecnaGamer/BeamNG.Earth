@@ -29,10 +29,10 @@ use earth_launcher::{player::Performance, server_env::Environment};
 use earth_transport::{Options, StartError};
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
-    elevation::{aside::Aside, mirror},
-    jobs::Shared,
+    elevation::{aside::Aside, fetch::ask::ForJobs, mirror},
+    jobs::{Shared, Supply},
     map_store::Store,
-    world::{first_pool::Pool, revision::Session, Description, World},
+    world::{first_pool::Pool, pair::Purpose, revision::Session, Description, World},
 };
 use std::{
     env, fs,
@@ -102,6 +102,7 @@ fn start_error(e: StartError) -> io::Error {
     }
 }
 
+#[cfg(any(feature = "weather-http", test))]
 fn wet_roads(live: bool, wet: &str, winter: &str) -> bool {
     let enabled = |name: &str| matches!(name, "on" | "1" | "true" | "real" | "yes");
     live && enabled(wet) && !enabled(winter) && !matches!(winter, "light" | "heavy" | "ice")
@@ -250,8 +251,8 @@ fn job_mib(share: usize) -> usize {
 }
 
 pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> io::Result<()> {
-    let fetch = elevation::mode(plan, |key| env::var_os(key))?;
     let cells_mode = cells::mode(plan, |key| env::var_os(key))?;
+    let fetch = elevation::mode(plan, |key| env::var_os(key), cells_mode)?;
     let program = worker::program(plan, |key| env::var_os(key), cells_mode)?;
     let surface = text(plan, "--surface")? == "on" && env::var_os("BNGE_PINNED_DEM").is_some();
     let slopes = surface && env::var("BNGE_SLOPE_ONLY").as_deref() == Ok("1");
@@ -279,7 +280,10 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         let _ = writeln!(io::stderr(), "earthd: {note}");
     }
     let (root, download) = elevation::open(cache, fetch, start.pinned(|key| env::var_os(key)))?;
-    let for_worker = start.worker(cells_mode);
+    let mut for_worker = start.worker(cells_mode);
+    if let Some((packs, _)) = &download {
+        elevation::for_worker(fetch, packs.release(), &mut for_worker);
+    }
     let ahead = start.fetch(cache);
     let supply = ahead.as_ref().filter(|_| program.is_some());
     let supply = supply.map(|downloads| Arc::new(downloads.supply()));
@@ -369,6 +373,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
             "offline surface terrain needs BNE_WINTER=off, light, heavy or ice",
         ));
     }
+    #[cfg(feature = "weather-http")]
     let wet = wet_roads(live, &mode("BNE_WET_ROADS"), &winter);
     let hourly = live_winter(live, &winter, &mode("BNGE_SNOWPACK"));
     #[cfg(feature = "snowpack-reader")]
@@ -409,7 +414,11 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     } else {
         0
     };
-    let tile_mib = tiles / (workers + ground);
+    // The raw builder beside the Python worker reads as many tiles as any other.
+    let rules = program.as_ref().map(|_| worker::raw_first_rules(plan, &vars));
+    let rules = rules.transpose()?;
+    let beside = usize::from(rules.is_some_and(|r| r.doubles(Purpose::First)));
+    let tile_mib = tiles / (workers + beside + ground);
     if tile_mib < 4 {
         return Err(invalid(
             "insufficient decoded elevation budget for this worker count",
@@ -422,20 +431,16 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     let mut attribution = String::from(
         "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen",
     );
+    attribution.push_str(" | ");
+    attribution.push_str(earth_world_host::climate::CREDIT);
     let made = |key| Ok::<_, io::Error>(program.is_some() && text(plan, key)? == "on");
     if cover_enabled || made("--surface")? {
         attribution.push_str(" | ");
         attribution.push_str(earth_world_host::cover::CREDIT);
-        attribution.push_str(" | Climate: Beck et al. (2023), Köppen-Geiger, CC BY 4.0");
     }
     if live {
         attribution.push_str(" | ");
         attribution.push_str(earth_world_host::weather::derive::CREDIT);
-        if wet || hourly {
-            attribution.push_str(
-                " | Climate: Beck et al. (2023), Köppen-Geiger, CC BY 4.0 (coastal votes)",
-            );
-        }
     }
     if roads.is_some() || made("--roads")? || made("--sea")? {
         attribution.push_str(" | © OpenStreetMap contributors, Overture Maps Foundation. ODbL. © OpenStreetMap contributors. Available under the Open Database License. Data from TomTom. https://docs.overturemaps.org/attribution/");
@@ -486,7 +491,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     let (session, mirror) = (Arc::new(session), root.to_owned());
     let by_worker = program.is_some();
     let absolute = std::path::absolute(profile)?;
-    let mut pool = if let Some(program) = program {
+    let mut pool = if let Some((program, rules)) = program.zip(rules) {
         per_job = Session::MAX_PATHS;
         let paths = [&absolute, cache, &dir].map(PathBuf::as_path);
         let settings = worker::settings(
@@ -498,8 +503,14 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
             &for_worker,
             paths,
         )?;
-        let shared = Shared::with_supply(settings, supply.clone().map(|s| s as _));
-        let (pool, first) = Pool::with_shared(session, mirror, tile_mib as u16, shared, capacity)?;
+        let mut supply: Option<Arc<dyn Supply>> = supply.clone().map(|s| s as _);
+        if let Some((packs, _)) = (download.as_ref()).filter(|_| fetch == elevation::Mode::Download)
+        {
+            supply = Some(Arc::new(ForJobs::new(packs.clone(), supply)));
+        }
+        let shared = Shared::with_supply(settings, supply);
+        let (pool, first) =
+            Pool::with_both(session, mirror, tile_mib as u16, shared, capacity, rules)?;
         if !worker::started(&first, || shutdown.requested())? {
             return Ok(());
         }
@@ -511,7 +522,10 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         pool.enable_window();
     }
     if let Some(cells) = &ahead {
-        pool.watch(Box::new(cells::Ahead::new(cells.cells.clone(), supply)));
+        let ahead = cells::Ahead::new(cells.cells.clone(), supply);
+        pool.watch(Box::new(
+            ahead.and_tags(cells.tags.as_ref().map(|(_, tags)| tags.clone())),
+        ));
     }
     let service = Cached {
         winter: preset,
@@ -636,6 +650,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
             host.finish_weather();
         }
         backend::finish(&mut host);
+        host.report_preparing();
         if swept.elapsed() >= Duration::from_secs(30) {
             swept = Instant::now();
             // This mode tracks only its own session. The file worker

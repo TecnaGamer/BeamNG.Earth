@@ -1386,6 +1386,12 @@ def write_run(cache_dir, db):
     db = copy.copy(db)
     db.runways = RunwayRows(db.runways)
     body = pickle.dumps(db, protocol=pickle.HIGHEST_PROTOCOL)
+    if os.environ.get("BNGE_CIP_OUTPUT") == "1" and 65536 <= len(body) <= 64 << 20:
+        # One private snapshot per server launch, shared by all its workers.
+        import fast
+        packed = fast._ef.zstd_pack(body, 1)
+        if len(packed) < len(body) * 0.95:
+            body = b"RUNZ1" + len(body).to_bytes(4, "little") + packed
     path = os.path.join(d, f"{os.getpid()}-{int(time.time())}-{secrets.token_hex(8)}.pickle")
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o644)
     _RUN_FDS[path] = fd             # (ours from here: release_run removes it on any failure below)
@@ -1418,6 +1424,12 @@ def read_run(path, sha):
             time.sleep(RUN_READ_WAIT_S)
     if hashlib.sha256(body).hexdigest() != sha:
         raise ValueError(f"{path}: not the run's file (sha256 differs)")
+    if body.startswith(b"RUNZ1"):
+        import fast
+        size = int.from_bytes(body[5:9], "little")
+        if not 65536 <= size <= 64 << 20:
+            raise ValueError("invalid airport snapshot size")
+        body = fast._ef.zstd_unpack(body[9:], size)
     db = pickle.loads(body)
     if not isinstance(db, AirportDB):
         raise TypeError(f"{path}: {type(db).__name__}, not an AirportDB")

@@ -587,6 +587,17 @@ class RunFileTest(unittest.TestCase):
         np.testing.assert_array_equal(g.apply(la, lo, z), want.apply(la, lo, z))
         self.assertEqual(airportgrade.area_tags(g, la, lo), airportgrade.area_tags(want, la, lo))
 
+    def test_compact_run_file_roundtrip(self):
+        import airports
+        db = one_runway(45.0, 7.0).lean()
+        db.snapshot = "x" * 100000
+        with mock.patch.dict(os.environ, BNGE_CIP_OUTPUT="1"):
+            path, sha = airports.write_run(self.tmp.name, db)
+        self.assertLess(os.path.getsize(path), 65536)
+        restored = airports.read_run(path, sha)
+        self.assertEqual(restored.snapshot, db.snapshot)
+        self.assertEqual(list(restored.runways), list(db.runways))
+
     def test_the_run_files_rows_are_the_table(self):
         """The run file's runways are made when asked for (airports.RunwayRows): each the table's own, value and type,
         the same object every time, and none made by reading the file."""
@@ -1987,6 +1998,7 @@ AIRPORT_POLICY = {
     "plans": ("none", "road plans on plan_elev (DEM + lids); tunnel grounds airports=False (AirportPlanGuardTest)"),
     "rssq": ("none", "roadsys profile squares on roadsys.GROUND = plan_elev (DEM + lids, _ground_state in the key)"),
     "cellfacts": ("none", "per-cell road specs and level ranges from map data + lidar answers; no heights"),
+    "shields": ("none", "route candidates use road topology and route membership only, before post heights are assigned"),
     "paint": ("none", "2D photo paint parts from the cells' map data (roads, lots, urban, widths); no heights"),
     "sunfit": ("none", "shade fit: its key digests the raw DEM nodes it reads (dem.sample), not the airport ground"),
 }
@@ -2058,6 +2070,7 @@ STORE_SITES = {
     ('plancache.py', 'PlanCache.store', 'revisit.store', 'plans'),
     ('roads.py', '_facts_key', 'revisit.format_key', 'cellfacts'),
     ('roads.py', '_facts_store', 'revisit.store', 'cellfacts'),
+    ('streamedroutes.py', 'Source._prepared', 'revisit.store', 'shields'),
     ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.format_key', 'cellfacts'),
     ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.store', 'cellfacts'),
     ('roadz.py', 'RoadZ._measured', 'revisit.store', 'cellfacts'),

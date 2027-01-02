@@ -11,7 +11,10 @@
   drawn by a seeded random walk) on quads one unit high (bne_bolt1..4.cdae, the base at the origin), and a soft round
   glow (bngEarth_flashglow.data.png on bne_flashglow.cdae) for the cloud lit from inside. Emissive, instance opacity.
 
-    python3 tools/make_weather_assets.py
+- The lake ice sheet (icesheet.lua): a flat unit square, bne_ice_sheet.cdae, its colour the instance colour (no
+  texture). `--ice` writes only it and the materials file.
+
+    python3 tools/make_weather_assets.py [--ice]
     python3 tools/mod_textures_dds.py <the three PNGs it prints>
 
 Deterministic: seeded generators (numpy's PCG64), the same bytes every run.
@@ -57,6 +60,7 @@ GLOW_NITS = 5000
 VEIL_NITS = 3000                # the lit air: a dim veil by day, the whole night view lit
 VEIL_R = 40.0                   # m
 BOLT_RGB = (0.80, 0.86, 1.0)
+ICE_ROUGHNESS = 0.85            # snow on ice: no mirror of the sky
 
 
 def streak_texture():
@@ -188,6 +192,11 @@ def materials():
     veil = emissive("bngEarthFlashVeil", "bngEarth_flashglow.data.dds", VEIL_NITS)
     del veil["Stages"][0]["opacityMap"]
     out["bngEarthFlashVeil"] = veil
+    # a frozen lake's sheet: opaque, seen from below too (a camera under the ice)
+    out["bngEarthIce"] = {"name": "bngEarthIce", "mapTo": "bngEarthIce", "class": "Material", "version": 1.5,
+                          "Stages": [{"baseColorFactor": [1, 1, 1, 1], "instanceDiffuse": True, "metallicFactor": 0,
+                                      "roughnessFactor": ICE_ROUGHNESS}, {}, {}, {}],
+                          "castShadows": False, "doubleSided": True}
     path = os.path.join(OUT, "weather.materials.json")
     with open(path, "w", newline="\n") as f:
         json.dump(out, f, indent=2)
@@ -195,8 +204,18 @@ def materials():
     print(path)
 
 
+def ice_sheet():
+    P = np.array([(-.5, -.5, 0), (.5, -.5, 0), (.5, .5, 0), (-.5, .5, 0)], np.float64)
+    T = np.array([(0, 1, 2), (0, 2, 3)], np.int64)                    # counter-clockwise from above: faces up
+    write_shape(os.path.join(OUT, "bne_ice_sheet.cdae"), P, T, P[:, :2] + .5, "bngEarthIce")
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    if "--ice" in sys.argv[1:]:
+        ice_sheet()
+        materials()
+        return
     save_gray(streak_texture(), os.path.join(OUT, "bngEarth_rainstreak.data.png"))
     cells = [bolt_cell(9100 + k) for k in range(BOLTS)]
     save_gray(np.concatenate(cells, axis=1), os.path.join(OUT, "bngEarth_bolt.data.png"))
@@ -215,6 +234,7 @@ def main():
     write_shape(os.path.join(OUT, "bne_flashglow.cdae"), P, T, UV, "bngEarthFlashGlow")
     P, T, UV, TM = shells((VEIL_R,))
     write_shape(os.path.join(OUT, "bne_flashveil.cdae"), P, T, UV, ["bngEarthFlashVeil"], TM)
+    ice_sheet()
     materials()
 
 

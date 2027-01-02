@@ -1636,6 +1636,7 @@ local function onMessage(msg)
   if t == '_connected' then
     if not net.isCurrent(msg) then return end -- a queued event of an already-replaced transport cannot start a snapshot
     M._forgetCheckedOffer()
+    sea.forgetIce()                   -- (this server has sent none yet, and says nothing where nothing is frozen)
     -- A restarted server keeps the session folders our terrain, roads and far tiles still use.
     -- slotsHeld: the pooled shape slots our objects hold, if the server is the one that sent them (a reconnect)
     local leaseSession, leaseId = net.lease()
@@ -1654,6 +1655,7 @@ local function onMessage(msg)
     release = M.releaseVersion(),
       cloudCtl = 1,
       waterguard = sea.GUARD_VERSION,
+      seaIce = 1,                      -- (ice sheets over the frozen lake tiles near the car: 'sea_ice', icesheet.lua)
       terrainFiles = 1, terrainHeld = M._terrainFiles.snapshot(st, M._netq, leaseSession, terrain),
       streamLease = 1, leaseSession = leaseSession, leaseId = leaseId,
       sessions = M._terrainFiles.sessions(roads.allHeldSessions()), slotSession = snapshotSession, slotsHeld = held, held = anchors, vegFlat = true,
@@ -1921,20 +1923,24 @@ local function onMessage(msg)
     local notice
     if msg.saved == false then
       -- A session-only launcher leaves preferences untouched. Restarting with the same arguments cannot fix this.
-      notice = 'The map cannot load because the server and game use different BeamNG user folders. '
+      local english = 'The map cannot load because the server and game use different BeamNG user folders. '
         .. 'Close the game and BeamNG.Earth. Relaunch BeamNG.Earth with the option --user-dir "'
         .. tostring(msg.game) .. '".'
-      log('E', 'beamngEarth', detail .. '. ' .. notice)
-      msg.relaunch = notice
+      log('E', 'beamngEarth', detail .. '. ' .. english)
+      msg.relaunch = english
+      notice = require('beamngEarth/i18n').t('hud.toast.userDirRelaunch', { folder = tostring(msg.game) }, english)
     else
       log('E', 'beamngEarth', detail .. (msg.kept == false and ': start BeamNG.Earth with --user-dir and that folder'
         or ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)'))
       msg.relaunch = M.RELAUNCH_TEXT
       if msg.kept == false then msg.relaunch = M.notKeptText(msg.game) end
-      notice = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
+      local english = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
         .. 'cannot load. ' .. (msg.kept == false and msg.relaunch
           or 'Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
           .. '(' .. tostring(msg.game) .. ').')
+      local i18n, params = require('beamngEarth/i18n'), { folder = tostring(msg.game) }
+      if msg.kept == false then notice = i18n.t('hud.toast.userDirNotKept', params, english)
+      else notice = i18n.t('hud.toast.userDir', params, english) end
     end
     guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning', msg = notice })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
@@ -2289,7 +2295,12 @@ local function onMessage(msg)
     navgraph.onMessage(msg, st.anchorId)
   elseif t == 'sea' then
     -- the sea's water tiles near the player (server seatiles.py, --sea on): sea.lua
-    sea.onMessage(msg)
+    -- (one queued from a replaced connection, e.g. across the menu, is dropped: its _disconnected took that water
+    -- away, and the new connection's server sends its own set; both servers can use the same anchor id)
+    if net.isCurrent(msg) then sea.onMessage(msg) end
+  elseif t == 'sea_ice' then
+    -- the lake tiles of the last 'sea' that are frozen whole (server seaice.py)
+    if net.isCurrent(msg) then sea.onIce(msg) end
   elseif t == 'addons' or t == 'addon_detail' or t == 'addon_status' or t == 'addon_apply' or t == 'addon_added' then
     M._addons.onMessage(msg)          -- the Add-ons page (addons.lua; server addons.py)
   elseif t == 'credits' then
@@ -2664,6 +2675,7 @@ local function updateWorld(dt)
       map = (rawget(_G, 'beamngEarth_map3d') and beamngEarth_map3d.isActive()) and true or nil,   -- (Conn.map_open)
       held = (farfield.session() == st.sessionId) and farfield.heldAnchors() or {},
       sessions = M._terrainFiles.sessions(roads.allHeldSessions()),
+      skinReceipts = roads._skinReceipts and roads.skinReceipts(st.anchorId),
       slotsGone = slotsGoneNow(), -- pooled shape slots let go (server/matslots.py)
       foci = poseFoci(),          -- other vehicles' collision islands (collisionfoci.lua; earthd parse_foci)
       -- the edge guard holds the car for its ground: the server takes every core meanwhile (earthd hold_boost)
@@ -4796,10 +4808,10 @@ function M.requestRoutePlan(id, half, mode)
   return true
 end
 -- routeVer: the estimate's (area_plan_result.routeVer): the server refuses it for another route (stale)
-function M.routeAdd(id, half, name, mode, fastOn, routeVer)
+function M.routeAdd(id, half, name, mode, fastOn, routeVer, hold)
   if not net.isConnected() then return false end
   net.send({ type = 'area_add', id = id, route = 'current', half = half, name = name, mode = mode,
-             fast = fastOn == true, routeVer = tonumber(routeVer) })
+             fast = fastOn == true, routeVer = tonumber(routeVer), hold = hold == true or nil })
   return true
 end
 function M.takeAreaPlan(id)
@@ -4976,9 +4988,10 @@ function M._restartTeardown()
   r.ours = false
   if r.phase == 'loading' or r.phase == 'done' then r.phase = nil end
 end
-function M.areaAdd(id, s, w, n, e, name, mode, fastOn)
+function M.areaAdd(id, s, w, n, e, name, mode, fastOn, hold)
   if not net.isConnected() then return false end
-  net.send({ type = 'area_add', id = id, s = s, w = w, n = n, e = e, name = name, mode = mode, fast = fastOn == true })
+  net.send({ type = 'area_add', id = id, s = s, w = w, n = n, e = e, name = name, mode = mode, fast = fastOn == true,
+             hold = hold == true or nil })
   return true
 end
 function M.areaCmd(id, area, op)

@@ -128,6 +128,7 @@
     "globalFar": {"type": "int", "optional": true, "doc": "... and the far field from level 3 up as global tiles (farfield.lua GLOBAL_FAR: select_global)"},
     "readySet": {"type": "int", "optional": true, "doc": "it takes a built block near its target (follow.preferReady: 'terrain_ready_set')"},
     "userPath": {"type": "str", "optional": true, "doc": "the game's own user folder (FS:getUserPath: Server.check_user_dir, GitHub #770)"},
+    "seaIce": {"type": "int", "optional": true, "doc": "1: it draws ice on the lake tiles near the car (icesheet.lua): 'sea_ice'"},
     "deckGuard": {"type": "int", "optional": true, "doc": "it slows the car before a bridge whose road tile has not come (deckguard.lua PROTO: 'deck_spans')"}
    }
   },
@@ -202,6 +203,7 @@
     "map": {"type": "bool", "optional": true, "doc": "true: the 3D map open (earthd Conn.map_open)"},
     "held": {"type": ["list", "dict"], "optional": true, "doc": "previous anchors whose tile objects the mod still has (an empty Lua table may encode as {})"},
     "sessions": {"type": ["list", "dict"], "optional": true, "doc": "the session folders in use, as in hello: an earlier run's one no longer named is released"},
+    "skinReceipts": {"type": "list", "optional": true, "doc": "Tokens for road surfaces installed on this anchor since the last pose."},
     "slotsGone": {"type": ["list", "dict"], "optional": true, "doc": "pooled far-tile slots whose far_tile's object is gone: [[slot, serial], ...] (matslots.py)"},
     "foci": {"type": ["list", "dict"], "optional": true, "doc": "other vehicles' collision foci [{x, y, r, trees}] (collisionfoci.lua; earthd parse_foci)"},
     "guardHold": {"type": "bool", "optional": true, "doc": "the edge guard holds the car for its ground (earthd Connection.hold_boost: every core meanwhile)"},
@@ -500,6 +502,7 @@
     "name": {"type": "str", "optional": true},
     "mode": {"type": "str", "optional": true},
     "fast": {"type": "bool", "optional": true, "doc": "(fast: areas.py fast mode, the game paused while it runs)"},
+    "hold": {"type": "bool", "optional": true, "doc": "(nothing of it is made until the game is closed: areas.py, held areas)"},
     "routeVer": {"type": "int", "optional": true, "doc": "a route's: its estimate's area_plan_result routeVer; the server refuses the add (stale) when the GPS planned another route since"}
    }
   },
@@ -507,7 +510,7 @@
    "fields": {
     "id": {"type": "int"},
     "area": {"type": "str"},
-    "op": {"type": "str", "doc": "op: pause, resume, delete, fast, slow"}
+    "op": {"type": "str", "doc": "op: pause, resume, delete, fast, slow, hold"}
    }
   },
   "route": {
@@ -666,7 +669,7 @@
   "addon_run": {
    "fields": {
     "id": {"type": "str"},
-    "op": {"type": "str", "doc": "a program beside the game: start / stop / uninstall / autostart"}
+    "op": {"type": "str", "doc": "a program beside the game: start / stop / uninstall (uninstall:<the card's removal> names the install the player saw) / autostart"}
    }
   },
   "addon_add": {
@@ -856,7 +859,7 @@
    }
   },
   "areas": {
-   "doc": "the saved areas [{id, name, s, w, n, e, state, done, total, msg, mode, route?}] after hello, a change and while one downloads (at most every areas.STATUS_S); result: the answer to an area_add / area_cmd",
+   "doc": "the saved areas [{id, name, s, w, n, e, state, done, total, msg, mode, held?, phase? (what a running one builds: world, trees, far), route?}] after hello, a change and while one downloads (at most every areas.STATUS_S); result: the answer to an area_add / area_cmd",
    "fields": {
     "areas": {"type": "list"},
     "pinnedBytes": {"type": "int", "optional": true},
@@ -1390,6 +1393,14 @@
     "rivers": {"type": "list"}
    }
   },
+  "sea_ice": {
+   "doc": "the frozen lake tiles of the last 'sea' (seaice.py; hello.seaIce, BNE_WINTER, additive): tiles [key, r, g, b], an sRGB byte each, all of them (not listed: liquid water; [] after some: none is left); v 1",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "v": {"type": "int"},
+    "tiles": {"type": "list"}
+   }
+  },
   "credits": {
    "doc": "data credits for the tiles around the player (credits.py; additive, protocol 4, --credits on)",
    "fields": {
@@ -1437,6 +1448,7 @@
    "doc": "a road geotile's draped surfaces for an anchor (road mesh, plazas, sidewalks; their colliders), a JSON file",
    "fields": {
     "anchorId": {"type": "int"},
+    "skinReceipt": {"type": "str", "optional": true, "doc": "Opaque token to echo on a pose only after successful installation."},
     "key": {"type": "str"},
     "path": {"type": "str"},
     "data": {"type": "dict", "optional": true},

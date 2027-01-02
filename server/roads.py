@@ -1018,7 +1018,7 @@ def clear_facts_memory():
     """Drop the cell facts kept in memory (budget.maybe_shed)."""
     with _FACTS_LOCK:
         _FACTS_MEM.clear()
-FACTS_MEM_KEPT = 640         # entries (~8 a cell: ranges, specs, bridges ...; a city cell ~0.6 MB in all; budget: fewer when small)
+FACTS_MEM_KEPT = 640         # entries (~8 a cell: ranges, specs, bridges ...; a city cell ~0.6 MB in all; budget: fewer on the lean tiers)
 FACTS_SHORT_S = 10.0        # s a cell's facts made short of something (a fault) are used before they are made again
 FACTS_LOG = bool(os.environ.get("BNGE_FACTS_LOG"))
 
@@ -1086,6 +1086,11 @@ def _facts_load(feats, kind, extra):
     got = revisit.load(revisit.CACHE_DIR, "cellfacts", k)
     data = got[0].get("facts.json") if got is not None else None
     if data is None:
+        if getattr(feats, "_bnge_cip_stamp", None) and "cellfacts" not in revisit.SKIP:
+            import cipfacts
+            facts = cipfacts.lookup(revisit.CACHE_DIR, feats, k)
+            if facts is not None:
+                return facts
         data = _facts_baked(feats, kind, extra)
     if data is None:
         return None
@@ -1099,7 +1104,7 @@ def _facts_load(feats, kind, extra):
 # (bakepack.py), in place of the code hash; the plans' key holds it too (plancache.plans_format). Bump it whenever a
 # change makes other facts (level ranges, specs, lane flow, grade separations or their inputs' rules), or players keep
 # the old ones; tests/test_bake_formats.py fails until it is bumped.
-FACTS_FORMAT = 68     # 68: a tunnel's end where the road goes on in another tunnel is no portal: it is not moved off the lanes over it (earthfast tunnel_goes_on; 66 on its branch alone), 2026-12-30; 67: the outside contributors' batch (65 on its branch alone): India's road profile (indiaroads.py, BNE_IN_ROADS, PR #1799): unmapped rural widths by IRC:73, town streets by IRC:86, no raised footpath on minor streets the map says nothing about, 1.8 m footpaths (IRC:103), decks and tunnels as wide as their roads; and separately mapped sidewalks with per-side overrides and inferred untagged sides (PR #1595), 2026-12-30; 64: a one-way ramp's mapped width far over its lanes is not taken, and every cell's copy of a road without its mapped width has one lane count (width_rejected, _home_lanes), 2026-12-29; 63 is another branch's; 62: a motorway's lanes at their real width (LANE_W, GitHub #1785), 2026-12-29; 60: a merged road whose main way is not in the cell takes its lanes from its ways that are (osm_own_way_lanes, GitHub #1768), 2026-12-29; 48 to 59 and 61 are other branches'; 47: a one-way street's bridge at least ONEWAY_DECK_M wide (_structure_width: the level ranges of the roads it crosses), 2026-12-27; 46: the road train, 2026-12-26: 36 with the bridge branch's mapped ranges (END_HOME_M, a mapped bridge past a road it ends over) and the tunnel branch's level ranges (gradesep.VERSION 4) in the same facts (37 to 45 are other open branches'); 36: the regional gravel rule in the US only where enough of the area's roads have a surface tag (REGIONAL_US_TAGGED, GitHub #1321), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
+FACTS_FORMAT = 69     # 69: a tunnel going on in another at the road's end is asked from every cell's copy (_portals_elsewhere), 2027-01-02 (levelrules past_tunnels, a bridge that ends in an underpass carried on past it, is off: core.rs PAST_TUNNELS; on again: a new number); 68: a tunnel's end where the road goes on in another tunnel is no portal: it is not moved off the lanes over it (earthfast tunnel_goes_on; 66 on its branch alone), 2026-12-30; 67: the outside contributors' batch (65 on its branch alone): India's road profile (indiaroads.py, BNE_IN_ROADS, PR #1799): unmapped rural widths by IRC:73, town streets by IRC:86, no raised footpath on minor streets the map says nothing about, 1.8 m footpaths (IRC:103), decks and tunnels as wide as their roads; and separately mapped sidewalks with per-side overrides and inferred untagged sides (PR #1595), 2026-12-30; 64: a one-way ramp's mapped width far over its lanes is not taken, and every cell's copy of a road without its mapped width has one lane count (width_rejected, _home_lanes), 2026-12-29; 63 is another branch's; 62: a motorway's lanes at their real width (LANE_W, GitHub #1785), 2026-12-29; 60: a merged road whose main way is not in the cell takes its lanes from its ways that are (osm_own_way_lanes, GitHub #1768), 2026-12-29; 48 to 59 and 61 are other branches'; 47: a one-way street's bridge at least ONEWAY_DECK_M wide (_structure_width: the level ranges of the roads it crosses), 2026-12-27; 46: the road train, 2026-12-26: 36 with the bridge branch's mapped ranges (END_HOME_M, a mapped bridge past a road it ends over) and the tunnel branch's level ranges (gradesep.VERSION 4) in the same facts (37 to 45 are other open branches'); 36: the regional gravel rule in the US only where enough of the area's roads have a surface tag (REGIONAL_US_TAGGED, GitHub #1321), 2026-12-22; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
 
 
 # The measured widths' specs' own version (road_specs with widths: in their facts key's extra, beside FACTS_FORMAT, so
@@ -1906,7 +1911,11 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
             bsk, _bsw, short = _structure_pair(feats, tup[1])     # (_bridge_reach's of the bridges joined at an end)
             if not short and (st.get("_structure_w") or (None,))[0] is bsk:
                 st["_structure_w_bridges"] = (tup[1], frozenset(tup[1]))    # (the installed pair, these bridges)
-        sk, sw, _s = _structure_pair(feats, idx, short)
+        if steps & _STEP_SKEW:          # (and of the tunnels with no road on the ground: for levelrules past_tunnels, off now)
+            idx_w = np.union1d(idx, _tunnels_only(feats, specs, tup))
+        else:
+            idx_w = idx
+        sk, sw, _s = _structure_pair(feats, idx_w, short)
     layer = tup[0] if mk.reason is None else _level_twin(st, feats, tup, mk.reason)
     if lidar is None:
         lid_off, lid_pts = np.zeros(0, np.int64), np.zeros((0, 4))
@@ -1918,6 +1927,13 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
         spec, prm = _spec_classes(feats, specs), np.r_[prm, 0.0, _cell_bounds(feats) or [np.nan] * 4]
     return _ranges_lists(*layer.rules(spec, _spec_widths(feats, specs), sk, sw,
                                       np.asarray(idx, np.int64), *_ranges_flat(inputs), lid_off, lid_pts, steps, prm))
+
+
+def _tunnels_only(feats, specs, tup):
+    """The features with a tunnel on the map and no road on the ground (specs, _road_specs_kept); tup: _level_layer's."""
+    off, _rng, kinds = tup[2:5]
+    of = np.repeat(np.arange(len(feats)), np.diff(off))[np.asarray(kinds) == _KIND_CODES["tunnel"]]
+    return np.unique(of[_spec_mask(feats, specs)[of] == 0])
 
 
 RAMP_JOINTS = True          # a tunnel's joint beside a ramp stays a portal, with standard roads (levelrules.rs ramp_joint)
@@ -2415,14 +2431,14 @@ def _portals_elsewhere(feats, idx, base):
         for (i, j, ring, m), moved in zip(found, theirs):
             was = [r for r in rows[j] if r[2] == "tunnel"]
             moved = [r for r in moved if r[2] == "tunnel"]
-            if was == moved:
-                continue
+            inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
+                            for p in (m.point(r[0]), m.point(r[1]))) for r in was]
+            if was == moved and not any(a and b and (r[0] <= 1e-9 or r[1] >= 1.0 - 1e-9) for (a, b), r in zip(inside, was)):
+                continue                # (one up to the road's end may be left out here: the tunnel it goes on in is there)
             mine = _single_ring(feats, i)
             here = [[map_ranges(ring, mine, [r]) for r in rs] for rs in (was, moved)]
             if any(len(q) != 1 for rs in here for q in rs):
                 continue                # (cut by the other extent of this copy)
-            inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
-                            for p in (m.point(r[0]), m.point(r[1]))) for r in was]
             length = max(_range_kernel().road_ring_metric(mine).length, 1.0)
             if i not in out:
                 out[i] = _level_steps(feats, [i], [raw[i]], _STEP_SKEW)[0]
@@ -6925,6 +6941,7 @@ ASKEW_FIT_M = 0.5 if os.environ.get("BNE_TUNNEL_ASKEW_FIT", "on") != "off" else 
 RAMP_CUTS = os.environ.get("BNE_TUNNEL_RAMP_CUTS", "on") != "off"      # a tunnel ends where a ramp in its lanes goes below its roof
 LID_STREET_MAX_M = 40.0  # m: a covered piece between two open ones up to this long is a street's, one with the lid of a road
                          # along the tunnel's mouth round it
+STREET_IN_SOIL_M = 0.5    # m a street's lanes reach into the soil over a low tube beside them (_open_beside_streets)
 LID_STREET_MIN_SIN = 0.4  # a street across it: about 24 degrees or more (the road along the mouth leaves it at less)
 BORE_FIT_MAX_M = 250.0  # m: covered sections up to this long are fitted under the roads over them
 TUNNEL_FULL_H = 6.8     # m: roadmesh.TUNNEL_H (a full tube's height: the shorter ones are kept in heights)
@@ -8454,7 +8471,7 @@ def _drape_mapped_walks(frame, elev, walks, ground):
         walk["drop"] = top + slope - levels[:, -1] + sidewalks.SINK
 
 
-def drape_walks(frame, elev, walks, ground=None, beside=()):
+def drape_walks(frame, elev, walks, ground=None, beside=(), *, banks=False):
     """The sidewalk runs and corner pieces of build_tile's walks put on the ground, in place: z = elev at the curb line,
     as the road mesh's draped edges there. The runs carried the road's centreline z, sampled at its vertices only and
     interpolated along straight stretches (simplify keeps the xy bends), so a sidewalk crossing a dip ran as a chord
@@ -8497,9 +8514,13 @@ def drape_walks(frame, elev, walks, ground=None, beside=()):
             xy.append(arc[:, :2])
             continue
         pts = densify(np.asarray(wk["pts"], np.float64), WALK_DRAPE_M if ground is None else WALK_GROUND_M)
-        curb, _ = sidewalks.run_geometry(pts, wk["side"], wk.get("w", SIDEWALK["w"]))
+        width = wk.get("w", SIDEWALK["w"])
+        curb, out = sidewalks.run_geometry(pts, wk["side"], width)
         items.append((wk, pts))
         xy.append(curb[:, :2])
+        if banks:
+            # A straight, level curb can still run along a changing bank.
+            xy.append(curb[:, :2] + out * width)
     if not items:
         return
     xy = np.concatenate(xy)
@@ -8529,7 +8550,11 @@ def drape_walks(frame, elev, walks, ground=None, beside=()):
             continue
         pts = pts.copy()
         pts[:, 2] = z
-        wk["pts"] = densify(pts[sidewalks.simplify(pts, WALK_DRAPE_TOL_M)])
+        profile = pts
+        if banks:
+            profile = np.column_stack((pts, u[k:k + len(pts)]))
+            k += len(pts)
+        wk["pts"] = densify(pts[sidewalks.simplify(profile, WALK_DRAPE_TOL_M)])
 
 
 def split(pts, n=MAX_NODES):
@@ -11185,7 +11210,7 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     import fast
     if sides is not None and BURY_ON:
         fast.require(248, "tunnel_sections_buried")
-        fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sections_buried")
+        fast.require_abi("TUNNEL_SHAPE_ABI", 3, "tunnel_sections_buried")
         gc = g if cover_g is None else np.ascontiguousarray(cover_g, np.float64)
         f, k, buried = fast._ef.tunnel_sections_buried(
             s, g, gc, np.ascontiguousarray(sides[0], np.float64), np.ascontiguousarray(sides[1], np.float64),
@@ -11195,7 +11220,8 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
             None if street is None else np.ascontiguousarray(street, np.float64))
         if flags is not None:
             flags["buried"] = bool(buried)
-        return _short_piece(s, gc, np.asarray(f), np.array(k, np.int64), oc, fc, cover_g is not None, min_m)
+        return _from_joints(s, gc, *_short_piece(s, gc, np.asarray(f), np.array(k, np.int64), oc, fc, cover_g is not None, min_m),
+                            oc, fc, cover_g is not None, portals, flags)
     if cover_g is None:
         fast.require(28, "tunnel_sections")
         f, k = fast._ef.tunnel_sections(s, g, float(oc), float(fc), int(min_n))
@@ -11203,7 +11229,8 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     fast.require(248, "tunnel_sections_cover")
     cover_g = np.ascontiguousarray(cover_g, np.float64)
     f, k = fast._ef.tunnel_sections_cover(s, g, cover_g, float(oc), float(fc), int(min_n))
-    return _short_piece(s, cover_g, np.asarray(f), np.array(k, np.int64), oc, fc, True, min_m)
+    return _from_joints(s, cover_g, *_short_piece(s, cover_g, np.asarray(f), np.array(k, np.int64), oc, fc, True, min_m),
+                        oc, fc, True, portals, flags)
 
 
 def _short_piece(s, gc, f, k, oc, fc, pinned, min_m=0.0):
@@ -11217,6 +11244,22 @@ def _short_piece(s, gc, f, k, oc, fc, pinned, min_m=0.0):
             float(s[-1] - s[0]) <= min_m and 2 * int((cv >= oc).sum()) >= len(cv))):
         k[:] = 2 if (cv >= fc).any() and (cv >= oc).all() else 1
     return _shallow_full_low(s, gc, f, k)
+
+
+def _from_joints(s, gc, f, k, oc, fc, pinned, portals, flags=None):
+    """(f, k) with a pinned piece's first metres from a joint inside the hill (portals: False there) covered as far as the
+    hill goes over them, however short: tunnellid.rs joint_cover. flags["unjoined"]: the kinds without that, where they
+    differ. Pure."""
+    if not pinned or all(portals) or not len(k):
+        return f, k
+    import fast
+    fast.require(0, "tunnel_joint_cover")
+    got = np.asarray(fast._ef.tunnel_joint_cover(
+        np.ascontiguousarray(k, np.int64), np.ascontiguousarray(s, np.float64), np.ascontiguousarray(gc - f, np.float64),
+        (not portals[0], not portals[1]), float(oc), float(fc), float(LOW_HOLE_M), float(SECTION_MIN_M)))
+    if flags is not None and (got != k).any():
+        flags["unjoined"] = np.array(k, np.int64)
+    return f, got
 
 
 def _ground_lines_near(xy, ground):
@@ -12053,7 +12096,7 @@ class TunnelProfiles(BridgeProfiles):
             return out
         import fast
         fast.require(248, "tunnel_chain_nodes")
-        fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_chain_nodes")
+        fast.require_abi("TUNNEL_SHAPE_ABI", 3, "tunnel_chain_nodes")
         gfn = self._raw_ground if self.raw is not None else self._ground
         nk = _EndJoin(CHAIN_JOIN_M)     # (wider than the chain's own 0.5 m: Tromsø's roundabout pieces end ~1 m apart)
         ea, eb, starts, ss, gs, ends_xy = [], [], [0], [], [], {}
@@ -12597,6 +12640,11 @@ class TunnelProfiles(BridgeProfiles):
                         lows[a:b] = lows[a:b].min()
                     if bare_kinds is not None:
                         bare_kinds = np.where(got == 0, 0, bare_kinds)
+                got = self._open_beside_streets(k, pool[k][0], xy, s, floor, kinds, ground, (not pinned[0], not pinned[1]))
+                if got is not None:
+                    kinds, lows[got == 0] = got, np.nan
+                    if bare_kinds is not None:
+                        bare_kinds = np.where(got == 0, 0, bare_kinds)
             cut = np.isfinite(lows)
             if bare_ is not None and cut.any() and not cut.all():
                 # (a lid's piece at an end shorter than a mouth's own flat band is no section of its own: the tube behind it had
@@ -12810,6 +12858,9 @@ class TunnelProfiles(BridgeProfiles):
         floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl, portals=(not pinned[0], not pinned[1]),
                                        net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()),
                                        street=self._streets(k, xy, s, ground) if sides is not None else None)
+        if "unjoined" in fl:
+            on = self._level_beside(k, pool[k][0], xy, floor, ground, kinds != fl["unjoined"])
+            kinds = np.where(on, fl["unjoined"], kinds)
         return [g, gc, pinned, np.asarray(floor, np.float64), kinds, bool(fl.get("buried"))]
 
     @staticmethod
@@ -12879,7 +12930,7 @@ class TunnelProfiles(BridgeProfiles):
         joint = [number.setdefault(q, len(number)) if q is not None and met[q] >= 2 and met[q] == (jdeg or {}).get(q)
                  else -1 for q in ends]
         fast.require(0, "tunnel_level_joined")
-        fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_level_joined")
+        fast.require_abi("TUNNEL_SHAPE_ABI", 3, "tunnel_level_joined")
         z = np.asarray(fast._ef.tunnel_level_joined(
             pack([v.reshape(-1) for v in xys]), pack([laid[k][3][a:b] for k, a, b in runs]),
             pack([np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(v, axis=0).T))] for v in xys]), offs,
@@ -13383,12 +13434,9 @@ class TunnelProfiles(BridgeProfiles):
             float(TUNNEL_ROAD_MIN_SIN if min_sin is None else min_sin), float(TUNNEL_PORTAL_END_M),
             min_sin is not None, float(own)), np.float64)
 
-    def _open_at_ramps(self, k, spec, xy, s, floor, kinds, ground, ends):
-        """(kinds with the last stretch before a mouth, ends: which ends are, open where a ramp mapped into part k's lanes has
-        come down below its lowest roof beside it, the room under that ramp at the samples before, NaN: enough or none)
-        (earthfast tunnelramp.rs), or (None, None): no such ramp."""
-        if spec is None or not any(ends) or not np.any(np.asarray(kinds) != 0):
-            return None, None
+    def _roads_along(self, k, spec, xy, floor, ground, over=None):
+        """(samples, roads, room) where a road on the ground runs beside part k in its lanes (over: earthfast tunnelramp.rs feet's),
+        room: how high the ground there stands over the part's floor; None: nowhere."""
         lines, halves = [], []
         for gk, lns in sorted((ground or {}).items(), key=lambda q: str(q[0])):
             hw = self._hw.get(gk)
@@ -13400,16 +13448,63 @@ class TunnelProfiles(BridgeProfiles):
                     lines.append(ln)
                     halves.append(hw)
         if not lines:
-            return None, None
+            return None
         import fast
         fast.require(0, "tunnel_ramp_feet")
         at = fast._ef.tunnel_ramp_feet(
             np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), float(spec.width) / 2, np.concatenate(lines),
-            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), np.asarray(halves, np.float64))
+            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), np.asarray(halves, np.float64), over)
         if not at:
-            return None, None
+            return None
         q, road = (np.array([v[n] for v in at], np.int64) for n in (0, 1))
         room = np.asarray(self._ground(np.array([v[2:] for v in at], np.float64)), np.float64) - np.asarray(floor, np.float64)[q]
+        return q, road, np.ascontiguousarray(room)
+
+    def _level_beside(self, k, spec, xy, floor, ground, at):
+        """The runs of part k's samples at (a mask) where a road on the ground runs in its lanes at its level (lower over its
+        floor than the lowest tube, no more than LOW_HOLE_M under it), as a mask. A roof over them stood in that road's lanes as a
+        wall 6 m high, where its lane leaves the tunnel's (the 3rd Street Tunnel's south end, Washington)."""
+        at, out = np.asarray(at, bool), np.zeros(len(at), bool)
+        on = None if spec is None else self._roads_along(k, spec, xy, floor, ground)
+        if on is not None:
+            level = np.zeros(len(at), bool)
+            level[on[0][(on[2] < TUNNEL_LOW_H) & (on[2] > -LOW_HOLE_M)]] = True
+            edge = np.flatnonzero(np.diff(np.r_[False, at, False].astype(np.int8)))
+            for a, b in edge.reshape(-1, 2):
+                out[a:b] = level[a:b].any()
+        return out
+
+    def _open_beside_streets(self, k, spec, xy, s, floor, kinds, ground, ends):
+        """kinds with a low tube's first metres behind a mouth (ends: which ends are) open where its roof and the soil on it
+        (arch_raise) would stand in the lanes of a street beside it (earthfast tunnelramp.rs opened_beside), or None: as
+        they are."""
+        kinds = np.ascontiguousarray(kinds, np.int64)
+        if spec is None or not any(ends) or not (kinds == 1).any():
+            return None
+        import roadmesh
+        at = self._roads_along(k, spec, xy, floor, ground, STREET_IN_SOIL_M - roadmesh.TUNNEL_SHOULDER - ARCH_SIDE_M)
+        if at is None:
+            return None
+        import fast
+        fast.require(0, "tunnel_open_beside_streets")
+        marks = self._streets(k, xy, s, ground, (), LID_STREET_MIN_SIN, float(spec.width) / 2)
+        got = np.asarray(fast._ef.tunnel_open_beside_streets(
+            kinds, np.ascontiguousarray(s, np.float64), np.zeros(len(s), bool) if marks is None else marks > 0, *at,
+            (MAJOR_LOW_H if spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + ARCH_SOIL_MIN,
+            roadmesh.TUNNEL_H + ARCH_SOIL_MIN, tuple(bool(e) for e in ends), float(SECTION_MIN_M)))
+        return got if (got != kinds).any() else None
+
+    def _open_at_ramps(self, k, spec, xy, s, floor, kinds, ground, ends):
+        """(kinds with the last stretch before a mouth, ends: which ends are, open where a ramp mapped into part k's lanes has
+        come down below its lowest roof beside it, the room under that ramp at the samples before, NaN: enough or none)
+        (earthfast tunnelramp.rs), or (None, None): no such ramp."""
+        if spec is None or not any(ends) or not np.any(np.asarray(kinds) != 0):
+            return None, None
+        at = self._roads_along(k, spec, xy, floor, ground)
+        if at is None:
+            return None, None
+        import fast
+        q, road, room = at
         marks = self._streets(k, xy, s, ground, (), LID_STREET_MIN_SIN, float(spec.width) / 2)
         got, fit = fast._ef.tunnel_open_at_ramps(
             np.ascontiguousarray(kinds, np.int64), np.ascontiguousarray(s, np.float64), np.ascontiguousarray(floor, np.float64),
@@ -18247,7 +18342,7 @@ def _decks_over_tubes(decks, tunnel_chunks):
         return
     tubes = np.ascontiguousarray(np.concatenate(tubes))
     fast.require(0, "deck_tube_room")
-    fast.require_abi("TUNNEL_SHAPE_ABI", 2, "deck_tube_room")
+    fast.require_abi("TUNNEL_SHAPE_ABI", 3, "deck_tube_room")
     for ch in decks:
         if not ch.get("deck") or ch.get("tunnel") or len(ch["n"]) < 2:
             continue
@@ -20213,9 +20308,40 @@ class GeoTracker:
         # skins keeps meaning a whole skin sent). Out wherever the mod can have lost it: a new anchor, a drop, again(),
         # reskin, a swap given up, content sent (roads.lua onGeoTile makes the tile anew, without its skin)
         self.skin_kept = set()
+        self.skin_receipts = {}  # key -> outstanding delivery token, or True once the mod made all parts
         self.skin_same = {}     # (gx, gy) -> its kept skin's identical re-sends so far (SKIN_SAME_RESENDS)
         self.skin_gen = 0       # (reskin) bumped when every skin is due again: a skin started before is not counted
         self.reskinning = set()     # (gx, gy) whose skin reskin asked for again: done for progress() meanwhile
+
+    def confirm_skins(self, aid, tokens):
+        """A pose can acknowledge only a delivery still owned by this tracker."""
+        if aid != self.aid or self.swap is not None or not isinstance(tokens, list) or not tokens:
+            return
+        seen = {t for t in tokens[:128] if isinstance(t, str) and len(t) == 16}
+        for key, pending in self.skin_receipts.items():
+            if pending in seen and key in self.skin_kept:
+                self.skin_receipts[key] = True
+                if staging.ADAPTIVE:
+                    self._yield_first_retry(key, pending)
+
+    def _yield_first_retry(self, key, token):
+        """While nearby roads are still absent, let those jobs go ahead
+        of an expensive first retry of a tile already installed by the mod."""
+        entry = self.__dict__.get("ident", {}).get(key)
+        if not entry or len(entry) != 5:
+            return
+        self.ident[key] = entry[:4]
+        expected, stock = entry[4]
+        if (token != expected or key in self.building or key not in self.sent
+                or key in (getattr(self, "deck_first", None) or ())
+                or self.retry.get(key) != stock or self.short_due.get(key) != stock
+                or stock <= time.monotonic() or self.car.issubset(self.sent)):
+            return
+        # Same deadline as the fourth ordinary retry, measured from
+        # completion, never from receipt. Deck guards can undo this wait.
+        due = stock - short_retry_s(1) + short_retry_s(4)
+        self.ident[key] = (entry[0], entry[1], stock, due)
+        self.retry[key] = self.short_due[key] = due
 
     def reskin(self, keys=None):
         """The skins' inputs changed, not the content (earthd Server.snow_roads_changed: the road skins' winter part):
@@ -20232,13 +20358,22 @@ class GeoTracker:
                 self.swap_deferred.update(keys)
             return
         if keys is None:
+            if staging.ADAPTIVE:
+                for k in list(self.__dict__.get("ident", {})):
+                    self._short_unclimb(k)
             self.reskinning |= self.skins
             self.skins = set()
             self.skin_kept = set()
+            self.skin_receipts.clear()
             self.skin_gen += 1
             return
-        self.skin_kept -= set(keys)
-        due = (self.skins | self.building | self.reskinning) & set(keys)
+        keys = set(keys)
+        self.skin_kept -= keys
+        for k in keys:
+            if staging.ADAPTIVE:
+                self._short_unclimb(k)
+            self.skin_receipts.pop(k, None)
+        due = (self.skins | self.building | self.reskinning) & keys
         if not due:
             return
         self.reskinning |= self.skins & due
@@ -20257,6 +20392,7 @@ class GeoTracker:
         """A generation swap runs (earthd Connection.stale_swap): until swap_end every skin sent carries "swap": token
         (the mod stages it hidden and commits them all with the terrain: roads.lua swapCommit), and the content of
         a tile the mod already has is held back (sent after the commit: a tile's content is replaced as one)."""
+        self.skin_receipts.clear()
         self.swap, self.swap_held, self.swap_staged = token, {}, 0
         self.swap_epoch += 1
         self.swap_required = self.sent | self.building | self.info.keys() if local else set()
@@ -20398,9 +20534,12 @@ class GeoTracker:
             self.swap_abort_redo.update(keys)
             return
         for k in keys:
+            if staging.ADAPTIVE:
+                self._short_unclimb(k)
             self.sent.discard(k)
             self.skins.discard(k)
             self.skin_kept.discard(k)
+            self.skin_receipts.pop(k, None)
             self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
 
     def compare(self, keys):
@@ -20450,6 +20589,7 @@ class GeoTracker:
                 old = min(a for a in self.frames if a != aid)
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
+            self.skin_receipts.clear()
             self.skin_kept = set()      # (another anchor's skins: the mod's are not this one's)
             self.skin_same = {}
             self.shorts = {}            # (a new anchor: new inputs, its short tiles' waits from SHORT_RETRY_S again)
@@ -20472,7 +20612,7 @@ class GeoTracker:
         # fail_retry_s's 5 min; once per tile until it builds or the anchor changes, Codex stallfix #10)
         retried = self.__dict__.setdefault("deck_retried", set())
         for k in getattr(self, "deck_first", None) or ():
-            if SHORT_CLIMB:
+            if SHORT_CLIMB or staging.ADAPTIVE:
                 self._short_unclimb(k)
             if k not in retried and self.retry.get(k, 0.) > now:
                 self.retry.pop(k, None)
@@ -20582,9 +20722,20 @@ class GeoTracker:
         count = prev[1] + 1 if prev is not None and prev[0] == me else 1
         ident = self.__dict__.setdefault("ident", {})
         ident[key] = (me, count, None, None)
-        if count < SHORT_CLIMB_N or not plain:
+        # A fifth element is a pending offer for this delivery only. No
+        # change to either deadline before the matching acknowledgement.
+        if (staging.ADAPTIVE and plain and content and skin_short and not res.get("exact_short")
+                and (res["content"][2] or {}).get("complete") is False
+                and self.shorts.get(key) == 1 and isinstance(self.skin_receipts.get(key), str)
+                and (res.get("time") or {}).get("content_cpu", 0.) >= SHORT_RETRY_S):
+            ident[key] += ((self.skin_receipts[key], short_wait[0]),)
+        # Only a second identical result with an installed skin qualifies
+        # for the maximum wait. A different result starts again at one.
+        confirmed = (staging.ADAPTIVE and skin_short and self.skin_receipts.get(key) is True
+                     and not res.get("exact_short"))
+        if not plain or not (confirmed and count >= 2 or SHORT_CLIMB and count >= SHORT_CLIMB_N):
             return
-        if skin_short and self.skin_same.get(key, 0) < SKIN_SAME_RESENDS:
+        if skin_short and not confirmed and self.skin_same.get(key, 0) < SKIN_SAME_RESENDS:
             return
         stock = short_wait[0]
         n = self.__dict__.get("shorts", {}).get(key, 1)
@@ -20606,6 +20757,7 @@ class GeoTracker:
         self.sent.discard(k)
         self.skins.discard(k)
         self.skin_kept.discard(k)
+        self.skin_receipts.pop(k, None)
         self.skin_same.pop(k, None)
         if hasattr(self, "tile_gen"):
             self.tile_gen.pop(k, None)
@@ -20653,7 +20805,7 @@ class GeoTracker:
             return
         # (SHORT_CLIMB: the tile's identity count taken out; only _short_climb, at the end, puts one back: every early
         # return below (a failure, None, a stale result under a swap, a local swap's short result) drops it)
-        climb_prev = self.__dict__.get("ident", {}).pop(key, None) if SHORT_CLIMB else None
+        climb_prev = self.__dict__.get("ident", {}).pop(key, None) if SHORT_CLIMB or staging.ADAPTIVE else None
         s = getattr(conn, "s", None)
         local_swap =self.swap is not None and getattr(conn, "road_patch", False)
         managed = getattr(conn, "road_patch", False) or getattr(s, "roadstate", None) is not None
@@ -20824,6 +20976,7 @@ class GeoTracker:
                 conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
                 # (the mod makes the tile anew for new content, its skin gone with the old one: roads.lua onGeoTile)
                 self.skin_kept.discard(key)
+                self.skin_receipts.pop(key, None)
         if content_short:
             self.redo.add(key)
             self.retry[key] = short_retry()
@@ -20880,7 +21033,8 @@ class GeoTracker:
                          and key in self.skin_kept)
             same = (not local_swap and h1 is not None and self.skin_h.get(key) == h1 and not content_now
                     and ((again and key in self.skins)
-                         or (kept_same and skin_short and self.skin_same.get(key, 0) >= SKIN_SAME_RESENDS)))
+                         or (kept_same and skin_short and self.skin_same.get(key, 0) >= SKIN_SAME_RESENDS)
+                         or (kept_same and self.swap is None and self.skin_receipts.get(key) is True)))
             if not same:
                 if kept_same:
                     self.skin_same[key] = self.skin_same.get(key, 0) + 1
@@ -20912,7 +21066,13 @@ class GeoTracker:
             self.stats["skins"] += 1
             if self.swap is not None:
                 self.swap_staged += 1
-            conn.send(skin_msg(sk[0], self.swap))
+            message = skin_msg(sk[0], self.swap)
+            self.skin_receipts.pop(key, None)
+            if staging.REUSE and self.swap is None and skin_short and h1 is not None:
+                # A fresh token on every attempt also isolates reconnects, drops and late poses.
+                import secrets
+                self.skin_receipts[key] = message["skinReceipt"] = secrets.token_hex(8)
+            conn.send(message)
             self.skin_kept.add(key)
         if skin_short:
             self.skins.discard(key)
@@ -20945,7 +21105,7 @@ class GeoTracker:
                     conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
         if make and c is None:
             self.need[(key, aid)] = {w: v for w, v in (self.need.get((key, aid)) or {}).items() if w not in ex}
-        if SHORT_CLIMB:
+        if SHORT_CLIMB or staging.ADAPTIVE:
             plain = (not res.get("stale") and self.swap is None and not obsolete_skin and make in (None, "auto")
                      and bool(content or skin) and key not in (getattr(self, "deck_first", None) or ()))
             self._short_climb(key, climb_prev, res, content, skin, make, short_wait, skin_short, plain)
@@ -21125,7 +21285,7 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
                rail_mesh=None, garage_sound=(), wells=(), guardrail_rows=None, custom_entries=None, decals=True,
                bld_none=False, barrier_mesh=None, barrier_chunks=(), turbines=(), signs=None, towns=None,
                walk_ground=None, speed_traps=(), bus_col=None, cliff_mesh=None, boundary_meshes=None,
-               hedge_props=None):
+               hedge_props=None, capture=None):
     """Write a tile's chunks (atomically), its sidewalk mesh (walks: build_tile's runs, if any:
     `walks_<a>_<tx>_<ty>.cdae`, announced in the tile as "walk": {shape, pos}) and its road mesh
     (road_mesh: roadmesh.build's result: `road_<a>_<tx>_<ty>.cdae`, "road": {shape, pos}; the mod then
@@ -21140,6 +21300,15 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
     import sidewalks
     name = f"roads_{aid}_{tx}_{ty}.json"
     path = os.path.join(out_dir, name)
+
+    def write_part(writer, shape, *args, **kwargs):
+        # Only meshes that no other writer reads back (the deck, for
+        # example, must remain on disk for its collision partition).
+        if capture is None:
+            writer(os.path.join(out_dir, shape), *args, **kwargs)
+        else:
+            capture[shape] = writer(None, *args, **kwargs)
+
     # (from PR #41, Madderose) with a road mesh the mod makes no DecalRoads: their chunks were ~36 % of the file it
     # parses on its main thread
     data = {"v": VERSION, "chunks": [] if road_mesh is not None or not decals else
@@ -21271,12 +21440,12 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
         for k, mesh in enumerate(meshes[:BLD_PARTS_MAX]):   # under the engine's 16-bit index limit each
             what = "bld" if k == 0 else f"bld{k + 1}"
             shape = f"bld_{aid}_{tx}_{ty}.cdae" if k == 0 else f"bld_{aid}_{tx}_{ty}_{k + 1}.cdae"
-            buildings.write(os.path.join(out_dir, shape), mesh)
+            write_part(buildings.write, shape, mesh)
             data[what] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
             boxes[what] = bld[1]
         if len(bld) > 2 and bld[2] is not None:     # the lean physics-only mesh (the drawn ones then only render)
             shape = f"bldcol_{aid}_{tx}_{ty}.cdae"
-            buildings.write(os.path.join(out_dir, shape), bld[2], collision_only=True)
+            write_part(buildings.write, shape, bld[2], collision_only=True)
             data["bldcol"] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
             boxes["bldcol"] = bld[1]
     if boxes:
@@ -21289,7 +21458,7 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
         wm = furniture.wire_mesh(wires, (x0, y0, 0.0), catenary.wire_material, catenary.wire_solid)    # (copper / bronze / steel / dark by class)
         if wm is not None:
             shape = f"wire_{aid}_{tx}_{ty}.cdae"
-            cdae.write(os.path.join(out_dir, shape), wm[0], wm[1], uvs=wm[2], material=wm[3], tri_materials=wm[4],
+            write_part(cdae.write, shape, wm[0], wm[1], uvs=wm[2], material=wm[3], tri_materials=wm[4],
                        object_name="wires")
             data["wire"] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
     if props:                       # furniture.place's rows: Forest items (trees.lua), groups by index
@@ -21304,9 +21473,13 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
     if custom_entries:              # buildings.road_tile's 3dmr.eu models (ours), [{shape, pos}]
         data["b3dmr"] = custom_entries
 
+    text = json.dumps(data, separators=(",", ":"))
+    if capture is not None:
+        capture[name] = text
+        return f"{vfs_dir}/{name}", len(chunks)
     tmp = staging.tmp_for(path)
     with open(tmp, "w") as f:
-        f.write(json.dumps(data, separators=(",", ":")))    # json.dump to a file streams through the pure-Python encoder
+        f.write(text)
     staging.replace(tmp, path)
     return f"{vfs_dir}/{name}", len(chunks)
 

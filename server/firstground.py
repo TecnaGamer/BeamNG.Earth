@@ -169,13 +169,17 @@ class Gate:
     def warm_keys(self, aid, keys, now=None):
         """Server.warm_roads' cells while anchor aid's first ground is awaited: the first block's own only (the others
         are sent again by the next pose once it is out); keys as they are otherwise."""
-        if not self.holds:
+        # Only a prefetch hint. The event loop must not queue behind the worker
+        # condition (hundreds of jobs can wake together). begin publishes the
+        # whole list at once. Its start time and frozen cell set never change.
+        # A concurrent release can at worst defer extra cells until the next pose.
+        h = self.holds.get(aid)
+        if h is None or h[3] is None or h[1] is not None:
             return keys
-        with self.cv:
-            h = self.holds.get(aid)
-            if h is None or h[3] is None or self._state(NEAR, aid, self.clock() if now is None else now) != 1:
-                return keys
-            return [k for k in keys if tuple(int(v) for v in k) in h[3]]
+        now = self.clock() if now is None else now
+        if now >= h[0] + GROUND_MAX_S:
+            return keys
+        return [k for k in keys if tuple(map(int, k)) in h[3]]
 
     # -- the jobs -------------------------------------------------------------------------------------------------
     def _sample(self, now):

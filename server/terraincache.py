@@ -19,8 +19,13 @@ ground material at the server's start.
 base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value) writes that cache file for a photo (BC7 sRGB with its
 mips, as the game's own: DXGI 99, bc7.py), after the photo itself exists. Returns its path.
 """
+from collections import OrderedDict
+import hashlib
 import os
+import stat
 import struct
+import threading
+import uuid
 
 import numpy as np
 import staging
@@ -73,6 +78,8 @@ def stored_png(rgb):
 # of a warm 8 min drive at 150 mph; this ~1.2 MB in 19 ms (the PNG 13 ms). BNGE_PHOTO_PNG=1: the PNG (A/B)
 PHOTO_PNG = os.environ.get("BNGE_PHOTO_PNG") == "1"
 PHOTO_QUALITY = 92
+# Opt-in also on servers where the map source falls back from CIP.
+COMPACT_OUTPUT = os.environ.get("BNGE_CIP_OUTPUT") == "1"
 PHOTO_EXT = ".png" if PHOTO_PNG else ".jpg"
 # (tests: BNGE_NO_BASE_PACK=1 writes no cache entry, so the game packs the photo file itself)
 NO_PACK = os.environ.get("BNGE_NO_BASE_PACK") == "1"
@@ -115,6 +122,137 @@ def write_photo(f, rgb):
     f.write(memoryview(photo)[at:])
 
 
+def _bc7_bytes(px):
+    # DX10 DDS, one 16-byte block per 4x4 pixels, including the two smallest mips.
+    sides = (max(1, (px >> i) // 4) for i in range(px.bit_length()))
+    return 148 + 16 * sum(side * side for side in sides)
+
+
+def keep_side(blobs, path, px, cache_dir):
+    """Keep a reusable DDS on the same volume. Never link the source JPEG:
+    a later cache hit must not make a displayed photo newer than its DDS."""
+    import revisit
+    if px not in (1024, 2048) or not staging.staging_dir(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            if st.st_size != _bc7_bytes(px) or st.st_dev != os.stat(cache_dir).st_dev:
+                return False
+            header = f.read(88)
+            if not header.startswith(b"DDS ") or header[84:] != b"DX10":
+                return False
+            f.seek(0)
+            digest = hashlib.file_digest(f, "sha256").digest()
+    except OSError:
+        return False
+    blobs["base.dds"] = revisit.Side(path)
+    blobs["dds.sha256"] = digest
+    return True
+
+
+def restore_side(side, digest, path, photo, px):
+    """Check the staged inode, including on copy fallback. The engine may
+    have replaced or modified a linked file since the previous visit."""
+    import shutil
+    if px not in (1024, 2048):
+        raise ValueError("invalid DDS size")
+    with staging.staged_write(path) as tmp:
+        linked = False
+        if tmp != path + ".tmp":
+            try:
+                os.link(side.path, tmp)
+                linked = True
+            except OSError:
+                pass
+        if not linked:
+            # Never truncate a stale temporary link.
+            with open(side.path, "rb") as src, open(tmp, "xb") as dst:
+                if os.fstat(src.fileno()).st_size != _bc7_bytes(px):
+                    raise ValueError("invalid DDS size")
+                shutil.copyfileobj(src, dst)
+        with open(tmp, "rb") as f:
+            if (os.fstat(f.fileno()).st_size != _bc7_bytes(px)
+                    or hashlib.file_digest(f, "sha256").digest() != digest):
+                raise ValueError("changed terrain DDS")
+        # The photo was just published. Only the pack's timestamp can move.
+        os.utime(tmp, None)
+        if os.stat(tmp).st_mtime_ns <= os.stat(photo).st_mtime_ns:
+            # Coarse file times. Move only this session's private photo back.
+            st = os.stat(photo)
+            os.utime(photo, ns=(st.st_atime_ns, os.stat(tmp).st_mtime_ns - 2_000_000_000))
+
+
+def keep_pack(blobs, data, px):
+    """Group equal byte positions of BC7 blocks for the revisit pack's existing zstd pass.
+    The game always gets its own normal DDS. Bound the extra working set at 2048 px."""
+    if (COMPACT_OUTPUT and px in (1024, 2048) and len(data) == _bc7_bytes(px)
+            and data.startswith(b"DDS ") and data[84:88] == b"DX10"):
+        blocks = np.frombuffer(data, np.uint8, offset=148).reshape(-1, 16)
+        blobs["base.bc7x16"] = data[:148] + np.ascontiguousarray(blocks.T).tobytes()
+    else:
+        blobs["base.dds"] = data
+
+
+def unpack_base(data, px):
+    """Read a compact base even after the output switch has been turned off."""
+    if (px not in (1024, 2048) or len(data) != _bc7_bytes(px)
+            or not data.startswith(b"DDS ") or data[84:88] != b"DX10"):
+        raise ValueError("invalid compact terrain texture")
+    lanes = np.frombuffer(data, np.uint8, offset=148).reshape(16, -1)
+    return data[:148] + np.ascontiguousarray(lanes.T).tobytes()
+
+
+# A refreshed photo can have the same pixels under a new VFS name.
+# Hold only digests and paths, never the RGBA grids or a second cache.
+_recent = OrderedDict()
+_recent_lock = threading.Lock()
+
+
+def _texture_key(directory, rgba, fade):
+    import imagery
+    h = hashlib.sha256(memoryview(np.ascontiguousarray(rgba)))
+    h.update(struct.pack("<IId", *rgba.shape[:2], imagery.MIP_SHARPEN))
+    if fade is not None:
+        import genground
+        can = np.ascontiguousarray(fade[0], np.uint8)
+        h.update(struct.pack("<IIIddd", *can.shape, fade[1], genground.FADE_NEAR_M, genground.FADE_FAR_M))
+        h.update(memoryview(can))
+    return directory, h.digest()
+
+
+def _reuse_texture(key, path, px):
+    with _recent_lock:
+        prev = _recent.get(key)
+    if not prev or prev[0] == path:
+        return False
+    src, digest = prev
+    folder = staging.staging_dir(path)
+    if not folder:
+        return False
+    tmp = os.path.join(folder, "bc7_" + uuid.uuid4().hex + ".tmp")
+    try:
+        os.link(src, tmp, follow_symlinks=False)
+        try:
+            if not stat.S_ISREG(os.lstat(tmp).st_mode):
+                return False
+            with open(tmp, "rb") as f:
+                if (os.fstat(f.fileno()).st_size != _bc7_bytes(px)
+                        or hashlib.file_digest(f, "sha256").digest() != digest):
+                    return False
+            # Only the packed DDS can get a newer timestamp, never the photo.
+            os.utime(tmp, None)
+            staging.replace(tmp, path)
+            return True
+        finally:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+    except (OSError, NotImplementedError):
+        return False
+
+
 def base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value, fade=None):
     """Write the packed base texture (RGB = the photo, A = the flat AO value) into the game's cache, atomically.
     Call after the photo file itself is written (the cache must be the newer one). fade (canopy rgb, texel m): the
@@ -127,8 +265,21 @@ def base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value, fade=None):
     fast.require(564, "terrain base channels")
     rgba = fast._ef.block_rgba(rgb, ao_value)
     path = os.path.join(d, base_key(base_vfs, ao_vfs) + ".dds")
-    tmp = staging.tmp_for(path)
-    with open(tmp, "wb") as f:
-        f.write(bc7.dds(rgba, fade) if fade is not None else bc7.dds(rgba))
-    staging.replace(tmp, path)
+    key = None
+    px = rgba.shape[0]
+    if staging.REUSE and staging.ADAPTIVE and px in (512, 1024, 2048) and staging.staging_dir(path):
+        key = _texture_key(d, rgba, fade)
+        if _reuse_texture(key, path, px):
+            return path
+    data = bc7.dds(rgba, fade) if fade is not None else bc7.dds(rgba)
+    with staging.staged_write(path) as tmp:
+        with open(tmp, "wb") as f:
+            f.write(data)
+    if key is not None:
+        digest = hashlib.sha256(data).digest()
+        with _recent_lock:
+            _recent[key] = path, digest
+            _recent.move_to_end(key)
+            while len(_recent) > 32:
+                _recent.popitem(last=False)
     return path

@@ -17,13 +17,14 @@ mod setup;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
-/// What the host says about the map cells.
-const CELLS: [&str; 5] = [
+/// What the host says about the map cells and the elevation.
+const CELLS: [&str; 6] = [
     "BNE_V2_CIP",
     "BNE_V2_CIP_BUILD",
     "BNGE_OVERTURE_RELEASE",
     "BNGE_DEM_CDN",
     "BNGEARTH_ASK_CELLS",
+    "BNGEARTH_ASK_ELEVATION",
 ];
 
 struct Fake {
@@ -140,10 +141,13 @@ fn main() {
         .collect();
     if cells.get("BNGEARTH_ASK_CELLS") == Some(&json!("1")) {
         hello["cells"] = json!({"build": cells["BNE_V2_CIP_BUILD"]});
+        hello["tags"] = json!(std::env::var("BNGEARTH_ASK_TAGS").ok());
     }
     fake.seen(
         &json!({"start": init["args"], "pid": process::id(), "names": names, "cells": cells,
-            "second": std::env::var("BNGE_BNWT_URL").ok()}),
+            "second": std::env::var("BNGE_BNWT_URL").ok(),
+            "base": std::env::var("BNGE_CDN_BASE").ok(),
+            "tags": std::env::var("BNGEARTH_ASK_TAGS").ok()}),
     );
     match start.as_str() {
         "refuse" => return send(&bytes(&fault(&json!(0), "refused"))),
@@ -151,6 +155,7 @@ fn main() {
         "ask" => send(&bytes(&json!({"n": 0, "ask": 1, "what": "files",
             "archive": "cells", "keys": [[14, 1, 1]]}))),
         "other run" => hello["run"] = json!({"V0": "y"}),
+        "other tags" => hello["tags"] = Value::Null,
         "other cells" => hello["cells"] = json!({"refused": "pipeline differ"}),
         _ => {}
     }
@@ -276,6 +281,10 @@ fn main() {
             _ => {
                 if word == "slow" {
                     thread::sleep(Duration::from_millis(700));
+                }
+                // Until the test lets it go.
+                while word == "held" && !fake.top.join("go").exists() {
+                    thread::sleep(Duration::from_millis(5));
                 }
                 answer["ok"] = block(args, &out, 22);
                 if word == "short" {

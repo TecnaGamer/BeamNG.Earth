@@ -2664,6 +2664,90 @@ class TunnelReachTest(unittest.TestCase):
         with mock.patch.object(roads, "MAPPED_RANGES", lambda: False):
             self.assertGreater(([r for r in roads.level_ranges(open_, 1) if r[2] == "tunnel"] or [(1.0,)])[0][0], 0.03)
 
+    def test_a_last_piece_with_its_portal_beside_a_street_is_left_out(self):
+        """A dense city centre: a slip road's last 40 m of tunnel, its portal 1 m beside the carriageway of a street along it, or
+        in it, or a shorter piece: none. (Kept, it came up 10 m in its 31 m elsewhere in that city, and the floors of the five
+        tunnels at its other end, which lie open without it, went back into the hill with holes in them.)"""
+        def piece(beside, long):
+            half = roads.road_specs(features([self.STREET], ["residential"]))[0].width / 2
+            y = half + beside
+            f = features([[(-200.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (300.0, 0.0)], [(-250.0, y), (60.0, y)]],
+                         ["residential", "motorway", "residential"],
+                         flags=[(0, "is_tunnel", 1.0 - long / 200.0, 1.0), (1, "is_tunnel", 0.0, 1.0)])
+            return [(round(a * 200.0, 1), round(b * 200.0, 1)) for a, b, k in roads.level_ranges(f, 0) if k == "tunnel"]
+        self.assertEqual(piece(1.0, 40.0), [])
+        self.assertEqual(piece(-1.0, 40.0), [])
+        self.assertEqual(piece(1.0, 20.0), [])
+
+    # native/earthfast/src/levelrules/core.rs PAST_TUNNELS: whether a bridge mapped to the middle of an underpass goes on past
+    # its lanes. Off: at Porte Maillot the longer bridge ended with a gap over a 6 m drop, a 1.7 m ledge and a 1.3 m dip.
+    PAST_TUNNELS = False
+
+    def _past(self, x, mapped=1.0):
+        """Where such a bridge ends: at x with the rule, else where the map ends it."""
+        return x if self.PAST_TUNNELS else mapped
+
+    def test_a_bridge_ending_over_a_tunnel_s_lanes_ends_as_mapped(self):
+        """A dense city centre: a bridge mapped up to the middle of an underpass mapped as a tunnel, which the lidar shows open.
+        It keeps its mapped end while PAST_TUNNELS is off (the street behind it stands on a mound in the underpass's lanes)."""
+        def ends(at, *tunnels, flags=None, split=None):
+            """Where the bridge from x = -60 to at ends (m), on a road to x = 200 (split: in two features, parted there)."""
+            lines = [[(-200.0, 0.0), (200.0, 0.0)]] if split is None else [[(-200.0, 0.0), (split, 0.0)], [(split, 0.0), (200.0, 0.0)]]
+            n = len(lines)
+            first = lines[0][1][0] + 200.0
+            f = features([*lines, *([(x, -100.0), (x, 100.0)] for x in tunnels)], ["secondary"] * n + ["secondary"] * len(tunnels),
+                         flags=[(0, "is_bridge", 140.0 / first, (at + 200.0) / first),
+                                *((n + i, "is_tunnel", *(flags or (0.42, 0.58))) for i in range(len(tunnels)))])
+            out = -60.0
+            for i in range(n):
+                for a, b, k in roads.level_ranges(f, i):
+                    x0, x1 = lines[i][0][0], lines[i][1][0]
+                    if k == "bridge" and x0 + a * (x1 - x0) <= out + 0.5:
+                        out = x0 + b * (x1 - x0)
+            return out
+        half = roads.road_specs(features([[(0.0, -100.0), (0.0, 100.0)]], ["secondary"]))[0].width / 2
+        past = half + roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M
+        self.assertAlmostEqual(ends(1.0, 2.0), self._past(2.0 + past), places=1)
+        # (the next tunnel, which it then ends over, too; and on into the road it is joined to)
+        self.assertAlmostEqual(ends(1.0, 2.0, 2.0 + past), self._past(2.0 + 2 * past), places=1)
+        self.assertAlmostEqual(ends(1.0, 2.0, split=3.0), self._past(2.0 + past), places=1)
+        # an end before the tunnel's lanes or past them, or over one inside the hill, its mouths 30 or 96 m off: as mapped
+        # (carried over a tunnel 30 m in, a flyover came out 4 m too high and took the roundabout behind it up with it)
+        for got in (ends(1.0, 1.0 + half + 1.0), ends(1.0, 1.0 - half - 1.0), ends(1.0, 2.0, flags=(0.35, 0.65)),
+                    ends(1.0, 2.0, flags=(0.02, 0.98))):
+            self.assertAlmostEqual(got, 1.0, places=1)
+        # (just past the tunnel's middle line too; and of two tunnels one over the other the farther side, in any order)
+        self.assertAlmostEqual(ends(1.0, 0.5), self._past(0.5 + past), places=1)
+        self.assertAlmostEqual(ends(1.0, 0.5, 3.0), ends(1.0, 3.0, 0.5), places=3)
+        self.assertGreaterEqual(ends(1.0, 0.5, 3.0), self._past(3.0 + past) - 0.05)
+
+    def test_a_bridge_ending_over_a_joined_or_deep_tunnel_ends_as_mapped(self):
+        """Tunnels mapped as features of their own: with PAST_TUNNELS an underpass between its open approaches is passed as the
+        same one in one feature is; never one that the bridge's road is joined to, nor the joint of two pieces far inside the hill."""
+        def end(lines, tunnels):
+            f = features([[(-200.0, 0.0), (200.0, 0.0)], *lines], ["secondary"] * (len(lines) + 1),
+                         flags=[(0, "is_bridge", 0.35, 0.5025), *((i + 1, "is_tunnel", 0.0, 1.0) for i in tunnels)])
+            return [-200.0 + 400.0 * b for a, b, k in roads.level_ranges(f, 0) if k == "bridge"][0]
+        half = roads.road_specs(features([[(0.0, -100.0), (0.0, 100.0)]], ["secondary"]))[0].width / 2
+        past = half + roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M
+        own = [[(2.0, -100.0), (2.0, -16.0)], [(2.0, -16.0), (2.0, 16.0)], [(2.0, 16.0), (2.0, 100.0)]]
+        self.assertAlmostEqual(end(own, [1]), self._past(2.0 + past), places=1)
+        # (in two pieces, its portals as near; the joint alone near, the portals 300 m off)
+        halves = [[(2.0, -100.0), (2.0, -16.0)], [(2.0, -16.0), (2.0, 10.0)], [(2.0, 10.0), (2.0, 16.0)], [(2.0, 16.0), (2.0, 100.0)]]
+        self.assertAlmostEqual(end(halves, [1, 2]), self._past(2.0 + past), places=1)
+        deep = [[(2.0, -400.0), (2.0, -300.0)], [(2.0, -300.0), (2.0, 10.0)], [(2.0, 10.0), (2.0, 310.0)], [(2.0, 310.0), (2.0, 400.0)]]
+        self.assertAlmostEqual(end(deep, [1, 2]), 1.0, places=1)
+        # (and one whose own road comes up to the bridge's road 25 m on is no less under it)
+        up = [[(2.0, -100.0), (2.0, 40.0), (26.0, 60.0), (26.0, 0.0)]]
+        f = features([[(-200.0, 0.0), (26.0, 0.0), (200.0, 0.0)], *up], ["secondary"] * 2,
+                     flags=[(0, "is_bridge", 0.35, 0.5025), (1, "is_tunnel", 0.37, 0.5)])
+        self.assertAlmostEqual([-200.0 + 400.0 * b for a, b, k in roads.level_ranges(f, 0) if k == "bridge"][0],
+                               self._past(2.0 + past), places=1)
+        # (a ramp down into a tunnel that leaves the road at the bridge's end: an ordinary street behind it)
+        f = features([[(-200.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (200.0, 0.0)], [(0.0, 0.0), (150.0, 80.0)]], ["secondary"] * 3,
+                     flags=[(0, "is_bridge", 0.0, 1.0), (2, "is_tunnel", 0.0, 0.9)])
+        self.assertEqual(roads.level_ranges(f, 1), [])
+
     def test_an_end_with_a_road_on_the_ground_at_it_is_a_portal(self):
         on = ([(0.0, 0.0), (200.0, 0.0)], "motorway")
         ramp = ([(0.0, 0.0), (200.0, -60.0)], "motorway")

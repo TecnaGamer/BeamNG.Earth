@@ -426,7 +426,7 @@ class Round3Test(unittest.TestCase):
         packs = types.SimpleNamespace(leaf_grid=mock.Mock(side_effect=OSError("trees")), water_grid=lambda *a: None,
                                       versions=lambda: {})
         with mock.patch.object(snowcover, "_packs", packs):
-            got = snowcover._pack_grids(40.0, -74.0, 40.1, -73.9)
+            got = snowcover._pack_grids(40.0, -74.0, 40.1, -73.9, 11000.0)
         self.assertTrue(got[5], "a pack read failed")
         spec = snowcover.Spec(("snow", "x"), None, False, short=True)
         with revisit.scope() as b:
@@ -472,7 +472,8 @@ LINTED = {
 ALLOWED = {     # (file, function, exception type, n-th such handler of the function): why
     ("blockworker.py", "_base_photo", "imagerymod.ImageryError", 0): "returns None: the server renders the photo",
     ("blockworker.py", "_base_photo", "imagerymod.ImageryError", 1): "returns None: the server renders the photo",
-    ("blockworker.py", "far_tile", "Exception", 0): "the store failed: nothing kept",
+    ("blockworker.py", "far_tile", "Exception", 0): "the finished shape store failed: fall back to the complete Built",
+    ("blockworker.py", "far_tile", "Exception", 1): "the store failed: nothing kept",
     ("blockworker.py", "_far_tile_", "imagerymod.ImageryError", 0): "returns no texture: the server renders it",
     ("blockworker.py", "_far_tile_", "imagerymod.ImageryError", 1): "returns no texture: the server renders it",
     ("blockworker.py", "_far_global_tile", "imagerymod.ImageryError", 0): "returns no texture",

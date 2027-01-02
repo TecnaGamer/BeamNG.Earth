@@ -158,6 +158,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                                                                      # (test_randomplace)
                        "block_base",                                 # a lazy imagery source (test_detail)
                        "sea",                                        # --sea on: needs map data (test_seacarve)
+                       "sea_ice",                                    # winter's ice on its lakes (test_seaice)
                        "deck_spans",                                 # the bridges round the car: map data (test_deckspans)
                        "veg_tile", "veg_drop",                       # --trees on: needs map data
                        "turbines_tile", "turbines_drop",             # turbineGeo: test_windturbine_farstream
@@ -337,7 +338,7 @@ class AgreementTableTest(unittest.TestCase):
         self.assertEqual(fields["saved"], F(bool, OPT))
         self.assertNotIn("relaunch", fields)
         core = code_only((LUA / "core.lua").read_text(encoding="utf-8"), "--")
-        self.assertIn("msg.relaunch = notice", core)
+        self.assertIn("msg.relaunch = english", core)
         self.assertIn("msg.relaunch = M.RELAUNCH_TEXT", core)
 
     def test_hello_api_caps(self):

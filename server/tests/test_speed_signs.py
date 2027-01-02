@@ -153,6 +153,21 @@ class MeshTest(unittest.TestCase):
 
 
 class GlueTest(unittest.TestCase):
+    def test_shared_limit_rows_keep_units_laws_and_special_rounding_separate(self):
+        from types import SimpleNamespace
+        from test_roads import FRAME
+        feats = SimpleNamespace()
+        def rows(face, mph=True, law=None):
+            return speedsigns._cell_rows(feats, FRAME, None, None, False, mph, face, law)
+        with mock.patch.object(speedsigns, "_cell_rows_made", side_effect=lambda *args: {}):
+            common = rows(speedsigns.STYLE_VIENNA)
+            for face in (speedsigns.STYLE_MUTCD, speedsigns.STYLE_CANADA):
+                self.assertIs(common, rows(face))
+            self.assertIsNot(common, rows(speedsigns.STYLE_VIENNA, mph=False))
+            self.assertIsNot(common, rows(speedsigns.STYLE_MUTCD, law="BE"))
+            for face in (speedsigns.STYLE_POLAND, speedsigns.STYLE_SWEDEN, speedsigns.STYLE_BULGARIA):
+                self.assertIsNot(common, rows(face))
+
     def test_posted_values(self):
         self.assertEqual(speedsigns.posted(34.2), 35.0)
         self.assertEqual(speedsigns.posted(50 / 1.609344, mph=False), 50.0)

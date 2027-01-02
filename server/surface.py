@@ -17,6 +17,7 @@ the same every time.
 """
 import concurrent.futures
 import contextlib
+import contextvars
 import hashlib
 import io
 from runtimeprofiler import step as profile_step
@@ -1616,6 +1617,11 @@ def message_materials(layers):
     return MATERIALS[:len(layers)] if layers else MATERIALS
 
 
+def _write_mask_bytes(tmp, data):
+    with open(tmp, "wb") as f:
+        f.write(data)
+
+
 def write_masks(idx, out_dir, stem, south_first=False):
     """One 0/255 greyscale PNG per material (rows as the heightmap's: row 0 = north), written
     atomically. Returns the file names (in out_dir), in MATERIALS order: the first 20 always, then up to the last layer
@@ -1629,6 +1635,8 @@ def write_masks(idx, out_dir, stem, south_first=False):
     names = mask_names(stem)
     while len(names) > BUSH and not (idx == len(names) - 1).any():
         names.pop()
+    import terraincache
+    empty_path = None
     empty = None            # (the file of a material the block has none of, ~12 of its 20: encoded once)
     for i, name in enumerate(names):
         path = os.path.join(out_dir, name)
@@ -1642,9 +1650,27 @@ def write_masks(idx, out_dir, stem, south_first=False):
                 empty = data
         else:
             data = empty
+        if not blank and staging.ADAPTIVE and staging.REUSE:
+            import hashlib
+            import terrainlinks
+            if terrainlinks.enabled(path):
+                terrainlinks.publish("mask", path, hashlib.sha256(data).hexdigest(),
+                                     lambda tmp: _write_mask_bytes(tmp, data))
+                continue
         with staging.staged_write(path) as tmp:
+            # Blank masks within this one block are identical. Later edits
+            # replace a mask atomically, never modifying the shared inode.
+            if blank and empty_path is not None and tmp != path + ".tmp":
+                try:
+                    os.link(empty_path, tmp)
+                except OSError:
+                    pass
+                else:
+                    continue
             with open(tmp, "wb") as f:
                 f.write(data)
+        if blank and terraincache.COMPACT_OUTPUT:
+            empty_path = path
     return names
 
 
@@ -1653,7 +1679,28 @@ SNOW_GREY = 40              # ... with at most this spread between its channels 
 LAWN_GREEN = 10             # 2g - r - b of the ground photo above which a lawn candidate stays a lawn
 
 
-def photo_lawns(out_dir, ter_name, mask_names_, rgb):
+def _remember_photo_sources(info, lay):
+    """Keep only the candidates, never the RGB. A better photo can restore a lawn
+    that an earlier photo turned into dirt, but must never change native dirt."""
+    if info is not None and "_photo_sources" not in info:
+        info["_photo_sources"] = {i: np.packbits(lay == i).tobytes() for i in (LAWN, SNOW)
+                                  if i in (info.get("mats") or (LAWN, SNOW))}
+
+
+def _remember_photo_masks(out_dir, info, changes):
+    # The original PNGs can contain samples under terrain holes. They cannot be
+    # reconstructed from a .ter if a later photo restores the original material.
+    if info is None or changes is None:
+        return
+    masks = dict(info.get("_photo_masks", {}))
+    for i in changes[2]:
+        if i not in masks:
+            with open(os.path.join(out_dir, info["layers"][i]), "rb") as f:
+                masks[i] = f.read()
+    info["_photo_masks"] = masks
+
+
+def photo_lawns(out_dir, ter_name, mask_names_, rgb, *, remember=None):
     """Detail mode: the block's LAWN samples where the ground photo (rgb (px, px, 3), row 0 = north, the
     block's footprint) is not green turn DIRT (paved yards, lots and driveways: the grass layer's blades
     over a pale photo looked like snow, Lancaster 2026-10-14). Patches the .ter's layer map and the two
@@ -1662,9 +1709,100 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     white blur where the orthophoto has grey-brown gravel, the user's reports #40 / #44, 2026-10-17)."""
     path = os.path.join(out_dir, ter_name)
     data, _, off, lay, to_local = _read_ter(path)
-    changes = _surface_kernel().surface_photo(lay, to_local, rgb, (LAWN, DIRT, SNOW, LOOSE), heightmap.TER_HOLE,
-                                              (LAWN_GREEN, SNOW_BRIGHT, SNOW_GREY))
+    _remember_photo_sources(remember, lay)
+    changes = _photo_changes(lay, to_local, rgb)
+    _remember_photo_masks(out_dir, remember, changes)
     return _write_changes(out_dir, path, mask_names_, data, off, lay, changes)
+
+
+def photo_revision(out_dir, info, names, rgb, *, fuel=None):
+    """Classify an already delivered block under new names. Return only the
+    replacements. Unchanged masks and the height PNG keep their existing leases."""
+    data, _, off, lay, to_local = _read_ter(os.path.join(out_dir, info["ter"]))
+    previous = lay.copy()
+    _remember_photo_sources(info, lay)
+    for i, packed in info["_photo_sources"].items():
+        mask = np.unpackbits(np.frombuffer(packed, np.uint8), count=lay.size).reshape(lay.shape)
+        lay[mask.view(bool)] = i
+    if fuel is not None:
+        # Forecourts are paint only. Use the same lattice, affine transform
+        # and painter as the build worker. Bus yards can change the heights.
+        frame, cx, cy, rings = fuel
+        if to_local[ASPHALT] == heightmap.TER_HOLE:
+            raise ValueError("a new asphalt layer needs a full terrain build")
+        xs, ys = heightmap.sample_coords(cx, cy, lay.shape[0])
+        lat, lon = fast._ef.block_coordinates(xs, ys, frame.origin, frame.rot)
+        painted = paint_pads(lay, lat, lon, rings)
+        mask = (painted == ASPHALT) & (lay != heightmap.TER_HOLE)
+        lay[mask] = ASPHALT
+        # A later, greener image cannot restore grass inside the forecourt.
+        keep = np.packbits(~mask)
+        info["_photo_sources"] = {i: (np.frombuffer(bits, np.uint8) & keep).tobytes()
+                                  for i, bits in info["_photo_sources"].items()}
+        info["_fuel_revised"] = True
+    applied = _photo_changes(lay, to_local, rgb)
+    # Compare against the published revision, including restorations for which
+    # the native classifier itself made zero changes to the original candidates.
+    diff = previous != lay
+    count = int(np.count_nonzero(diff))
+    if not count:
+        return None
+    touched = sorted(set(np.unique(previous[diff])) | set(np.unique(lay[diff])))
+    _remember_photo_masks(out_dir, info, applied)
+    # Original PNGs predate the pad. Redraw changed layers on subsequent
+    # photo replacements too, so the terrain and the masks stay together.
+    redraw = touched if info.get("_fuel_revised") else (applied[2] if applied is not None else ())
+    changes = count, to_local[lay].tobytes(), [i for i in touched if i in redraw]
+    masks = mask_names(os.path.splitext(names[0])[0])
+    layers = list(info["layers"])
+    for i in touched:
+        layers[i] = masks[i]
+        if i not in redraw:
+            with staging.staged_write(os.path.join(out_dir, masks[i])) as tmp:
+                with open(tmp, "wb") as f:
+                    f.write(info["_photo_masks"][i])
+    _write_changes(out_dir, os.path.join(out_dir, names[1]), masks, data, off, lay, changes)
+    return names[1], layers, changes[0]
+
+
+class ClassifiedPhoto:
+    """On a revisit, the display photo and its pre-JPEG material decisions."""
+
+    def __init__(self, rgb, classes):
+        self.rgb, self.classes = rgb, classes
+
+
+def photo_classes(rgb, n):
+    """Pack two independent one-bit planes using the production Rust classifier.
+    Candidates come from the current terrain, which may have new roads or pads."""
+    local = np.arange(256, dtype=np.uint8)
+    layer = np.empty((n, n), np.uint8)
+    out = []
+    for src in (LAWN, SNOW):
+        layer.fill(src)
+        _photo_changes(layer, local, rgb)
+        out.append(np.packbits(layer != src).tobytes())
+    return b"".join(out)
+
+
+def _photo_changes(lay, to_local, rgb):
+    if isinstance(rgb, ClassifiedPhoto):
+        plane = (lay.size + 7) // 8
+        if isinstance(rgb.classes, bytes) and len(rgb.classes) == 2 * plane:
+            count = 0
+            for pos, (src, dst) in enumerate(((LAWN, DIRT), (SNOW, LOOSE))):
+                if to_local[dst] == heightmap.TER_HOLE or not np.any(lay == src):
+                    continue
+                bits = np.frombuffer(rgb.classes, np.uint8, count=plane, offset=pos * plane)
+                change = np.unpackbits(bits, count=lay.size).view(bool).reshape(lay.shape)
+                change &= lay == src
+                count += int(np.count_nonzero(change))
+                lay[change] = dst
+            return (count, to_local[lay].tobytes(), bytes((LAWN, DIRT, SNOW, LOOSE))) if count else None
+        rgb = rgb.rgb
+
+    return _surface_kernel().surface_photo(lay, to_local, rgb, (LAWN, DIRT, SNOW, LOOSE), heightmap.TER_HOLE,
+                                           (LAWN_GREEN, SNOW_BRIGHT, SNOW_GREY))
 
 
 def _surface_kernel():
@@ -1684,13 +1822,17 @@ def _write_changes(out_dir, path, mask_names_, data, off, lay, changes):
     with open(tmp, "wb") as f:
         f.write(data)
     staging.replace(tmp, path)
+    _changed_masks(out_dir, mask_names_, lay, masks)
+    return count
+
+
+def _changed_masks(out_dir, mask_names_, lay, masks):
     north = lay[::-1]
     for i in masks:
         p = os.path.join(out_dir, mask_names_[i])
         tmp = staging.tmp_for(p)
         Image.fromarray(fast._ef.block_mask(north, i), "L").save(tmp, format="PNG", compress_level=1)
         staging.replace(tmp, p)
-    return count
 
 
 # Winter (snowcover.py, BNE_WINTER): a block's samples under deep snow (depth bin D3, 5 cm, and up; full cover) take
@@ -1808,6 +1950,52 @@ def fold_layers(idx, land, square, stages=None):
     return out
 
 
+# build_block calls write_ter from native code, both for fresh and cached
+# terrain. Only an explicitly opted-in worker job may defer publication.
+_terrain_job = contextvars.ContextVar("terrain_job", default=None)
+
+
+@contextlib.contextmanager
+def defer_terrain():
+    job = {}
+    token = _terrain_job.set(job)
+    try:
+        yield job
+    finally:
+        _terrain_job.reset(token)
+
+
+def finish_terrain(out_dir, info, rgb=None, *, remember=False):
+    """Publish a worker's deferred block once, before any client or late photo job can read it.
+    The same writer inserts the hole border and maps global to local material IDs in both paths."""
+    pending = info.pop("_terrain", None)
+    if pending is None:
+        return False
+    qgrid, idx = pending
+    used = info["mats"]
+    path = os.path.join(out_dir, info["ter"])
+    changes = None
+    if rgb is not None and info.get("layers"):
+        lay = idx.copy(order="C")
+        lay[[0, -1], :] = lay[:, [0, -1]] = heightmap.TER_HOLE
+        if remember:
+            _remember_photo_sources(info, lay)
+        local = np.full(256, heightmap.TER_HOLE, np.uint8)
+        local[used] = np.arange(len(used), dtype=np.uint8)
+        try:
+            changes = _photo_changes(lay, local, rgb)
+        except Exception as e:
+            log.info("photo lawns %s: %s", path, e)
+        if changes is not None:
+            idx = lay
+    heightmap.write_ter(path, qgrid, idx, [MATERIALS[i][0] for i in used], used)
+    if changes is not None:
+        if remember:
+            _remember_photo_masks(out_dir, info, changes)
+        _changed_masks(out_dir, info["layers"], idx, changes[2])
+    return True
+
+
 def write_ter(out_dir, name, qgrid, idx):
     """The block's .ter (heightmap.write_ter) with the materials its samples use (idx: MATERIALS indices, row
     0 = south; used_materials) or, idx None, the level's single dirt layer (the mod's terrain.MATERIAL).
@@ -1821,7 +2009,12 @@ def write_ter(out_dir, name, qgrid, idx):
         # (winter: the snow layer listed for snow_layers, which patches the samples once the photo's snow is known;
         # the message's slots are this list, so the snow samples take the block's photo too)
         used = sorted(set(used) | {SNOW}, key=lambda m: (m == DIRT, m))
-    heightmap.write_ter(os.path.join(out_dir, name), qgrid, idx, [MATERIALS[i][0] for i in used], used)
+    job = _terrain_job.get()
+    if job is not None and idx.size <= 1024 ** 2 and (LAWN in used or SNOW in used):
+        # These private arrays go straight back with the job, at most 3 MiB.
+        job["_terrain"] = (qgrid, idx)
+    else:
+        heightmap.write_ter(os.path.join(out_dir, name), qgrid, idx, [MATERIALS[i][0] for i in used], used)
     return name, used
 
 

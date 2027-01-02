@@ -452,6 +452,70 @@ class PriorityTest(unittest.TestCase):
             self.assertEqual(int(got[0]), min(3, 19 - int(got[1])))
 
 
+class FullSpeedTest(unittest.TestCase):
+    """full_speed: the process asks Windows not to throttle it; nothing elsewhere or switched off."""
+    run_child = PriorityTest.run_child
+
+    def fake(self, answer=1, error=0, switch="1"):
+        """full_speed against a stand-in kernel32: (its answer, the bytes it handed over)."""
+        import ctypes
+        calls = []
+
+        class K:
+            class GetCurrentProcess:
+                def __new__(cls):
+                    return -1
+
+            class SetProcessInformation:
+                def __new__(cls, h, kind, p, n):
+                    calls.append((h, kind, list((ctypes.c_uint32 * (n // 4)).from_address(ctypes.addressof(p._obj)))))
+                    return answer
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.dict(os.environ, {budget.FULL_SPEED_ENV: switch}), \
+                mock.patch.object(ctypes, "WinDLL", lambda *a, **k: K, create=True), \
+                mock.patch.object(ctypes, "get_last_error", lambda: error, create=True):
+            return budget.full_speed(), calls
+
+    def test_nothing_elsewhere(self):
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertIsNone(budget.full_speed())
+
+    def test_asks_for_this_process(self):
+        # (ProcessPowerThrottling = 4; version 1, execution speed controlled, its throttling off)
+        self.assertEqual(self.fake(), ("not throttled", [(-1, 4, [1, 1, 0])]))
+
+    def test_refused_is_said(self):
+        self.assertEqual(self.fake(0, 87)[0], "refused (error 87)")
+
+    def test_no_such_call(self):
+        import ctypes
+        for e in (OSError("none"), ctypes.ArgumentError("none")):
+            with mock.patch.object(sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {budget.FULL_SPEED_ENV: "on"}), \
+                    mock.patch.object(ctypes, "WinDLL", side_effect=e, create=True):
+                self.assertEqual(budget.full_speed(), "not available (none)")
+
+    def test_off_unless_switched_on(self):
+        for v in ("", "0", "off", " No "):
+            self.assertEqual(self.fake(switch=v), (None, []))
+
+    def test_windows_keeps_it(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows only")
+        got = self.run_child("""
+import ctypes, os
+os.environ[budget.FULL_SPEED_ENV] = "1"
+from ctypes import wintypes
+said = budget.full_speed()
+k = ctypes.WinDLL("kernel32")
+k.GetCurrentProcess.restype = wintypes.HANDLE
+k.GetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+t = (ctypes.c_uint32 * 3)(1, 0, 0)
+ok = k.GetProcessInformation(k.GetCurrentProcess(), 4, t, 12)
+print(said, bool(ok), t[1] & 1, t[2] & 1)""")
+        self.assertEqual(got, "not throttled True 1 0")
+
+
 class RaiseThreadTest(unittest.TestCase):
     """raise_thread: the event loop's thread one step above the process's others on Windows, nothing elsewhere."""
 

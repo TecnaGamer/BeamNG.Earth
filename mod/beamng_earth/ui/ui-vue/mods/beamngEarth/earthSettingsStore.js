@@ -281,6 +281,16 @@ export const settingsSchema = [
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
       { id: "expLocalRoadState", type: "bool", default: true, name: "settings.item.expLocalRoadState.name", desc: "settings.item.expLocalRoadState.desc",
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
+      { id: "expNodeMarkings", type: "bool", default: false, name: "settings.item.expNodeMarkings.name", desc: "settings.item.expNodeMarkings.desc",
+        note: RESTART_NOTE },
+      { id: "expRoadEnds", type: "bool", default: false, name: "settings.item.expRoadEnds.name", desc: "settings.item.expRoadEnds.desc",
+        note: RESTART_NOTE },
+      { id: "expCalming", type: "bool", default: false, name: "settings.item.expCalming.name", desc: "settings.item.expCalming.desc",
+        note: RESTART_NOTE },
+      { id: "expModelLod", type: "bool", default: false, name: "settings.item.expModelLod.name", desc: "settings.item.expModelLod.desc",
+        note: RESTART_NOTE },
+      { id: "expFullSpeed", type: "bool", default: false, name: "settings.item.expFullSpeed.name", desc: "settings.item.expFullSpeed.desc",
+        note: RESTART_NOTE },
       // (Lua only, applied at once: no restart)
       { id: "trafficStyles", type: "bool", default: false, name: "settings.item.trafficStyles.name", desc: "settings.item.trafficStyles.desc" },
       { id: "winterGrip", type: "bool", default: false, name: "settings.item.winterGrip.name", desc: "settings.item.winterGrip.desc",

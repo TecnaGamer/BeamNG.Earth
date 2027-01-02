@@ -122,6 +122,17 @@ class OfferError(AddonError):
         super().__init__(OFFER_CHANGED)
 
 
+# (the same: the page's translation, and the mod's own check, addons.lua)
+REMOVAL_CHANGED = "The installed add-on changed in the meantime: nothing was removed. Look at it and press Remove again."
+
+
+class RemovalError(AddonError):
+    """What is installed now is not what the page showed when the player pressed Remove."""
+
+    def __init__(self):
+        super().__init__(REMOVAL_CHANGED)
+
+
 class NotAllowed(AddonError):
     """The player did not give the permission to run a program; answer: Approvals.ask's."""
 
@@ -450,7 +461,7 @@ class Addons:
              "reviewed": False, "installedReviewed": False, "canInstall": False, "busy": e["id"] in self._busy,
              "error": "", "age": None, "stale": False, "tooNew": False, "local": bool(e["local"]),
              "running": False, "autostart": False, "page": "", "lanPage": "", "code": None, "added": e["added"],
-             "options": [], "offer": "", "assetName": ""}
+             "options": [], "offer": "", "assetName": "", "removal": ""}
         try:
             rels, c["age"], c["stale"] = self._releases(e, fresh)
         except AddonError as err:
@@ -463,6 +474,7 @@ class Addons:
                      # (what an Install press approves: the page sends it back, _approved)
                      offer=best["asset"]["sha256"], assetName=best["asset"]["name"])
         if e["kind"] == "companion":
+            c["removal"] = self._removal(e, self.runner.installed(e["id"]))     # (read before what is shown beside it)
             inst = self.runner.info(e["id"])
             c.update(installed=inst["installed"], running=inst["running"], autostart=inst["autostart"],
                      version=inst.get("version", ""), canInstall=bool(best) and e["run"] is not None)
@@ -477,7 +489,7 @@ class Addons:
             c.update(installed=inst["installed"], oldFiles=inst.get("oldFiles", []))
             if inst["installed"]:
                 c.update(version=inst["version"] or "unknown", active=inst["active"],
-                         installedReviewed=inst["sha256"] in e["reviewed"])
+                         installedReviewed=inst["sha256"] in e["reviewed"], removal=self._removal(e, inst))
                 c["update"] = bool(best) and best["asset"]["sha256"] != inst["sha256"]
                 c["code"] = self.code(os.path.join(self.mods, e["modFile"]), inst["sha256"])
             if e["minEarth"] and self.version:
@@ -578,6 +590,15 @@ class Addons:
         None: a caller that names no offer (add-ons made before the offer was part of the call), the release found now."""
         if offer is not None and offer != best["asset"]["sha256"]:
             raise OfferError()
+
+    @staticmethod
+    def _removal(e, inst):
+        """What a Remove press on entry e's card is about, the card's "removal": this install of this repository's
+        add-on (inst: its record, or installed()'s), "" for none. The page sends it back (run_op; PR #1484)."""
+        if not inst:
+            return ""
+        what = [e["id"], e["repo"].lower(), e["kind"], inst.get("file"), inst.get("tag"), inst.get("sha256")]
+        return hashlib.sha256(json.dumps(what).encode()).hexdigest()
 
     def stage(self, aid, consent=False, mp=False, progress=None, offer=None):
         """Download the release the page offers for add-on aid (offer: the card's, as the player approved it) into the
@@ -856,8 +877,10 @@ class Addons:
             with self.lock:
                 self._busy.discard(aid)
 
-    def run_op(self, aid, op, progress=None):
-        """A companion's Start / Stop / Remove / autostart on / off. Raises AddonError. progress: _ask's."""
+    def run_op(self, aid, op, progress=None, removal=None):
+        """A companion's Start / Stop / Remove / autostart on / off. Raises AddonError. progress: _ask's. removal: the
+        card's, as the player saw it at Remove: another install than that one is left alone (None: a caller that names
+        none, whatever is installed)."""
         e = self.entry(aid)
         if e["kind"] != "companion":
             raise AddonError("not a program beside the game")
@@ -868,6 +891,8 @@ class Addons:
                 self.runner.stop(aid)
             elif op == "uninstall":
                 with self.runner.starting:
+                    if removal is not None and (not removal or removal != self._removal(e, self.runner.installed(aid))):
+                        raise RemovalError()
                     self.runner.end_installs(aid)   # (whatever comes next: an update under way is over)
                     self.runner.stop(aid)
                     try:                            # (its permission goes with it: installed again, it is asked again)

@@ -31,6 +31,7 @@ import geodesy
 
 import numpy as np
 import staging
+import terrainlinks
 from PIL import Image
 
 
@@ -270,8 +271,17 @@ def write_png_with_range(path, u, q):
     # when it imports a block (an anchor's first, or when the .ter swap cannot be used: terrain.lua swap); level 0
     # imported ~7 ms faster (43 vs 50 ms) when every commit imported, now a few per session. The rest of the time it
     # was ~0.3 GB of SSD writes in a warm 8 min drive at 150 mph.
-    with staging.staged_write(path) as tmp:
+    def write(tmp):
         img.save(tmp, format="PNG", compress_level=1)
+
+    if terrainlinks.enabled(path) and max(w, h) <= 1024:
+        import hashlib
+        key = hashlib.sha256(f"height1/{Image.__version__}/{w}/{h}/".encode())
+        key.update(np.ascontiguousarray(qgrid))
+        terrainlinks.publish("height", path, key.hexdigest(), write)
+    else:
+        with staging.staged_write(path) as tmp:
+            write(tmp)
     return q, z_base, max_height, qgrid, lo, hi
 
 
@@ -288,9 +298,25 @@ def write_ter(path, qgrid, idx, materials, source_ids=None):
     reloadCollision (docs/research/2026-10-12-engine-limits-and-worldgen.md §7), against ~30 ms of
     importMaps + reloadCollision and a ~20 ms physics frame."""
     fast.require(564, "terrain file")
-    with staging.staged_write(path) as tmp:
-        fast._ef.block_write_ter(tmp, np.asarray(qgrid, np.uint16), None if idx is None else np.asarray(idx, np.uint8),
-                                 materials, source_ids)
+    grid = np.asarray(qgrid, np.uint16)
+    layers = None if idx is None else np.asarray(idx, np.uint8)
+
+    def write(tmp):
+        fast._ef.block_write_ter(tmp, grid, layers, materials, source_ids)
+
+    if terrainlinks.enabled(path) and grid.ndim == 2 and max(grid.shape) <= 1024:
+        import hashlib
+        import revisit
+        signature = (TER_VERSION, revisit.code_key(), grid.shape, None if layers is None else layers.shape,
+                     tuple(materials), None if source_ids is None else tuple(source_ids))
+        key = hashlib.sha256(repr(signature).encode())
+        key.update(np.ascontiguousarray(grid))
+        if layers is not None:
+            key.update(np.ascontiguousarray(layers))
+        terrainlinks.publish("terrain", path, key.hexdigest(), write)
+    else:
+        with staging.staged_write(path) as tmp:
+            write(tmp)
 
 
 def heights(qgrid, z_base, max_height):

@@ -159,7 +159,9 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
               "BNE_BATTER", "BNE_ROADSHAPE", "BNE_SIDEWALK_V2", "BNE_ROADSURF_V3",
               # (the road system rewrite in the Revamped roads setting, 2026-11-24: the plans' format suffix, the
               # areas fit's and cross-sections' lane widths)
-              "BNE_ROADSYS", "BNE_ROADSYS_AREAS", "BNE_ROADSYS_XSEC")
+              "BNE_ROADSYS", "BNE_ROADSYS_AREAS", "BNE_ROADSYS_XSEC",
+              # (the mapped driving features, drivefeat.py: profiles, bulbs, the drive data in the plans' versions)
+              "BNE_CALMING", "BNE_ROAD_ENDS", "BNE_NODE_MARKINGS")
 # Experimental switches the planning does not read that are still NOT on the list, and why (each keeps its keys)
 NOT_LISTED = {
     "BNE_FOOT_CLEAR": "railway tiles only (railways.FOOT_CLEAR: a footbridge that cannot clear drops its walls over the "
@@ -175,6 +177,10 @@ NOT_LISTED = {
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
                      "read; its gated code also stores into its callers' objects (buildings.tile_buildings)",
+    "BNGE_FULL_SPEED": "no build switch at all (not BNE_*): whether Windows may throttle the server's processes "
+                       "(budget.full_speed)",
+    "BNE_3DMR_LOD": "no build switch at all (revisit.NOT_SWITCHES): the 3dmr models of the road tiles only, in those "
+                    "tiles' own keys (threedmr.lod_cache_parts)",
     "BNE_STALE_REVISIT": "no build switch at all (revisit.NOT_SWITCHES)",
     "BNE_WINTER": "no build switch at all (revisit.NOT_SWITCHES): a live snowstate message only (snow.py); the snow "
                   "on the ground photos is keyed by its specs in the items it changes (snowcover.key_parts: far "
@@ -403,17 +409,21 @@ class Code:
             for m, t in self.trees.items():
                 for x in ast.walk(t):
                     if isinstance(x, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and x.value is not None:
-                        refs, _sa, _oa, s = self.refs(m, [x.value])
+                        refs, sa, oa, s = self.refs(m, [x.value])
                         tg = self._assigned_names(m, x) if not isinstance(x, ast.AugAssign) else {
                             (m, y.id) for y in ast.walk(x.target)
                             if isinstance(y, ast.Name) and self.top.get((m, y.id)) == "v"}
                         if tg:
-                            self._assigns.append((refs, s, tg))
+                            self._assigns.append((refs, s, tg, sa | oa))
+        # a kernel that reads the switches named in one table (drivefeat: df_settings reads SWITCHES): what is assigned
+        # from it holds each of them
+        tables = {t for _refs, s, tg, _a in self._assigns if env in s for t in tg}
+        kernels = {k[1] for k, table in NATIVE_ENV_BY_COMPUTED_NAME.items() if table in tables}
         tv = set()
         while True:
             n0 = len(tv)
-            for refs, s, tg in self._assigns:
-                if env in s or refs & tv:
+            for refs, s, tg, attrs in self._assigns:
+                if env in s or refs & tv or attrs & kernels:
                     tv |= tg - NAME_TABLES
             if len(tv) == n0:
                 return tv
@@ -495,7 +505,7 @@ class Native:
         self.classes = {n for n, ks in rust.kernels.items() if ks & rust.types}
         code.flag_vars("")              # (fills code._assigns)
         self.varstrs = defaultdict(set)
-        for _refs, strs, targets in code._assigns:
+        for _refs, strs, targets, _attrs in code._assigns:
             for v in targets:
                 self.varstrs[v] |= strs         # (a table of kernels' names)
         self._names, self._reach = {}, {}
@@ -769,6 +779,16 @@ class StaticGuardTest(unittest.TestCase):
                 self.assertIn(env, EXPERIMENTAL_VARS)
                 _tv, readers = self.code.readers(env)
                 self.assertTrue(readers & self.planning, f"{env}: the planning reads it, the guard must see it")
+
+    def test_switches_read_by_one_table_are_followed(self):
+        """drivefeat's switches are read together by a kernel (df_settings, by the names in SWITCHES): each one's flag
+        is followed to the planning functions that use it, not only to its name in a list."""
+        for env, flag in (("BNE_CALMING", "CALMING"), ("BNE_ROAD_ENDS", "ENDS"), ("BNE_NODE_MARKINGS", "MARKINGS")):
+            with self.subTest(env=env):
+                self.assertIn(("drivefeat", flag), self.code.flag_vars(env))
+        _tv, readers = self.code.readers("BNE_ROAD_ENDS")
+        self.assertTrue({q for q in readers & self.planning if q[0] in ("grading", "plancache")})
+        self.assertNotIn(("drivefeat", "CALMING"), self.code.flag_vars("BNE_BUMPS"))
 
     def test_every_experimental_switch_is_accounted_for(self):
         listed = set(revisit.PLAN_NEUTRAL)

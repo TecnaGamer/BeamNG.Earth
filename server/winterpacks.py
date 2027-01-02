@@ -28,7 +28,7 @@ go to the caller's Rust (leaf_grid, water_grid), the point lookups are index ari
     p.evergreen_share(lat, lon) / p.tree_cover(lat, lon)    float or float64 array, NaN unknown
     p.leaf_grid()                                           LeafGrid(evergreen, trees, res, west, north, scale) or None
     p.water_share(lat, lon)                                 float or float64 array, NaN no data / unknown
-    p.water_grid(south, west, north, east)                  WaterGrid(values, north, west, res, scale, nodata) or None
+    p.water_grid(south, west, north, east)                  WaterGrid(values, north, west, res, scale, nodata, short) or None
     p.water_share_box(south, west, north, east)             the box's mean share over its cells with data, NaN none
     p.versions()                                            the cache-key part
 """
@@ -68,7 +68,7 @@ RETRY_S = 300.0             # a file that could not be had: asked again after th
 SHARDS_KEPT = 96            # decoded water shards held in memory (250 kB each)
 
 LeafGrid = namedtuple("LeafGrid", "evergreen trees res west north scale")
-WaterGrid = namedtuple("WaterGrid", "values north west res scale nodata")
+WaterGrid = namedtuple("WaterGrid", "values north west res scale nodata short", defaults=(False,))   # (short: a shard not had)
 
 
 def local_dir():
@@ -351,15 +351,19 @@ class Packs:
     def shard(self, x, y):
         """Water shard (x, y) as (500, 500) uint8 (all NODATA where none is published or it is not had now), or None
         with no pack."""
+        return self._shard(x, y)[0]
+
+    def _shard(self, x, y):
+        """(shard(x, y), whether it was had: False for one that is published and could not be read now)."""
         m = self.water.manifest()
         if m is None:
-            return None
+            return None, True
         k = f"{x}/{y}"
         with self.lock:
             a = self._shards.get(k)
             if a is not None:
                 self._shards.move_to_end(k)
-                return a
+                return a, True
         u = m["uniform"].get(k)
         e = m["shards"].get(k)
         keep = True
@@ -382,7 +386,7 @@ class Packs:
                 self._shards[k] = a
                 while len(self._shards) > SHARDS_KEPT:
                     self._shards.popitem(last=False)
-        return a
+        return a, keep
 
     def water_share(self, lat, lon):
         """The water share (0..1) of the 0.004 degree cell at each (lat, lon), NaN where there is no data (the open
@@ -405,7 +409,8 @@ class Packs:
 
     def water_grid(self, south, west, north, east):
         """WaterGrid over the box (whole cells; values (rows, cols) uint8, row 0 at north, column 0 at west, value /
-        scale, nodata no data), or None with no pack. The box may not cross the antimeridian (east >= west)."""
+        scale, nodata no data; short: a shard of it could not be read now and is no data here), or None with no pack.
+        The box may not cross the antimeridian (east >= west)."""
         if self.water.manifest() is None:
             return None
         if not (-90.0 <= south <= north <= 90.0 and west <= east and -180.0 <= west and east <= 180.0):
@@ -415,14 +420,17 @@ class Packs:
         i0 = min(int(math.floor((west + 180.0) * WATER_PER_DEG)), 360 * WATER_PER_DEG - 1)
         i1 = min(int(math.floor((east + 180.0) * WATER_PER_DEG)), 360 * WATER_PER_DEG - 1)
         out = np.empty((j1 - j0 + 1, i1 - i0 + 1), np.uint8)
+        short = False
         for sy in range(j0 // WATER_SHARD, j1 // WATER_SHARD + 1):
             for sx in range(i0 // WATER_SHARD, i1 // WATER_SHARD + 1):
-                a = self.shard(sx, sy)
+                a, had = self._shard(sx, sy)
+                short |= not had
                 r0, r1 = max(j0, sy * WATER_SHARD), min(j1, sy * WATER_SHARD + WATER_SHARD - 1)
                 c0, c1 = max(i0, sx * WATER_SHARD), min(i1, sx * WATER_SHARD + WATER_SHARD - 1)
                 out[r0 - j0:r1 - j0 + 1, c0 - i0:c1 - i0 + 1] = \
                     a[r0 - sy * WATER_SHARD:r1 - sy * WATER_SHARD + 1, c0 - sx * WATER_SHARD:c1 - sx * WATER_SHARD + 1]
-        return WaterGrid(out, 90.0 - j0 / WATER_PER_DEG, i0 / WATER_PER_DEG - 180.0, 1.0 / WATER_PER_DEG, SCALE, NODATA)
+        return WaterGrid(out, 90.0 - j0 / WATER_PER_DEG, i0 / WATER_PER_DEG - 180.0, 1.0 / WATER_PER_DEG, SCALE, NODATA,
+                         short)
 
     def water_share_box(self, south, west, north, east):
         """The mean water share of the box's cells with data, NaN when none has any (or no pack)."""

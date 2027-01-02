@@ -381,10 +381,15 @@ end
 ------------------------------------------------------------------------------------------
 -- Someone else changes the time (the pause menu, another mod): manual.
 
-local function notify(text)
+-- (text: English, for the log; shown: the toast's, translated)
+local function notify(text, shown)
   log('W', 'beamngEarth', 'sky: ' .. text)
   local gh = rawget(_G, 'guihooks')
-  if gh and gh.trigger then pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth time', msg = text }) end
+  if gh and gh.trigger then
+    local i18n = require('beamngEarth/i18n')   -- (literal: a toast is BBCode + a Vue template)
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.literal(i18n.t('weather.time.title', nil, 'BeamNG.Earth time')),
+      msg = i18n.literal(shown) })
+  end
 end
 
 -- The big map sets its own time and puts it back as it closes (see weather.lua).
@@ -408,7 +413,8 @@ local function switchToManual()
     local ok, err = pcall(st.set, 'skyMode', 'manual')
     if not ok then log('W', 'beamngEarth', 'sky: saving the mode failed: ' .. tostring(err)) end
   end
-  notify('Time set to Manual because it was changed. Choose Real time in the BeamNG.Earth settings to go back.')
+  local text = 'Time set to Manual because it was changed. Choose Real time in the BeamNG.Earth settings to go back.'
+  notify(text, require('beamngEarth/i18n').t('weather.time.switchedManual', nil, text))
 end
 
 -- core_environment's hook (setTimeOfDay passes the whole TimeOfDay table, setState whatever its

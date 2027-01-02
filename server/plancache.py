@@ -41,6 +41,7 @@ VERSIONS_RECHECK_S = 2.0    # s between reads of the map data's versions for the
 READS_KEPT = 4096           # cells whose load a thread remembers for is_short / known_complete (PlanCache._note_read)
 _UNREAD = object()          # (PlanCache._read: this thread's load did not read the cell)
 RUN_ENV = "BNGE_PLAN_RUN"
+CIP_PLANS = os.environ.get("BNGE_CIP_PLANS") == "1"
 
 
 STAGE_ON = os.environ.get("BNE_STAGE_SHARE", "on") != "off"   # (road stages shared by the run's processes; off: each its own)
@@ -112,16 +113,22 @@ def _plans_from(meta, f, pre="", *, stage=False):
 
 def read_file(src):
     """A plan file's (path or file-like) content as PlanCache.load gives it; raises when it is damaged."""
-    from roads import spec_from_json
     with np.load(src, allow_pickle=False) as f:
-        meta = json.loads(bytes(f["meta"]).decode("utf-8"))
-        lists = {g: _split(f, g) for g in ("k", "v", "o")}
-        plans = _plans_from(meta["plans"], f)
-        # (the road stage, where the plans replaced some of its plans: a tunnel's portals are graded by it)
-        stage = _plans_from(meta["stage"], f, "s") if "stage" in meta else None
-        # (grading.DECK_GROUND_*: the decks over a bridge the elevation holds, their lines and stations)
-        lists["g"] = _split(f, "g") if "g_n" in f.files else None
-        lists["r"] = _split(f, "r") if "r_n" in f.files else None
+        return _restore(f)
+
+
+def _restore(f):
+    """The same plan restoration for local NPZs and native CIP arrays."""
+    from roads import spec_from_json
+    meta = json.loads(bytes(f["meta"]).decode("utf-8"))
+    lists = {g: _split(f, g) for g in ("k", "v", "o")}
+    plans = _plans_from(meta["plans"], f)
+    # (the road stage, where the plans replaced some of its plans: a tunnel's portals are graded by it)
+    stage = _plans_from(meta["stage"], f, "s") if "stage" in meta else None
+    # (grading.DECK_GROUND_*: the decks over a bridge the elevation holds, their lines and stations)
+    names = getattr(f, "files", f)
+    lists["g"] = _split(f, "g") if "g_n" in names else None
+    lists["r"] = _split(f, "r") if "r_n" in names else None
     keeps = list(zip(lists["k"], meta["keeps"]))
     covers = list(zip(lists["v"], meta["covers"]))
     opens = [(xy, spec_from_json(sp)) for xy, sp in zip(lists["o"], meta["opens"])]
@@ -151,7 +158,7 @@ def start_run(cache_dir, run_id=None):
 # The plans' output format: their key in the revisit cache (kept across updates) and in baked packs (bakepack.py), in
 # place of the code hash. Bump it whenever a change makes other plans (grading, its inputs' rules), or players keep the
 # old ones; tests/test_bake_formats.py fails until it is bumped (its fixture's digest is stored with the number).
-PLANS_FORMAT = 192    # 192: a lid too short for a mouth at a tunnel's end by one rule (tunnellid.rs: a short low tunnel under a street takes its height all along, a joint inside the hill is no portal), and a road at its tunnel's mouth no longer eased up to one a level over it (gradebins.rs covered), 2026-12-31; 191: a tunnel network read whole and the same from every map cell with standard roads too (roads.TUNNEL_CANON, TUNNEL_CANON_CELLS 64), a tunnel cut short in one cell's copy made whole (_cut_cells), and a dry tunnel kept beside an underwater one that cannot be solved (subsea.profiles), 2026-12-30; and the fifth tunnel batch (188 on its branch alone): FACTS_FORMAT 68 (a tunnel parted at a joint under a street stays one), a street over a tunnel's open ramp held at its own height (tunnelchain.rs held), a tunnel's lid goes on under a road that leaves along its mouth (tunnelcover.rs along_past), no wall beside a lane that leaves its own tunnel next to another (openclear.rs crest), and the short road between two tunnels cut from both portals (grading.MOUTH_MATE_M); and a bridge or tunnel too short to build (up to roads.MIN_PART of its segment: 8 m of 10 km) leaves no hole in the ground road (roads._built_ranges, PR #2472)
+PLANS_FORMAT = 193    # 193: the seventh tunnel batch (PR #2578): FACTS_FORMAT 69, a tunnel road's carriageway without its shoulder (grading.TUNNEL_EDGE_M), a low tube opened beside a street and covered from a joint inside the hill (tunnelramp.rs opened_beside, tunnellid.rs joint_cover), the ground over a tunnel in the lanes of a street (openclear.rs), a street along an open ramp keeps its lanes level (gradebins.rs), 2027-01-02; 192: a lid too short for a mouth at a tunnel's end by one rule (tunnellid.rs: a short low tunnel under a street takes its height all along, a joint inside the hill is no portal), and a road at its tunnel's mouth no longer eased up to one a level over it (gradebins.rs covered), 2026-12-31; 191: a tunnel network read whole and the same from every map cell with standard roads too (roads.TUNNEL_CANON, TUNNEL_CANON_CELLS 64), a tunnel cut short in one cell's copy made whole (_cut_cells), and a dry tunnel kept beside an underwater one that cannot be solved (subsea.profiles), 2026-12-30; and the fifth tunnel batch (188 on its branch alone): FACTS_FORMAT 68 (a tunnel parted at a joint under a street stays one), a street over a tunnel's open ramp held at its own height (tunnelchain.rs held), a tunnel's lid goes on under a road that leaves along its mouth (tunnelcover.rs along_past), no wall beside a lane that leaves its own tunnel next to another (openclear.rs crest), and the short road between two tunnels cut from both portals (grading.MOUTH_MATE_M); and a bridge or tunnel too short to build (up to roads.MIN_PART of its segment: 8 m of 10 km) leaves no hole in the ground road (roads._built_ranges, PR #2472)
                       # 190: the ninth bridge batch, 2026-12-30: a motorway's short overpass that forks rises where the road under it cannot dip (grading._freeway_ramp_calc, planends.rs bridge_forks)
                       # 189: the outside contributors' batch with the lanes (FACTS_FORMAT 67): a mapped turning circle follows its road's grade, road ends graded by the drawn pads (PR #1595; 184 on its branch alone), 2026-12-30; 187: a road going on through a junction with a road lowered under a bridge takes its drop there (underpass.rs through), a side road between two higher ones turns from the ground of the one to the other's (gradebins.rs, GitHub #1681), a ramp's mapped width far over its lanes is not taken (roads.width_rejected), an approach whose raised end is capped climbs to that end, no hump before it (approach.rs), a road that follows a lowered one keeps its height at its own bridge's end and tunnel's mouth (_lower_underpasses' pins), 2026-12-29; 186: the eighth bridge batch, 2026-12-29: at a bridge's end a road keeps its own approach's height (#511), leaves an approach its lanes (#1371) and a trench ends with its tunnel (#1753, gradebins.rs); a climb is not carried on past a street's crest (grading.ABUT_CLIMB, Brisbane), a street under a motorway's bridge end is not held down (RAMP_OVER_M, Perth), a tram bridge begins at its embankment's top and a track stays under a street's bridge (Prague), a branch leaves a raised railway bridge at its height (Jersey City); 185: the fourth tunnel batch, 2026-12-29: a tunnel with a short stretch in the open is laid under the streets over it (tunnelchain.rs buried_floor_short, #1059), an underwater tunnel passes below a dry one it crosses (subsea._under_dry), and tunnels side by side at one height with both kinds of roads (tunnellevel.rs, #1535); 183: a motorway's lanes 3.7 m wide (roads.LANE_W, GitHub #1785): its core and the ground beside it, 2026-12-29; 180: a one-way's end beside a two-way's of its class at that road's height, also where that one is lowered for an underpass (junctionsnap.rs, GitHub #1681); the ground over a tunnel far below graded as elsewhere (grading._shallow_runs, GitHub #1648); a long merged road's lanes (FACTS_FORMAT 60); an adopted road stage with its tunnels' marks (stage_store), 2026-12-29; 174 to 179, 181 and 182 are other branches'; 173: 172's branches together, and a motorway raised where its long viaduct starts close to its slip roads (grading.FREEWAY_LONG_LIFT, #1502), 2026-12-27; 172 (each part's branch alone used this number): one-way street bridges at least ONEWAY_DECK_M wide (roads.py: their abutments and the ground under them), and a tunnel's lid goes on under the edge of a lane that crosses it askew with 0.5 m over the lowest tube, not 0.7 (roads.ASKEW_FIT_M; the service lane over the Harbor Tunnel's mouth in Baltimore), and the third tunnel batch: every arm of a road that forks at a tunnel's portal is cut with it, a portal under a lid lies low enough for the streets over the tunnel's first metres to have a roof under them (grading._portal_room), a buried floor lies the last bit deeper under a street in a dip (tunnelchain.rs deeper_sag), GitHub #2202; and the seventh bridge batch: a survey that has a new bridge lying on the road it crosses is older than the bridge, also where ditches beside that road hide it (earthfast surveyage.rs, #2156), and a street that rises onto new bridges together with the ramp beside it no longer caps that ramp (_end_lift_calc, #2156), 2026-12-27; 171: a street over the lid no longer holds up one end of an open cut between two tunnels (tunnelmouth.rs in_width, earthfast 710; both kinds of roads), and with Revamped roads a mapped bridge does not go on past a road joined just inside its end (roads.END_NODE_M), 2026-12-27; 170: the road train, 2026-12-26: the bridge, tunnel, lane, kerb line and bridge slope branches together (each branch's own number, 115 to 123, names its plans alone, two of them 121, and other open branches use 124 to 169; none is reused), and one rule for a road that meets a street right behind its bridge (_strong_abut with the bridge ends of other cells). Its parts: 122: a short road between two bridges keeps its own level, and a road held at its end meets it there (abutfill.rs, grading._ext_abut, _strong_abut), 2026-12-26; 123: the second tunnel batch, 2026-12-25, 26: the crossings of every map cell at a tunnel's ends, tracks bridged over a portal (gradesep.VERSION 4), a tunnel's cover carries its floor and the lanes beside it are cleared by that (openclear.rs), the short gap between two tunnels cut to the road; 121 on the kerb line branch: a deck going on from a ramp held at the road beside it starts at the ramp's height (roads._follow_held, GitHub #514); 121 on the bridge branch: a road that meets a street right behind its bridge meets it at the height the street has with the bridge known (_strong_abut, #1785), 2026-12-26; 120: a bridge between two abutments keeps the slope its road has, up to 5 % (SEAM_DECK_GRADE, #1374), and a road dug out under a bridge keeps out of the higher-ranked road it runs along (dug_rank, gradebins.rs pair1, #1707), and a mapped bridge goes on past a road it ends over (roads.mapped_ranges, #1782), 2026-12-23; 119: a viaduct mapped a level higher over an overpass's ramp no longer caps the ramp (_decks_above), #1371, 2026-12-22; 118: a bridge measured by the lidar under an elevated railway no longer takes the tracks' height (roadz._rail_topped, raildeck.rs, #1785; 116 is the tunnel batch, 117 the other road batch), 2026-12-22; 115: the bridge batch, 2026-12-22: past its bridge end a road's ground gives way to the shoulder of a lower road too, and a tunnel's open section to a motorway or trunk over it (gradebins.rs pair1, GitHub #1753, #1722); a road's line read whole past the archive's cap (pmtiles, #1767); a railway's deck clear of the roads under it (railways.clear_roads, railprof.rs, #1789); no road dug to ground older than its interchange (grading.older_than_ground, #1731); a freeway's own bridge end not taken for ground under a ramp's bridge (underdeck.rs, #1599); a bridge end down a cutting's side level with its top (grading.fill_abutment, #1670); 117: no road dips under an abandoned railway's bridge, which has no track (railways.hidden, GitHub #837, #1652, #498); 116: the tunnel batch, 2026-12-22: tunnels under flat ground dug only where roofed (GitHub #1656), a branch off a tunnel's middle joined at its floor (#1461), tunnels cut at the map cells' edge read whole (#1649), subsea.RELAX on, roads cut into the hill before a dry portal (grading.MOUTH_CUT, #1751), an underwater tunnel roofed on land from where a box fits (roads.UNDERWATER_LAND), ramps clear under small streets (grading.TUNNEL_RAMP_CLEAR), low arches at a full tube's shallow mouths (roads.LOW_MOUTHS); 114: a tunnel portal's ground reads its cells' own corrected decks, made for it, never the ones kept with the cells planned here, and skips the raceway step (a portal's height followed which cells were planned first, from disk or in another region, tq425), 2026-12-09; 113: a bus station's drive lanes graded at the map's width (road_specs no longer widens the lanes this process had found: plans followed which station tile was built first, tq410), 2026-12-09; 112: a deck's free-end step measured over END_STEP_RUN_M (PR #1450; 77 to 111 were used by
                       # other branches' plans in git history, so not reused); 76: deterministic constrained carriageway and subsea profiles (tq 141)
@@ -228,6 +235,8 @@ def for_grader(cache_dir, grader, widths, wet):
     # build's plans fed the new build's keys, kept across restarts)
     pc = PlanCache(os.path.join(cache_dir, "plans", run), signature, versions=versions)
     pc.persist = (cache_dir, (FRAMES, pc.signature, versions))
+    if CIP_PLANS:
+        pc._cip = getattr(md, "cip", None)
     if md is not None and hasattr(md, "versions"):
         # (the versions followed, not taken once: they are the run's (pagesdata's session decides the weekly builds
         # before the workers start), and a plan is kept only under the versions it was planned with (claim / store))
@@ -290,6 +299,7 @@ class PlanCache:
         self.dir = os.path.join(frames_dir(root), signature if versions is None else
                                 f"{signature}.v{versions_tag(versions)}")
         self.signature = signature
+        self._cip = None
         self.late_path = os.path.join(root, LATE_CELLS)
         self._planned_with = {}     # cell key -> the versions when this process began planning it (claim; store)
         self._refused = set()       # cell keys whose complete plans store kept as short (refused)
@@ -315,6 +325,17 @@ class PlanCache:
             short = None            # (_note_read: the marker as it was BEFORE the file is opened)
             if not os.path.exists(src):
                 src = self._kept(key)
+                if src is None and self._cip is not None:
+                    got = self._instruction(key)
+                    if got is not None:
+                        self._note_read(key, None)
+                        with self._lock:
+                            self.stats["read"] += 1
+                            self.stats["cip"] = self.stats.get("cip", 0) + 1
+                            first = self.stats["cip"] == 1
+                        if first:
+                            log.info("CIP plan hit %s", key)
+                        return got
                 if src is None:
                     src = self._baked(key)
                 if src is None:
@@ -394,6 +415,43 @@ class PlanCache:
                                   (int(key[0]), int(key[1]), int(key[2])), *roadz.hk_tags(key), *roadz.tlm_tags(key),
                                   *roadsurf.cell_tags(key))     # (the photo's road surfaces round it: other kinds)
 
+    def _instruction_key(self, key):
+        """Only eligible complete plans from the same resolved CIP build.
+        The revisit key covers the cell, frames, signature, formats, versions,
+        switch set and namespace. Never export endpoint or local-only data."""
+        reader = self._cip
+        if reader is None or not getattr(reader, "build", None) or self.persist is None:
+            return None
+        archive = reader.opened()
+        if archive is None or not archive.covers_xy(tuple(map(int, key))):
+            return None
+        import revisit
+        import roadsurf
+        import roadz
+        if (revisit.endpoint_session() or revisit.namespace()[:1] == ("dec",)
+                or roadz.hk_cell(key) or roadz.tlm_tags(key) or roadsurf.cell_tags(key)):
+            return None
+        try:
+            versions = self._versions_of() if self._versions_of else None
+        except Exception:
+            return None
+        if not versions or versions != self.persist[1][2] or versions.get("overture") != reader.release:
+            return None
+        return hashlib.sha256(f"plans1/{reader.release}/{reader.build}/{self._revisit_key(key)}".encode()).hexdigest()
+
+    def _instruction(self, key, *, probe=False):
+        import cipplans
+        identity = self._instruction_key(key)
+        if not identity:
+            return None
+        arrays = cipplans.lookup(self.persist[0], identity, key, probe=probe)
+        if probe or arrays is None:
+            return arrays
+        try:
+            return _restore(arrays)
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError, StopIteration):
+            return None
+
     def _where(self, key):
         """revisit.where of cell key's plans (the map's cache view), or None."""
         import mapcells
@@ -461,6 +519,8 @@ class PlanCache:
             return False
         import revisit
         if revisit.has(self.persist[0], "plans", self._revisit_key(key)):
+            return True
+        if self._cip is not None and self._instruction(key, probe=True):
             return True
         import bakepack
         import roadsurf
@@ -615,10 +675,14 @@ class PlanCache:
                     with self._lock:
                         self._refused.add((int(key[0]), int(key[1]), int(key[2])))
             if persist and shared:      # (the marker of complete plans: the plans' own digest, cell and signature)
-                provenance = json.dumps({"schema": 3, "sha256": hashlib.sha256(data).hexdigest(),
-                                         "key": [int(key[0]), int(key[1]), int(key[2])], "frames": FRAMES,
-                                         "signature": self.signature}, sort_keys=True,
-                                        separators=(",", ":")).encode("ascii")
+                record = {"schema": 3, "sha256": hashlib.sha256(data).hexdigest(),
+                          "key": [int(key[0]), int(key[1]), int(key[2])], "frames": FRAMES,
+                          "signature": self.signature}
+                if self._cip is not None:
+                    identity = self._instruction_key(key)
+                    if identity and v1 == self.persist[1][2]:
+                        record["cip_plan"] = identity
+                provenance = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
             # (made short of something, this run's other processes read it so: is_short. Short plans' marker comes
             # before them, complete plans remove it only after their replace: a reader between the two, or a replace
             # that failed, reads the old short plans short, never complete; tq431)

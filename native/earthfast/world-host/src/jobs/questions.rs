@@ -32,6 +32,8 @@ pub trait Supply: Send + Sync {
     fn order(&self, archive: &str, keys: &[Key]) -> Box<dyn Order>;
     /// What a new worker says of its map cells: {"build": ..}, {"refused": why} or null.
     fn hello(&self, _cells: &Value) {}
+    /// And the name of the road tags' build that it reads, or null.
+    fn tags(&self, _build: &Value) {}
 }
 
 /// Without a source.
@@ -39,6 +41,14 @@ struct Nothing;
 impl Order for Nothing {
     fn state(&mut self) -> Reply {
         Reply::Failed("this server brings no files".into())
+    }
+}
+
+/// The files from `supply`, if there is one.
+pub(crate) fn order(supply: Option<&dyn Supply>, archive: &str, keys: &[Key]) -> Box<dyn Order> {
+    match supply {
+        Some(supply) => supply.order(archive, keys),
+        None => Box::new(Nothing),
     }
 }
 
@@ -84,11 +94,7 @@ impl Questions {
             return Err(format!("a wrong question: {head:.200}"));
         };
         *asked += 1;
-        let order = match supply {
-            Some(supply) => supply.order(archive, &keys),
-            None => Box::new(Nothing),
-        };
-        self.0.push((*asked, order));
+        self.0.push((*asked, order(supply, archive, &keys)));
         Ok(())
     }
 

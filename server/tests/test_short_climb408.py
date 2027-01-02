@@ -116,6 +116,50 @@ class Base(unittest.TestCase):
 class RuleTest(Base):
     """T2: the base case climbs at the 3rd identical short result; each rule of A1 alone keeps the stock deadline."""
 
+    def test_adaptive_wait_needs_matching_installed_skin_and_two_identical_results(self):
+        with mock.patch.object(roads.staging, "ADAPTIVE", True), mock.patch.object(roads.staging, "REUSE", True):
+            for ack, same in ((True, True), (False, True), (True, False)):
+                tr = tracker()
+                self.deliver(tr, result(content_short=True, skin_short=True), on=False)
+                if ack:
+                    tr.confirm_skins(1, [tr.skin_receipts[self.key]])
+                self.clock.t += 5
+                self.deliver(tr, result(content_short=True, skin_short=True, skin_h="s1" if same else "s2"), on=False)
+                self.assertEqual(self.climbed(tr, self.clock.t), ack and same)
+                if ack and same:
+                    tr.reskin([self.key])
+                    self.assertEqual(tr.retry[self.key], self.stock_after(tr, self.clock.t))
+
+    @mock.patch.object(roads.staging, "ADAPTIVE", True)
+    @mock.patch.object(roads.staging, "REUSE", True)
+    def test_only_confirmed_costly_first_retry_yields_to_unsent_roads(self):
+        k = self.key
+        for case in ("ready", "cheap", "unconfirmed", "deck", "exact", "late", "swap", "changed", "busy"):
+            with self.subTest(case=case):
+                tr = tracker()
+                tr.car = {k} if case == "ready" else {k, (1, 2)}
+                res = result(content_short=True, skin_short=True, exact_short=case == "exact")
+                res["time"]["content_cpu"] = 0.1 if case == "cheap" else 5.
+                self.deliver(tr, res, on=False)
+                token = tr.skin_receipts[k]
+                t = self.clock.t
+                stock = t + roads.short_retry_s(1)
+                self.assertEqual(tr.retry[k], stock)
+                if case == "deck":
+                    tr.deck_first = [k]
+                if case == "late":
+                    self.clock.t += 4
+                if case == "swap":
+                    tr.swap_begin(1)
+                if case == "changed":
+                    tr.reskin([k])
+                tr.confirm_skins(1, [token if case != "unconfirmed" else "bad"])
+                due = t + roads.short_retry_s(4) if case == "busy" else stock
+                self.assertEqual((tr.retry[k], tr.short_due[k]), (due, due))
+                if case == "busy":
+                    tr.reskin([k])
+                    self.assertEqual((tr.retry[k], tr.short_due[k]), (stock, stock))
+
     def test_third_identical_short_result_climbs(self):
         tr = tracker()
         t = self.three(tr, n=2)
@@ -127,6 +171,7 @@ class RuleTest(Base):
         t = self.three(tr, n=1)
         self.assertTrue(self.climbed(tr, t), "4th: still 120 s from its own result, never more")
 
+    @mock.patch.object(roads.staging, "ADAPTIVE", False)
     def test_off_never_climbs_and_keeps_no_state(self):
         """T6: off is base: every deadline short_retry_s(n) from its result, no ident."""
         tr = tracker()
@@ -267,6 +312,9 @@ class EnvelopeTest(Base):
 
     VOLATILE = ("retry", "short_due", "ident", "frame")
 
+    # Compare the scheduling policies with the same delivery token, as well as the same clock.
+    @mock.patch("secrets.token_hex", lambda n: "ab" * n)
+    @mock.patch.object(roads.staging, "ADAPTIVE", False)  # compare stock with SHORT_CLIMB alone
     def test_envelope(self):
         climbs = 0
         for seed in range(40):

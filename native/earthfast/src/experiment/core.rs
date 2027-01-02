@@ -52,7 +52,9 @@ pub fn rule(k: &str, raw: &str) -> Option<bool> {
         "BNE_ROADSYS" => stripped() == "surface",
         "BNE_ROADSYS_AREAS" | "BNE_ROADSYS_XSEC" | "BNE_WEAR_STRIPS" => stripped() == "on",
         // roadmesh / roads / roadwear, sidewalks.V2, revisit.STALE_ON, leafcycle.ON
-        "BNE_SURFACE_V2" | "BNE_SIDEWALK_V2" | "BNE_STALE_REVISIT" | "BNE_LEAF_CYCLE" => {
+        // and, by shared readers: drivefeat's df_settings (the three), revisit.switch_on (the models' detail levels)
+        "BNE_SURFACE_V2" | "BNE_SIDEWALK_V2" | "BNE_STALE_REVISIT" | "BNE_LEAF_CYCLE"
+        | "BNE_NODE_MARKINGS" | "BNE_ROAD_ENDS" | "BNE_CALMING" | "BNE_3DMR_LOD" => {
             matches!(stripped().as_str(), "on" | "1" | "yes" | "true")
         }
         "BNE_EU_ROAD_DETAILS" | "BNE_FR_ROADS" | "BNE_FR_HOUSES" | "BNE_STANDALONE_PATHS"
@@ -77,6 +79,8 @@ pub fn rule(k: &str, raw: &str) -> Option<bool> {
             .any(|s| s.eq_ignore_ascii_case("snowfield") || s.eq_ignore_ascii_case("snowfield=om")),
         // roadstate.SWITCH
         "BNE_ROAD_STATE" => matches!(stripped().as_str(), "on" | "local" | "1" | "yes" | "true"),
+        // budget.full_speed (Windows only; how the server runs, not a build switch)
+        "BNGE_FULL_SPEED" => matches!(stripped().as_str(), "1" | "on" | "yes" | "true"),
         _ => return None,
     })
 }
@@ -286,5 +290,32 @@ mod tests {
         assert_eq!(rule("BNE_FOOT_CLEAR", "off"), Some(false));
         assert!(known("BNE_BUMPS") && known("BNE_FOOT_CLEAR"));
         assert!(!known("BNE_SUBSEA_RELAX"));
+    }
+    #[test]
+    fn mapped_driving_features_and_model_lod() {
+        for k in [
+            "BNE_NODE_MARKINGS",
+            "BNE_ROAD_ENDS",
+            "BNE_CALMING",
+            "BNE_3DMR_LOD",
+        ] {
+            assert!(known(k), "{k}");
+            for on in ["on", "ON", " on ", "1", "true", "True", "yes"] {
+                assert_eq!(rule(k, on), Some(true), "{k} {on:?}");
+            }
+            for off in ["", "off", "0", "false", "no", "2", "x"] {
+                assert_eq!(rule(k, off), Some(false), "{k} {off:?}");
+            }
+        }
+    }
+    #[test]
+    fn full_speed_on_windows() {
+        assert!(known("BNGE_FULL_SPEED"));
+        for on in ["1", "on", "ON", " on ", "yes", "true", "True"] {
+            assert_eq!(rule("BNGE_FULL_SPEED", on), Some(true), "{on:?}");
+        }
+        for off in ["", "off", "0", "false", "no", "2", "x"] {
+            assert_eq!(rule("BNGE_FULL_SPEED", off), Some(false), "{off:?}");
+        }
     }
 }

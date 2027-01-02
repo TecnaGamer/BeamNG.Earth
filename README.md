@@ -387,11 +387,14 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   background, slower while you drive and never while the world around you loads, and carry on after a restart.
   Pre-cached areas (Places panel) show their progress, can be paused or deleted, and their data is kept when the cache
   is full or cleared. Tick **Build the world too** (areas and routes up to 155 square miles) to have the roads,
-  sidewalks, bridges, buildings and street furniture built ahead as well, so they load at once when you arrive;
+  sidewalks, bridges, buildings, street furniture, trees and the skyline built ahead as well, so they load at once when you arrive;
   otherwise the world itself is built when you get there. Tick **Fast** (or press **Fast** on a pre-cached area in the
   Places panel) to have it done in minutes instead: the game pauses and the download and building get every CPU core
   until it is done (each map host's own limits still apply); the game goes on by itself when it ends, or press
-  **Stop fast**.
+  **Stop fast**. With the game closed: start the app with `--cache-areas` (or `--cache-areas half`, with half as many
+  processes); it makes every saved area that is not done and ends. Tick **Hold until I close the
+  game** and nothing of the area is made while you play: when the game has closed, the launcher's window counts down and
+  makes it.
 - In multiplayer the map has a **Players** list: follow a player, show everyone, or set the GPS to them. Teleport
   works without a car too (the free camera goes there).
 - **Stops on a GPS route** (2D and 3D maps): once a destination is set, right-click **Add stop here** (the 2D map also has a search result's
@@ -530,6 +533,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);
+  **Full server speed (Windows only)** (off by default; `BNGE_FULL_SPEED=1`: Windows is asked not to throttle the world
+  server as background work; may use more power and run warmer, the effect on the frame rate is not measured yet);
   **Show the older world while rebuilding** (after an update); **Winter** (on by default and still being tested; `BNE_WINTER=on`: roads get slippery
   when the real weather brings snow, slush, frost or ice, from an hourly snow model of the last 10 days' weather; main
   roads are cleared and salted first and bridges freeze first; the road's condition shows in the status bar; broadleaf

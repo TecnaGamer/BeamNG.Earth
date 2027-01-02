@@ -27,6 +27,8 @@ pub(crate) struct Rules {
     pub attempts: u32,
     /// Seconds, at most, before the second attempt. Then twice as long.
     pub delay: f64,
+    /// Seconds, at most, that the host is left alone after failures.
+    pub open: f64,
 }
 
 impl Rules {
@@ -37,6 +39,7 @@ impl Rules {
         spare: SPARE,
         attempts: 3,
         delay: 0.5,
+        open: MAX_OPEN,
     };
 }
 
@@ -156,6 +159,8 @@ enum State {
 struct Breaker {
     state: State,
     open_s: f64,
+    /// The most of them.
+    longest: f64,
     open_until: f64,
     probing: bool,
     failures: VecDeque<f64>,
@@ -166,6 +171,7 @@ impl Breaker {
         Self {
             state: State::Closed,
             open_s: OPEN,
+            longest: MAX_OPEN,
             open_until: 0.,
             probing: false,
             failures: VecDeque::new(),
@@ -204,7 +210,7 @@ impl Breaker {
     fn failure(&mut self, now: f64) {
         match self.state {
             State::Open => return,
-            State::HalfOpen => self.open_s = MAX_OPEN.min(self.open_s * 2.),
+            State::HalfOpen => self.open_s = self.longest.min(self.open_s * 2.),
             State::Closed => {
                 self.failures.push_back(now);
                 self.failures.retain(|at| now - at <= WINDOW);
@@ -384,10 +390,9 @@ impl Client {
     ) -> Self {
         let mut bucket = Bucket::new(rules.rate, rules.burst, clock.now());
         bucket.spare = rules.spare;
-        let host = Host {
-            bucket,
-            breaker: Breaker::new(),
-        };
+        let mut breaker = Breaker::new();
+        breaker.longest = rules.open;
+        let host = Host { bucket, breaker };
         Self {
             rules,
             transport,
@@ -687,6 +692,34 @@ s3906 f4000 f4001 f4002 f4003 f4030 a4030 | 30 Open 30 4060";
             }
             let got = format!("{last} {:?} {} {}", b.state, b.open_s, b.open_until);
             assert_eq!(got, expected, "{step}");
+        }
+    }
+
+    struct Never;
+    impl Transport for Never {
+        fn get(&self, _: &str, _: usize) -> Result<Answer, Lost> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_host_that_a_player_waits_for_is_asked_again_every_time_as_soon() {
+        for (open, expected) in [(MAX_OPEN, 480.), (OPEN, 30.)] {
+            let rules = Rules {
+                open,
+                ..Rules::TILES
+            };
+            let clock = Arc::new(Manual(0f64.into()));
+            let client = Client::with_rules(Arc::new(Never), clock, rules);
+            let b = &mut client.host().breaker;
+            let mut now = 0.;
+            b.trip(now, OPEN);
+            for _ in 0..4 {
+                now = b.open_until;
+                assert_eq!(b.allow(now), Ok(true));
+                b.failure(now);
+            }
+            assert_eq!(b.open_until - now, expected);
         }
     }
 

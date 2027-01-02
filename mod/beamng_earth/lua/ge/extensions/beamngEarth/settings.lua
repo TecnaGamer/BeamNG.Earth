@@ -319,6 +319,11 @@ M.SCHEMA = {
   expLeafCycle = { kind = 'bool', default = true, label = 'Leaf cycle' },
   expLocalSnow = { kind = 'bool', default = true, label = 'Local snow' },
   expLocalRoadState = { kind = 'bool', default = true, label = 'Local road state' },
+  expNodeMarkings = { kind = 'bool', default = false, label = 'Mapped stop lines and crosswalks' },
+  expRoadEnds = { kind = 'bool', default = false, label = 'Mapped turning circles' },
+  expCalming = { kind = 'bool', default = false, label = 'Speed bumps' },
+  expModelLod = { kind = 'bool', default = false, label = '3D model detail levels' },
+  expFullSpeed = { kind = 'bool', default = false, label = 'Full server speed (Windows only)' },
   -- in Germany: the German right-of-way signs and markings at junctions, 30-zone signs and traffic that gives way
   -- accordingly (server designs.py; the message german_junctions)
   germanJunctionSigns = { kind = 'bool', default = false, label = 'German junction signs' },
@@ -426,7 +431,8 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
   'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
-  'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
+  'expLeafCycle', 'expLocalSnow', 'expLocalRoadState',
+  'expNodeMarkings', 'expRoadEnds', 'expCalming', 'expModelLod', 'expFullSpeed' }
 
 -- Stored but not on the settings page
 M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, qualityDetected = true, telemetryChoice = true,
@@ -537,7 +543,8 @@ M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'seasonDate', 'serverCores', 's
   'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
   'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expAiTunnels', 'expRailCollide',
   'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight', 'expCanadaLidar',
-  'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
+  'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState',
+  'expNodeMarkings', 'expRoadEnds', 'expCalming', 'expModelLod', 'expFullSpeed' }
 M.SAVE_FAILED = 'the settings file could not be written: the change is not kept'
 M._persisted = {}       -- (the RESTART_KEYS values the file holds: as loaded, then as last saved; M.commit)
 local lampSaveIn, lampSaveError
@@ -1408,7 +1415,7 @@ function M.uiAddonsRefresh() return M.addonsCall('request', true) end
 function M.uiAddonOpen(id, refresh) return M.addonsCall('requestDetail', id, refresh) end
 function M.uiAddonDetail(id) return M.addonsCall('uiDetail', id) end
 function M.uiAddonInstall(id, agreed, offer) return M.addonsCall('install', id, agreed, offer) end
-function M.uiAddonManage(id, op) return M.addonsCall('manage', id, op) end
+function M.uiAddonManage(id, op, removal) return M.addonsCall('manage', id, op, removal) end
 function M.uiAddonAdd(repo) return M.addonsCall('add', repo) end
 function M.uiAddonForget(id) return M.addonsCall('forget', id) end
 function M.uiAddonOptions(id, values) return M.addonsCall('setOptions', id, values) end
@@ -1794,9 +1801,10 @@ function M.uiAreaPlanResult(id)
   return core and core.takeAreaPlan and core.takeAreaPlan(tonumber(id)) or nil
 end
 -- fast: the fast pre-cache (the game paused, every core: server areas.py fast mode)
-function M.uiAreaAdd(s, w, n, e, name, mode, fast)
+-- hold: nothing of it is made until the game is closed (server areas.py, held areas)
+function M.uiAreaAdd(s, w, n, e, name, mode, fast, hold)
   return areaSend('areaAdd', tonumber(s), tonumber(w), tonumber(n), tonumber(e), tostring(name or ''), areaMode(mode),
-    fast == true)
+    fast == true, hold == true)
 end
 -- A saved route: the GPS's planned route with half m each side (the estimate, then the download, as an area's).
 -- routeVer: the estimate's (its plan's routeVer): a route planned since (the next stop's leg) is refused, stale.
@@ -1810,11 +1818,12 @@ function M.uiRoutePlan(half, mode)
   r.gpsRev = gps.stopsRev()
   return r
 end
-function M.uiRouteAdd(half, name, mode, fast, routeVer, gpsRev)
+function M.uiRouteAdd(half, name, mode, fast, routeVer, gpsRev, hold)
   if gpsRev ~= require('beamngEarth/gps').stopsRev() then
     return { error = 'The GPS changed meanwhile: estimate again', stale = true }
   end
-  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true, tonumber(routeVer))
+  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true, tonumber(routeVer),
+    hold == true)
 end
 function M.uiAreaCmd(area, op)
   return areaSend('areaCmd', tostring(area or ''), tostring(op or ''))

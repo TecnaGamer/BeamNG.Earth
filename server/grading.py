@@ -256,6 +256,10 @@ OPEN_TUNNEL_EASE = os.environ.get("BNE_OPEN_TUNNEL_EASE", "on") != "off"    # (_
 TUNNEL_RAMP_CLEAR = os.environ.get("BNE_TUNNEL_RAMP_CLEAR", "on") != "off"  # (_make_cell: Plan.tunnel_ramp)
 MOUTH_NO_EASE = os.environ.get("BNE_MOUTH_NO_EASE", "on") != "off"          # (_mouth_plans: Plan.tunnel_mouth)
 TUNNEL_TAG = ":tun"          # in the fid of the tunnels' own plans (open sections, mouths): apply(roads_only) skips them
+TUNNEL_EDGE_M = 0.1         # m past a tunnel road's lanes to the edge of its carriageway (Plan.road_half), as an ordinary road's: with
+                            # its shoulder in it, it took half the lanes of the streets beside a slip road that comes up
+                            # between them (GitHub #201). (Not of a tunnel open all along: the streets crossing it are on decks the
+                            # map leaves out, and their ground kept its distance from the lanes under them)
 MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a grading plan too (Grader._mouth_plans)
 # (t1j, subsea.ONE_PROFILE) a free underwater portal's approach is solved with its floor as one profile and handed to
 # the road plans along it (_Planner._approach_profiles / _approach_plans, earthfast tunnel_approach_apply): a plan's
@@ -309,6 +313,7 @@ PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 OPEN_CLEAR_M = 0.5          # m past the carriageway of a road in a cut where no neighbour's cover stands (_clear_opens) ...
 OPEN_DROP_M = 2.0           # ... a road this far under the ground there; one higher is a street over the tunnel
+TUBE_SIDE_M = 2.0           # m a tube's wall reaches past its road's edge at most (roadmesh.TUNNEL_SHOULDER and the wall)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 OWN_CELLS_IN_M = 1.0        # m a point's own cells reach less far than its call's (_own_cells; of the 40 m to spare past T_MAX)
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
@@ -2842,6 +2847,53 @@ def shoulder(spec):
     return SHOULDER_M
 
 
+def _end_key(xy):
+    """An end's place as _tunnel_sections' portals have it."""
+    return tuple(np.round(np.asarray(xy, np.float64), 3))
+
+
+def _open_ends(secs, portals):
+    """The ends of the open sections in secs (_tunnel_sections'), and of each covered one shorter than roads.SECTION_MIN_M with a
+    portal at one end: it is all mouth, and ground kept from the joint behind it stood in it as a ridge. Pure."""
+    out = []
+    for f, _s, xy, _z, k in secs:
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if k and (len(xy) < 2 or float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) >= roadsmod.SECTION_MIN_M
+                  or not any(portals.get((str(f), _end_key(xy[e])), True) for e in (0, -1))):
+            continue
+        out.extend(xy[e] for e in (0, -1) if len(xy))
+    return out
+
+
+def _covered_joints(fid, xy, portals, open_ends, box=None):
+    """(first, last): is that end of covered section fid's line xy a joint (portals: _tunnel_sections') where no open section
+    begins (open_ends: _open_ends')? Ground kept past such a joint stood across the open one's lanes. Not one outside box
+    (x0, y0, x1, y1; None: anywhere): what begins there only the cells it lies in know, and the points near it read theirs too.
+    Pure."""
+    ends = np.asarray(xy, np.float64)[[0, -1], :2]
+    there = np.zeros(2, bool)
+    if len(open_ends):
+        d = ends[:, None] - np.asarray(open_ends, np.float64).reshape(-1, 2)[None]
+        there = (dnp.hypot(d[..., 0], d[..., 1]) < 1.0).any(1)
+    return [not portals.get((str(fid), _end_key(xy[e])), True) and not there[e]
+            and (box is None or bool(box[0] <= ends[e][0] <= box[2] and box[1] <= ends[e][1] <= box[3])) for e in (0, -1)]
+
+
+def _past_joints(line, joints):
+    """line ((n, 3): x, y, floor) of a covered tunnel going on straight 2 TUNNEL_KEEP_IN_M past each end that is a joint
+    with the next covered piece (joints: (first, last)): its ground is kept from TUNNEL_KEEP_IN_M inside its ends, so
+    between two pieces 6 m of it were not, and what else is graded there cut pits of half a metre, 7 m deep, in the streets
+    over a fork (GitHub #201). Its floor there goes on level. Pure."""
+    if len(line) < 2:
+        return line
+    out = np.array(line, np.float64)
+    for (p, q), on in zip(((0, 1), (-1, -2)), joints):
+        if on:      # (the end itself moved: the kernel leaves out a point right on a vertex)
+            d = (line[p] - line[q]) * np.array([1.0, 1.0, 0.0])    # (a last segment of 0.1 m may slope anyhow)
+            out[p] += d * (2.0 * TUNNEL_KEEP_IN_M / max(float(dnp.hypot(d[0], d[1])), 1e-9))
+    return out
+
+
 def _twin_trimmed(secs, portals=None):
     """secs ([(fid, spec, xy, z, kind)]) with the covered sections of twin tunnels (roads.twin_tunnels: side by side,
     one tube round both) cut to the stretch they share: one twin's portal a few metres deeper than the other's, the
@@ -2854,9 +2906,8 @@ def _twin_trimmed(secs, portals=None):
              for n in cov]
     out = list(secs)
     # (portals: _tunnel_sections'; no fork is a pair then, as in the tubes)
-    at = lambda xy: tuple(np.round(np.asarray(xy, np.float64), 3))      # noqa: E731
     mouths = None if portals is None else {
-        str(secs[n][0]): tuple(portals.get((str(secs[n][0]), at(secs[n][2][e])), True) for e in (0, -1)) for n in cov}
+        str(secs[n][0]): tuple(portals.get((str(secs[n][0]), _end_key(secs[n][2][e])), True) for e in (0, -1)) for n in cov}
     for i, j, _mid, _w in roadsmod.twin_tunnels(parts, mouths):
         for a, b in ((i, j), (j, i)):
             xa, xb = parts[a][2], parts[b][2]
@@ -3233,7 +3284,9 @@ class _Planner:
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
-                    p = Plan(xy, z, spec.width / 2 + shoulder(spec))
+                    whole = fid.rsplit("#", 1)[0] not in covered
+                    p = Plan(xy, z, spec.width / 2 + shoulder(spec),
+                             road_half=spec.width / 2 + (shoulder(spec) if whole else TUNNEL_EDGE_M))
                     p.rank = grade_rank(spec)
                     # (a tunnel part open all along, no cover anywhere over it: the map's underpass under a deck or lid
                     # the elevation leaves out. A road crossing it is that deck, mapped on the ground over the tunnel:
@@ -3241,13 +3294,16 @@ class _Planner:
                     # Vienna: a bus lane stepped 1.2 m down to it, GitHub #1169). An open stretch by a portal is a real
                     # trench, the roads beside it on the cover: they keep their ground)
                     p.tunnel_ramp = TUNNEL_RAMP_CLEAR
-                    p.open_tunnel = OPEN_TUNNEL_EASE and fid.rsplit("#", 1)[0] not in covered
+                    p.open_tunnel = OPEN_TUNNEL_EASE and whole
                     plans.append((fid + TUNNEL_TAG, p))
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            covers = [(run, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, z, k in _twin_trimmed(secs, portals) if k
-                      for run in self._shallow_runs(np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)])]
+            ends, own = _open_ends(secs, portals), self._clip_box(key, TUNNEL_OWN_MARGIN_M)
+            covers = [(run, spec.width / 2 + TUNNEL_KEEP_M) for f, spec, xy, z, k in _twin_trimmed(secs, portals) if k
+                      for run in self._shallow_runs(_past_joints(
+                          np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)],
+                          _covered_joints(f, xy, portals, ends, own)))]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -8862,7 +8918,7 @@ class _Planner:
                 else:
                     pxy, pzz = np.r_[p[None], xy[m]], np.r_[pz, z[m]]
                 if len(pxy) >= 2:
-                    mp = Plan(pxy, pzz, hw)
+                    mp = Plan(pxy, pzz, hw, road_half=spec.width / 2 + TUNNEL_EDGE_M)
                     mp.rank = GRADE_RANK_NONE    # (no grade rank: PR #1050's rank rule pulled the road over a
                     # portal 1.3-1.9 m down to the floor beside the covered zone, a 2.3 m step: Norway #1137)
                     # (and the open road's own rank reaches round its end at the mouth and from beside its cut:
@@ -9344,10 +9400,10 @@ class _Planner:
             # a street's smoothed profile 1 m over a dip in the ground over Vienna's A23 tunnel fell back to that dip
             # in the strip over the tube, a ledge at each edge of it, 2026-11-12)
             keep &= base.ravel() - out >= OVER_TUNNEL_SMALL_M
-            self._clear_opens(keep, e, n, base.ravel(), pack, keys)
+            lid = self._clear_opens(keep, e, n, base.ravel(), pack, keys, out)
             if race is not None and racedig.ON:
                 keep &= ~race       # (a racetrack over the tunnel: its surface, the tube dug under it, racedig)
-            out[keep] = base.ravel()[keep]
+            out[keep] = base.ravel()[keep] if lid is None else np.minimum(base.ravel()[keep], lid[keep])
         if pinned and PROFILE_PINS is not None and not roads_only and not planned_only:
             # (BNE_ROADSHAPE=profile, P3b: the second stage, the joint profile's approach ground: _pin_field)
             d = self._pin_field(lat.ravel(), lon.ravel(), e, n, out, lift)
@@ -9638,27 +9694,31 @@ class _Planner:
             return None
         return _over_lines(e, n, zones, float(TUNNEL_KEEP_IN_M))
 
-    def _clear_opens(self, keep, e, n, base, pack, keys=None):
+    def _clear_opens(self, keep, e, n, base, pack, keys=None, out=None):
         """keep (_over_tunnels' mask, in place) without the lanes of a road in a cut (pack's plans) beside a roofed bore:
         the strip of ground kept past that bore's road (TUNNEL_KEEP_M) stood in them as a wall before their own mouth
         (Freiburg's Schuetzenalleetunnel, 4-6 m high; GitHub #1744, #534). The streets over a tunnel and the ground
         over the roofed road itself keep theirs (earthfast openclear.rs), told by the tunnel's floor where the cover has it,
         and where the road's segment reaches over a roofed road, told by the lines alone, whatever other points are asked:
-        the tunnels a segment that reaches a point can reach. A road DEEP_M over the tunnels keeps its whole grading."""
+        the tunnels a segment that reaches a point can reach. A road with room under it for the tubes (ROOFED_M) keeps its whole
+        grading, out (None: not known, no such road); with less, the ground kept in its lanes reaches no higher than the roof
+        needs: returned per point (infinite: as high as it is), or None: nowhere."""
         if not pack.n or not keep.any():
-            return
+            return None
         with self.lock:
             covers = _Planner._zones_of(self, self.covers, keys)
         import fast
         # (the points kept alone: tunnel_clear_lanes reads no other, and a block has a million)
         at = np.flatnonzero(keep)
         ee, nn = np.asarray(e, np.float64)[at], np.asarray(n, np.float64)[at]
-        kept, roof = np.ones(len(at), bool), np.zeros(len(at), bool)
+        kept, roof, tubes = np.ones(len(at), bool), np.zeros(len(at), bool), np.zeros(len(at), bool)
         floor, foot = np.full(len(at), -np.inf), np.zeros((len(at), 2))
         under, foot_ = floor.copy(), foot.copy()        # (minus the highest floor: the lowest of them turned over)
         for xy, hw in _zones_near(covers, ee, nn):
             fast._ef.over_tunnel(roof, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64),
                                  float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M), float(TUNNEL_KEEP_IN_M))
+            fast._ef.over_tunnel(tubes, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64),
+                                 float(hw - TUNNEL_KEEP_M + TUBE_SIDE_M), 0.0)
             if xy.shape[1] > 2:
                 xyz = np.array(xy, np.float64, order="C")
                 fast._ef.tunnel_floor_under(floor, foot, ee, nn, xyz, float(hw))
@@ -9667,9 +9727,14 @@ class _Planner:
         reach = 2.0 * (float(np.max(pack.rh)) + OPEN_CLEAR_M) + 1.0 + float(np.max(dnp.hypot(*(pack.b - pack.a).T)))
         lines = [(np.ascontiguousarray(xy if xy.shape[1] > 2 else np.c_[xy, np.full(len(xy), np.nan)], np.float64),
                   float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M)) for xy, hw in _zones_near(covers, ee, nn, reach)]
-        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, -under, foot, foot_, pack.a,
-                                    pack.b, pack.za, pack.zb, pack.rh, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
+        # (a tunnel road's own tube stands round its shoulder too, which Plan.road_half leaves out: TUNNEL_EDGE_M)
+        wide = np.where(pack.st & (PLAN_TUNNEL_RAMP | PLAN_TUNNEL_MOUTH), pack.h, pack.rh).astype(np.float64)
+        lid = np.full(len(keep), np.inf)
+        lid[at] = fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at],
+                                    np.full(len(at), np.nan) if out is None else np.asarray(out, np.float64)[at], roof, tubes, floor, -under, foot, foot_, pack.a,
+                                    pack.b, pack.za, pack.zb, pack.rh, wide, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
         keep[at] = kept
+        return lid
 
 
 def _reaching(cell, xy, reach):
@@ -10303,7 +10368,7 @@ def _plan_flags(plans):
     """(plans,) uint8: each plan's flags as grade_points reads them (PlanPack's st): PLAN_STEEP a pass road's
     (Plan.steep), PLAN_OPEN_TUNNEL a tunnel's open section (Plan.open_tunnel: a lower-ranked road crossing it takes the
     side ease onto it, whatever the class gap), PLAN_TUNNEL_RAMP any open section (Plan.tunnel_ramp: a road well over
-    its lanes gives way there), PLAN_TUNNEL_MOUTH a tunnel's floor at a mouth (Plan.tunnel_mouth: round it a road a
+    its lanes gives way there, and one along it keeps its own lanes level), PLAN_TUNNEL_MOUTH a tunnel's floor at a mouth (Plan.tunnel_mouth: round it a road a
     level over a higher-ranked road takes no side ease onto that road's ground)."""
     return np.array([(PLAN_STEEP if getattr(p, "steep", False) else 0)
                      | (PLAN_OPEN_TUNNEL if getattr(p, "open_tunnel", False) else 0)

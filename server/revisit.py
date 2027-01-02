@@ -45,7 +45,7 @@ SUBDIR = "revisit"
 CACHE_DIR = None            # the server's cache folder (blockworker._State, earthd.Server): stores without one at hand
 
 WHERE_DIR = "where"
-WHERE_KINDS = ("roads", "roadsg", "plans", "bldfar", "bldsky", "brfar", "bldpack", "bldhz", "fargeo", "far")    # (cellfacts: per cell, no place)
+WHERE_KINDS = ("roads", "roadsg", "plans", "bldfar", "bldsky", "brfar", "bldpack", "bldhz", "fargeo", "far", "farfin")    # (cellfacts: per cell, no place)
 NEAR_KINDS = ("roads", "roadsg", "plans")    # the drivable world (the road geotiles too); the others the distant view
 COMPACTED = threading.Event()           # set once compact() ran in this process (covermap reads the files after it)
 COMPACT_SOON = threading.Event()        # the map's cache view waits for COMPACTED: the start-up prune at normal speed
@@ -590,6 +590,8 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 # snowcover.key_parts: a spec's hash of the band tables, the packs and the look's version, nothing
                 # where no snow can lie. Anything else snow comes to change must carry its own spec part, snowcover.py)
                 "BNE_WINTER", "BNE_SNOW", "BNE_WET_ROADS",
+                # (the ice near the car, seaice.py: a live 'sea_ice' message only)
+                "BNE_NEAR_ICE",
                 # (the trees' leaf cycle, leafcycle.py: a field of the anchor's message only, the mod's trees by it)
                 "BNE_LEAF_CYCLE",
                 "BNE_SR16",                 # (in the trees' own key while on, Vegetation._ident: no other output has it)
@@ -1070,11 +1072,13 @@ ROADSYS_SURFACE_VERSION = 34
 # GitHub #1584).
 # BNE_ROADSYS 37, 2026-12-31: at a deck's end a terrain node lying lower than the deck, or under a lower deck, is not
 # taken for the deck's ground (handover.rs; was up to 3 m): the ground beside a ramp took a slot out of its lane.
+# BNE_ROADSYS 38 (QP_FORMAT 19 and SQ_FORMAT 16 stay), 2027-01-02: the seventh tunnel batch (PR #2578): the ground and lids at
+# tunnel mouths. (Its longer bridge over an underpass, levelrules past_tunnels, is off: core.rs PAST_TUNNELS.)
 # BNE_ROADSYS 35, 2026-12-30: a tunnel cut short in one cell's copy read whole, dry tunnels kept, and at their joints'
 # heights, beside an underwater one (roads.TunnelProfiles._cut_cells, subsea.profiles); 34 is another branch's.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 37, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 38, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1, "BNE_SMOOTH_ROADS": 3}
 
 
@@ -1720,7 +1724,7 @@ def compact(cache_dir, before=None):
 # finished far tile, farfin: its texture and road mask linked beside it)
 SIDE_KINDS = frozenset({"far", "fartex", "basephoto", "farfin"})
 SIDE_NAMES = ("tex.dds", "mask.dds", "photo", "base.dds")
-SIDE_SUFFIXES = tuple("." + n for n in SIDE_NAMES)
+SIDE_SUFFIXES = tuple("." + n for n in SIDE_NAMES) + (".roadasset",)
 
 
 class Side:
@@ -1780,10 +1784,14 @@ def place(blob, dst):
 _HEAD = struct.Struct("<I")
 
 
-def _encode(inside, side, extra):
+def _encode(inside, side, extra, assets=None):
     """A record's bytes: the JSON (names, sizes, side files, extra) and the blobs one after the other."""
-    meta = json.dumps({"names": list(inside), "sizes": [len(b) for b in inside.values()], "side": side,
-                       "extra": extra}).encode("utf-8")
+    header = {"names": list(inside), "sizes": [len(b) for b in inside.values()], "side": side, "extra": extra}
+    if assets:
+        # Older readers check for these original side names. Only numbered
+        # .roadasset files exist, so they treat this record as a cache miss.
+        header["assets"] = assets
+    meta = json.dumps(header).encode("utf-8")
     return b"".join([_HEAD.pack(len(meta)), meta, *inside.values()])
 
 
@@ -1846,7 +1854,7 @@ def _write_sides(path, kind, blobs, put):
 UNTIL_KEY = "_until"         # (an item's extra: the time it is kept until, store's until)
 
 
-def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=None):
+def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=None, *, sources=None):
     """Keep an item under key k: blobs {name: bytes, or Side(path): a file linked in}, extra JSON data; where (where()):
     the place it stands, for the map's cache view (a sidecar line; code: its code value there, format_marker's for a
     format-keyed item, else code_key); until (unix s): kept only until then (Build.kept_until: built on an answer that
@@ -1861,9 +1869,17 @@ def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=No
     try:
         if kind in SIDE_KINDS and any(n in blobs for n in SIDE_NAMES):
             os.makedirs(os.path.dirname(path), exist_ok=True)
+        assets = None
+        if sources and kind in ("roadsg", "rskin"):
+            import roadassets
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            assets = roadassets.keep(path, blobs, sources)
+
         def put(side):
+            if assets:
+                side = list(assets)
             inside = {n: (b.read() if isinstance(b, Side) else b) for n, b in blobs.items() if n not in side}
-            revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra))
+            revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra, assets))
         _write_sides(path, kind, blobs, put)
         if where is not None:
             _note(cache_dir, kind, k, where, code)
@@ -1990,6 +2006,9 @@ def _with_sides(path, blobs, meta):
     extra = meta.get("extra")
     if isinstance(extra, dict) and extra.get(UNTIL_KEY) is not None and time.time() >= float(extra[UNTIL_KEY]):
         return None             # (built on an answer that has expired since: built again)
+    if "assets" in meta:
+        import roadassets
+        return (blobs, extra) if roadassets.restore(path, blobs, meta) else None
     side = meta.get("side") or ()
     for n in side:
         sp = _side(path, n)

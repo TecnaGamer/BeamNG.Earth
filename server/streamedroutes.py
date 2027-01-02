@@ -4,6 +4,7 @@ Uses OSM way membership for identity and actual road junctions for stations.
 No regional sign inventory, extra road-data provider, or per-frame queries.
 """
 from collections import OrderedDict
+import json
 import threading
 import numpy as np
 import exitsigns
@@ -15,6 +16,7 @@ import routeindex
 import routerelations
 import routerepeaters
 import signroads
+import staging
 
 
 class Source:
@@ -30,31 +32,70 @@ class Source:
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
-        rows={}
-        fallback = False
+        if staging.ADAPTIVE:
+            result, keep = self._prepared(key, index)
+        else:
+            result, keep = self._build(key, index)
+        if keep:
+            self.cache[key] = result
+            # A single search including its competitors can touch more than
+            # 32 cells. Keep two overlapping searches, never the input layers.
+            while len(self.cache) > (96 if staging.ADAPTIVE else 32):
+                self.cache.popitem(last=False)
+        return result
+
+    def _prepared(self, key, index, export=None):
+        """Only cache the source-owned candidates. Clipping and competition
+        still run on every request, with that request's existing signs."""
+        import cipfacts
+        identity = _identity(self.md, key, index)
+        if identity is not None and export is None:
+            payload = cipfacts.read(self.md.cache_dir, identity)
+            if payload is None:
+                stored = revisit.load(self.md.cache_dir, "shields", identity)
+                if stored is not None:
+                    payload = stored[0].get("stations.json")
+            if payload is not None:
+                try:
+                    return _decode(payload, key), True
+                except (ValueError, TypeError, KeyError, RecursionError):
+                    pass
+        with revisit.scope(local=True) as reads:
+            result, keep = self._build(key, index, identity is not None)
+        if not keep or not reads.complete:
+            return result, False
+        if identity is not None and identity == _identity(self.md, key, index):
+            payload = json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
+            if len(payload) <= cipfacts.MAX_FACT:
+                if export is not None:
+                    export(key, "shields", identity, payload)
+                else:
+                    revisit.store(self.md.cache_dir, "shields", identity, {"stations.json": payload})
+        return result, True
+
+    def _build(self, key, index, check_source=False):
+        rows = {}
+        keep = True
         # The source features are whole in every cell they cross. A fixed halo
         # sees the junction's other arms without depending on the requesting tile.
         for neighbour in [key, *key.neighbours()]:
-            features=self.md.cell(neighbour,layers=('roads',),kind='demand').layers.get('roads')
+            features = self.md.cell(neighbour, layers=('roads',), kind='demand').layers.get('roads')
             if features is None:
                 revisit.fault(here=True)
-                return None  # not ready: never freeze an incomplete junction graph
+                return None, False
             if getattr(features, '_bnge_fallback', None):
                 revisit.fault(here=True)
-                fallback = True
-            for i,fid in enumerate(features.ids):
-                rows.setdefault(str(fid),(features,i))
-        result=stations(list(rows.values()),index)
+                keep = False
+            if check_source and getattr(features, "_bnge_cip_stamp", None) != f"cip {self.md.cip.build} {neighbour}":
+                keep = False
+            for i, fid in enumerate(features.ids):
+                rows.setdefault(str(fid), (features, i))
+        result = stations(list(rows.values()), index)
         if result is None:
             revisit.fault(here=True)
-            return None
-        x0,y0,x1,y1=key.bounds()
-        result=[o for o in result if x0<=o['lon']<x1 and y0<o['lat']<=y1]
-        if not fallback:
-            self.cache[key] = result
-            while len(self.cache) > 32:
-                self.cache.popitem(last=False)
-        return result
+            return None, False
+        x0, y0, x1, y1 = key.bounds()
+        return [o for o in result if x0 <= o['lon'] < x1 and y0 < o['lat'] <= y1], keep
 
     def query(self, lon0, lat0, lon1, lat1, existing=(), snapshot=None):
         bounds = lon0, lat0, lon1, lat1
@@ -74,7 +115,10 @@ class Source:
                 self.cache.clear()
                 self.build = index
             for key in mapcells.cells_for_bbox(area[1],area[0],area[3],area[2]):
-                objects=self._cell(key, index)
+                if staging.ADAPTIVE and snapshot.degraded:
+                    objects, _ = self._build(key, index)
+                else:
+                    objects = self._cell(key, index)
                 if objects is None:return None
                 result.update((o['id'],o) for o in objects
                               if area[0]<=o['lon']<=area[2] and area[1]<=o['lat']<=area[3])
@@ -82,10 +126,47 @@ class Source:
         return routerepeaters.without_existing(routerepeaters.thin(list(result.values()), bounds), existing)
 
 
+def _identity(md, key, index):
+    """An immutable CIP build, all nine road layers, joined data and a
+    specific weekly membership index. Local overlays must take the live path."""
+    import hashlib
+    import cipfacts
+    build = getattr(getattr(md, "cip", None), "build", None)
+    if not build or not getattr(md, "cache_dir", None) or not index.ready or not index.digest:
+        return None
+    try:
+        for cell in (key, *key.neighbours()):
+            if not cipfacts.allowed(cell) or md.roads_stamp(str(cell)) != f"cip {build} {cell}":
+                return None
+        parts = ("shields1", revisit.code_key(), str(key), build, index.digest, md.versions())
+        return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return None
+
+
+def _decode(data, key):
+    rows = json.loads(data)
+    if not isinstance(rows, list):
+        raise ValueError("invalid shield candidates")
+    x0, y0, x1, y1 = key.bounds()
+    for row in rows:
+        site = row["roadside"]
+        if (not isinstance(row["id"], int) or not x0 <= row["lon"] < x1 or not y0 < row["lat"] <= y1
+                or site["type"] != "shield" or site["source"] != "streamed_roads"
+                or not isinstance(site["routes"], list) or not site["routes"]):
+            raise ValueError("invalid shield candidate")
+    return rows
+
+
 def stations(rows,relations):
     parts, features_by_part = [], []
+    previous = None
     for features,i in rows:
-        specs=signroads.cell_specs(features)
+        # Adjacent arms normally share a cell. Avoid locking its memo again
+        # for every road in that cell.
+        if features is not previous:
+            specs = signroads.cell_specs(features)
+            previous = features
         spec=specs[i]
         if spec is None or spec.cls not in routeindex.ROAD_CLASSES:continue
         records=features.attrs.get('src_record')

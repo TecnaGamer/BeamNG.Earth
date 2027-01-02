@@ -26,6 +26,11 @@ native/earthfast/world-host/src/cells/index.rs server/cip.py:Archive._check 3fc1
 native/earthfast/world-host/src/cells/index.rs server/cip.py:ZOOM f83ef9732c68
 native/earthfast/world-host/src/cells/index.rs server/cip.py:build_id 97b94a53b5f8
 native/earthfast/world-host/src/cells/index.rs server/dem.py:ELEVATION_ID bf8cfe6e6794
+native/earthfast/world-host/src/cells/index.rs server/osmtagshards.py:FORMAT 4bde19e45b78
+native/earthfast/world-host/src/cells/index.rs server/osmtagshards.py:TagShards._dir 41ce73703eb3
+native/earthfast/world-host/src/cells/index.rs server/osmtagshards.py:TagShards._url 8cf9f4e7c623
+native/earthfast/world-host/src/cells/index.rs server/osmtagshards.py:TagShards._usable 6c28709b511a
+native/earthfast/world-host/src/cells/index.rs server/osmtagshards.py:parts_of 9bb1894f3588
 native/earthfast/world-host/src/cells/part.rs server/bnwt.py:Archive._tile_path 1017e09391d7
 native/earthfast/world-host/src/cells/part.rs server/bnwt.py:HEAD_BYTES c375f323391b
 native/earthfast/world-host/src/cells/part.rs server/bnwt.py:Part.head f65042757d35
@@ -33,6 +38,10 @@ native/earthfast/world-host/src/cells/part.rs server/bnwt.py:REGION_CHUNK e10e2e
 native/earthfast/world-host/src/cells/part.rs server/bnwt.py:Reader._read_squares 162366141c62
 native/earthfast/world-host/src/cells/part.rs server/bnwt.py:_read_range a2acff6f48f8
 native/earthfast/world-host/src/cells/part.rs server/cip.py:Archive._tile_path 85293570ffeb
+native/earthfast/world-host/src/cells/part.rs server/osmtagshards.py:HEAD_BYTES c375f323391b
+native/earthfast/world-host/src/cells/part.rs server/osmtagshards.py:TagShards._fetch c446fc635102
+native/earthfast/world-host/src/cells/part.rs server/osmtagshards.py:TagShards._head_once 40f53fbcf4fb
+native/earthfast/world-host/src/cells/part.rs server/osmtagshards.py:TagShards._pdir 52137c022acb
 native/earthfast/world-host/src/cells/part.rs server/pmtiles.py:Archive._get c691028c1757
 native/earthfast/world-host/src/cells/part.rs server/pmtiles.py:Archive._leaf b506b4a602c9
 native/earthfast/world-host/src/cells/part.rs server/pmtiles.py:Archive._reset 6486b58f8634
@@ -43,6 +52,9 @@ native/earthfast/world-host/src/cells/source.rs server/cdn.py:switch a13978b9c9d
 native/earthfast/world-host/src/cells/source.rs server/cip.py:Reader._resolve d58e5b66dfd5
 native/earthfast/world-host/src/cells/source.rs server/overturepick.py:PICK_S 40e436144012
 native/earthfast/world-host/src/cells/source.rs server/overturepick.py:SWITCH_TTL_S b4f8b804f372
+native/earthfast/world-host/src/cells/source.rs server/pagesdata.py:MANIFEST_TTL_S b3ca9488efb7
+native/earthfast/world-host/src/cells/source.rs server/pagesdata.py:Manifest._decide 640e2cbcfc59
+native/earthfast/world-host/src/cells/source.rs server/pagesdata.py:read_pin_text acb77e45a4b2
 native/earthfast/world-host/src/cells/supply.rs server/bnwt.py:BLOCK_ZOOM ec853694d1af
 native/earthfast/world-host/src/cells/switch.rs server/cdn.py:bnwt_base 4cb175e77895
 native/earthfast/world-host/src/cells/switch.rs server/cdn.py:cip_build 66fda7cf55be
@@ -52,6 +64,7 @@ native/earthfast/world-host/src/cells/switch.rs server/overturepick.py:RELEASE_R
 native/earthfast/world-host/src/cells/switch.rs server/overturepick.py:SWITCH_MAX_BYTES 2068db518e41
 native/earthfast/world-host/src/cells/switch.rs server/overturepick.py:from_env 1bd3e2371551
 native/earthfast/world-host/src/cells/switch.rs server/overturepick.py:parse_switch 1295e9a8b56a
+native/earthfast/world-host/src/elevation/fetch.rs server/dem.py:AWS 762cbe052c95
 native/earthfast/world-host/src/elevation/mirror/terrain/roads.rs server/roads.py:URBAN_CLASS a23430f79184
 native/earthfast/world-host/src/jobs/questions.rs server/jobworker.py:Questions ab59776f4fba
 native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:DECODED_BYTES_MAX 02e345c80956
@@ -127,6 +140,10 @@ native/earthfast/world-host/src/world/pose.rs server/earthd.py:VIEW_AWAY_M b546d
 native/launcher/src/app_settings.rs apppaths.py:data_dir d39643743dfb
 native/launcher/src/app_settings.rs apppaths.py:saved_game_dir a40bd8c25b93
 native/launcher/src/app_settings.rs native/earthfast/src/profileprefs.rs:* c4ff9b87f117
+native/launcher/src/cached_world/cells.rs server/osmtagshards.py:BASE 314a5611f8fc
+native/launcher/src/cached_world/cells.rs server/osmtagshards.py:ON b950c2ceb52b
+native/launcher/src/cached_world/cells.rs server/pagesdata.py:PAGES 318095d84b35
+native/launcher/src/cached_world/cells.rs server/railtags.py:ON b814dff1d36e
 native/launcher/src/command.rs launcher.py:RECOMMENDED 88ca13adb33c
 native/launcher/src/command.rs start.py:RECOMMENDED a2f68c04bccd
 native/launcher/src/experiment.rs native/earthfast/src/experiment/core.rs:* unchecked
@@ -208,6 +225,7 @@ native/world-server/src/terrain/roads/decks.rs server/roads.py:ONEWAY_DECK_SAMPL
 native/world-server/src/terrain/roads/decks.rs server/roads.py:ONEWAY_DECK_TERTIARY_M 90d3cea170b5
 native/world-server/src/terrain/roads/decks.rs server/roads.py:PARKING_CLASSES 83fbb86f68ee
 native/world-server/src/terrain/roads/decks.rs server/roads.py:PORTAL_DECK_M 94927730882a
+native/world-server/src/terrain/roads/decks.rs server/roads.py:RAMP_JOINTS b0ed4d05e9dc
 native/world-server/src/terrain/roads/decks.rs server/roads.py:SKEW_MARGIN_M 31a7db7d47a1
 native/world-server/src/terrain/roads/decks.rs server/roads.py:SKEW_MAX_M b0f103c86149
 native/world-server/src/terrain/roads/decks.rs server/roads.py:SKEW_MIN_SIN ef57f256b715
@@ -219,14 +237,16 @@ native/world-server/src/terrain/roads/decks.rs server/roads.py:TUNNEL_PORTAL_MIN
 native/world-server/src/terrain/roads/decks.rs server/roads.py:TUNNEL_PORTAL_REACH_M 6384209894e5
 native/world-server/src/terrain/roads/decks.rs server/roads.py:TUNNEL_PORTAL_SHRINK_M 44bc772d7fee
 native/world-server/src/terrain/roads/decks.rs server/roads.py:TUNNEL_ROAD_MIN_SIN 0960cf9666a5
+native/world-server/src/terrain/roads/decks.rs server/roads.py:_cell_bounds f3f0c3b1c74b
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_deck_distance 71e08cee8c29
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_deck_neighbours bf6ba548583a
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_deck_room_made 04415a0c1aac
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_level_prm d9884e717be5
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_level_rows_made 780e9f63fbc2
-native/world-server/src/terrain/roads/decks.rs server/roads.py:_level_steps 38840004e325
+native/world-server/src/terrain/roads/decks.rs server/roads.py:_level_steps 58a7923bda0e
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_oneway_decks 107110b091b6
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_rule_many 985eef00a9ed
+native/world-server/src/terrain/roads/decks.rs server/roads.py:_spec_classes d1bf2ab83ea6
 native/world-server/src/terrain/roads/decks.rs server/roads.py:_structure_pair 75fd1599cc5f
 native/world-server/src/terrain/roads/dimensions.rs server/roadlanes.py:HIGHWAYS d7ca1ad15060
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:DUAL_CLASSES 9d9054f7099b

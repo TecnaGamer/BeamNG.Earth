@@ -111,6 +111,7 @@ class Case(unittest.TestCase):
     def folders(self):
         import shutil
         top = tempfile.mkdtemp(dir=_top["dir"].name)
+        self.addCleanup(shutil.rmtree, top, ignore_errors=True)     # (after the worker's end: 2.4 GB of copies else)
         cache, user = os.path.join(top, "cache"), os.path.join(top, "game")
         shutil.copytree(_top["cache"], cache)
         out = os.path.join(user, "temp", "beamngEarth", "s1")
@@ -642,11 +643,28 @@ class CellTest(Case):
         self.assertEqual(sorted(mine), sorted(want))
         self.assertEqual([k for k in want if mine[k] != want[k]], [])
 
+    @staticmethod
+    def put(path, data):
+        """As the host does: in one step, for other threads read. What is there already stays, and Windows is asked
+        again when it holds a file that is being read (store.rs)."""
+        with contextlib.suppress(OSError):
+            if path.read_bytes() == data:
+                return
+        new = path.with_suffix(".new")
+        new.write_bytes(data)
+        for wait in (0.02, 0.05, 0.1, 0.25, 0.5, None):
+            try:
+                return os.replace(new, path)
+            except PermissionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
+
     def bring(self, keys):
         for z, x, y in keys:
             path = self.cell_file((z, x, y))
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(self.cells[z, x, y])
+            self.put(path, self.cells[z, x, y])
 
     def finish(self, w, answer):
         """(the job's answer, all keys asked for). answer(keys) -> fields of the host's answer."""
@@ -887,21 +905,8 @@ jobworker.start = start""", start=True)
     def setUp(self):
         self.sea = False
 
-    def folders(self):
-        """Away again after the test: each has the whole picture."""
-        import shutil
-        at = super().folders()
-        self.addCleanup(shutil.rmtree, os.path.dirname(at[0]), ignore_errors=True)
-        return at
-
     def raw(self, *names):
         return Path(self.at[0], "mapdata", "raw", *names)
-
-    @staticmethod
-    def put(path, data):
-        """In one step, as the host does: other threads read."""
-        path.with_suffix(".new").write_bytes(data)
-        os.replace(path.with_suffix(".new"), path)
 
     def tile_file(self, name, k):
         return self.raw("bnwt", self.RELEASE, name, "tiles", str(k[0]), str(k[1]), f"{k[2]}.bnwt")
@@ -933,7 +938,13 @@ jobworker.start = start""", start=True)
             self.cover_file("").mkdir(parents=True, exist_ok=True)
             if self.sea:
                 return self.cover_file("404").write_bytes(b"")
-            self.put(self.cover_file("size"), str(self.size).encode())
+            # Separate block requests share this immutable size. Windows may
+            # still have the first copy open when the next request arrives.
+            size = self.cover_file("size")
+            if size.exists():
+                self.assertEqual(size.read_bytes(), str(self.size).encode())
+            else:
+                self.put(size, str(self.size).encode())
             for z, file, i in keys:
                 self.assertEqual((z, file), (16, (90 - 48) // 3 * 120 + (6 + 180) // 3))
                 if i in self.blocks:
@@ -944,7 +955,7 @@ jobworker.start = start""", start=True)
             for k in ((14, x * side + i, y * side + j) for i in range(side) for j in range(side)):
                 path = self.tile_file(archive, k)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(self.others.get((archive, k), b""))
+                self.put(path, self.others.get((archive, k), b""))
 
     def answered(self, w, but=None, how=None):
         """(the job's answer, {archive: keys}). but: the archive with another answer, how(keys)."""
@@ -1148,6 +1159,452 @@ jobworker.KINDS["stores"] = stores""", start=True))
 
 for _name in [n for n in dir(CellTest) if n.startswith("test_")]:
     setattr(RestTest, _name, None)          # (its cells and helpers alone)
+
+
+class CutTest(RestTest):
+    """A build's cells from before long roads were followed to their end (pmtiles.FOLLOW): a road cut short in each,
+    but not in the block's own cell, which the build leaves out. Overture's own tiles are not to be had."""
+
+    CUT = script("""
+exec(TAGGED)
+plain_start = jobworker.start
+def start(a):
+    done = plain_start(a)
+    import pmtiles
+    pmtiles.follows = lambda: True
+    pmtiles.unplaced = lambda cell, arrays: tuple(cell) in CUT and len(arrays["ids"]) > 0
+    return done
+jobworker.start = start
+def again(a, s):
+    import blockworker, mapcells
+    maps, key = blockworker._s.surface.md, mapcells.CellKey(*sorted(CUT)[0])
+    return {"roads": [len(maps.layer_arrays(key, "roads")[0]["ids"]) for _ in range(3)]}
+def pinned(a, s):
+    import rangeread
+    return {"pin": rangeread.pinned_version(None, "u", a["folder"], "demand", 1.0, 1.0, "t")}
+jobworker.KINDS.update(again=again, pinned=pinned)""", start=True)
+
+    def cut_worker(self, cut, there=(), **over):
+        self.place(there, index={**self.index, "layers": sorted(x.split(".")[0] for x in self.index["layers"])})
+        tagged = self.TAGGED[2].split("import jobworker\n")[1].rsplit("\n", 1)[0]
+        code = self.CUT[2].replace("exec(TAGGED)", tagged).replace("CUT", repr(set(cut)))
+        return self.next_worker(cmd=[*self.CUT[:2], code], **over)
+
+    def test_a_block_with_a_road_cut_short_says_so_and_is_not_kept(self):
+        w = self.cut_worker(())
+        w.ask("build", **job(0))
+        got, _ = self.answered(w)
+        self.assertTrue(got["ok"]["roadsComplete"], got)
+        self.assertTrue(self.kept())
+        w = self.cut_worker(k for k in self.cells if k != self.middle)
+        w.ask("build", **job(0))
+        got, _ = self.answered(w)
+        self.assertIs(got["ok"]["roadsComplete"], False, got)
+        self.assertEqual(self.kept(), [])
+
+    def test_so_does_one_from_the_disk_alone(self):
+        w = self.cut_worker((), self.cells)             # (what the build leaves out and the ground cover come first)
+        w.ask("build", **job(0))
+        self.assertTrue(self.answered(w)[0]["ok"]["roadsComplete"])
+        with mock.patch.object(self, "place", lambda *_, **__: None):
+            w = self.cut_worker((k for k in self.cells if k != self.middle), asks="0")
+        got = w.call("build", **job(1, 256.0))
+        self.assertIs(got["ok"]["roadsComplete"], False, got)
+
+    def test_the_same_cell_again_is_no_error(self):
+        w = self.cut_worker(k for k in self.cells if k != self.middle)
+        w.ask("again")
+        got, _ = self.answered(w)
+        self.assertEqual(got.get("ok", {}).get("roads"), [2, 2, 2], got)
+
+    def test_a_pinned_version_stays_in_use(self):
+        w, folder = self.cut_worker(()), Path(self.at[0], "pin")
+        folder.mkdir()
+        self.assertEqual(w.call("pinned", folder=str(folder))["fault"]["type"], "Offline")
+        (folder / "pinned").write_text('"v1"\n4096\n0.0\n', encoding="utf-8")
+        self.assertEqual(w.call("pinned", folder=str(folder))["ok"]["pin"][:2], ['"v1"', 4096])
+        self.assertEqual([p.name for p in folder.iterdir()], ["pinned"])
+
+
+class TagTest(RestTest):
+    """OpenStreetMap's road tags from the same host: a race track beside the block's roads, which nothing else has."""
+
+    BUILT = "2026-12-27T22:36:48Z"
+    TAGGED = script("""
+from unittest import mock
+plain = jobworker.start
+def start(a):
+    done = plain(a)
+    from dem import Dem
+    Dem._coverage = lambda _self, field="index": {(33, 22): 14} if field == "index" else None
+    return done
+jobworker.start = start
+def short(a, s):
+    import blockworker, mapcells, osmtagshards
+    maps, key = blockworker._s.surface.md, mapcells.cell_of(a["lat"], a["lon"])
+    with mock.patch.object(osmtagshards.TagShards, "tile", side_effect=MemoryError("made up")):
+        try:
+            maps._osm_tile(key, "demand")
+        except MemoryError:                     # (as mapdata does for a neighbour cell)
+            return {}
+jobworker.KINDS["short"] = short""", start=True)
+
+    @classmethod
+    def setUpClass(cls):
+        """A place of its own: ways of OpenStreetMap come after Overture's roads, by ids that are numbers in hex."""
+        import test_roads
+        cache, roads = os.path.join(_top["dir"].name, "tagged"), test_roads.features
+
+        def features(*args, **kw):
+            return roads(*args, **{**kw, "ids": ["0a", "0b"]})
+        with mock.patch.dict(os.environ, ENV, clear=True), mock.patch.object(test_roads, "features", features):
+            make_cache(cache)
+        cls.enterClassContext(mock.patch.dict(_top, cache=cache))
+        super().setUpClass()
+        sys.path.insert(0, str(ROOT / "tools"))
+        cls.addClassCleanup(sys.path.remove, str(ROOT / "tools"))
+        import build_osm_tag_shards as shards
+        lat, lon = LAT + 120 / 111132.0, LON + np.arange(-200, 201, 20) / (111320.0 * math.cos(math.radians(LAT)))
+        line = np.stack([lon, np.full(len(lon), lat)], 1)
+        box = dict(bx0=lon.min(), bx1=lon.max(), by0=lat - 1e-6, by1=lat + 1e-6)
+        rows = {"frn": [5], "id": [77], "race": [True], "bus": [False], **{k: [v] for k, v in box.items()},
+                **{c: [math.nan] for c in shards.NUMERIC}, **{c: [None] for c in shards.TEXTS}}
+        rows.update(width=[12.0], osm_surface=["asphalt"])
+        values = dict(highway="raceway", name="Test", surface="asphalt", width="12")
+        lines = {5: (77, [values.get(c) for c in shards.LINE_COLS], line)}
+        blob = shards.encode_tile({k: np.array(v) if v != [None] and k != "osm_surface" else v
+                                   for k, v in rows.items()}, lines, {}, {})
+        cls.tag_tiles = {(12, cls.middle[1] >> 2, cls.middle[2] >> 2): shards.deflate(blob)}
+        cls.manifest = {"format": 1, "zoom": 12, "built": cls.BUILT, "schema": shards.schema(), "parts": [
+            {"archive": "https://t.example/a.pmtiles", "first": 5592405, "last": 22369620}]}
+
+    def tag_file(self, k):
+        return Path(self.at[0], "pagesdata", "osmtags", "2026_12_27T22_36_48Z", "tiles", f"{k[1]}_{k[2]}.otg")
+
+    def place(self, there=(), index=None):
+        super().place(there, index)
+        self.pin()
+
+    def pin(self):
+        top = Path(self.at[0], "pagesdata", "osmtags")
+        top.mkdir(parents=True, exist_ok=True)
+        (top / "manifest.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+
+    def bring(self, keys, archive="cells"):
+        if archive != "osmtags":
+            return super().bring(keys, archive)
+        for k in keys:
+            self.assertEqual(k[0], 12)
+            self.tag_file(k).parent.mkdir(parents=True, exist_ok=True)
+            self.put(self.tag_file(k), self.tag_tiles.get(tuple(k), b""))
+
+    def next_worker(self, tags=BUILT, **over):
+        with mock.patch.dict(ENV, {"BNGEARTH_ASK_TAGS": tags}):
+            return super().next_worker(cmd=self.TAGGED, **over)
+
+    def reference(self):
+        """With every tile of the tags on disk, by a worker that asks for nothing."""
+        if "ground" not in type(self).__dict__:
+            at = self.at = self.folders()
+            self.pin()
+            self.bring([(12, x >> 2, y >> 2) for _, x, y in self.cells], "osmtags")
+            with mock.patch.object(self, "folders", lambda: at):
+                super().reference()
+        return self.ground
+
+    def test_the_block_has_the_tags_of_the_disk(self):
+        self.place()
+        w, at = self.next_worker(), self.at
+        w.ask("build", **job(0))
+        got, asked = self.answered(w)
+        self.whole(w, got)
+        self.at = at
+        self.assertIn((12, self.middle[1] >> 2, self.middle[2] >> 2), asked["osmtags"])
+        self.assertTrue(self.kept())
+        w.ask("build", **job(1))                                # (all there)
+        got, asked = self.answered(w)
+        self.assertEqual(asked, {})
+        self.whole(w, got, 1)
+        self.place()                                            # (and it is another one without them)
+        self.tag_tiles, tiles = {}, self.tag_tiles
+        self.addCleanup(setattr, self, "tag_tiles", tiles)
+        w = self.next_worker()
+        w.ask("build", **job(0))
+        got, _ = self.answered(w)
+        self.assertTrue(got["ok"]["roadsComplete"], got)
+        self.assertNotEqual(self.files(w.out, "hm_1_0_0_0"), self.reference())
+
+    def test_what_cannot_be_read_is_brought_again(self):
+        self.reference()
+        for bad in (b"junk", b""):
+            with self.subTest(bad=bad):
+                self.place(self.cells)
+                key = next(iter(self.tag_tiles))
+                self.bring([key], "osmtags")
+                self.tag_file(key).write_bytes(bad)
+                w = self.next_worker()
+                w.ask("build", **job(0))
+                got, asked = self.answered(w)
+                if bad:
+                    self.assertEqual(got.get("fault", {}).get("text"), "the road tags are damaged", got)
+                    self.assertNotIn("not asked for", w.text())     # (the job ends there, and not without tags)
+                    self.assertFalse(self.tag_file(key).exists())
+                    self.assertEqual(self.kept(), [])
+                    self.assertEqual(w.bye()[0], 0)
+                    w = self.next_worker()
+                    w.ask("build", **job(0))
+                    got, asked = self.answered(w)
+                self.assertIn(key, asked["osmtags"])
+                self.whole(w, got)
+
+    def test_without_its_tags_there_is_no_block(self):
+        self.place()
+        for answer, said in (({"ok": False, "why": "HTTP 503"}, "HTTP 503"),
+                             (None, "the road tags are not in the cache")):
+            with self.subTest(said):
+                w = self.next_worker()
+                w.ask("build", **job(0))
+                got, _ = self.answered(w, "osmtags", lambda _keys, a=answer: a)
+                self.assertEqual(got.get("fault", {}).get("text"), said, got)
+                self.assertEqual(self.kept(), [])
+
+    def test_a_job_short_of_memory_goes_not_on_without_tags(self):
+        self.place()
+        w = self.next_worker()
+        fault = w.call("short", lat=LAT, lon=LON)["fault"]
+        self.assertEqual((fault["kind"], fault["text"]), ("memory", "made up"))
+        w.ask("build", **job(0))                # (it is that job's alone)
+        self.whole(w, self.answered(w)[0])
+
+    def test_only_the_hosts_build_is_asked_for(self):
+        """None, or another one than the worker has pinned: the block comes without tags, and is not kept."""
+        for tags in ("", "2027-01-03T22:00:00Z"):
+            with self.subTest(tags):
+                self.place()
+                w = self.next_worker(tags=tags)
+                self.assertEqual(w.hello["ok"].get("tags", "-"), self.BUILT if tags else "-")
+                w.ask("build", **job(0))
+                got, asked = self.answered(w)
+                self.assertIn("ok", got)
+                self.assertNotIn("osmtags", asked)
+                self.assertEqual(self.kept(), [])
+                # Nothing tells a server that is online not to ask for them, and it is said once.
+                self.assertFalse(self.raw("osmtags", "unreachable").exists())
+                self.assertEqual(w.text().count("OSM road tags of"), 1, w.text())
+        with self.subTest("columns that this worker does not know"), \
+                mock.patch.object(self, "manifest", {**self.manifest, "schema": "other"}):
+            self.place()
+            w = self.next_worker()
+            self.assertIsNone(w.hello["ok"]["tags"])
+            w.ask("build", **job(0))
+            got, asked = self.answered(w)
+            self.assertIn("ok", got)
+            self.assertNotIn("osmtags", asked)
+            self.assertEqual(self.kept(), [])
+
+
+for _name in [n for n in dir(RestTest) if n.startswith("test_")]:
+    for _case in (CutTest, TagTest):
+        if _name not in vars(_case):
+            setattr(_case, _name, None)
+del _case           # (a second name of a test class: its tests would run twice)
+
+
+class ElevationTest(Case):
+    """Blocks from elevation tiles that the host brings when the worker asks for them (BNGEARTH_ASK_ELEVATION)."""
+
+    RELEASE = "0.0.13"
+    LAND = {"version": RELEASE, "items": [{"name": "6-33-22", "max_zoom": 14}]}
+    SEA = {"version": RELEASE, "items": [{"name": "6-1-1", "max_zoom": 14}]}
+    COARSE = {"version": RELEASE, "items": [{"name": "6-2-2", "max_zoom": 14}]}
+    HOLE = (14, int((LON + 180) / 360 * 2 ** 14),
+            int((1 - math.asinh(math.tan(math.radians(LAT))) / math.pi) / 2 * 2 ** 14))
+
+    def setUp(self):
+        self.list, self.at = self.LAND, self.folders()
+        self.top = Path(self.at[0], "dem")
+        self.clean()
+
+    def clean(self):
+        import shutil
+        shutil.rmtree(self.top, ignore_errors=True)
+
+    def body(self, archive, k):
+        """The tile as its source has it, None: none. At sea only AWS has some. On land HOLE's heights are zoom 13's."""
+        import io
+
+        from PIL import Image
+        z, x, y = k
+        sea = archive == "elevation-sea"
+        if sea and x % 2 and y % 2 or not sea and (self.list is self.SEA or k == self.HOLE):
+            return None
+        px, n0 = (np.arange(256 if sea else 512) + .5) / (256 if sea else 512), 4e7
+        u0, v0 = (LON + 180) / 360 * n0, (1 - math.asinh(math.tan(math.radians(LAT))) / math.pi) / 2 * n0
+        u, v = (x + px) / 2 ** z * n0 - u0, ((y + px) / 2 ** z * n0 - v0)[:, None]
+        h = (0 if sea else 900) + z + 180 * np.sin(u / 2900) * np.cos(v / 2300) + 9 * np.sin(u / 47) * np.sin(v / 61)
+        v = np.round((h + 32768) * 256).astype(np.int64)
+        out = io.BytesIO()
+        Image.fromarray(np.stack([v >> 16, v >> 8 & 255, v & 255], -1).astype(np.uint8)).save(
+            out, "PNG" if sea else "WEBP", **({} if sea else {"lossless": True}))
+        return out.getvalue()
+
+    def path(self, archive, k):
+        folder = self.top / "aws-terrarium" if archive == "elevation-sea" else self.top / "mapterhorn" / self.RELEASE
+        return folder / str(k[0]) / str(k[1]) / f"{k[2]}.{'png' if archive == 'elevation-sea' else 'webp'}"
+
+    def bring(self, keys, archive):
+        import missindex
+        if archive == "elevation-list":
+            self.assertEqual(keys, [(0, 0, 0)])
+            path = self.top / "mapterhorn" / self.RELEASE / "download_urls.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(self.list), encoding="utf-8")
+            return
+        for k in keys:
+            self.assertLessEqual(k[0], 15 if archive == "elevation-sea" else 16)
+            path, body = self.path(archive, k), self.body(archive, k)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if body is None:
+                missindex.record([str(path.with_suffix(".404"))])
+            else:
+                path.write_bytes(body)
+
+    def elevation_worker(self, asks="1"):
+        return self.worker(folders=self.at, env={"BNGE_DEM_CDN": self.RELEASE, "BNGEARTH_ASK_ELEVATION": asks})
+
+    def answered(self, w, but=None, how=None):
+        """(the job's answer, {archive: keys}). but: the archive with another answer, how(keys)."""
+        asked = {}
+        while True:
+            got = w.read()
+            if "ask" not in got:
+                return got, asked
+            keys, name = list(map(tuple, got["keys"])), got["archive"]
+            asked.setdefault(name, []).extend(keys)
+            out = how(keys) if name == but else self.bring(keys, name)
+            w.raw(frame({"n": got["n"], "answer": got["ask"], "ok": True, **(out or {})}))
+
+    def built(self, w, serial=0, **args):
+        w.ask("build", **job(serial, **args))
+        got, asked = self.answered(w)
+        self.assertIn("ok", got, got)
+        return self.files(w.out, f"hm_1_0_0_{serial}"), asked
+
+    def on_disk(self, asked):
+        """The block of a worker that asks for nothing and has these tiles."""
+        self.clean()
+        for archive, keys in asked.items():
+            self.bring(keys, archive)
+        return self.built(self.elevation_worker(asks=""))
+
+    def test_the_block_is_that_of_the_disk(self):
+        for self.list, zooms in ((self.LAND, {13, 14}), (self.COARSE, {12})):
+            with self.subTest(zooms=zooms):
+                self.clean()
+                w = self.elevation_worker()
+                w.ask("survey", lat=LAT, lon=LON, size=SIZE)            # (the first question of a place)
+                survey, first = self.answered(w)
+                block, asked = self.built(w)
+                again, more = self.built(w, 1)
+                self.assertEqual((again, more), (block, {}))
+                asked = {name: first.get(name, []) + asked.get(name, []) for name in {**first, **asked}}
+                for name, keys in asked.items():
+                    self.assertEqual(len(keys), len(set(keys)), name)   # (none twice)
+                self.assertEqual(set(asked), {"elevation", "elevation-list"})
+                self.assertEqual({k[0] for k in asked["elevation"] if k[0] > 11}, zooms)
+                self.assertEqual(self.HOLE in asked["elevation"], 14 in zooms)
+                self.assertEqual(self.on_disk(asked), (block, {}))
+                plain = self.elevation_worker(asks="").call("survey", lat=LAT, lon=LON, size=SIZE)
+                self.assertEqual(plain["ok"], survey["ok"])
+
+    def test_at_sea_it_is_the_other_sources(self):
+        self.list = self.SEA
+        block, asked = self.built(self.elevation_worker())
+        self.assertEqual(set(asked), {"elevation", "elevation-list", "elevation-sea"})
+        self.assertLessEqual({k[0] for k in asked["elevation"]}, set(range(13)))        # (the list has no deeper one)
+        self.assertEqual(self.on_disk(asked), (block, {}))
+
+    def test_without_its_tiles_there_is_no_block(self):
+        for name, sea in (("elevation", False), ("elevation-list", False), ("elevation-sea", True)):
+            for answer, said in (({"ok": False, "why": "HTTP 503"}, "HTTP 503"),
+                                 (None, "the list of the elevation's files cannot be read" if name.endswith("list")
+                                  else "an elevation tile is not in the cache")):
+                with self.subTest(name, said=said):
+                    self.list = self.SEA if sea else self.LAND
+                    w = self.elevation_worker()
+                    w.ask("build", **job(0))
+                    got, _ = self.answered(w, name, lambda _keys, a=answer: a)
+                    self.assertEqual((got["fault"]["kind"], got["fault"]["text"]), ("supply", said), got)
+                    self.assertEqual(w.bye()[0], 0)
+                    self.clean()
+
+    def test_a_damaged_tile_is_brought_again(self):
+        block, asked = self.built(self.elevation_worker())
+        deep = [k for k in asked["elevation"] if k[0] == 14 and k != self.HOLE]
+        path = self.path("elevation", deep[0])
+        self.clean()
+        for archive, keys in asked.items():
+            self.bring(keys, archive)
+        path.write_bytes(path.read_bytes()[:900])
+        w = self.elevation_worker()
+        got = w.call("build", **job(0))
+        self.assertEqual(got["fault"]["text"], "an elevation tile is damaged", got)
+        self.assertFalse(path.exists())
+        self.assertEqual(w.bye()[0], 0)
+        self.assertEqual(self.built(self.elevation_worker()), (block, {"elevation": [deep[0]]}))
+
+    def test_the_poles_are_no_sea(self):
+        import polardem
+        names = [polardem.file_name(a, b) for a in range(84, 90) for b in range(-180, 180)]
+        for listed in (False, True):        # (then the Python server was there, and its files are gone)
+            with self.subTest(listed=listed):
+                if listed:
+                    path = self.top / "copernicus-dem-30m" / "tileList.txt"
+                    path.parent.mkdir(parents=True)
+                    path.write_text("\n".join(names), encoding="utf-8")
+                w = self.elevation_worker()
+                w.ask("build", **{**job(0), "lat": 88.0})
+                got, _ = self.answered(w)
+                self.assertEqual(got["fault"]["text"], "the elevation near the poles is not downloaded", got)
+
+    def test_a_list_that_cannot_be_put_in_its_place_ends_the_job(self):
+        """Windows: another program holds the file."""
+        w = self.worker(script("""
+real = os.replace
+def held(a, b):
+    if str(b).endswith("download_urls.json"):
+        raise PermissionError(13, "held", str(b))
+    return real(a, b)
+os.replace = held""", start=True), folders=self.at, env={"BNGE_DEM_CDN": self.RELEASE, "BNGEARTH_ASK_ELEVATION": "1"})
+        w.ask("build", **job(0))
+        got, _ = self.answered(w)
+        self.assertEqual(got["fault"]["text"], "the list of the elevation's files cannot be read", got)
+
+    def test_a_lake_without_its_heights_is_not_kept(self):
+        """seacarve.py swallows the loss and has no level for the lake."""
+        code = script("""
+def lake(a, _session):
+    sys.path.insert(0, os.path.join(os.path.dirname(jobworker.__file__), "tests"))
+    import math, mapcells, seacarve
+    import test_seacarve as lakes
+    class Dem(lakes.LakeDem):
+        def sample(self, *args, **kw):
+            if a["lost"]:
+                raise jobworker._questions.lose("HTTP 503")
+            return super().sample(*args, **kw)
+    sea = seacarve.SeaCarver(lakes.LakeMapData(), a["folder"], dem=Dem())
+    n, lat = 2 ** mapcells.ZOOM, math.radians(lakes.LAKE_LAT + lakes.D / 2)
+    sea._load(int((lakes.LAKE_LON + lakes.D / 2 + 180) / 360 * n), int((1 - math.asinh(math.tan(lat)) / math.pi) / 2 * n))
+    return {}
+jobworker.KINDS["lake"] = lake""", start=True)
+        for lost in (False, True):
+            with self.subTest(lost=lost), tempfile.TemporaryDirectory() as folder:
+                w = self.worker(code, folders=self.at, env={"BNGE_DEM_CDN": self.RELEASE,
+                                                            "BNGEARTH_ASK_ELEVATION": "1"})
+                got = w.call("lake", lost=lost, folder=folder)
+                self.assertEqual((got.get("fault") or {}).get("text"), "HTTP 503" if lost else None, got)
+                files = [p for p in Path(folder).rglob("*") if p.is_file()]
+                self.assertEqual(len(files), 0 if lost else 1, files)
 
 
 class LifeTest(Case):

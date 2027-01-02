@@ -1509,3 +1509,349 @@ fn a_question_that_finds_no_worker_ends_no_other() {
     s.door.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(s.answers(&mut a, 2), [(0, 1), (1, 1)]);
 }
+
+mod waits {
+    //! Teleports with one block worker. At 0 degrees north and east all tiles are
+    //! on disk. Elsewhere the host hangs until its door opens, and brings 700 m.
+    use super::*;
+    use earth_world_host::{
+        elevation::{
+            aside::Aside,
+            mirror::{Key, Refused, Roots, Supply},
+        },
+        world::{first_pool::Pool, revision::Session},
+    };
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{atomic::*, Arc, Mutex},
+    };
+
+    /// North, east, and the car on its frame.
+    type Place = (f64, f64, f64);
+    const HERE: Place = (0., 0., 0.);
+
+    struct Tiles {
+        dir: PathBuf,
+        open: AtomicBool,
+        broken: AtomicBool,
+        waits: AtomicUsize,
+        brought: Mutex<Vec<Key>>,
+        body: Mutex<Vec<u8>>,
+    }
+
+    impl Supply for Tiles {
+        fn unlisted(&self, _: Key) -> bool {
+            true
+        }
+        fn prepare(&self, keys: &[Key], _: bool, end: &dyn Fn() -> bool) -> Result<(), Refused> {
+            assert!(!self.broken.load(Ordering::SeqCst), "a fault");
+            self.waits.fetch_add(1, Ordering::SeqCst);
+            while !self.open.load(Ordering::SeqCst) && !end() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            self.waits.fetch_sub(1, Ordering::SeqCst);
+            if end() {
+                return Err(Refused::Cancelled);
+            }
+            for &(zoom, x, y) in keys {
+                self.brought.lock().unwrap().push((zoom, x, y));
+                let folder = self.dir.join(format!("{zoom}/{x}"));
+                fs::create_dir_all(&folder).unwrap();
+                let body = self.body.lock().unwrap();
+                fs::write(folder.join(format!("{y}.f32z")), &*body).unwrap();
+            }
+            Ok(())
+        }
+        fn blocked(&self, key: Key) {
+            panic!("{key:?}");
+        }
+    }
+
+    #[derive(Clone)]
+    struct Folder(PathBuf, Arc<dyn Supply>);
+
+    impl Roots for Folder {
+        fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+            &self.0
+        }
+        fn raw_directory(&self, _: u32, _: i64, _: i64) -> Option<&Path> {
+            Some(&self.0)
+        }
+        fn lidar12(&self, _: i64, _: i64) -> Option<bool> {
+            Some(true)
+        }
+        fn survey_rounds(&self, _: i64, _: i64) -> Option<u8> {
+            Some(0)
+        }
+        fn supply(&self) -> Option<&Arc<dyn Supply>> {
+            Some(&self.1)
+        }
+    }
+
+    struct Slow {
+        host: Host,
+        pool: Pool,
+        tiles: Arc<Tiles>,
+    }
+
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            self.pool.shutdown();
+            let _ = fs::remove_dir_all(&self.tiles.dir);
+        }
+    }
+
+    impl Slow {
+        fn new(name: &str) -> Self {
+            let name = format!("earth-first-{name}-{}", std::process::id());
+            let root = std::env::temp_dir().join(name);
+            origin_tiles(&root, |_, _| 1500.);
+            let dir = root.join("game/temp/beamngEarth/s");
+            fs::create_dir_all(&dir).unwrap();
+            let session = Arc::new(Session::new(&dir).unwrap());
+            let tiles = Arc::new(Tiles {
+                dir: root.clone(),
+                open: false.into(),
+                broken: false.into(),
+                waits: 0.into(),
+                brought: Mutex::default(),
+                body: Mutex::new(earth_float_cache::pack(&vec![700.; 512 * 512], 1).unwrap()),
+            });
+            // As with 16 GB of memory.
+            let folder = Folder(root, tiles.clone());
+            let pool = Pool::new(session, folder, 4, 1, 2).unwrap();
+            let mut host = server();
+            host.service_mut().backend.info.sea = false;
+            pool.attach(&host).unwrap();
+            Self { host, pool, tiles }
+        }
+
+        fn player(&mut self) -> TcpStream {
+            let mut socket = connect(&self.host);
+            let mut greeting = full();
+            greeting["terrainFiles"] = json!(1);
+            hello(&mut self.host, &mut socket, greeting);
+            socket
+        }
+
+        fn go(&mut self, player: &mut TcpStream, request: u32, (lat, lon, px): Place) {
+            let n = self.host.service().backend.requests + 1;
+            let ask = json!({"type":"prepare_anchor","requestId":request,"lat":lat,"lon":lon,
+                "px":px,"py":0});
+            send(player, &ask);
+            until(&mut self.host, |f| f.requests == n);
+            let job = self.host.service_mut().backend.first.pop().unwrap();
+            assert!(self.pool.can_submit(job.connection()));
+            assert!(self.pool.try_submit(job).is_ok());
+        }
+
+        fn waiting(&self, count: usize) {
+            let start = Instant::now();
+            while self.tiles.waits.load(Ordering::SeqCst) != count {
+                assert!(start.elapsed() < Duration::from_secs(10), "{count} waits");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// Take this many results, each of which wakes the server. True for each
+        /// without an error.
+        fn finish(&mut self, count: usize) -> Vec<bool> {
+            let start = Instant::now();
+            let mut out = vec![];
+            while out.len() < count {
+                if let Some(done) = self.pool.try_recv() {
+                    out.push(done.error().is_none());
+                    assert!(self.host.finish_raw_first(done, None).is_ok());
+                } else {
+                    self.host.poll(Duration::from_secs(9));
+                }
+                assert!(start.elapsed() < Duration::from_secs(8), "{out:?}");
+            }
+            out
+        }
+    }
+
+    /// The next answer that is no progress.
+    fn answer(player: &mut TcpStream) -> Value {
+        loop {
+            let bytes = frame::read_frame(player).unwrap().unwrap();
+            let msg: Value = serde_json::from_slice(&bytes).unwrap();
+            if msg["type"] != "anchor_progress" {
+                return json!([msg["type"], msg["requestId"], msg["groundZ"]]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_that_waits_gives_its_worker_to_the_others() {
+        let mut s = Slow::new("waits");
+        let mut far: Vec<_> = (0..4).map(|_| s.player()).collect();
+        let mut near = s.player();
+        for (i, player) in far.iter_mut().enumerate() {
+            let place = (0., 45. * i as f64 - 45.5, 12000.);
+            s.go(player, 10 + i as u32, place);
+            s.waiting(i + 1);
+        }
+        assert_eq!((s.pool.pending(), s.pool.busy()), (4, 0));
+        for request in 1..4 {
+            s.go(&mut near, request, HERE);
+            assert_eq!(s.finish(1), [true]);
+            assert_eq!(answer(&mut near), json!(["anchor_ready", request, 1500.]));
+        }
+        // One of them goes elsewhere. His old request has no answer, and the
+        // capacity of two is full again.
+        s.go(&mut far[0], 20, HERE);
+        assert_eq!(s.finish(2).iter().filter(|&&good| good).count(), 1);
+        assert_eq!(answer(&mut far[0]), json!(["anchor_ready", 20, 1500.]));
+        s.waiting(3);
+        assert!(s.tiles.brought.lock().unwrap().is_empty());
+        s.tiles.open.store(true, Ordering::SeqCst);
+        // Afterwards they count again.
+        let start = Instant::now();
+        while s.pool.busy() < 3 {
+            assert!(start.elapsed() < Duration::from_secs(8));
+        }
+        // The ground under the cars, 12 km away on a round earth.
+        assert_eq!(s.finish(3), [true; 3]);
+        for (i, player) in far.iter_mut().enumerate().skip(1) {
+            assert_eq!(answer(player), json!(["anchor_ready", 10 + i, 688.71]));
+        }
+        // No tile twice, and no block was written twice.
+        let brought = s.tiles.brought.lock().unwrap().clone();
+        let once: std::collections::HashSet<_> = brought.iter().collect();
+        assert_eq!(once.len(), brought.len());
+        let dir = s.tiles.dir.join("game/temp/beamngEarth/s");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2 * 7);
+        assert!(s.pool.try_recv().is_none() && s.pool.pending() == 0);
+    }
+
+    #[test]
+    fn only_some_can_wait_and_there_is_always_a_worker() {
+        let mut s = Slow::new("many");
+        let mut far: Vec<_> = (0..Aside::WAITING).map(|_| s.player()).collect();
+        for (i, player) in far.iter_mut().enumerate() {
+            s.go(player, 1, (0., 45., 0.));
+            s.waiting(i + 1);
+        }
+        let mut last = s.player();
+        s.go(&mut last, 1, (0., 45., 0.));
+        assert_eq!(s.finish(1), [false]);
+        assert_eq!(answer(&mut last)[0], "anchor_error");
+        // Blocks that have their tiles come in the order of their requests.
+        let mut near = [s.player(), s.player()];
+        for _ in 0..5 {
+            s.go(&mut near[0], 2, HERE);
+            s.go(&mut near[1], 3, HERE);
+            let first = std::iter::repeat_with(|| s.pool.try_recv()).find_map(|v| v);
+            let first = first.unwrap();
+            assert_eq!(first.connection(), Aside::WAITING as u64 + 2);
+            assert!(s.host.finish_raw_first(first, None).is_ok());
+            assert_eq!(s.finish(1), [true]);
+        }
+        // Who leaves, and the end of the server, are not held up either.
+        let start = Instant::now();
+        s.pool.cancel(1);
+        assert_eq!(s.finish(1), [false]);
+        s.go(&mut last, 4, (0., 45., 0.));
+        s.waiting(Aside::WAITING);
+        s.pool.shutdown();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        s.finish(Aside::WAITING);
+        assert_eq!((s.pool.pending(), s.pool.busy()), (0, 0));
+    }
+
+    #[test]
+    fn a_tile_that_nobody_foresaw_has_a_wait_of_its_own() {
+        let mut s = Slow::new("unforeseen");
+        s.tiles.open.store(true, Ordering::SeqCst);
+        let mut player = s.player();
+        // Between two of the points of the survey is the corner of this tile.
+        s.go(&mut player, 1, (68.04, 20.4, 0.));
+        assert_eq!(s.finish(1), [true]);
+        assert_eq!(answer(&mut player)[0], "anchor_ready");
+        let brought = s.tiles.brought.lock().unwrap().split_off(0);
+        assert_eq!(brought.last(), Some(&(10, 568, 244)));
+        assert_eq!(brought.iter().filter(|key| key.0 == 10).count(), 11);
+        // Those that come but cannot be read have no second wait. The first
+        // that does not come ends the job.
+        for (request, lon, length, tiles) in [(2, 45., 20, 8), (3, -45., 0, 1)] {
+            s.tiles.body.lock().unwrap().truncate(length);
+            s.go(&mut player, request, (0., lon, 0.));
+            assert_eq!(s.finish(1), [false]);
+            assert_eq!(answer(&mut player)[0], "anchor_error");
+            assert_eq!(s.tiles.brought.lock().unwrap().split_off(0).len(), tiles);
+        }
+        // A fault during a wait costs only its job, not the place either.
+        s.tiles.broken.store(true, Ordering::SeqCst);
+        for request in 4..=4 + Aside::WAITING as u32 {
+            s.go(&mut player, request, (0., 90., 0.));
+            assert_eq!(s.finish(1), [false]);
+            assert_eq!(answer(&mut player)[0], "anchor_error");
+        }
+        s.tiles.broken.store(false, Ordering::SeqCst);
+        s.tiles.open.store(false, Ordering::SeqCst);
+        s.go(&mut player, 30, (0., 90., 0.));
+        s.waiting(1);
+    }
+
+    #[test]
+    fn a_raw_job_ends_when_the_finished_block_has_answered_and_leaves_no_file() {
+        use earth_world_host::world::pair::Rules;
+        let mut s = Slow::new("raw");
+        // Another builder, whose tiles come at once, for the finished block.
+        let dir = s.tiles.dir.join("other");
+        let tiles = Arc::new(Tiles {
+            dir: dir.clone(),
+            open: true.into(),
+            broken: false.into(),
+            waits: 0.into(),
+            brought: Mutex::default(),
+            body: Mutex::new(s.tiles.body.lock().unwrap().clone()),
+        });
+        let session = s.tiles.dir.join("game/temp/beamngEarth/other");
+        fs::create_dir_all(&session).unwrap();
+        let session = Arc::new(Session::new(&session).unwrap());
+        let mut other = Pool::new(session, Folder(dir, tiles), 4, 1, 2).unwrap();
+        let mut player = s.player();
+        for request in 1..4 {
+            let both = request == 3;
+            s.tiles.open.store(both, Ordering::SeqCst);
+            let ask = json!({"type":"prepare_anchor","requestId":request,"lat":0,"lon":45});
+            send(&mut player, &ask);
+            until(&mut s.host, |f| f.requests == request);
+            let job = s.host.service_mut().backend.first.pop().unwrap();
+            let rules = Rules::new(true, None, None).unwrap();
+            let (finished, raw) = job.split(rules, Instant::now());
+            assert!(s.pool.try_submit(raw.unwrap()).is_ok());
+            let mut late = None;
+            if both {
+                late = std::iter::repeat_with(|| s.pool.try_recv()).find_map(|v| v);
+            } else {
+                s.waiting(1);
+            }
+            assert!(other.try_submit(finished).is_ok());
+            let done = std::iter::repeat_with(|| other.try_recv()).find_map(|v| v);
+            assert!(s.host.finish_raw_first(done.unwrap(), None).is_ok());
+            assert_eq!(answer(&mut player)[0], "anchor_ready");
+            assert!(s.host.service().backend.removed.is_empty());
+            if let Some(raw) = late {
+                // It was ready, too, but came second.
+                assert!(raw.error().is_none() && s.host.finish_raw_first(raw, None).is_ok());
+            } else {
+                // The host of its tiles still hangs.
+                assert_eq!(s.finish(1), [false]);
+                s.waiting(0);
+            }
+        }
+        // None had a second answer, and only the raw block lost its files.
+        send(&mut player, &full());
+        // (the wake of the last job can end one)
+        for _ in 0..2 {
+            s.host.poll(Duration::from_secs(1));
+        }
+        assert_eq!(answer(&mut player)[0], "hello");
+        let removed = &s.host.service().backend.removed;
+        assert!(removed.len() == 2 && removed.iter().all(|f| f.contains("hm_3_0_0_0")));
+    }
+}

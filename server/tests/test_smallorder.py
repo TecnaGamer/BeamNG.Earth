@@ -86,6 +86,35 @@ def all_in_grace(lanes, now):
     return all(now < q[0][1] + lanes.grace_s for q in (lanes._q[L], lanes._q[S]) if q)
 
 
+class StartupTest(unittest.TestCase):
+    def test_initial_pair_before_trees_then_normal_fairness(self):
+        lanes = smallorder.StartupLanes()
+        lanes.put("trees", S, 2.0)
+        lanes.put("far", F, 2.0)
+        self.assertIsNone(lanes.pick(2.1))
+        self.assertEqual(lanes.due(2.1), 2.0 + smallorder.GRACE_S)
+        for i in range(3):
+            lanes.put(i, N, 2.2)
+        self.assertEqual(lanes.pick(2.2), (0, N))
+        self.assertEqual(lanes.pick(2.2), (1, N))
+        self.assertEqual(lanes.pick(2.3), ("trees", "soon"))
+        lanes.done("soon")
+        self.assertEqual(lanes.pick(2.3), (2, N))
+        self.assertEqual(lanes.pick(2.3), ("far", L))
+
+    def test_no_roads_and_departure(self):
+        lanes = smallorder.StartupLanes()
+        lanes.put("gone", S, 0, tag=1)
+        self.assertEqual(lanes.drop([1]), ["gone"])
+        self.assertIsNone(lanes.due(0))
+        lanes.put("trees", S, 0.1, tag=2)
+        self.assertIsNone(lanes.pick(0.2))
+        self.assertEqual(lanes.pick(smallorder.GRACE_S), ("trees", "soon"))
+        lanes.done("soon")
+        lanes.put("next", F, 0.6, tag=2)
+        self.assertEqual(lanes.pick(0.6), ("next", L))
+
+
 class LanesTest(unittest.TestCase):
     """T1: the fake two-slot scheduler."""
 

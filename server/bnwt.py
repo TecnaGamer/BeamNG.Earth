@@ -320,6 +320,13 @@ class Archive:
     def _tile_path(self, z, x, y):
         return os.path.join(self.dir, "tiles", str(z), str(x), f"{y}.bnwt")
 
+    def cached(self, key):
+        return os.path.exists(self._tile_path(*key))
+
+    def save_tiles(self, records):
+        for key, data in records:
+            pmtiles._write(self._tile_path(*key), data)
+
     def open(self, kind):
         """The index read and checked (once; again RETRY_S after a failure); Unavailable when it cannot be used."""
         with self._lock:
@@ -547,7 +554,7 @@ class Reader(pmtiles.Reader):
                 h, root, etag = part.head(kind)
                 for t, off, ln in self._entries(part, h, root, etag, a, b, kind, 0):
                     have.add(t)
-                    if not os.path.exists(arch._tile_path(*_zxy(t))):
+                    if not arch.cached(_zxy(t)):
                         by_content.setdefault((part.i, off, ln), []).append(t)
         stats["tiles"] += len(have)
         todo = sorted(by_content)
@@ -563,11 +570,14 @@ class Reader(pmtiles.Reader):
             body, _ = part._get(a, b, kind, part.head(kind)[2])
             stats["requests"] += 1
             stats["bytes"] += len(body)
-            for c in todo[i:j]:
-                data = body[c[1] - a:c[1] - a + c[2]]
-                for t in by_content[c]:
-                    pmtiles._write(arch._tile_path(*_zxy(t)), data)
-                    stats["fetched"] += 1
+
+            def records():      # (one at a time: loose files never hold a second copy of the whole part)
+                for c in todo[i:j]:
+                    data = body[c[1] - a:c[1] - a + c[2]]
+                    for t in by_content[c]:
+                        yield _zxy(t), data
+                        stats["fetched"] += 1
+            arch.save_tiles(records())
             if progress is not None:
                 progress(stats)
             i = j
@@ -577,7 +587,7 @@ class Reader(pmtiles.Reader):
                 for cy in range(y << sh, (y + 1) << sh):
                     t = (ZOOM, cx, cy)
                     if arch.covers_xy(t) and fast._ef.pmt_tile_id(ZOOM, cx, cy) not in have \
-                            and not os.path.exists(arch._tile_path(*t)):
+                            and not arch.cached(t):
                         pmtiles._write(arch._tile_path(*t), b"")
 
     def _entries(self, part, h, d, etag, a, b, kind, depth):

@@ -21,6 +21,7 @@ fn session(words: &[&str], more: &[&str]) -> Session {
         cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
             .env("BNGEARTH_JOB_WORKER", program(&root.0))
             .env("BNGE_ROTATE_MB", "4000")
+            .env("BNGE_PROVISIONAL", "0")
             .stderr(fs::File::create(root.0.join("log")).unwrap())
             .args(["--regional-poles", "off"])
             .args(more);
@@ -116,7 +117,7 @@ fn finished_blocks_of_a_worker_are_ticketed_and_released() {
         receive(&mut player, "anchor_ready"),
         json!({"type": "anchor_ready", "requestId": "a", "anchorId": 1, "lat": place[0],
             "lon": place[1], "groundZ": 9.5, "floorZ": null, "terrain": block("hm_1_0_0_0", 0., 1),
-            "provisional": false, "px": 3.0, "py": -4.0})
+            "provisional": false, "px": 3.0, "py": -4.0, "koppen": 0})
     );
     send(&mut player, json!({"type":"commit_anchor","anchorId":1}));
     send(

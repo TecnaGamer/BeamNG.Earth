@@ -21,6 +21,7 @@ import threading
 import numpy as np
 from PIL import Image
 
+import cipstore
 import fast
 import missindex
 import revisit
@@ -153,22 +154,41 @@ class CoverMap:
         arch = self.mapdata.cip.opened() if self.cips_new and getattr(self.mapdata, "cip", None) is not None else None
         if arch is None:
             return
-        pre = os.path.relpath(os.path.join(arch.dir, "tiles", "14"), self.root).replace(os.sep, "/") + "/"
+        pre = os.path.relpath(os.path.join(arch.dir, "tiles"), self.root).replace(os.sep, "/") + "/"
         with self.lock:
-            todo = {k: tuple(int(v) for v in k[len(pre):-len(".cip")].split("/")) for k in self.cips_new
-                    if k.startswith(pre)}
-        s = 14 - z
+            pending = list(self.cips_new)
+        todo = {}
+        for k in pending:
+            if not k.startswith(pre):
+                continue
+            parts = k[len(pre):].split("/")
+            if len(parts) != 3:
+                continue
+            zs, xs, leaf = parts
+            ys, _, ext = leaf.partition(".")
+            if not all(v.isdigit() and len(v) <= 5 for v in (zs, xs, ys)):
+                continue
+            tz, tx, ty = int(zs), int(xs), int(ys)
+            if (tz == 14 and ext == "cip") or (tz == cipstore.PARENT and "." + ext == cipstore.SUFFIX
+                                               and arch.store is not None):
+                todo[k] = tz, tx, ty
 
         def out_of_view(k):
-            x, y = (v >> s if s >= 0 else v << -s for v in todo[k])
-            r = 1 if s >= 0 else 1 << -s        # (a cell's width in the view's)
+            tz, tx, ty = todo[k]
+            s = tz - z
+            x, y = (v >> s if s >= 0 else v << -s for v in (tx, ty))
+            r = 1 if s >= 0 else 1 << -s
             return not (x0 - r < x < x0 + w and y0 - r < y < y0 + h)
         layers = [n for n in mapdatamod.ALL_LAYERS if mapdatamod._cip_layer(n)]
         t0, got = time.monotonic(), {}
         for k in sorted(todo, key=out_of_view):
-            cell = mapcells.CellKey(14, *todo[k])
-            got[k] = [f"cip/{n}/14/{cell.x}/{cell.y}.npz" for n in layers
-                      if self.mapdata.cip.has_section(cell, f"m:{mapdatamod.MapData.layer_name(n)}")]
+            tz, tx, ty = todo[k]
+            cells = [todo[k]] if tz == 14 else arch.store.members(tx, ty)
+            got[k] = []
+            for xyz in cells:
+                cell = mapcells.CellKey(*xyz)
+                got[k].extend(f"cip/{n}/14/{cell.x}/{cell.y}.npz" for n in layers
+                              if self.mapdata.cip.has_section(cell, f"m:{mapdatamod.MapData.layer_name(n)}"))
             if time.monotonic() - t0 > CIP_READ_S:
                 break
         with self.lock:
@@ -206,7 +226,7 @@ class CoverMap:
                 if not added:
                     self.cips_new.discard(key)
                     out += [(k, False) for k in self.cips.pop(key, None) or ()]
-                elif key.endswith(".cip") and key not in self.cips:
+                elif key.endswith((".cip", cipstore.SUFFIX)) and key not in self.cips:
                     self.cips[key] = None
                     self.cips_new.add(key)
                 continue

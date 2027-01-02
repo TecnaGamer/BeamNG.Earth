@@ -51,6 +51,7 @@ import mappedpoles
 import netfetch
 import plancache
 import roadwidth as roadwidthmod
+import roadassets
 import roadwear
 import seacarve as seacarvemod
 import serverlog
@@ -182,7 +183,7 @@ class _State:
                      if self.grading and tunnellids.ON else None)
         self.widths = (roadwidthmod.RoadWidths(
             lambda key: md.cell(key, layers=("buildings",), kind="demand").layers.get("buildings"),
-            roadwidthmod.store_dir(cache_dir, md)).get
+            roadwidthmod.store_dir(cache_dir, md), md=md).get
             if road_widths and self.md is not None else None)
         self.surface = surfacemod.Surface(md) if surface else None
         if self.surface is not None:    # gas station forecourts painted asphalt (--gas-stations on)
@@ -480,6 +481,8 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     few cores (2026-10-19: at 180 mph the next block waited 6 s behind the road tiles ahead and a ball fell off the
     block's edge)."""
     global _s
+    import terrainlinks
+    terrainlinks.configure(cache_dir)
     # A helper may serve clients with different choices. Never use its own launcher
     # preference for a client's job, or mix painted and mesh roads within one world.
     if roads_in_ground is not None:
@@ -762,7 +765,7 @@ def _read_warm_board(path):
             _take_warm(*got)
 
 
-def _warm_next(want, read_only):
+def _warm_next(want, read_only, retry=None):
     """The next (grader, cell) of want for _warm_loop, or None. The cells not in this process's memory yet: one whose
     plans are in the run's plan cache is read; one that is not is planned here, unless read_only (the requested
     blocks' process while it builds a block and the prefetch lane's plans them: Server.warm_roads; idle between two
@@ -775,12 +778,17 @@ def _warm_next(want, read_only):
         sh = getattr(g, "shared", None)
         has = getattr(sh, "has", None)
         busy = getattr(sh, "busy", None)
+        # Back off only speculative generation. A plan completed by a different
+        # process can still be read immediately, as can a direct block request.
+        held = retry and retry.get((id(g), k), 0.) > time.monotonic()
         if has is None or busy is None:     # (no plan cache of a run: planned here, as before)
+            if held:
+                continue
             return g, k
         try:
             if has(k):
                 return g, k
-            if not read_only and not busy(k):
+            if not held and not read_only and not busy(k):
                 return g, k
         except Exception:
             return g, k
@@ -790,6 +798,7 @@ def _warm_next(want, read_only):
 def _warm_loop():
     # (its own cancel check: the process-wide one is the running job's, of a place a teleport may have left)
     xproc.set_thread_cancel(lambda: False)
+    retry = {}
     while True:
         with _s.cv:
             job = None
@@ -797,7 +806,7 @@ def _warm_loop():
                 # (none beside a first block's cell being planned in this process, plan_first: the two would share
                 # one interpreter lock, and the block waits for that cell)
                 job = None if _FIRST[0] > 0 else \
-                    _warm_next(_s.want, getattr(_s, "warm_read_only", False) and _BUILDING[0] > 0)
+                    _warm_next(_s.want, getattr(_s, "warm_read_only", False) and _BUILDING[0] > 0, retry)
                 if job is None:
                     # (the cells other processes are planning now are looked at again: no pose may come to say so)
                     # ... nor that this process's block is built: the cells left are planned here then)
@@ -810,7 +819,12 @@ def _warm_loop():
             log.debug("road plans ahead for %s: abandoned (a teleport left its place)", job[1])
             with _s.cv:
                 _s.want = [w for w in _s.want if w[1] != job[1]]
-        except Exception:
+        except Exception as exc:
+            if staging.ADAPTIVE and isinstance(exc, demmod.DemUnavailable):
+                # A pose can immediately requeue this cell. Keep no failure on disk.
+                if len(retry) >= 64:
+                    retry.pop(next(iter(retry)))
+                retry[id(job[0]), job[1]] = time.monotonic() + 5.
             log.exception("road plans ahead for %s", job[1])
             with _s.cv:
                 _s.want = [w for w in _s.want if w[1] != job[1]]
@@ -1103,15 +1117,18 @@ def _take_pads(fuel_pads):
 
 
 def build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None, fuel_pads=None, provisional=False,
-          ground_at=(0.0, 0.0), seat_kept=None):
+          ground_at=(0.0, 0.0), seat_kept=None, defer_ter=False):
     """_build, given up (pools.Abandoned) once a teleport leaves anchor aid (_abandon_check)."""
     _BUILDING[0] += 1               # (the pool's one job thread: _warm_loop reads it)
     import revisit
     depth = revisit.depth()         # (the block cache's scope, blockcache.Build: closed if the build raised)
     try:
-        with _abandon_check(out_dir, aid):
-            return _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name, fuel_pads, provisional,
+        with _abandon_check(out_dir, aid), (surfacemod.defer_terrain() if defer_ter else contextlib.nullcontext()) as job:
+            info = _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name, fuel_pads, provisional,
                           ground_at, seat_kept)
+            if job and info is not None:
+                info.update(job)
+            return info
     finally:
         revisit.unwind(depth)
         _BUILDING[0] -= 1
@@ -2079,6 +2096,32 @@ def _revisit_tile(kind, k, aid, tx, ty, out_dir, vfs_dir, name, build, extra_of,
     return res
 
 
+def _publish_road_file(path, data, source=None):
+    """Publish an already captured road file. Only consume private, generated files.
+    A cache hit has no private source. Published paths can still be held by game slots."""
+    if staging.REUSE:
+        import stat
+        try:
+            old = os.lstat(path)
+            if stat.S_ISREG(old.st_mode) and old.st_size == len(data):
+                with open(path, "rb") as f:
+                    if f.read(len(data) + 1) == data:
+                        return
+        except OSError:
+            pass
+        if staging.ADAPTIVE and isinstance(data, roadassets.Asset) and data.place(path):
+            return
+        if source is not None:
+            try:
+                st = os.lstat(source)
+                if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == len(data):
+                    staging.replace(source, path)
+                    return
+            except OSError:
+                pass  # cross-device scratch, Windows sharing violation, etc.
+    _write_bytes(path, data)
+
+
 def _write_bytes(path, data):
     """path written atomically (staging: the game sees only finished files)."""
     tmp = staging.tmp_for(path)
@@ -2095,7 +2138,7 @@ TILE_STAGE_KIND = {"warm": "shared", "anchor": "shared", "profiles": "shared", "
                    "build_tile": "content", "rails": "content", "airports": "content", "doors_park": "content",
                    "markings": "content", "guardrails": "content", "medians": "content", "mesh": "skin",
                    "plazas": "skin", "deck_mesh": "content", "tunnel_mesh": "content", "railways": "content",
-                   "bld": "content", "powerlines": "content", "write": "skin"}
+                   "bld": "content", "powerlines": "content", "model_bridges": "skin", "write": "skin"}
 _tile_stages = threading.local()
 
 
@@ -2234,6 +2277,33 @@ def _dem_warm(frame, box, zoom):
     _dem_warm_ex.submit(fetch, keys)
 
 
+def _model_bridge_roads(frame, cells, cell_keys, load, ends, urban, left_hand, country):
+    """The roads the tile's model bridges hand over to (buildings.bridge_approach_roads), with the map cells their
+    approaches reach past the tile's own (cells, cell_keys; load: a further cell's roads). ({}, {}), and the tile not
+    kept: the standard deck."""
+    import buildings as buildingsmod
+    import mapcells
+    import revisit
+    import threedmr
+    try:
+        if threedmr.bridge_approach_kernel() is None:
+            revisit.fault()     # (the standard deck, not kept: made again with a module that has it)
+            return {}, {}
+        tips = [row for rows in ends.values() for row in rows]
+        xy = np.asarray([row[:2] for row in tips])
+        reach = threedmr.BRIDGE_APPROACH_MAX_M + max(row[2] for row in tips) / 2
+        bound = tuple(np.r_[xy.min(axis=0) - reach, xy.max(axis=0) + reach])
+        more = sorted(set(mapcells.cells_for_frame_box(frame, bound)) - set(cell_keys))
+        return buildingsmod.bridge_approach_roads(frame, cells + [load(key) for key in more], ends, urban, _s.widths,
+                                                  left_hand, country)
+    except pools.Abandoned:
+        raise
+    except Exception:
+        revisit.fault()
+        log.warning("3dmr bridge approaches unavailable: the standard deck", exc_info=True)
+        return {}, {}
+
+
 @profile_step('Road tile assembly')
 def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                 q, rkey, centre, skin_margin=0.0, walks_raw=None, cache_dir=None, out_dir=None, vfs_dir=None, pole_profile=None,
@@ -2332,6 +2402,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     _custom, _entries = [], []      # the 3dmr.eu / local models in the tile, their baked entries (roads.write_tile)
     _bridge_fps = []                # 3dmr model bridges over the tile: no procedural bridge under them
     _bridge_ends = {}
+    _bridge_approaches = {}         # the road bridges' ends under them (buildings.bridge_road_ends)
+    P.bridge_inputs, P.models = [], []      # (the skins' approaches, _write_bridge_skin; buildings.models_digest's rows)
     box = roadsmod.tile_bbox(tx, ty)
     frontage_country = streetfront.country_at_tile(frame, box) if buildings else None
     if frontage_country == "FR" and signs is None:
@@ -2350,7 +2422,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         _custom = buildingsmod.tile_models(frame, tx, ty, cache_dir)
         _solids = []                # (the other models reaching into the tile, baked here or next door)
         _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
-            frame, tx, ty, cache_dir, solids=_solids,
+            frame, tx, ty, cache_dir, solids=_solids, reaching=P.models,
             cell_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
         mark("3dmr")
         # stock towers, containers, billboards and barns; a replaced barn's id is left out of the buildings
@@ -2381,7 +2453,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             try:            # (the tile that bakes the model: where the mapped bridge meets the roads)
                 _bridge_ends = buildingsmod.bridge_road_ends(
                     _bridge_fps, bridges, cells, frame,
-                    lambda x, y: elev(*frame.enu_to_geodetic(x, y, np.zeros(len(x)))[:2]))
+                    lambda x, y: elev(*frame.enu_to_geodetic(x, y, np.zeros(len(x)))[:2]),
+                    road_approaches=_bridge_approaches)
             except Exception as ex:
                 log.warning("3dmr: mapped bridge ends: %s: %s", type(ex).__name__, ex)
         if wrows:
@@ -2743,11 +2816,18 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         import oilwells
         _radii = []
         if _custom and out_dir and vfs_dir:
+            approaches, approach_paint = {}, {}
+            if _bridge_approaches and hasattr(tile, "box"):     # (an anchor's own tile has no skin: the whole deck)
+                approaches, approach_paint = _model_bridge_roads(frame, cells, cell_keys, road_cell, _bridge_approaches,
+                                                                 urban, left_hand, country)
             _entries, _radii, _boxes = buildingsmod.custom_models(frame, _custom, elev, out_dir, vfs_dir,
                                                                   road_ends=_bridge_ends, items=items,
                                                                   origin=(x0, y0),
                                                                   roads=buildingsmod.model_roads(
-                                                                      frame, _s.md, elev, urban, _s.widths, left_hand))
+                                                                      frame, _s.md, elev, urban, _s.widths, left_hand),
+                                                                  road_approaches=approaches,
+                                                                  approach_paint=approach_paint,
+                                                                  bridge_inputs=P.bridge_inputs)
         bld, _entries = buildingsmod.road_tile(frame, tx, ty, _s.md, elev, None, None, items, custom=_custom,
                                                out_dir=out_dir, vfs_dir=vfs_dir, entries=_entries, radii=_radii,
                                                solids=_solids)
@@ -3026,7 +3106,8 @@ def geo_names(key, aid=None):
                 out[what] = f"rg_{key}_{what}.cdae"
         return out
     out = {"json": f"rs_{aid}_{key}.json", "road": f"rs_{aid}_{key}_road.cdae", "walk": f"rs_{aid}_{key}_walk.cdae",
-           "walkcol": f"rs_{aid}_{key}_walkcol.cdae", "puddle": f"rs_{aid}_{key}_puddle.cdae"}
+           "walkcol": f"rs_{aid}_{key}_walkcol.cdae", "puddle": f"rs_{aid}_{key}_puddle.cdae",
+           "modelRamp": f"rs_{aid}_{key}_modelRamp.cdae", "modelRampCol": f"rs_{aid}_{key}_modelRampCol.cdae"}
     import snowroad
     if snowroad.ON:                         # (winter W3's snowbanks: only with winter's roads on)
         out["bank"] = f"rs_{aid}_{key}_bank.cdae"
@@ -3072,7 +3153,7 @@ def _profiled_deck_slabs():
 
 
 @profile_step('Geometry serialization')
-def _write_geo_content(out_dir, vfs_dir, tile, P):
+def _write_geo_content(out_dir, vfs_dir, tile, P, captured=None):
     """A geotile's content written to the session folder: its shapes (rg_<key>_<what>.cdae, each with its pivot and
     relief), its rows (props, guard rails, parking, stations, wells, turbines, sound) and colliders in its own frame, and the
     skin's inputs (rg_<key>.skin.pkl: the chunks, their deck context and the sidewalk pieces). Returns (vfs path of
@@ -3090,6 +3171,7 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
     os.makedirs(tmpdir, exist_ok=True)
     try:
         # (roads.write_tile writes the shapes and the rows; its names are the anchor tile's: written aside, renamed)
+        memory = {} if captured is not None else None
         _, n = roadsmod.write_tile(tmpdir, vfs_dir, 0, tile, None, P.chunks, None, None, P.dmesh, P.bld, P.props,
                                    P.wires, P.park, tunnel_mesh=P.tmesh, fuel=P.fuel, rail_mesh=P.rmesh,
                                    guardrail_rows=P.guardrail_rows, garage_sound=P.garage_sound,
@@ -3100,9 +3182,13 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
                                    speed_traps=getattr(P, "speed_traps", ()), bus_col=getattr(P, "bus_col", None),
                                    cliff_mesh=getattr(P, "cliff", None),
                                    boundary_meshes=getattr(P, "boundary_meshes", None),
-                                   hedge_props=getattr(P, "hedge_props", None))
-        with open(os.path.join(tmpdir, f"roads_0_{tile}_None.json"), encoding="utf-8") as f:
-            data = json.loads(f.read())
+                                   hedge_props=getattr(P, "hedge_props", None), capture=memory)
+        document = f"roads_0_{tile}_None.json"
+        if memory is not None:
+            data = json.loads(memory.pop(document))
+        else:
+            with open(os.path.join(tmpdir, document), encoding="utf-8") as f:
+                data = json.loads(f.read())
         files = roadsmod.shape_files(0, tile, None)
         if getattr(P, "sheer", None) is not None:
             import sheerrock
@@ -3116,18 +3202,25 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         for what, fname in files.items():
             e = data.get(what)
             src = os.path.join(tmpdir, fname)
-            if not isinstance(e, dict) or not os.path.exists(src):
+            if not isinstance(e, dict):
                 continue
             dst = names[what]
-            with open(src, "rb") as fh:
-                shape = fh.read()
+            if memory is not None and fname in memory:
+                shape = memory.pop(fname)
+                captured[dst] = shape
+            elif os.path.exists(src):
+                with open(src, "rb") as fh:
+                    shape = fh.read()
+            else:
+                continue
             # Pieces follow the drawn deck's rigid placement. Their own z range
             # determines whether that placement needs an exact variant.
             # (a rail's pieces the mod turns on and off stand in line with the track's own collider)
             pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else (
                 parts["railcol"]["pivot"] if what in railways.GATES and "railcol" in parts else None)
             info = _shape_info(src, e["pos"], what, shape, pivot)
-            _write_bytes(os.path.join(out_dir, dst), shape)
+            if captured is None or dst not in captured:
+                _publish_road_file(os.path.join(out_dir, dst), shape, src)
             e["shape"] = f"{vfs_dir}/{dst}"
             e.update(info)
             parts[what] = dict(info)
@@ -3158,12 +3251,17 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
             data["scene"] = [int(_scene[0]), float(_scene[1])]
         data["frame"] = [float(tile.frame.lat0), float(tile.frame.lon0)]
         data["box"] = [round(float(v), 4) for v in tile.box]
+        bridge_inputs = getattr(P, "bridge_inputs", None)
+        if bridge_inputs:           # (the mod waits for the skin's approaches: roads.lua modelBridgePending)
+            data["bridgeInputsHash"] = _bridge_inputs_hash(bridge_inputs)
         text = json.dumps(data, separators=(",", ":"), sort_keys=True)
         h = _content_hash(text, vfs_dir)
         data["h"] = h
         text = json.dumps(data, separators=(",", ":"), sort_keys=True)
-        _write_bytes(os.path.join(out_dir, names["json"]), text.encode("utf-8"))
         inputs = {"chunks": P.chunks, "ctx": P.ctx, "walks": P.walks_raw, "h": h}
+        if bridge_inputs:
+            inputs["bridge_inputs"] = bridge_inputs
+            inputs["bridge_hash"] = data["bridgeInputsHash"]
         if getattr(P, "cliff", None) is not None:
             inputs["cliff_strips"] = P.cliff.strip_inputs
         if getattr(P, "surface_until", None) is not None:
@@ -3171,7 +3269,11 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         if getattr(P, "surface_short", False):
             # A skin may be built later, in another process. Carry the content fault with its inputs.
             inputs["surface_short"] = True
-        _write_bytes(os.path.join(out_dir, names["inputs"]), pickle.dumps(inputs, protocol=4))
+        for name, blob in ((names["json"], text.encode("utf-8")), (names["inputs"], pickle.dumps(inputs, protocol=4))):
+            if captured is not None:
+                captured[name] = blob
+            else:
+                _write_bytes(os.path.join(out_dir, name), blob)
         return f"{vfs_dir}/{names['json']}", n, {"h": h, "parts": parts}
     finally:
         import shutil
@@ -3186,11 +3288,11 @@ def _geo_lat(key):
 
 
 def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country, md=None, pole_profile=None,
-                     models_dir=None, de_junctions=False, towns_on=False, wear=None, rules=None, cache_dir=None):
+                     models_dir=None, de_junctions=False, towns_on=False, wear=None, rules=None, cache_dir=None, models=None):
     """The revisit key of a geotile's content (md: the map data's versions, when not this worker's: the server's own
     check, earthd.Server.geo_prebuilt; models_dir: the folder of the 3dmr.eu models' cache, whose local models are
     built in: threedmr.local_signature; de_junctions: the German junction signs, near Germany with the border data
-    in use, designs.cache_parts over the content's reach in its own frame)."""
+    in use, designs.cache_parts over the content's reach in its own frame; models: its _models_key, when known)."""
     import nvdb_markings
     import revisit
     import geotiles
@@ -3222,7 +3324,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        ("rules", _ground_rules() if rules is None else rules),
                        _nyc_key(tile.frame, tile.box, cache_dir) if buildings else None,
                        *_lamps_key(tile.frame, tile.box, cache_dir),
-                       *_models_key(tile.frame, tile.box, models_dir, buildings),
+                       *(_models_key(tile.frame, tile.box, models_dir, buildings) if models is None else models),
                        *deck_key, bool(de_junctions), *de, *nvdb_markings.cache_parts(country),
                        *(_india_key(tile.frame, tile.box) if buildings else ()),
                        *(threedmr.lod_cache_parts() if buildings else ()))
@@ -3272,6 +3374,10 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
         finally:
             with _geo_lock:
                 _geo_inputs.pop(tile_key, None)
+        # (a model found by this build is in the key now: _geo_content)
+        k = _geo_content_key(tile_key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
+                             pole_profile=pole_profile, models_dir=os.path.dirname(scratch),
+                             de_junctions=de_junctions, towns_on=towns_on, wear=wear)
     if revisit.has(_s.cache_dir, "roadsg", k):
         return k
     info = res[2] if isinstance(res, tuple) and len(res) > 2 and isinstance(res[2], dict) else {}
@@ -3302,6 +3408,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
     import heightmap as heightmapmod
     import snowroad
     return revisit.key("rskin", ckey, *revisit.frame_parts(lat, lon), int(zoom), bool(sidewalks),
+                       *(("banks5",) if sidewalks and staging.ADAPTIVE else ()),
                        float(lift), None if q is None else float(q), ("rules", _ground_rules()),
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
@@ -3327,8 +3434,19 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
         if isinstance(wear, dict) and wear.get("isolate_skin"):
             import scratchdir
             scratch = cleanup.enter_context(scratchdir.owned(".late-", os.path.dirname(scratch)))
+        box = geotiles.geobox(gx, gy)
+
+        def kept(ck, sk):
+            """(the content, the skin) kept? A tile with 3dmr models: the skin has the content's bridge approaches, on
+            today's ground (_bridge_skin_fits), as _geo_skin asks of it."""
+            content, skin = revisit.has(_s.cache_dir, "roadsg", ck), revisit.has(_s.cache_dir, "rskin", sk)
+            if content and skin and _models_key(box.frame, box.box, os.path.dirname(os.path.abspath(scratch)), buildings):
+                c, k = revisit.load(_s.cache_dir, "roadsg", ck), revisit.load(_s.cache_dir, "rskin", sk)
+                skin = c is not None and k is not None and _bridge_skin_fits(
+                    (k[1] or {}).get("bridge"), (c[1] or {}).get("bridge"), aid, lat, lon, zoom, q)
+            return content, skin
         ck, sk = keys()
-        if not (revisit.has(_s.cache_dir, "roadsg", ck) and revisit.has(_s.cache_dir, "rskin", sk)):
+        if not all(kept(ck, sk)):
             try:
                 roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, sidewalks, lift, buildings,
                           left_hand, mph, q, gas_stations, buried, lamp_region, country, True, True, None,
@@ -3342,12 +3460,13 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
                 with _geo_lock:
                     _geo_inputs.pop(tile_key, None)
             ck, sk = keys()
-        return {"content": revisit.has(_s.cache_dir, "roadsg", ck), "skin": revisit.has(_s.cache_dir, "rskin", sk)}
+        content, skin = kept(ck, sk)
+        return {"content": content, "skin": skin}
 
 
 @profile_step('Road geometry')
 def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                 country, pole_profile=None, de_junctions=False, towns_on=False, wear=None, fresh=False):
+                 country, pole_profile=None, de_junctions=False, towns_on=False, wear=None, fresh=False, compact_inputs=False):
     """Geotile (gx, gy)'s content (_write_geo_content), from the revisit cache (kind "roadsg": its key, settings and
     code; no anchor, no height quantum, no lift) or built in its own frame (fresh: always built, and kept in the cached
     one's place). (vfs path, chunks, info, fuel pads)."""
@@ -3368,7 +3487,9 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             data = blobs[name]
             if name.endswith(".json"):
                 data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
-            _write_bytes(os.path.join(out_dir, name), data)
+            if compact_inputs and name == names["inputs"]:
+                data = _pack_skin_inputs(data)
+            _publish_road_file(os.path.join(out_dir, name), data)
         _geo_stats["content_hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), extra.get("info") or {},
                 [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs]) for sid, rs in extra.get("pads", [])])
@@ -3389,7 +3510,10 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             pf, ph = getattr(P, "picnic_faults", 0), getattr(P, "photo_faults", 0)
             P.surface_short = getattr(P, "surface_short", False) or bool((f0.n - pf - ph) or f0.lidar)
             P.surface_until = f0.until
-            path, n, info = _write_geo_content(private, vfs_dir, tile, P)
+            # Keep the largest private files in this invocation. The session
+            # still gets ordinary file bytes, with its manifest published last.
+            captured = {}
+            path, n, info = _write_geo_content(private, vfs_dir, tile, P, captured if staging.REUSE else None)
         info = dict(info or {}, fuel_tried=[list(t) for t in getattr(P, "fuel_tried", ())])     # (the station finder)
         mark("write")
         _geo_stats["content_built"] += 1
@@ -3402,12 +3526,12 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         # Every file here belongs to this invocation, including referenced models and town faces.
         # Capture the inputs before publishing any session filename that another build can replace.
         from pathlib import Path
-        document = Path(private, names["json"]).read_bytes()
+        document = captured.get(names["json"]) or Path(private, names["json"]).read_bytes()
         manifest = {names["inputs"], *revisit.shapes_in(document.decode("utf-8"), vfs_dir)}
         blobs = {}
         for name in sorted(manifest):
             try:
-                blobs[name] = Path(private, name).read_bytes()
+                blobs[name] = captured[name] if name in captured else Path(private, name).read_bytes()
             except FileNotFoundError:
                 # An optional model or texture failed to materialize. Keep the live tile retryable.
                 keep = False
@@ -3415,8 +3539,17 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         blobs[names["json"]] = document
         # (Hong Kong's lamp records came during the build, _lamps_key: k says they were absent, the content has them.
         # Whole for the game, not kept: under k it would be served for whatever records come after an absence)
-        if revisit.ON and keep and not P.surface_short and _lamps_key(tile.frame, tile.box) == lamps \
-                and _models_key(tile.frame, tile.box, os.path.dirname(out_dir), buildings) == models:
+        now = _models_key(tile.frame, tile.box, os.path.dirname(out_dir), buildings)
+        if now != models and now == _models_found(P):
+            # (the models came on disk with this very build and are the ones in it: kept under the key that names them,
+            # if nothing else of the key moved meanwhile)
+            k0, k1 = (_geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region,
+                                       country, pole_profile=pole_profile, models_dir=os.path.dirname(out_dir),
+                                       de_junctions=de_junctions, towns_on=towns_on, wear=wear, models=m)
+                      for m in (models, now))
+            if k0 == k:
+                k, models = k1, now
+        if revisit.ON and keep and not P.surface_short and _lamps_key(tile.frame, tile.box) == lamps and now == models:
             try:
                 packed = dict(blobs)
                 packed[names["json"]] = blobs[names["json"]].replace(f"{vfs_dir}/".encode(), b"@V@/")
@@ -3426,16 +3559,27 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                                    revisit.sig(buildings=bool(buildings), gas_stations=bool(gas_stations),
                                                **cliff_settings.cache_options,
                                                de_junctions=bool(de_junctions), towns_on=bool(towns_on), road_wear=roadwear.tier_of(wear), md=_md_versions(), pole_profile=pole_profile))
+                sources = {}
+                if staging.REUSE and staging.ADAPTIVE:
+                    sources = {n: None if n in captured else os.path.join(private, n)
+                               for n in blobs if roadassets.eligible(n)}
                 revisit.store(_s.cache_dir, "roadsg", k, packed,
                               {"n": int(n), "info": info,
+                               **({"bridge": _bridge_inputs_hash(P.bridge_inputs)}
+                                  if getattr(P, "bridge_inputs", None) else {}),
                                "pads": [[sid, [[np.asarray(la).tolist(), np.asarray(lo).tolist()] for la, lo in rs]]
-                                        for sid, rs in P.fuel_pads]}, where=wh, until=until)
+                                        for sid, rs in P.fuel_pads]}, where=wh, until=until, sources=sources)
+                for name in sources:
+                    blobs[name] = packed[name]
             except Exception as ex:          # (not kept rather than no tile)
                 log.debug("revisit: geotile %s not kept: %s: %s", tile.key, type(ex).__name__, ex)
+        # The manifest was inserted last. Keep shared models and textures in
+        # their original location, even when the tile references them.
         for name, data in blobs.items():
-            if name != names["json"]:
-                _write_bytes(os.path.join(out_dir, name), data)
-        _write_bytes(os.path.join(out_dir, names["json"]), blobs[names["json"]])
+            src = os.path.join(private, name) if name not in captured and name in names.values() else None
+            if compact_inputs and name == names["inputs"]:
+                data, src = _pack_skin_inputs(data), None
+            _publish_road_file(os.path.join(out_dir, name), data, src)
         if pf + ph and f0.n == pf + ph and not f0.lidar and not P.surface_short and info.get("complete") is not False:
             # (short of its picnic cells or its rock's photo alone, tq532 B: not kept (the fault is in f0), but whole for
             # the scheduling: no live rebuild for it, dev's; the late pool builds it again (LATE_TRIES) and keeps only a
@@ -3465,6 +3609,48 @@ def _picnic_pending_of(res):
     return int(info.get("picnic_pending") or 0) + int(info.get("photo_pending") or 0)
 
 
+# Only the private session copy crosses this boundary. Revisit records,
+# content hashes and files read by the game keep their existing bytes.
+_SKIN_MAGIC = b"SKZ1"
+_SKIN_LIMIT = 32 << 20
+
+
+def _pack_skin_inputs(raw):
+    if not 16384 <= len(raw) <= _SKIN_LIMIT:
+        return raw
+    import fast
+    import zlib
+    body = fast._ef.zstd_pack(raw, 1)
+    if len(body) + 12 >= len(raw):
+        return raw
+    return _SKIN_MAGIC + len(raw).to_bytes(4, "little") + zlib.crc32(raw).to_bytes(4, "little") + body
+
+
+def _read_skin_inputs(f):
+    import plainpickle
+    if f.read(4) != _SKIN_MAGIC:
+        f.seek(0)
+        return plainpickle.load(f)
+    import fast
+    import io
+    import pickle
+    import zlib
+    size = int.from_bytes(f.read(4), "little")
+    crc = int.from_bytes(f.read(4), "little")
+    if not 16384 <= size <= _SKIN_LIMIT:
+        raise pickle.UnpicklingError("bad skin size")
+    body = f.read(size + 1)
+    if not body or len(body) >= size:
+        raise pickle.UnpicklingError("bad compressed skin")
+    try:
+        raw = fast._ef.zstd_unpack(body, size)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise pickle.UnpicklingError("bad compressed skin") from exc
+    if len(raw) != size or zlib.crc32(raw) != crc:
+        raise pickle.UnpicklingError("bad skin checksum")
+    return plainpickle.load(io.BytesIO(raw))
+
+
 def _skin_inputs(key, out_dir, content):
     """The skin inputs of geotile key (_write_geo_content): kept in memory while its session file is the one they came
     from (a content restored from the revisit cache or built again, by any road process, replaces it: the German
@@ -3473,7 +3659,6 @@ def _skin_inputs(key, out_dir, content):
     anything else is made again too, by content(True) when content() left or restored the same one: built anew, neither
     the result it has already nor the revisit cache's."""
     import pickle
-    import plainpickle
     p = os.path.join(out_dir, geo_names(key)["inputs"])
     unread = []         # the last read(): the file is there and is no skin inputs
     def read():
@@ -3489,7 +3674,7 @@ def _skin_inputs(key, out_dir, content):
         try:
             with open(p, "rb") as f:
                 st = os.fstat(f.fileno())
-                got = plainpickle.load(f)
+                got = _read_skin_inputs(f)
         except OSError:
             return None
         except (EOFError, pickle.UnpicklingError) as e:
@@ -3668,12 +3853,61 @@ def _covered():
     return contextlib.nullcontext() if wait is None else wait()
 
 
-def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, ckey=None, wear=None, input_dir=None):
+def _models_found(P):
+    """_models_key of the 3dmr models a build found itself (_Parts.models)."""
+    import buildings as buildingsmod
+    return buildingsmod.models_digest(getattr(P, "models", None) or ())
+
+
+def _bridge_inputs_hash(bridges):
+    import hashlib
+    import json
+    data = json.dumps(bridges, sort_keys=True, separators=(",", ":"), default=lambda value: value.tolist())
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _bridge_ground_box(tile, frame, bridges):
+    """The box (anchor's frame) round every model bridge's ends, as far as their approaches read the ground."""
+    import geotiles
+    import threedmr
+    ends = np.asarray([(x + pos[0], y + pos[1], width) for _mid, pos, _surf, _tilt, approaches, _paint in bridges
+                       for x, y, width, _material, _path in approaches], np.float64)
+    xy = geotiles.world_xy_map(tile.frame, frame, ends[:, :2])
+    m = (threedmr.BRIDGE_APPROACH_MAX_M + threedmr.BRIDGE_APPROACH_END_TOL_M + float(ends[:, 2].max()) / 2 + 8.0)
+    return [float(v) for v in np.r_[xy.min(axis=0) - m, xy.max(axis=0) + m]]
+
+
+def _bridge_ground(aid, lat, lon, zoom, box, q):
+    """(drawn, seat) of anchor aid's ground over box with a seat of that box (None: no seats): the bridge approaches'
+    own, as the road's is its tile's (_tile_seat)."""
+    frame, drawn, cell_fn, pre, tunnels = _anchor_drawn(aid, lat, lon, zoom, tuple(box))
+    pre.elev.seat = seat = _seat_for(frame, cell_fn, tunnels, pre.elev, tuple(box), q)
+    return drawn, seat
+
+
+def _seat_mark(seat):
+    return None if seat is None or seat.key is None else [str(v) for v in seat.key]
+
+
+def _bridge_skin_fits(mark, want, aid, lat, lon, zoom, q):
+    """May a kept skin be shown? mark: its "bridge" ([bridge inputs' hash, ground box, seat key], None: no approaches);
+    want: its content's hash (None: no approaches, False: not asked)."""
+    if want is not False and (mark[0] if mark else None) != want:
+        return False
+    if not mark:
+        return True
+    _drawn, seat = _bridge_ground(aid, lat, lon, zoom, mark[1], q)
+    return (seat is None or seat.key is not None) and _seat_mark(seat) == mark[2]
+
+
+def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, ckey=None, wear=None, input_dir=None,
+              models=False):
     """_geo_skin_build, kept in the revisit cache (kind "rskin", since 2026-11-13: keyed by its content's key ckey, the
     anchor and the skin's own settings; teleport anchors are snapped, so a place visited again asks for the same
     skins): a revisit no longer drapes every tile again, and an older generation's skin is shown with the content and
     block of that generation (revisit.stale). Its info has "h": the digest of its files (the server sends a skin
-    again only when it changed)."""
+    again only when it changed). models: 3dmr models reach into the tile: a kept skin must have the content's bridge
+    approaches (_bridge_skin_fits), else it is built again and kept in its place."""
     import hashlib
     import json
     import geotiles
@@ -3688,6 +3922,17 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
     if use_cache:
         k = _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear, seat)
         got = revisit.load(_s.cache_dir, "rskin", k)
+        mark = (got[1] or {}).get("bridge") if got is not None else None
+        if mark or (got is not None and models):
+            want = False
+            if not revisit.stale_only():    # (an older generation's: its content is not this session's file)
+                with revisit.scope():       # (only asked what it holds: its faults are the content's own)
+                    inputs = _skin_inputs(tile.key, input_dir or out_dir, content)
+                want = inputs.get("bridge_hash") if inputs is not None else None
+            if not _bridge_skin_fits(mark, want, aid, lat, lon, zoom, q):
+                got = None
+                if revisit.stale_only():
+                    raise revisit.StaleMiss("rskin")
     elif revisit.stale_only():
         raise revisit.StaleMiss("rskin")
     if got is not None:
@@ -3699,7 +3944,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
                 d = json.loads(revisit.swap(data.decode("utf-8"), back))
                 d["anchorId"] = aid
                 data = json.dumps(d, separators=(",", ":")).encode("utf-8")
-            _write_bytes(os.path.join(out_dir, revisit.swap(g_, back)), data)
+            _publish_road_file(os.path.join(out_dir, revisit.swap(g_, back)), data)
         _geo_stats["skin_hits"] += 1
         return f"{vfs_dir}/{names['json']}", {"lift": float(lift), "h": (extra or {}).get("h")}
     import scratchdir
@@ -3712,6 +3957,8 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
                                   seat=seat, input_dir=input_dir or out_dir)
         if res is None:
             return None
+        blobs = {}
+        bridge = res[1].pop("bridge", None)
         try:
             with open(os.path.join(private, names["json"]), encoding="utf-8") as f:
                 d = json.loads(f.read())
@@ -3728,7 +3975,13 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
             res[1]["h"] = dg.hexdigest()[:16]
             keep, until = f0.kept_until()
             if use_cache and keep and (seat is None or seat.cacheable):
-                revisit.store(_s.cache_dir, "rskin", k, blobs, {"h": res[1]["h"]}, until=until)
+                sources = {}
+                if staging.REUSE and staging.ADAPTIVE:
+                    sources = {revisit.swap(n, mine): os.path.join(private, n)
+                               for n in names.values() if roadassets.eligible(n)}
+                revisit.store(_s.cache_dir, "rskin", k, blobs,
+                              {"h": res[1]["h"], **({"bridge": bridge} if bridge else {})}, until=until,
+                              sources=sources)
         except pools.Abandoned:
             raise
         except Exception as ex:
@@ -3738,7 +3991,9 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
             res[1]["complete"] = False
         for p in sorted(Path(private).iterdir(), key=lambda p: (p.name == names["json"], p.name)):
             if p.is_file():
-                _write_bytes(os.path.join(out_dir, p.name), p.read_bytes())
+                saved = blobs.get(revisit.swap(p.name, mine)) if p.suffix == ".cdae" else None
+                data = saved if isinstance(saved, roadassets.Asset) else p.read_bytes()
+                _publish_road_file(os.path.join(out_dir, p.name), data, str(p))
     return res
 
 
@@ -3767,6 +4022,160 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
     surf = getattr(_s, "surface", None)
     return snowroad.road_lines(feats, frame, getattr(surf, "urban", None), getattr(_s, "widths", None), ground_only,
                                (x0 - m, y0 - m, x1 + m, y1 + m), bridges, whole=not ground_only or bridges)
+
+
+def _fit_walk_banks(visual, collision, origin, ground, centers=()):
+    """Sample both sweeps together before the geotile cut, in the same frame as the road.
+
+    Leave the usual curb, ramp and crossfall intact. Compress excessive
+    offsets smoothly towards a 6 cm sink or 26 cm reveal. A hard clamp
+    would collapse vertical faces on a steep bank.
+    """
+    xy = np.concatenate((visual[:, :2], collision[:, :2], np.asarray(centers).reshape(-1, 2))) + origin[:2]
+    z = ground(xy[:, 0], xy[:, 1]) - origin[2]
+    for points, base in ((visual, z[:len(visual)]), (collision, z[len(visual):len(visual) + len(collision)])):
+        offset = points[:, 2] - base
+        excess = offset - np.clip(offset, -.04, .24)
+        valid = np.isfinite(excess) & (excess != 0.)
+        points[valid, 2] += excess[valid] / (1. + 50. * np.abs(excess[valid])) - excess[valid]
+    return z
+
+
+def _refine_walk_banks(mesh, base, centers=None):
+    """Use the native conforming split on each steep material including brick.
+
+    A slab rising 0.9 m can still cut across a bank between vertices.
+    Scale the 2 m kernel to split edges above 0.8 m. Carry
+    clearance as a vertex channel alongside UVs so new points can follow
+    terrain without losing their position in the kerb profile.
+    """
+    import fast
+    p, t, uv, m = mesh
+    if not len(t):
+        return mesh, np.empty(0)
+    step = .8
+    steep = np.ptp(p[:, 2]) > step
+    families = np.unique(m[np.ptp(p[t, 2], axis=1) > step]) if steep else ()
+    # The lean mesh can bridge a hump with nearly level endpoints. Select
+    # these long faces for the same native split along each horizontal axis.
+    buried = None
+    if centers is not None:
+        below = p[t, 2].mean(axis=1) < centers - .08
+        if np.any(below) and np.any(np.ptp(p[t[below], :2], axis=1) > 2.):
+            buried = below
+    if not len(families) and buried is None:
+        return mesh, np.empty(0)
+    pts = np.array(p, dtype=np.float64, copy=True)
+    tris = np.ascontiguousarray(t, np.int64)
+    mats = np.ascontiguousarray(m, np.int32)
+    attrs = np.column_stack((uv, p[:, 2] - base)).astype(np.float64, copy=False)
+    if buried is not None:
+        # Subdivision copies the face tag to its children, including on
+        # neighbouring triangles split for conformity. Keep the material.
+        tags = mats * 2 + buried
+        selected = np.unique(tags[buried])
+        for axis in (0, 1):
+            pts[:, [axis, 2]] = pts[:, [2, axis]]
+            for tag in selected:
+                pts, tris, attrs, tags = fast._ef.cliff_detail_subdivide(pts, tris, attrs, tags, int(tag))
+            pts[:, [axis, 2]] = pts[:, [2, axis]]
+        mats = tags // 2
+    if len(families):
+        pts[:, 2] *= 2. / step
+        for family in families:
+            pts, tris, attrs, mats = fast._ef.cliff_detail_subdivide(pts, tris, attrs, mats, int(family))
+        pts[:, 2] *= step / 2.
+        pts[:len(p), 2] = p[:, 2]
+    return (pts, tris, attrs[:, :2], mats.astype(m.dtype, copy=False)), attrs[len(p):, 2]
+
+
+def _walk_meshes(builder, origin, ground):
+    visual, lean = builder.arrays(), builder.col.arrays()
+    if staging.ADAPTIVE:
+        centers = lean[0][lean[1], :2].mean(axis=1)
+        z = _fit_walk_banks(visual[0], lean[0], origin, ground, centers)
+        a, b = len(visual[0]), len(lean[0])
+        visual, rise = _refine_walk_banks(visual, z[:a])
+        lean, contact = _refine_walk_banks(lean, z[a:a + b], z[a + b:])
+        if len(rise) or len(contact):
+            # Sample just the new vertices, in one call for both meshes.
+            v, c = visual[0][a:], lean[0][b:]
+            xy = np.concatenate((v[:, :2], c[:, :2])) + origin[:2]
+            updated = ground(xy[:, 0], xy[:, 1]) - origin[2] + np.concatenate((rise, contact))
+            for points, h in ((v, updated[:len(v)]), (c, updated[len(v):])):
+                np.copyto(points[:, 2], h, where=np.isfinite(h))
+    return visual, lean
+
+
+def _write_bridge_skin(data, names, out_dir, vfs_dir, tile, frame, bridges, origin, drawn, q):
+    """The approaches of the tile's model bridges (bridges: _tile_parts' bridge_inputs) on the anchor's ground (drawn):
+    their collision and their road with its paint, where the mod places the model itself (roads.lua b3dmr "bridge")."""
+    import cdae
+    import geotiles
+    import revisit
+    import roadmesh
+    import threedmr
+
+    rotation, translation, _ = geotiles.placement(tile.frame, frame, (0., 0., 0.))
+    collisions = []
+    vertices, faces, uvs, materials, face_materials = [], [], [], [], []
+    visual_base = 0
+    for mid, pos, surf, tilt, approaches, paint in bridges:
+        def place(xyz):
+            return dnp.matmul(xyz + pos, rotation.T) + translation
+
+        def ground(x, y):
+            base = place(np.c_[x, y, np.zeros_like(x)])
+            height = np.zeros(len(base))
+            for _ in range(2):
+                xy = base[:, :2] + height[:, None] * rotation[:2, 2]
+                z = roadmesh.drawn_ground(frame, drawn, xy, q)
+                height = (z - base[:, 2]) / rotation[2, 2]
+            return height
+
+        try:
+            plate = threedmr.write_bridge_deck(None, mid, surf, tilt, approaches, ground, paint, part="approach")
+        except pools.Abandoned:
+            raise
+        except Exception:
+            log.warning("3dmr model %s: fitted bridge approach failed; using its standard deck", mid, exc_info=True)
+            revisit.fault()
+            plate = None
+        if plate is None:
+            plate = threedmr.write_bridge_deck(None, mid, surf, tilt, part="approach")
+            if plate is None:       # (the content leaves approaches only to a bridge that has the standard ones)
+                revisit.fault()
+                log.warning("3dmr model %s: no approach to its deck", mid)
+                continue
+        collisions.append((place(plate["verts"]) - origin, plate["tris"], None))
+        if "visual" in plate:
+            p, t, uv, mats, tm = plate["visual"]
+            for m in mats:
+                if m not in materials:
+                    materials.append(m)
+            remap = np.asarray([materials.index(m) for m in mats])
+            vertices.append(place(p) - origin)
+            faces.append(t + visual_base)
+            uvs.append(uv)
+            face_materials.append(remap[tm])
+            visual_base += len(p)
+    if collisions:
+        what = "modelRampCol"
+        path = os.path.join(out_dir, names[what])
+        if len(collisions) == 1:
+            p, t, _ = collisions[0]
+            cdae.write(path, p, t, collision_only=True, close=False)
+        else:
+            # Several model decks can exceed one mesh's 16-bit vertex limit. The drawn detail has zero area.
+            p = np.repeat(collisions[0][0][:1], 3, axis=0)
+            cdae.write(path, p, np.array([[0, 1, 2]]), collisions=collisions, close=False)
+        data[what] = {"shape": f"{vfs_dir}/{names[what]}", "pos": list(origin)}
+    if vertices:
+        what = "modelRamp"
+        cdae.write(os.path.join(out_dir, names[what]), np.concatenate(vertices), np.concatenate(faces),
+                   uvs=np.concatenate(uvs), material=materials, tri_materials=np.concatenate(face_materials),
+                   close=False, split_drawn=True)
+        data[what] = {"shape": f"{vfs_dir}/{names[what]}", "pos": list(origin)}
 
 
 def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None, seat=None, input_dir=None):
@@ -3827,6 +4236,17 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     names = geo_names(tile.key, aid)
     data = {"v": roadsmod.VERSION, "key": tile.key, "anchorId": aid, "lift": round(float(lift), 3),
             "q": float(q) if q else 0.0}
+    info = {"lift": float(lift)}
+    bridges = inputs.get("bridge_inputs")
+    if bridges:
+        import revisit
+        box = _bridge_ground_box(tile, frame, bridges)
+        bridge_drawn, bridge_seat = _bridge_ground(aid, lat, lon, zoom, box, q)
+        if bridge_seat is not None and (bridge_seat.key is None or not bridge_seat.cacheable):
+            revisit.fault()
+        _write_bridge_skin(data, names, out_dir, vfs_dir, tile, frame, bridges, origin, bridge_drawn, q)
+        info["bridge"] = [inputs["bridge_hash"], box, _seat_mark(bridge_seat)]
+        mark("model_bridges")
     if snow is not None and snowroad.rs_of(snow) is not None:
         data["rs"] = snowroad.RS_VERSION        # (the local road state's level materials: the mod makes them first)
     if snow is not None:
@@ -3869,14 +4289,14 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
         def walk_ground(x, y):
             return roadmeshmod.drawn_ground(frame, drawn, np.c_[x, y], q)
 
-        roadsmod.drape_walks(frame, elev, walks, walk_ground)
+        roadsmod.drape_walks(frame, elev, walks, walk_ground, banks=staging.ADAPTIVE)
         mark("drape")
         b = sidewalksmod.Builder(origin, collision=True, ground=walk_ground)
         for wk in walks:
             b.add_walk(wk, roadsmod.SIDEWALK["w"])
         mark("walks")
         if not b.empty():
-            P_, T_, UV_, M_ = b.arrays()
+            (P_, T_, UV_, M_), lean = _walk_meshes(b, origin, walk_ground)
             wm = _clip_mesh((P_, T_, UV_, list(b.materials), M_), origin, quad)
             if wm is not None and snow is not None:
                 wm = snowroad.remap_walks(wm, snow_lines, origin, snow)
@@ -3886,7 +4306,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
                 data["walk"] = {"shape": f"{vfs_dir}/{names['walk']}", "pos": list(origin)}
                 if sidewalksmod.V2 and np.any(wm[4] == sidewalksmod.BRICK):
                     data["walk"]["townBrick"] = True
-                P_, T_, UV_, M_ = b.col.arrays()
+                P_, T_, UV_, M_ = lean
                 cm = _clip_mesh((P_, T_, UV_, [sidewalksmod.MATERIALS[0]], M_), origin, quad)
                 if cm is not None:
                     sidewalksmod.write_mesh(os.path.join(out_dir, names["walkcol"]), *cm[:3],
@@ -3911,7 +4331,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     mark("write")
     _write_bytes(os.path.join(out_dir, names["json"]), json.dumps(data, separators=(",", ":")).encode("utf-8"))
     _geo_stats["skins"] += 1
-    return f"{vfs_dir}/{names['json']}", {"lift": float(lift)}
+    return f"{vfs_dir}/{names['json']}", info
 
 
 _geo_stats = {"content_built": 0, "content_hits": 0, "skins": 0, "skin_hits": 0, "exact": 0}
@@ -4378,6 +4798,13 @@ def _publish_skin(private, out_dir, vfs_dir, names, info, follow):
     data = json.loads((Path(private) / names["json"]).read_bytes())
     if follow and "road" in data:
         _skin_follow(os.path.join(private, names["road"]), data["road"]["pos"], follow)
+    if staging.REUSE and staging.ADAPTIVE:
+        # The native writer names each immutable shape by SHA-256 and
+        # skips an existing one. Seed these names only after deck edits.
+        for what, name in names.items():
+            entry = data.get(what)
+            if isinstance(entry, dict) and "shape" in entry and roadassets.eligible(name):
+                roadassets.seed_skin(private, out_dir, name)
     path, digest, files = staging._native.publish_skin(private, out_dir, vfs_dir, data, names, staging.replace)
     return path, dict(info, h=digest, names=files)
 
@@ -4408,7 +4835,8 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
             with buildingsmod.urgent_photos(near):      # (the tiles round the car: their roof photos first)
                 got = _geo_content(gx, gy, gzoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried,
                                    lamp_region, country, pole_profile, de_junctions=de_junctions, towns_on=towns_on,
-                                   wear=wear, fresh=fresh)
+                                   wear=wear, fresh=fresh,
+                                   compact_inputs=skin and staging.REUSE and staging.ADAPTIVE)
             if out["content"] is not None:      # (built anew for the skin: this one's files are in out_dir now)
                 out["content"] = got
             return got
@@ -4435,7 +4863,9 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
                     raise revisit.StaleMiss("rskin")
                 skin_wear, ckey = dict(wear, snow=wear["display_snow"]), None
             out["skin"] = _geo_skin(aid, lat, lon, zoom, gx, gy, private, vfs_dir, sidewalks, lift, q, build_content,
-                                    ckey, skin_wear, input_dir=out_dir)
+                                    ckey, skin_wear, input_dir=out_dir,
+                                    models=bool(_models_key(geotiles.geobox(gx, gy).frame, geotiles.geobox(gx, gy).box,
+                                                            os.path.dirname(out_dir), buildings)))
             if out["skin"] is not None and isolated and wear.get("road_state_complete") is False:
                 out["skin"][1]["complete"] = False
             out["stages"]["skin"] = last_tile_stages()
@@ -5163,7 +5593,12 @@ def _far_geo_build(kind, tile, gzoom, out_dir, vfs_dir, lamp_region):
             data["parts"] = pieces
         return data, shapes, len(parts) if pieces else 0
     if mesh is not None:
-        buildingsmod.write(os.path.join(out_dir, names["shape"]), mesh)
+        import terrainlinks
+        path = os.path.join(out_dir, names["shape"])
+        if terrainlinks.enabled(path):
+            terrainlinks.building(path, buildingsmod.write(None, mesh))
+        else:
+            buildingsmod.write(path, mesh)
         data["shape"] = f"{vfs_dir}/{names['shape']}"
         data["pos"] = [x0, y0, 0.0]
         data.update(_shape_info(os.path.join(out_dir, names["shape"]), data["pos"], kind))
@@ -5226,6 +5661,12 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
         for name, data in blobs.items():
             if name.endswith(".json"):
                 data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
+            elif name == names["shape"] and staging.ADAPTIVE and staging.REUSE:
+                import terrainlinks
+                path = os.path.join(out_dir, name)
+                if terrainlinks.enabled(path):
+                    terrainlinks.building(path, data)
+                    continue
             _write_bytes(os.path.join(out_dir, name), data)
         _far_geo_stats["hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), frame_ll, float(extra.get("pivot", 0.0)),
@@ -5451,7 +5892,8 @@ def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b, shape=None):
         photo = imagerymod.FarPhoto(np.asarray(photo, np.uint8), None)  # provider RGB already has its seasonal grade
     import snowcover
     n = photo.write(tex["path"], rock, imagerymod.FAR_SRGB,
-                    snow=snowcover.look_from_rock(tex.get("snow"), geotiles.frame(x, y, z), rock))
+                    snow=snowcover.look_from_rock(tex.get("snow"), geotiles.frame(x, y, z), rock,
+                                                  heights=snowcover.sampler(_s)))
     if b.complete and built is not None:    # (its shape tinted from this photo: kept only from a whole one, rule K)
         _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, tex.get("keep_fin"), tex["path"], b)
     return built, (n, used)
@@ -5614,7 +6056,8 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             road, water = snowcover.masks(frame, x0, y0, size, rgb.shape[0],
                                           getattr(_s, "surface", None) if roadsmod.ROADS_IN_GROUND else None,
                                           _s.widths, getattr(_s, "md", None))
-            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, xs[0], ys[0], step, road, water)
+            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, xs[0], ys[0], step, road, water,
+                                       snowcover.sampler(_s))
         return rgb
 
     fast.require(564, "terrain base rendering")
@@ -5636,6 +6079,11 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
     return rgb, used, pending
 
 
+# CPU on the rendering thread, excluding time blocked on downloads, other
+# workers and the scheduler. Timing affects admission only, never a cache key.
+FAR_EXPENSIVE_NS = 30_000_000
+
+
 def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     """far_geometry and the tile's texture here, written to tex["path"] (the server without its imagery analyses:
     de-shadow and colour match off, a small machine). The texture from the imagery tiles on disk alone, the server's
@@ -5649,6 +6097,10 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     k = _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex)
     got = revisit.load(_s.cache_dir, "far", k)
     quick = bool(tex.get("quick"))      # (the 3D map's quick render: never kept, its sharper one comes later)
+    # Driving through new cells: still read prebuilt geometry and textures. Only
+    # suppress the second, persistent copy of a finished anchor tile. The caller
+    # writes the normal full-detail game shape. Global and spawn tiles stay warm.
+    moving = tex.get("moving") and tex.get("keep_fin") and getattr(getattr(_s, "md", None), "cip", None) is not None
     if got is not None:
         blobs, extra = got
         # (a kept file: hard-linked, nothing written; the entry's mask or none, never a file left before: r276a P1)
@@ -5656,25 +6108,46 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
         revisit.place(blobs["tex.dds"], tex["path"])
         built, got = _built_from(blobs["built.npz"], extra), (int(extra["tex_bytes"]), extra["used"])
         built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
-        if not quick:
+        if not quick and not moving:
             _keep_fin(k, built, tex, mask_here, got, lat, lon, revisit.taken(built.revisit_faults))
         return built, got
+    adaptive = moving and staging.ADAPTIVE and not quick
+    started = time.thread_time_ns() if adaptive else 0
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         built, got = _far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask)
     mask_here = getattr(built, "road_mask", None)       # (the render's own mask: _far_tile_, put_road_mask)
-    if got is not None and revisit.ON and f0.complete and not quick:
+    if adaptive and (tex.get("returning") or time.thread_time_ns() - started >= FAR_EXPENSIVE_NS):
+        moving = False
+    if got is not None and revisit.ON and f0.complete and not quick and not moving:
         try:
+            import cip
+            where = _where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),
+                               chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
+                               season_mode=tex["season_mode"], **({"winter": True} if snowcover.ON else {}))
+            # On a first visit keep the bulk-restorable shape instead of
+            # serializing the same terrain again as a full Built NPZ. If the
+            # finished item already existed but bulk restore missed it (e.g.
+            # a lone tile), retain the ordinary per-tile cache for next time.
+            direct = (cip.DIRECT and tex.get("keep_fin")
+                      and getattr(getattr(_s, "md", None), "cip", None) is not None)
+            if direct or adaptive:
+                try:
+                    if _keep_fin(k, built, tex, mask_here, got, lat, lon, f0, where=where):
+                        return built, got
+                except Exception as e:
+                    log.debug("revisit: finished shape unavailable: %s", e)
+            if adaptive:
+                # A bulk entry may already exist (e.g. a lone tile). Never
+                # promote the same tile a second time as a per-tile NPZ.
+                return built, got
             blob, meta = _built_blob(built)
-            blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}     # (linked in, not copied)
+            blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}
             if mask_here is not None:
                 blobs["mask.dds"] = revisit.Side(mask_here)
             meta.update(tex_bytes=int(got[0]), used={str(n): int(c) for n, c in (got[1] or {}).items()})
-            revisit.store(_s.cache_dir, "far", k, blobs, meta,
-                          where=_where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),
-                                           chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
-                                           season_mode=tex["season_mode"],
-                                           **({"winter": True} if snowcover.ON else {})))
-            _keep_fin(k, built, tex, mask_here, got, lat, lon, f0)
+            revisit.store(_s.cache_dir, "far", k, blobs, meta, where=where)
+            if not direct:
+                _keep_fin(k, built, tex, mask_here, got, lat, lon, f0)
         except Exception as e:          # (not kept rather than no tile)
             log.debug("revisit: far tile %s not kept: %s: %s", (tile.level, tile.i, tile.j), type(e).__name__, e)
     return built, got
@@ -5711,7 +6184,7 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
                        *roadappearance.photo_key(surfacemod.far_photo_roads(tile.size, int(tex["px"]))))
 
 
-def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None):
+def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None, *, where=None):
     """The far tile's finished shape kept for the bulk restore (farrestore.py) when the server asked for it
     (tex["keep_fin"]: its pooled names' length, given only when the texture is final) and none is kept yet.
     faults: the texture's fault record (revisit.Build): a shape tinted from it is kept only with it whole (rule K).
@@ -5735,9 +6208,9 @@ def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None):
         context = dict(cliff_frame=geodesy.EnuFrame(lat, lon),
                        cliff_surface=_paint_surface() if cliff_settings.projected else _s.surface,
                        cliff_texture=tex["path"], texture_faults=faults)
-    farrestore.keep(_s.cache_dir, fk, built, tex["px"], n, sides,
-                    {"tex_bytes": int(got[0]), "used": {str(a): int(c) for a, c in (got[1] or {}).items()}},
-                    **context)
+    return farrestore.keep(_s.cache_dir, fk, built, tex["px"], n, sides,
+                           {"tex_bytes": int(got[0]), "used": {str(a): int(c) for a, c in (got[1] or {}).items()}},
+                           where=where, **context)
 
 
 def _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, n, texture=None, faults=None):
@@ -5773,7 +6246,8 @@ def far_restore_find(aid, lat, lon, specs):
     file}, texture px) or None. A spec: ("tile", tile, zoom, q, ref_zoom, with_sink, layout, tex, pxs) (far_tile's
     arguments; tex with keep_fin) or ("global", z, x, y, zoom, ref_zoom, layout, pxs, name_len, photo_identity); pxs: the texture
     sizes to look for, the first found, each by its own snow: tex["snow"] has the road shares (earthd.Server.far_snow),
-    a size that draws no roads is keyed without them. Nothing is read but the packs' indexes."""
+    a size that draws no roads is keyed without them, one without a water mask without_ice. Nothing is read but the
+    packs' indexes."""
     import farrestore
     import revisit
     import snowcover
@@ -5787,7 +6261,10 @@ def far_restore_find(aid, lat, lon, specs):
                 snow = tex.get("snow")
                 bare = snowcover.without_roads(snow)
                 for px in pxs:
-                    t = dict(tex, px=px, snow=snow if surfacemod.far_snow_roads(tile.size, px) else bare)
+                    s = snow if surfacemod.far_snow_roads(tile.size, px) else bare
+                    if not surfacemod.far_photo_roads(tile.size, px):
+                        s = snowcover.without_ice(s)
+                    t = dict(tex, px=px, snow=s)
                     k = _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, t)
                     got = farrestore.locate(_s.cache_dir, farrestore.key(k, px, tex["keep_fin"]))
                     if got is not None:
@@ -5896,7 +6373,8 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             road, water = snowcover.masks(frame, *sq, px, _paint_surface() if roadsmod.ROADS_IN_GROUND else None,
                                           _s.widths, getattr(_s, "md", None), pads=pads or ())
         n = rgb.write(tex["path"], rock, imagerymod.FAR_SRGB, paint=paint,
-                      snow=snowcover.look_from_rock(tex.get("snow"), frame, rock, road, water))
+                      snow=snowcover.look_from_rock(tex.get("snow"), frame, rock, road, water,
+                                                    snowcover.sampler(_s)))
         rgb = None
     elif built.grid is not None:          # (earthd.Server.rock_faces)
         try:
@@ -5937,7 +6415,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
                                               _s.widths, getattr(_s, "md", None), pads=pads or ())
             rgb = snowcover.apply_kept(tex["snow"], rgb, frame, *sq, g, x0, y0,
                                        tile.size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0, road,
-                                       water)
+                                       water, snowcover.sampler(_s))
         n = genground.write_far_dds(tex["path"], rgb, imagerymod.FAR_SRGB)
     return built, (n, used)
 

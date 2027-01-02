@@ -28,6 +28,13 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
    `--env NAME=VALUE` tries a server setting. `compare` says where floor, road or headroom was lost, gained or moved; for a
    change of the roads add `--drive`. [`pr`](#checking-a-pull-request) does all of it for a branch, from a map data pack.
 
+For drive captures with server counters, `report --json` includes process CPU seconds alongside the drive's writes
+when both endpoints were sampled. `missing_elevation` lists XYZ tiles from missing DEM errors in the server log.
+With `BNGE_CIP_ELEVATION=1` this also includes offline Mapterhorn requests even when a parent tile succeeds. Each DEM instance logs up to 4,096 distinct input gaps. Counts include repeated mentions. Use the IDs to check offline coverage before interpreting missing roads or steps.
+For aligned active blocks, `compare` matches ground materials by name so a reordered palette is harmless.
+Holes and out-of-range IDs are excluded from the material count. Check for incomplete loads and late photo or pad
+revisions before attributing a difference to a cache change.
+
 **The world is a new player's.** The server gets the settings a player has who changed none: `start.py`'s own code puts
 the switches that are on by default into its environment and picks the map data's release, and the view distance (to the
 horizon), terrain and building detail, signs and road wear are read from `settings.lua`. The teleport's origin is on the
@@ -344,5 +351,18 @@ and its workers each second, Linux only; `pss_mb` counts shared memory once), `j
 `capture` never uses the player's cache (`~/.cache/beamng-earth`): it has its own, `~/.cache/beamng-earth-worldlab`,
 which grows with each new place and can be deleted. `--extra` may not name another. It writes only to a new or empty
 folder, or over an earlier capture with `--force`.
+
+### Measuring writes on Linux
+
+When `/proc/PID/io` is readable, `usage.jsonl` also includes `write_bytes`, `cancelled_write_bytes`, `syscw` and
+`wchar`. The first two are the kernel's accounting of writes charged and writes cancelled. `syscw` counts write
+calls and `wchar` counts bytes passed to them, including pipes, sockets and logs. These cover the whole server
+process tree, including generated game files outside the cache. They cannot measure physical SSD wear.
+
+`report` shows the last sampled counters. For a moving capture, `meta.json` records `drive.started_s` when
+motion begins. `report --json` gives the approximate driving interval in `server.writes.drive`, using the samples
+nearest the start and end of motion. The subsequent wait for the last tiles is excluded. Samples are about a
+second apart. If a boundary is missing or a counter goes backwards across those two samples, the interval is
+omitted. Older captures remain readable.
 
 Tests: `.venv/bin/python tools/run_tests.py test_worldlab`.

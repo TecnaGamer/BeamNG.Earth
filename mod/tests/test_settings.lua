@@ -833,7 +833,8 @@ do
     'expRoadBumps', 'expRoughDirt', 'expRuralBank', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls',
     'expTunnelLids', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
     'expRailCurves', 'expWatertight', 'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
-    'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
+    'expLeafCycle', 'expLocalSnow', 'expLocalRoadState',
+    'expNodeMarkings', 'expRoadEnds', 'expCalming', 'expModelLod', 'expFullSpeed' }
   local inOrder, defaultOn = {}, {}
   for _, k in ipairs(settings.ORDER) do inOrder[k] = true end
   exp[#exp + 1] = 'standalonePaths'

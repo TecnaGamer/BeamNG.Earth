@@ -67,7 +67,7 @@ def photo_identity(path):
 
 
 def keep(cache_dir, k, built, px, name_len, sides=None, extra=None,
-         *, cliff_frame=None, cliff_surface=None, cliff_texture=None, texture_faults=None):
+         *, cliff_frame=None, cliff_surface=None, cliff_texture=None, texture_faults=None, where=None):
     """A worker's far tile kept as a farfin item (its shape encoded here with the placeholder name, plain: the pack
     compresses the record, the restore the shape's body). sides: {"tex.dds" / "mask.dds": revisit.Side} kept beside
     it; extra: more numbers (tex_bytes, used). The plain shape goes back to the server with the tile
@@ -100,7 +100,7 @@ def keep(cache_dir, k, built, px, name_len, sides=None, extra=None,
         meta.update(extra or {})
         blobs = {"shape": plain, "grid": grid}
         blobs.update(sides or {})
-        return revisit.store(cache_dir, KIND, k, blobs, meta, until=until)
+        return revisit.store(cache_dir, KIND, k, blobs, meta, until=until, where=where)
     except Exception:
         return False
 
