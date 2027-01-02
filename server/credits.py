@@ -177,7 +177,8 @@ LONG = {
                     "(dl-de/by-2-0); HVBG Hessen (dl-de/by-2-0); (c) GeoBasis-DE/LGLN (CC BY 4.0); (c) GeoBasis-DE/M-V "
                     "(CC BY 4.0); Geobasis NRW (dl-de/zero-2.0); (c) GeoBasis-DE / LVermGeoRP, dl-de/by-2-0, "
                     "www.lvermgeo.rlp.de; Landesamt fur Geobasisinformation Sachsen (GeoSN), dl-de/by-2-0; "
-                    "(c) GeoBasis-DE / LVermGeo ST (dl-de/by-2-0); data changed",
+                    "(c) GeoBasis-DE / LVermGeo ST (dl-de/by-2-0); (c) GeoBasis DE/LVGL-SL (dl-de/by-2-0); "
+                    "(c) GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert); data changed",
     "roof:lod2-ch": "Roof shapes and heights in Switzerland and Liechtenstein: © swisstopo, swissBUILDINGS3D 3.0 "
                     "Beta (open use, source required); roof shapes read from the models' faces, data changed",
     "roof:lod2-ee": "Building 3D model data: Republic of Estonia Land and Spatial Development Board 2026 (open data "

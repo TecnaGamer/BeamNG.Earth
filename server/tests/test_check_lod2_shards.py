@@ -158,14 +158,14 @@ class CheckTest(unittest.TestCase):
         self.bad("manifest.json: FileNotFoundError")
 
     def test_the_credits_name_the_states_in_use(self):
-        """The 13 states of today's shards; the others are named when their data is switched on, and until then a folder
-        with them is refused."""
+        """The 15 states of the r3 shards; Thuringia is named when its data is there, and until then a folder with it is
+        refused."""
         import credits
         text = credits.LONG["roof:lod2-de"]
-        self.assertEqual({s for s, c in K.CREDITS.items() if c not in text}, {"SH", "SL", "TH"})
+        self.assertEqual({s for s, c in K.CREDITS.items() if c not in text}, {"TH"})
         self.assertIn("HVBG Hessen (dl-de/by-2-0)", text)       # (docs/LOD2_LICENCES.md: not the zero licence)
-        self.manifest(states={"SL": len(self.r)})
-        self.bad("SL is not named in the credits")
+        self.manifest(states={"TH": len(self.r)})
+        self.bad("TH is not named in the credits")
 
     def old(self, r, states=None):
         """The shard in use today, without a ridge, as a player's cache keeps it."""

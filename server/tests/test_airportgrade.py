@@ -1998,6 +1998,7 @@ AIRPORT_POLICY = {
     "plans": ("none", "road plans on plan_elev (DEM + lids); tunnel grounds airports=False (AirportPlanGuardTest)"),
     "rssq": ("none", "roadsys profile squares on roadsys.GROUND = plan_elev (DEM + lids, _ground_state in the key)"),
     "cellfacts": ("none", "per-cell road specs and level ranges from map data + lidar answers; no heights"),
+    "shields": ("none", "route candidates use road topology and route membership only, before post heights are assigned"),
     "paint": ("none", "2D photo paint parts from the cells' map data (roads, lots, urban, widths); no heights"),
     "sunfit": ("none", "shade fit: its key digests the raw DEM nodes it reads (dem.sample), not the airport ground"),
 }
@@ -2069,6 +2070,7 @@ STORE_SITES = {
     ('plancache.py', 'PlanCache.store', 'revisit.store', 'plans'),
     ('roads.py', '_facts_key', 'revisit.format_key', 'cellfacts'),
     ('roads.py', '_facts_store', 'revisit.store', 'cellfacts'),
+    ('streamedroutes.py', 'Source._prepared', 'revisit.store', 'shields'),
     ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.format_key', 'cellfacts'),
     ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.store', 'cellfacts'),
     ('roadz.py', 'RoadZ._measured', 'revisit.store', 'cellfacts'),

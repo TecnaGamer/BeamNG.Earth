@@ -14,7 +14,7 @@ use serde_json::{
 const MAX_OFFSET: f64 = 21000.;
 const PAUSE_DISTANCE: f64 = 20000.;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Plan {
     pub request_id: Value,
     pub lat: f64,

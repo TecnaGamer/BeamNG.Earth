@@ -49,7 +49,24 @@ def record_facts(run, md, inputs):
     import roadlayercache
     import roads
     import roadwidth
+    import cip
+    import mapdata
     original = roads._facts_store
+    read_arrays = cip.layer_arrays
+    sources = {}
+
+    def capture(reader, key, name, *args, **kwargs):
+        arrays = read_arrays(reader, key, name, *args, **kwargs)
+        if (reader is md.cip and name == md.layer_name("roads") and arrays is not None
+                and md._good(key, "roads", arrays)):
+            n, rail = mapdata.road_inputs(arrays)
+            if n:
+                stamp = f"cip {reader.build} {key}"
+                raw = {k: v for k, v in arrays.items() if k not in ("en.local", "provenance")}
+                h = dict(stamp=stamp, count=n, rail=rail, provenance=json.loads(str(arrays["provenance"])))
+                sources[stamp] = h, mapdata._nbytes(raw), set(raw)
+        return arrays
+
     prepare = roadlayercache._prepare
     polygon = roadwidth.polygon_walls
     folder = run / "cip-facts"
@@ -82,6 +99,11 @@ def record_facts(run, md, inputs):
         if result and stamp.startswith("cip ") and all(s.startswith("cip ") for _, s in ctx):
             cell = mapcells.parse(stamp.split()[-1])
             if cipfacts.allowed(cell):
+                if stamp in sources:
+                    h, size, names = sources[stamp]
+                    size += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in names)
+                    save(cell, "source", cipfacts.source_key(stamp),
+                         json.dumps(dict(h, bytes=size), sort_keys=True, separators=(",", ":")).encode())
                 _, _, table, raw, meta = result
                 head = json.dumps(dict(arrays=table, size=len(raw), meta=meta)).encode("utf-8")
                 save(cell, "layer", cipfacts.layer_key(want), cipfacts.SIZE.pack(len(head)) + head + raw)
@@ -90,13 +112,34 @@ def record_facts(run, md, inputs):
     with ExitStack() as stack:
         stack.enter_context(patch.object(roads, "_facts_store", store))
         if inputs:
+            stack.enter_context(patch.object(cip, "layer_arrays", capture))
             stack.enter_context(patch.object(roadwidth, "polygon_walls", walls))
             stack.enter_context(patch.object(roadlayercache, "_prepare", layer))
-        yield
+        yield save
+
+
+def profile(args):
+    """Early release/setting check only. Each reader still checks its own source keys."""
+    import plancache
+    import revisit
+    return dict(build=args.build, map_release=args.map_release, elevation_release=args.release,
+                plans=revisit.format_marker("plans", plancache.plans_format()), code=revisit.code_key())
 
 
 def prepare(args):
     configure(args)
+    if getattr(args, "check_manifest", None) is not None:
+        with args.check_manifest.open(encoding="utf-8") as f:
+            expected = json.load(f).get("profile")
+        if not isinstance(expected, dict):
+            raise ValueError("manifest lacks a preparation profile")
+        current = profile(args)
+        mismatch = [k for k in current if expected.get(k) != current[k]]
+        if mismatch:
+            raise ValueError(f"regional profile mismatch: {', '.join(mismatch)}")
+        return dict(profile=current, matches=True)
+    if args.bbox is None:
+        raise ValueError("--bbox is required for preparation")
     import blockworker
     import mapcells
     import pagesdata
@@ -115,8 +158,38 @@ def prepare(args):
     state = blockworker._s
     if state.dem.cdn_release != args.release:
         raise ValueError("worker and requested elevation releases differ")
-    with record_facts(run, state.md, args.road_inputs):
-        return generate(args, state, run, cells)
+    with record_facts(run, state.md, args.road_inputs) as save:
+        result = generate(args, state, run, cells)
+        if getattr(args, "shield_bbox", None) is not None:
+            result["shields"] = prepare_shields(state.md, args.shield_bbox, save)
+            result["facts"] = len(list((run / "cip-facts").glob("*.bin")))
+    result["profile"] = profile(args)
+    (run / "cip-profile.json").write_text(json.dumps(result["profile"], sort_keys=True), encoding="utf-8")
+    return result
+
+
+def prepare_shields(md, bbox, save):
+    """Prepare source cells only. The exporter must include competitors
+    outside the driving area, so the caller specifies their own margin."""
+    import mapcells
+    import streamedroutes
+    if len(bbox) != 4:
+        raise ValueError("expected S,W,N,E for --shield-bbox")
+    cells = mapcells.cells_for_bbox(*bbox, max_cells=4096)
+    source = streamedroutes.Source(md)
+    snapshot = source.relations.prepare(download=False)
+    if snapshot.degraded or snapshot.index is None or not snapshot.index.ready:
+        raise ValueError("a locally pinned, verified route membership index is required")
+    done = set()
+
+    def record(key, kind, identity, data):
+        save(key, kind, identity, data)
+        done.add(key)
+
+    for key in cells:
+        source._prepared(key, snapshot.index, export=record)
+    return dict(digest=snapshot.digest, requested=len(cells), prepared=len(done),
+                missing=[str(k) for k in cells if k not in done])
 
 
 def generate(args, state, run, cells):
@@ -168,7 +241,11 @@ if __name__ == "__main__":
     parser.add_argument("--map-release", required=True)
     parser.add_argument("--build", required=True)
     parser.add_argument("--release", required=True, help="pinned Mapterhorn release")
-    parser.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), required=True, help="S,W,N,E")
+    parser.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), help="S,W,N,E")
+    parser.add_argument("--check-manifest", type=Path,
+                        help="check the intended build and settings against this local manifest without preparing")
+    parser.add_argument("--shield-bbox", type=lambda s: tuple(map(float, s.split(","))),
+                        help="also prepare US route shield candidates over S,W,N,E with a pinned local index")
     parser.add_argument("--road-inputs", action="store_true",
                         help="also capture newly built joined roads and building walls (use a fresh seed)")
     parser.add_argument("--elevation-zoom", type=int, choices=range(6, 17), action="append", default=[],
