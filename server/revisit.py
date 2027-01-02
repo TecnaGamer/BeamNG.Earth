@@ -1720,7 +1720,7 @@ def compact(cache_dir, before=None):
 # finished far tile, farfin: its texture and road mask linked beside it)
 SIDE_KINDS = frozenset({"far", "fartex", "basephoto", "farfin"})
 SIDE_NAMES = ("tex.dds", "mask.dds", "photo", "base.dds")
-SIDE_SUFFIXES = tuple("." + n for n in SIDE_NAMES)
+SIDE_SUFFIXES = tuple("." + n for n in SIDE_NAMES) + (".roadasset",)
 
 
 class Side:
@@ -1780,10 +1780,14 @@ def place(blob, dst):
 _HEAD = struct.Struct("<I")
 
 
-def _encode(inside, side, extra):
+def _encode(inside, side, extra, assets=None):
     """A record's bytes: the JSON (names, sizes, side files, extra) and the blobs one after the other."""
-    meta = json.dumps({"names": list(inside), "sizes": [len(b) for b in inside.values()], "side": side,
-                       "extra": extra}).encode("utf-8")
+    header = {"names": list(inside), "sizes": [len(b) for b in inside.values()], "side": side, "extra": extra}
+    if assets:
+        # Older readers check for these original side names. Only numbered
+        # .roadasset files exist, so they treat this record as a cache miss.
+        header["assets"] = assets
+    meta = json.dumps(header).encode("utf-8")
     return b"".join([_HEAD.pack(len(meta)), meta, *inside.values()])
 
 
@@ -1846,7 +1850,7 @@ def _write_sides(path, kind, blobs, put):
 UNTIL_KEY = "_until"         # (an item's extra: the time it is kept until, store's until)
 
 
-def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=None):
+def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=None, *, sources=None):
     """Keep an item under key k: blobs {name: bytes, or Side(path): a file linked in}, extra JSON data; where (where()):
     the place it stands, for the map's cache view (a sidecar line; code: its code value there, format_marker's for a
     format-keyed item, else code_key); until (unix s): kept only until then (Build.kept_until: built on an answer that
@@ -1861,9 +1865,17 @@ def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=No
     try:
         if kind in SIDE_KINDS and any(n in blobs for n in SIDE_NAMES):
             os.makedirs(os.path.dirname(path), exist_ok=True)
+        assets = None
+        if sources and kind in ("roadsg", "rskin"):
+            import roadassets
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            assets = roadassets.keep(path, blobs, sources)
+
         def put(side):
+            if assets:
+                side = list(assets)
             inside = {n: (b.read() if isinstance(b, Side) else b) for n, b in blobs.items() if n not in side}
-            revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra))
+            revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra, assets))
         _write_sides(path, kind, blobs, put)
         if where is not None:
             _note(cache_dir, kind, k, where, code)
@@ -1990,6 +2002,9 @@ def _with_sides(path, blobs, meta):
     extra = meta.get("extra")
     if isinstance(extra, dict) and extra.get(UNTIL_KEY) is not None and time.time() >= float(extra[UNTIL_KEY]):
         return None             # (built on an answer that has expired since: built again)
+    if "assets" in meta:
+        import roadassets
+        return (blobs, extra) if roadassets.restore(path, blobs, meta) else None
     side = meta.get("side") or ()
     for n in side:
         sp = _side(path, n)

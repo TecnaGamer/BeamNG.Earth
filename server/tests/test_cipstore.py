@@ -213,6 +213,20 @@ class LocalStore(unittest.TestCase):
         self.assertTrue(md.predownload(A, "water"))
         self.assertTrue(path.is_file())
 
+    def test_adaptive_direct_roads_do_not_expand_local_npz_into_a_mirror(self):
+        import numpy as np
+        md = mapdata.MapData(str(self.root / "cache"), fetcher=netfetch.Fetcher(offline=True), release=self.release)
+        self.addCleanup(md.close)
+        md.cip = self.r
+        path = md.path(A, "roads")
+        arrays = {"ids": np.arange(40), "provenance": np.array("{}")}
+        md._store(path, arrays)
+        with mock.patch.object(cip, "DIRECT", True), mock.patch.object(mapdata.staging, "ADAPTIVE", True):
+            with mock.patch.object(md, "_mirror_dir", side_effect=AssertionError("expanded raw roads")):
+                self.assertIs(md._mirrored(A, "roads", path, arrays), arrays)
+            self.assertTrue(Path(path).is_file())
+            self.assertFalse(Path(md._mirror_dir(path)).exists())
+
     def test_direct_rasters_keep_the_compressed_source(self):
         import numpy as np
         md = mapdata.MapData(str(self.root / "cache"), fetcher=netfetch.Fetcher(offline=True), release=self.release)

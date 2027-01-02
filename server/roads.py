@@ -20231,6 +20231,27 @@ class GeoTracker:
         for key, pending in self.skin_receipts.items():
             if pending in seen and key in self.skin_kept:
                 self.skin_receipts[key] = True
+                if staging.ADAPTIVE:
+                    self._yield_first_retry(key, pending)
+
+    def _yield_first_retry(self, key, token):
+        """While nearby roads are still absent, let those jobs go ahead
+        of an expensive first retry of a tile already installed by the mod."""
+        entry = self.__dict__.get("ident", {}).get(key)
+        if not entry or len(entry) != 5:
+            return
+        self.ident[key] = entry[:4]
+        expected, stock = entry[4]
+        if (token != expected or key in self.building or key not in self.sent
+                or key in (getattr(self, "deck_first", None) or ())
+                or self.retry.get(key) != stock or self.short_due.get(key) != stock
+                or stock <= time.monotonic() or self.car.issubset(self.sent)):
+            return
+        # Same deadline as the fourth ordinary retry, measured from
+        # completion, never from receipt. Deck guards can undo this wait.
+        due = stock - short_retry_s(1) + short_retry_s(4)
+        self.ident[key] = (entry[0], entry[1], stock, due)
+        self.retry[key] = self.short_due[key] = due
 
     def reskin(self, keys=None):
         """The skins' inputs changed, not the content (earthd Server.snow_roads_changed: the road skins' winter part):
@@ -20611,9 +20632,15 @@ class GeoTracker:
         count = prev[1] + 1 if prev is not None and prev[0] == me else 1
         ident = self.__dict__.setdefault("ident", {})
         ident[key] = (me, count, None, None)
-        # With an installation receipt the client already has this exact
-        # skin. Leave the first retry prompt for late inputs, then yield to
-        # unseen roads. A different result starts again at one.
+        # A fifth element is a pending offer for this delivery only. No
+        # change to either deadline before the matching acknowledgement.
+        if (staging.ADAPTIVE and plain and content and skin_short and not res.get("exact_short")
+                and (res["content"][2] or {}).get("complete") is False
+                and self.shorts.get(key) == 1 and isinstance(self.skin_receipts.get(key), str)
+                and (res.get("time") or {}).get("content_cpu", 0.) >= SHORT_RETRY_S):
+            ident[key] += ((self.skin_receipts[key], short_wait[0]),)
+        # Only a second identical result with an installed skin qualifies
+        # for the maximum wait. A different result starts again at one.
         confirmed = (staging.ADAPTIVE and skin_short and self.skin_receipts.get(key) is True
                      and not res.get("exact_short"))
         if not plain or not (confirmed and count >= 2 or SHORT_CLIMB and count >= SHORT_CLIMB_N):
@@ -21168,7 +21195,7 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
                rail_mesh=None, garage_sound=(), wells=(), guardrail_rows=None, custom_entries=None, decals=True,
                bld_none=False, barrier_mesh=None, barrier_chunks=(), turbines=(), signs=None, towns=None,
                walk_ground=None, speed_traps=(), bus_col=None, cliff_mesh=None, boundary_meshes=None,
-               hedge_props=None):
+               hedge_props=None, capture=None):
     """Write a tile's chunks (atomically), its sidewalk mesh (walks: build_tile's runs, if any:
     `walks_<a>_<tx>_<ty>.cdae`, announced in the tile as "walk": {shape, pos}) and its road mesh
     (road_mesh: roadmesh.build's result: `road_<a>_<tx>_<ty>.cdae`, "road": {shape, pos}; the mod then
@@ -21183,6 +21210,15 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
     import sidewalks
     name = f"roads_{aid}_{tx}_{ty}.json"
     path = os.path.join(out_dir, name)
+
+    def write_part(writer, shape, *args, **kwargs):
+        # Only meshes that no other writer reads back (the deck, for
+        # example, must remain on disk for its collision partition).
+        if capture is None:
+            writer(os.path.join(out_dir, shape), *args, **kwargs)
+        else:
+            capture[shape] = writer(None, *args, **kwargs)
+
     # (from PR #41, Madderose) with a road mesh the mod makes no DecalRoads: their chunks were ~36 % of the file it
     # parses on its main thread
     data = {"v": VERSION, "chunks": [] if road_mesh is not None or not decals else
@@ -21314,12 +21350,12 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
         for k, mesh in enumerate(meshes[:BLD_PARTS_MAX]):   # under the engine's 16-bit index limit each
             what = "bld" if k == 0 else f"bld{k + 1}"
             shape = f"bld_{aid}_{tx}_{ty}.cdae" if k == 0 else f"bld_{aid}_{tx}_{ty}_{k + 1}.cdae"
-            buildings.write(os.path.join(out_dir, shape), mesh)
+            write_part(buildings.write, shape, mesh)
             data[what] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
             boxes[what] = bld[1]
         if len(bld) > 2 and bld[2] is not None:     # the lean physics-only mesh (the drawn ones then only render)
             shape = f"bldcol_{aid}_{tx}_{ty}.cdae"
-            buildings.write(os.path.join(out_dir, shape), bld[2], collision_only=True)
+            write_part(buildings.write, shape, bld[2], collision_only=True)
             data["bldcol"] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
             boxes["bldcol"] = bld[1]
     if boxes:
@@ -21332,7 +21368,7 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
         wm = furniture.wire_mesh(wires, (x0, y0, 0.0), catenary.wire_material, catenary.wire_solid)    # (copper / bronze / steel / dark by class)
         if wm is not None:
             shape = f"wire_{aid}_{tx}_{ty}.cdae"
-            cdae.write(os.path.join(out_dir, shape), wm[0], wm[1], uvs=wm[2], material=wm[3], tri_materials=wm[4],
+            write_part(cdae.write, shape, wm[0], wm[1], uvs=wm[2], material=wm[3], tri_materials=wm[4],
                        object_name="wires")
             data["wire"] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
     if props:                       # furniture.place's rows: Forest items (trees.lua), groups by index
@@ -21347,9 +21383,13 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
     if custom_entries:              # buildings.road_tile's 3dmr.eu models (ours), [{shape, pos}]
         data["b3dmr"] = custom_entries
 
+    text = json.dumps(data, separators=(",", ":"))
+    if capture is not None:
+        capture[name] = text
+        return f"{vfs_dir}/{name}", len(chunks)
     tmp = staging.tmp_for(path)
     with open(tmp, "w") as f:
-        f.write(json.dumps(data, separators=(",", ":")))    # json.dump to a file streams through the pure-Python encoder
+        f.write(text)
     staging.replace(tmp, path)
     return f"{vfs_dir}/{name}", len(chunks)
 

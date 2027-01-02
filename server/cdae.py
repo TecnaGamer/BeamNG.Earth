@@ -568,10 +568,12 @@ def _closed_lod(d, how):
 
 
 def write(path, positions, tris, close=True, open_tris=None, **kw):
-    """encode() to path atomically (tmp + rename: the engine never sees a partial file), every mesh closed into a solid
+    """Return encoded bytes for path=None, otherwise write atomically and return the size. Close each mesh into a solid
     (close: encode's; the user, 2026-11-07: every piece Earth builds a closed 3D object)."""
     import shells
     data = encode(positions, tris, close=close if shells.ON else False, open_tris=open_tris, **kw)
+    if path is None:     # private road output, published after comparing the final bytes
+        return data
     tmp = staging.tmp_for(path)
     with open(tmp, "wb") as f:
         f.write(data)

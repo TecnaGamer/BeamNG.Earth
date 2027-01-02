@@ -31,6 +31,70 @@ def ready_snapshot():
 
 
 class StreamedShieldsTest(unittest.TestCase):
+    def test_shield_candidates_roundtrip_and_respect_road_and_route_identities(self):
+        import cipfacts
+        import json
+        import staging
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(staging, 'ADAPTIVE', True), \
+                mock.patch.object(revisit, 'ON', True):
+            f = junction()
+            index = ready_snapshot().index
+            key = mapcells.cell_of(LAT, LON + 100. / M_LON)
+            def stamp(k):
+                return f"cip pinned {k}"
+            def layer(k, **kwargs):
+                g = junction()
+                g._bnge_cip_stamp = stamp(k)
+                return SimpleNamespace(layers={"roads": g})
+            md = SimpleNamespace(raw_dir=tmp, cache_dir=tmp, cell=mock.Mock(side_effect=layer),
+                                 cip=SimpleNamespace(build="pinned"), versions=lambda: {"lanes": 1},
+                                 roads_stamp=stamp)
+            make = lambda: streamedroutes.Source(md)
+            expected = streamedroutes.stations([(f, 0), (f, 1)], index)
+            self.assertTrue(expected)
+            self.assertEqual(make()._cell(key, index), expected)
+            md.cell.reset_mock()
+            self.assertEqual(make()._cell(key, index), expected)
+            md.cell.assert_not_called()
+            saved = []
+            make()._prepared(key, index, export=lambda *row: saved.append(row))
+            cell, kind, identity, data = saved.pop()
+            self.assertEqual((cell, kind), (key, "shields"))
+            self.assertEqual(streamedroutes._decode(data, key), expected)
+            with mock.patch.object(cipfacts, 'read', return_value=data), \
+                    mock.patch.object(revisit, 'load', side_effect=AssertionError('unexpected fallback')):
+                self.assertEqual(make()._cell(key, index), expected)
+            for broken in (b"{}", b"truncated", b"[{}]", json.dumps([dict(expected[0], lon=180)]).encode()):
+                with mock.patch.object(cipfacts, 'read', return_value=broken):
+                    self.assertEqual(make()._cell(key, index), expected)
+            index.digest = "other"
+            self.assertNotEqual(identity, streamedroutes._identity(md, key, index))
+            index.digest = "test"
+            md.versions = lambda: {"lanes": 2}
+            self.assertNotEqual(identity, streamedroutes._identity(md, key, index))
+            other = str(next(iter(key.neighbours())))
+            md.roads_stamp = lambda k: "changed" if k == other else stamp(k)
+            self.assertIsNone(streamedroutes._identity(md, key, index))
+            md.roads_stamp = stamp
+            md.cell.side_effect = lambda *a, **kw: SimpleNamespace(layers={"roads": junction()})
+            make()._prepared(key, index, export=lambda *row: saved.append(row))
+            self.assertFalse(saved)
+
+    def test_overlapping_shield_searches_do_not_evict_their_own_cells(self):
+        import staging
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(staging, 'ADAPTIVE', True):
+            source = streamedroutes.Source(SimpleNamespace(raw_dir=tmp))
+            index = ready_snapshot().index
+            with mock.patch.object(source, '_prepared', return_value=([], True)) as build:
+                for _ in range(2):
+                    for i in range(42):
+                        source._cell(i, index)
+                self.assertEqual(build.call_count, 42)
+                for i in range(42, 101):
+                    source._cell(i, index)
+                self.assertEqual(len(source.cache), 96)
+                self.assertNotIn(0, source.cache)
+
     def test_neighbor_candidate_wins_across_source_cell_and_tile_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
             key=mapcells.cell_of(LAT,LON)
