@@ -176,28 +176,38 @@ def write_counts(usage, drive):
     return stats
 
 
-def missing_elevation(path):
-    """Distinct XYZs needed to repair a test fixture. Counts are log
-    mentions, including retries, not counts of failed network requests."""
+def _coverage_gaps(path):
+    """Logged misses can include retries. An archive miss may have a working fallback."""
     pattern = re.compile(r"(?:DemUnavailable.*?DEM tile |offline elevation input )(\d{1,2})/(\d{1,8})/(\d{1,8})(?=:|$)")
+    outside = re.compile(r"cip 14/\d+/\d+: Unavailable: (14)/(\d{1,5})/(\d{1,5}): outside the build's coverage")
     missing = collections.Counter()
+    uncovered = collections.Counter()
     try:
         with open(os.path.join(path, "server.log"), encoding="utf-8", errors="replace") as f:
             for line in f:
-                match = pattern.search(line)
+                if "outside the build's coverage" in line:
+                    match, counts = outside.search(line), uncovered
+                else:
+                    match, counts = pattern.search(line), missing
                 if match:
                     z, x, y = map(int, match.groups())
                     if z <= 24 and max(x, y) < (1 << z):
-                        missing[f"{z}/{x}/{y}"] += 1
+                        counts[f"{z}/{x}/{y}"] += 1
     except OSError:
         pass
-    return dict(missing.most_common())
+    return dict(missing.most_common()), dict(uncovered.most_common())
+
+
+def missing_elevation(path):
+    return _coverage_gaps(path)[0]
 
 
 def server(cap):
     """The server's side: CPU, memory, its jobs by kind, waits and downloads (usage.jsonl, jobtrace/)."""
     out = {}
-    missing = missing_elevation(cap.path)
+    missing, uncovered = _coverage_gaps(cap.path)
+    if uncovered:
+        out["outside_cip"] = uncovered
     if missing:
         out["missing_elevation"] = missing
     usage = _lines(os.path.join(cap.path, "usage.jsonl"))
@@ -248,6 +258,14 @@ def server(cap):
     if plans:
         out["plans"] = {"made": len(plans), "short": sum(not p.get("whole") for p in plans),
                         "slowest_s": _r(max(float(p.get("wall") or 0) for p in plans))}
+        cells = set()
+        for plan in plans:
+            if not plan.get("whole") and isinstance(plan.get("cell"), str):
+                cell = plan["cell"].replace("_", "/")
+                if re.fullmatch(r"14/\d{1,5}/\d{1,5}", cell) and max(map(int, cell.split("/")[1:])) < 1 << 14:
+                    cells.add(cell)
+        if cells:
+            out["plans"]["provisional_cells"] = sorted(cells)
         built = [p for p in plans if p.get("mine")]
         if built and all(p.get("cpu") is not None for p in built):
             out["plans"]["builder_cpu_s"] = _r(sum(float(p["cpu"]) for p in built))
@@ -337,6 +355,11 @@ def text(r):
         missing = s["missing_elevation"]
         L.append(f"missing elevation: {len(missing)} tiles (log mentions including retries): "
                  + ", ".join(f"{k} ({n})" for k, n in list(missing.items())[:10]))
+    if s.get("outside_cip"):
+        L.append(f"Cells outside CIP coverage ({len(s['outside_cip'])})  " + ", ".join(list(s["outside_cip"])[:10]))
+    provisional = s.get("plans", {}).get("provisional_cells")
+    if provisional:
+        L.append("Provisional road cells  " + ", ".join(provisional[:10]))
     if s.get("jobs"):
         L.append(f"{'job':<22}{'n':>5}{'median':>8}{'p95':>8}{'wall s':>9}{'cpu s':>8}{'plan wait':>10}")
         for k, v in list(s["jobs"].items())[:10]:
@@ -456,7 +479,7 @@ def compare(a, b, scenes=None):
         {"duration_s": cap.meta.get("seconds"),
          "drive": {k: cap.meta.get("drive", {}).get(k) for k in ("heading", "speed", "seconds")},
          "tiles": {k: row["tiles"] for k, row in loaded.items()},
-         **{k: s[k] for k in ("writes", "motion", "plans") if k in s}}
+         **{k: s[k] for k in ("writes", "motion", "plans", "outside_cip") if k in s}}
         for cap, s, loaded in zip((a, b), servers, (la_, lb_))]
     return out
 

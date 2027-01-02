@@ -919,6 +919,15 @@ Start with a dedicated, clean pre-generation cache on this machine. Run an offli
 * Before drawing a new block, its terrain worker checks nearby forecourts against the same complete content key the road worker uses. The digest covers the tile ID, key and compressed data. Input size, ring counts, coordinates and location are bounded. Disabled gas stations, stale anchors, incompatible sources and corrupt records leave normal delivery in charge. A first build containing the paint does not mark itself for a second build. Other affected blocks still receive refreshes.
 * The local export saves repeated work for an area prepared in advance. A completely new location still pays to solve bridge chains, grade terrain and generate meshes. Include pre-generation and installation costs separately when deciding which regions to prepare. Nothing uploads or downloads these files automatically.
 
+### Fill road plan gaps outside the terrain box
+
+Inspect the WorldLab report for the completed drive. The JSON comparison includes two separate kinds of evidence for each drive.
+
+* `performance[].outside_cip` lists XYZ cells the server logged as outside its CIP archive. Counts include repeated mentions. A fallback can still supply these inputs. Inspect the archive coverage and restore the missing source cells from the pinned build before preparing plans again.
+* `performance[].plans.provisional_cells` lists distinct road plans that workers reported as incomplete. The planner reads beyond the road cell, so these keys can differ from the missing inputs. A later retry may have completed the work. Missing logs or traces cannot establish full coverage.
+
+To prepare extra plans, pass the same `--road-cell` arguments to `prepare_cip_region.py`, its optional `--ranges-only` pass and `build_cip_region.py`. Keep the original `--bbox` to preserve the anchor and the requested elevation grids. For example, the Lower Manhattan drive needed `--road-cell 14/4825/6159 --road-cell 14/4825/6160`. Duplicate cells count once. With `--require-complete`, a missing plan for either cell prevents publication of the local bundle. Only the completed, verified packs belong in an incremental update.
+
 ### Check a route before installing local roads
 
 Record the first drive and the return in WorldLab with the same build, map snapshot and settings. Stop the prebuild server. Select the union of the roads delivered on both drives with this command.

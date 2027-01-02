@@ -143,14 +143,12 @@ def prepare(args):
     if args.bbox is None:
         raise ValueError("--bbox is required for preparation")
     import blockworker
-    import mapcells
+    import build_cip_plans
     import pagesdata
     import plancache
     if len(args.bbox) != 4:
         raise ValueError("expected S,W,N,E")
-    cells = mapcells.cells_for_bbox(*args.bbox, max_cells=4096)
-    if not cells:
-        raise ValueError("empty region")
+    cells = build_cip_plans.road_cells(args.bbox, getattr(args, "road_cell", ()))
     ranges = None
     if getattr(args, "ranges_only", False):
         if args.road_inputs or args.elevation_zoom or getattr(args, "shield_bbox", None) is not None:
@@ -278,6 +276,8 @@ if __name__ == "__main__":
     parser.add_argument("--build", required=True)
     parser.add_argument("--release", required=True, help="pinned Mapterhorn release")
     parser.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), help="S,W,N,E")
+    parser.add_argument("--road-cell", action="append", default=[], metavar="Z/X/Y",
+                        help="also request a specific road plan outside the elevation box (repeatable)")
     parser.add_argument("--check-manifest", type=Path,
                         help="check the intended build and settings against this local manifest without preparing")
     parser.add_argument("--shield-bbox", type=lambda s: tuple(map(float, s.split(","))),

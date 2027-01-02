@@ -264,12 +264,14 @@ def add_extras(result, stage, extras):
 
 
 def build(runs, output, release, *, level=5, bbox=None, require_complete=False, zooms=(), ground_filter=None,
-          elevation_bbox=None, road_input_bbox=None, elevation_replay=None, extras=None):
+          elevation_bbox=None, road_input_bbox=None, elevation_replay=None, extras=None, road_cells=()):
     """Stage the whole bundle. A failed verification leaves no published bundle."""
     if output.exists():
         raise FileExistsError(output)
     if bbox is not None and len(bbox) != 4:
         raise ValueError("expected S,W,N,E")
+    if road_cells and not bbox:
+        raise ValueError("--road-cell needs --bbox")
     if require_complete and not bbox:
         raise ValueError("--require-complete needs --bbox")
     if not runs or any(r.parent.name != "plans" for r in runs):
@@ -288,7 +290,7 @@ def build(runs, output, release, *, level=5, bbox=None, require_complete=False, 
                 item["sha256"] = hashlib.sha256(data).hexdigest()
         complete = {r["cell"] for r in plans["ranges"].values()}
         attempted = {f.stem for run in runs for f in run.glob("*/*/*/*.npz")}
-        wanted = ({"%d_%d_%d" % tuple(k) for k in mapcells.cells_for_bbox(*bbox, max_cells=200000)}
+        wanted = ({"%d_%d_%d" % tuple(k) for k in build_cip_plans.road_cells(bbox, road_cells, limit=200000)}
                   if bbox else attempted)
         missing = sorted(wanted - complete)
         if require_complete and (missing or not wanted):
@@ -323,6 +325,8 @@ if __name__ == "__main__":
     ap.add_argument("--release", required=True, help="pinned Mapterhorn release")
     ap.add_argument("--level", type=int, choices=range(1, 20), default=5)
     ap.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), help="road coverage S,W,N,E")
+    ap.add_argument("--road-cell", action="append", default=[], metavar="Z/X/Y",
+                    help="also check this road cell in the coverage report (repeatable)")
     ap.add_argument("--elevation-bbox", type=lambda s: tuple(map(float, s.split(","))),
                     help="export only elevation tiles intersecting S,W,N,E (include a margin for neighbouring inputs)")
     ap.add_argument("--elevation-replay", type=Path,
@@ -339,7 +343,7 @@ if __name__ == "__main__":
                    bbox=args.bbox, require_complete=args.require_complete,
                    zooms=args.elevation_zoom, ground_filter=args.ground_filter,
                    elevation_bbox=args.elevation_bbox, road_input_bbox=args.road_input_bbox,
-                   elevation_replay=args.elevation_replay, extras=args.extras)
+                   elevation_replay=args.elevation_replay, extras=args.extras, road_cells=args.road_cell)
     for part in ("plans", "elevation"):
         result[part].pop("ranges")
     for part in ("facts", "forecourts", "water"):

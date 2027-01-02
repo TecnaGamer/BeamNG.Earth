@@ -1486,6 +1486,26 @@ class ReportTest(Base):
                 f.write("INFO earthd.dem: offline elevation input 16/14890/25065\n")
             self.assertEqual(report.missing_elevation(tmp), {"5/12/3": 2, "16/14890/25065": 1})
 
+    def test_separate_archive_misses_from_provisional_road_plans(self):
+        cap = self.sound("coverage").done()
+        folder = Path(cap.path)
+        message = "earthd.cip: cip {0}: Unavailable: {0}: outside the build's coverage: from the sources\n"
+        (folder / "server.log").write_text(message.format("14/4830/6155") * 2 +
+                                           message.format("14/16384/0") + message.format("13/2/4"))
+        trace = folder / "jobtrace"
+        trace.mkdir(exist_ok=True)
+        rows = [dict(ev="plan", whole=whole, cell=cell) for cell, whole in
+                [("14_4825_6160", False), ("14/4825/6160", False), ("14_4823_6159", True),
+                 ("14_16384_1", False), ("invalid", False)]]
+        (trace / "jt-test.jsonl").write_text("\n".join(map(json.dumps, rows)))
+        result = report.build(cap)
+        server = result["server"]
+        self.assertEqual(server["outside_cip"], {"14/4830/6155": 2})
+        self.assertNotIn("missing_elevation", server)
+        self.assertEqual(server["plans"]["provisional_cells"], ["14/4825/6160"])
+        self.assertIn("Provisional road cells  14/4825/6160", report.text(result))
+        self.assertIn("Cells outside CIP coverage (1)", report.text(result))
+
     def test_ground_materials_use_names_and_skip_holes(self):
         a = SimpleNamespace(ground=np.array([[0, 1, 255, 0]], np.uint8), materials=["grass", "dirt"])
         b = SimpleNamespace(ground=np.array([[1, 0, 0, 0]], np.uint8), materials=["dirt", "grass"])

@@ -26,6 +26,24 @@ import mapcells
 import plancache
 
 
+def road_cells(bbox, extra, *, limit=4096):
+    """Keep the original anchor and elevation footprint when filling gaps from a drive."""
+    cells = list(mapcells.cells_for_bbox(*bbox, max_cells=limit))
+    if not cells:
+        raise ValueError("empty region")
+    seen = set(cells)
+    for text in extra:
+        key = mapcells.parse(text)
+        if key.z != cells[0].z:
+            raise ValueError(f"road cell must be at zoom {cells[0].z}")
+        if key not in seen:
+            if len(cells) >= limit:
+                raise ValueError("too many road cells")
+            seen.add(key)
+            cells.append(key)
+    return cells
+
+
 def candidate(path):
     marker = path.with_suffix(".npz.complete")
     if not marker.is_file() or path.with_suffix(".npz.short").exists():

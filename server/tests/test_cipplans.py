@@ -269,6 +269,28 @@ class InstructionsTest(unittest.TestCase):
             build_cip_region.build([self.run], folder, src.cdn_release)
         self.assertFalse(folder.exists())
 
+    def test_extra_road_cells_keep_anchor_and_grid_coverage_separate(self):
+        import mapcells
+        src, _, _ = self.mirror()
+        folder = self.source.parent / "expanded"
+        lat, lon = mapcells.CellKey(*KEY).center()
+        bbox = lat, lon, lat + .00001, lon + .00001
+        extra = ["14/4001/6000", "14_4001_6000", "14/4000/6000"]
+        self.assertEqual(build_cip_plans.road_cells(bbox, extra), [KEY, (14, 4001, 6000)])
+        with self.assertRaisesRegex(ValueError, "zoom"):
+            build_cip_plans.road_cells(bbox, ["15/4000/6000"])
+        with self.assertRaisesRegex(ValueError, "too many"):
+            build_cip_plans.road_cells(bbox, extra, limit=1)
+        with self.assertRaisesRegex(ValueError, "road coverage incomplete"):
+            build_cip_region.build([self.run], folder, src.cdn_release, bbox=bbox,
+                                   require_complete=True, road_cells=extra)
+        self.assertFalse(folder.exists())
+        result = build_cip_region.build([self.run], folder, src.cdn_release, bbox=bbox,
+                                        road_cells=extra, zooms=[14], ground_filter=1)
+        self.assertEqual(result["coverage"]["requested"], 2)
+        self.assertEqual(result["coverage"]["missing"], ["14_4001_6000"])
+        self.assertEqual(result["coverage"]["elevation"]["zooms"]["14"]["requested"], 1)
+
     def test_grid_coverage_requires_exact_zoom_and_ground_filter(self):
         import mapcells
         src, _, _ = self.mirror()
