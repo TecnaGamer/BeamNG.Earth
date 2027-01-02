@@ -926,6 +926,37 @@ def lower_priority(nice, worker=False):
     return fast.allocator_api().worker_lower(sys.platform, nice, worker)
 
 
+FULL_SPEED_ENV = "BNGE_FULL_SPEED"      # 1: ask for it; else Windows decides, as before
+
+
+def full_speed():
+    """Ask Windows not to apply execution speed throttling to this process (SetProcessInformation,
+    ProcessPowerThrottling). Windows picks a quality of service by itself for a process that has not said what it
+    wants; the lower ones may mean a slower clock and the slow cores of a CPU with two kinds. On an i7-12700 the
+    server's processes mostly ran on the slow cores of their own CPU set while its fast ones were free (2026-12-31).
+    The server and each worker of its pools ask for themselves (earthd.run, pools._named_init). The priority class and
+    the CPU split stay as they are. Off unless BNGE_FULL_SPEED=1: what it costs the game's frames is not measured yet.
+    What happened, for the log; None: not Windows, or off. Never raises."""
+    if sys.platform != "win32" or os.environ.get(FULL_SPEED_ENV, "").strip().lower() not in ("1", "on", "yes", "true"):
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Throttling(ctypes.Structure):     # PROCESS_POWER_THROTTLING_STATE
+            _fields_ = [(n, ctypes.c_uint32) for n in ("Version", "ControlMask", "StateMask")]
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.GetCurrentProcess.restype = wintypes.HANDLE
+        k.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k.SetProcessInformation.restype = wintypes.BOOL
+        t = Throttling(1, 1, 0)         # (version 1; execution speed: ours to say; not throttled)
+        if k.SetProcessInformation(k.GetCurrentProcess(), 4, ctypes.byref(t), ctypes.sizeof(t)):    # ProcessPowerThrottling
+            return "not throttled"
+        return f"refused (error {ctypes.get_last_error()})"
+    except Exception as e:      # (a pool whose initializer raises is broken: never for this)
+        return f"not available ({e})"
+
+
 # The server's event loop answers every message the game sends (a pose, a block request). In the "below normal" class
 # its thread waited for the interpreter lock like the ~20 busy others of the process: at 200 mph on a first visit (A13,
 # 2 server cores, Windows; 2026-11-04) it lagged 0.5-1 s in the median and up to 15 s (GitHub #725). One step above

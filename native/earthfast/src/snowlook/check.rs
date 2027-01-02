@@ -1404,7 +1404,7 @@ mod tests {
 
     #[test]
     fn selftest_is_the_same_everywhere() {
-        // (the lakes without woods in them as they were before those were told from the ice)
+        // (the lakes drawn without the ground's heights: no woods told from the ice)
         assert_eq!(selftest(1, 8, 96, params()), LAKES);
         let h = both(1, 8, 96, params());
         assert_eq!(h, both(1, 8, 96, params()));
@@ -1413,7 +1413,7 @@ mod tests {
         assert_eq!(h, GOLDEN, "the lakes' drawing changed (or this platform draws it differently)");
     }
 
-    const LAKES: u64 = 16349108563132324595;
+    const LAKES: u64 = 16290064542936486809;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 2435466772393123087;
+    const GOLDEN: u64 = 9728725356387834082;
 }
