@@ -217,6 +217,49 @@ class DeckHideTest(unittest.TestCase):
         self.assertIsNone(faces, "no road-system decks from a provisional read")
         self.assertFalse(decks["inside|0"].get("rs_hide") or decks["outside|0"].get("rs_hide"))
 
+    def test_a_tile_knows_the_bridges_of_the_cell_beyond_its_edge(self):
+        """Two bridges meet at a node past the tile's edge, one wholly in the next map cell. Both tiles give the road
+        system the same deck lines, whatever cells each was handed: it decides at the node from all of them. What stands
+        in for a face of no feature comes from the tile's own bridges."""
+        x0, _y0, x1, _y1 = self.box
+        w = x1 - x0
+        own, beyond, empty = (SimpleNamespace(name=n) for n in ("own", "beyond", "empty"))
+        spec = roads.Spec(8., "paved", True, "primary", False)
+        lines = {"own": ("m|0", [[x1 - 50., self.mid], [x1 + 8., self.mid]]),
+                 "beyond": ("a|0", [[x1 + 8., self.mid], [x1 + 14., self.mid]])}
+
+        def parts(cells, pbox, **kw):
+            named = [c.name for c in cells if c is not None]
+            return [(lines[n][0], spec, np.array(lines[n][1]), np.full(2, self.z), 0.) for n in dict.fromkeys(named)
+                    if n in lines]
+
+        def run(box, cells, features=None):
+            seen = {}
+
+            def read(frame, cell_fn, _box, style, tile_box=None, features=None, layers=None):
+                layers.update(k1=own, k2=beyond, k3=empty)
+                return None, [], ["k1", "k2", "k3"], set()
+
+            def kernel(segs, quad, ground, got, cut, boxes, **kw):
+                seen["lines"] = sorted((f, np.asarray(p).round(3).tolist()) for f, p in got)
+                v, t = _pair(box[0] + 5., box[0] + 9., self.mid - 4., self.mid + 4., self.z)
+                none = np.zeros((0, 3))
+                return (v, t, np.zeros(2, np.int64), np.array([0, -1], np.int64), np.zeros(2), [lines["own"][0][0]], [],
+                        none, none.astype(np.int64), np.zeros(0, np.int64), [], "{}")
+            bridges = SimpleNamespace(cell_fn=lambda k: None, _ground=lambda xy: np.full(len(xy), 10.), parts=parts,
+                                      depth_of=lambda fid: {"m|0": 1.25, "a|0": 3.5}[fid])
+            with patch.object(roadsys, "_deck_read", read), patch.object(fast._ef, "roadsys_decks", kernel, create=True):
+                seen["got"] = roadsys._deck_faces(FRAME, box, bridges, cells, "US", None)
+            return seen
+        west = run(self.box, [own, empty, None])
+        east = run((x0 + w, self.box[1], x1 + w, self.box[3]), [own, beyond])
+        self.assertEqual([f for f, _p in west["lines"]], ["a", "m"])
+        self.assertEqual(west["lines"], east["lines"])
+        depths = {round(float(d), 3) for ch in west["got"][0] if ch.get("tri") for d in np.ravel(ch.get("deck_depth", []))}
+        self.assertEqual(depths, {1.25}, "the next cell's deeper bridge does not stand in for a face of this tile")
+        # (no bridge of its own: nothing read, as before)
+        self.assertNotIn("lines", run(self.box, [empty]))
+
     def _skew_build(self, short):
         """build_tile with skews ENABLED (Preview's): the kernel's skew_query reads the cells round the tile through
         the real tile_skews / _ends_from; short: those layers' reads fault (_road_layer: _bnge_fallback copies)."""

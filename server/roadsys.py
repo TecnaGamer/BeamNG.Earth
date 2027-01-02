@@ -2904,6 +2904,14 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         if not got:
             raw_out["raw"] = None
             return None
+    else:
+        # (the tile's own cells hold no bridge that lies wholly in the next one: the tile over there brought two that go
+        # on into each other to one height at their node, this one its half down to the ground, a step at the border)
+        own = {feature(g[0]) for g in got}
+        have = {id(f) for f in cells}
+        more = [layers[k] for k in keys if layers.get(k) is not None and id(layers[k]) not in have]
+        if more:
+            got = profiles(list(cells) + more)
     lines = [(feature(fid), np.ascontiguousarray(np.c_[xy[:, :2], z], np.float64)) for fid, _sp, xy, z in got]
     skew_inputs = [] if raw_out is not None else None
     skews = []         # (the skewed ends the build matched: the ground roads' ends are cut along them too)
@@ -2994,7 +3002,9 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     K, F, D = np.asarray(K, np.int64), np.asarray(F, np.int64), np.asarray(D, np.float64)
     box_poly = np.asarray(quad, np.float64)
     uv_all = np.column_stack((V[:, 0] / roadmesh.DECK_TOP_TILE_M, V[:, 1]))
-    default_depth = max(depth_of.values()) if depth_of else roads.DECK_FULL_DEPTH
+    # (what stands in for a face of no feature: from the tile's own bridges, not the next cell's)
+    mine = sorted(f for f in spec_of if end_box is not None or f in own)
+    default_depth = max(depth_of[f] for f in mine) if depth_of else roads.DECK_FULL_DEPTH
     out = []
     groups = {}
     drawn = set()       # (tq335: the feature indices owning a surviving clipped top triangle: covered from these)
@@ -3002,7 +3012,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         f = feats[F[i]] if F[i] >= 0 else None
         sp = spec_of.get(f) if f is not None else None
         if sp is None:
-            sp = spec_of[min(spec_of)]
+            sp = spec_of[mine[0]]
         depth = depth_of.get(f, 0.0) if f is not None else 0.0
         if not depth > 0.0:
             depth = float(D[i]) if D[i] > 0 else default_depth
