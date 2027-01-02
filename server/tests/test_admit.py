@@ -59,8 +59,9 @@ GOLDEN_STANDIN = "9ecc3310c85609b4ee666ff2b33e30d3496ad566943d0c0222c44b93eab733
 # e535bb3a02f8a2441de011ccc3e14b0f9badca73; FACTS_FORMAT 64 (a ramp's mapped width far over its lanes not taken) to
 # 1409fd46c3d15506ebccdcc1018748a1892822c7; FACTS_FORMAT 67 (PRs #1799 and #1595 with it) to
 # 2022cd1d42b3a2d732b6ecded08383300d70de88; FACTS_FORMAT 68 (a tunnel's end where another goes on is no portal) to
-# 305c46198f5a719f6f800d95494e79de824bb693; FACTS_FORMAT 69 (a tunnel going on in another, asked from every cell's copy) to:
-GOLDEN_FACTS_KEY = "2719285fbac6d36184280ba8571950915b3d1e64"
+# 305c46198f5a719f6f800d95494e79de824bb693; FACTS_FORMAT 69 (a tunnel going on in another, asked from every cell's copy) to
+# 2719285fbac6d36184280ba8571950915b3d1e64; FACTS_FORMAT 70 (a bridge that ends over an underpass goes on past it) to:
+GOLDEN_FACTS_KEY = "e5ae581798492ec161169355fd25d02e4f78680c"
 
 
 def own_layer():
@@ -581,9 +582,9 @@ class Guards(Base):
                 self.assertNotEqual(hashlib.sha256(data).hexdigest(), GOLDEN_STANDIN)
 
     def test_golden_facts_key(self):
-        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 69, the switches), the
+        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 70, the switches), the
         same as dev's whatever the code key; the code key's closure holds admit.py."""
-        self.assertEqual(roads.FACTS_FORMAT, 69)
+        self.assertEqual(roads.FACTS_FORMAT, 70)
         old_sw, old_code = list(revisit._switches), list(revisit._code)
         try:
             revisit._switches[:] = ["s", "s"]

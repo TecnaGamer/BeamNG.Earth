@@ -194,6 +194,59 @@ class RoadSpecs(Base):
         self.assertEqual(got2, got)
 
 
+class RuleLayerSpecs(Base):
+    """A layer on its session's lidar rule (_lidar_rule) keeps its whole specs on itself, under the full memo key, and
+    nowhere else (central Berlin, 2027-01-02: made anew at every ask)."""
+
+    def ask(self, lay, producer=None, **kw):
+        n = [0]
+        with mock.patch.object(roads, "_road_specs", counted(producer or roads._road_specs, n)):
+            got = roads.road_specs(lay, **kw)
+        return got, n[0]
+
+    def rule_layer(self):
+        lay = own_layer()
+        lay.__dict__["_lidar_rule"] = True
+        return lay
+
+    def test_made_once_for_each_key(self):
+        lay, stored = self.rule_layer(), []
+        with mock.patch.object(roads, "_facts_store", spec_stores(stored)):
+            first, n1 = self.ask(lay)
+            again, n2 = self.ask(lay)
+            left, n3 = self.ask(lay, left_hand=True)
+            town, n4 = self.ask(lay, urban_fn=lambda la, lo: [True] * len(la))
+        self.assertEqual((n1, n2, n3, n4), (1, 0, 1, 1))
+        self.assertEqual(repr(first), repr(again))
+        self.assertEqual(repr(first), repr(self.ask(own_layer())[0]), "the rule layer's specs are a clean layer's")
+        self.assertNotEqual(repr(first), repr(town), "the fixture: the town's specs differ")
+        self.assertEqual(stored, [], "a rule layer's specs went to the stored facts")
+
+    def test_not_shared_with_another_copy(self):
+        self.ask(self.rule_layer())
+        self.assertEqual(mem_specs(), [])
+        self.assertEqual(self.ask(self.rule_layer())[1], 1)
+
+    def test_short_makings_are_not_kept(self):
+        def faulting(**kw):
+            def fn(*a, **k):
+                got = REAL(*a, **k)
+                revisit.fault(**kw)
+                return got
+            return fn
+        REAL = roads._road_specs
+        for name, producer in (("fault", faulting()), ("lidar", faulting(lidar=True)), ("ttl", ttl(REAL))):
+            with self.subTest(name):
+                lay = self.rule_layer()
+                self.ask(lay, producer)
+                self.assertEqual(self.ask(lay)[1], 1)
+
+    def test_towns_stay_unknown(self):
+        lay, urban = self.rule_layer(), lambda la, lo: [True] * len(la)
+        self.ask(lay, urban_fn=urban)
+        self.assertIsNone(roads.road_towns(lay, urban))
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

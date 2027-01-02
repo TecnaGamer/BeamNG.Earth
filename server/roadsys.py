@@ -109,9 +109,9 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 748        # (748: the one floor, handover.rs, PR #2543; the formats stay) (747: QP_FORMAT 19, SQ_FORMAT 16, one height for a bridge and its ramps, PR #2540) (740: the gap where two decks part, the ninth bridge batch; QP_FORMAT 18 and SQ_FORMAT 15 stay) (729: QP_FORMAT 18, SQ_FORMAT 15, the bridge landing) (717: QP_FORMAT 17, no road dug under the sea, PR #2137) (711: QP_FORMAT 16, SQ_FORMAT 14, fast.py's note) (710: the deck ends' lifts, a mapped bridge's end, fast.py's note) (709: SQ_FORMAT 13, the lanes' rows, fast.py's note) (708, the road train: QP_FORMAT 15, SQ_FORMAT 12) (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
+HEIGHTS_KERNEL = 753        # (753: QP_FORMAT 20, SQ_FORMAT 17, bridges that go on at a junction, ramps at their measured height, PR #2573) (748: the one floor, handover.rs, PR #2543; the formats stay) (747: QP_FORMAT 19, SQ_FORMAT 16, one height for a bridge and its ramps, PR #2540) (740: the gap where two decks part, the ninth bridge batch; QP_FORMAT 18 and SQ_FORMAT 15 stay) (729: QP_FORMAT 18, SQ_FORMAT 15, the bridge landing) (717: QP_FORMAT 17, no road dug under the sea, PR #2137) (711: QP_FORMAT 16, SQ_FORMAT 14, fast.py's note) (710: the deck ends' lifts, a mapped bridge's end, fast.py's note) (709: SQ_FORMAT 13, the lanes' rows, fast.py's note) (708, the road train: QP_FORMAT 15, SQ_FORMAT 12) (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
 STRUCTURES_KERNEL = 748     # (748: no slot in a ramp's lane at a bridge's end, PR #2543; 603 before) earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
-SURFACE_KERNEL = 748        # (748, 747, 740, 729: = HEIGHTS_KERNEL) (717, 711, 710, 709: = HEIGHTS_KERNEL) (708: = HEIGHTS_KERNEL, the road train) (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
+SURFACE_KERNEL = 753        # (753, 748, 747, 740, 729: = HEIGHTS_KERNEL) (717, 711, 710, 709: = HEIGHTS_KERNEL) (708: = HEIGHTS_KERNEL, the road train) (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
 # (native/roadsys skew.rs, roadshape's: a structure of 100 m or less, a crossing 5 degrees or more off square, the US
 # bridge inventory's skew first) says so: the hand-over's ends (RoadsysEnds' crossed / nbi) and the deck faces' end rows
@@ -121,7 +121,7 @@ SKEW_KERNEL = 627
 # under a deck at most at its soffit less 0.3 m (bridgerewrite/DESIGN.md G5; native/roadsys ceil.rs), every evaluator of
 # the physics ground (ground_cut through roads.block_arch_raise)
 CEIL = SURFACE
-CEIL_KERNEL = 748          # (748, 747, 740, 729: = HEIGHTS_KERNEL) (717: the decks stand at QP_FORMAT 17's heights) (711: the decks stand at SQ_FORMAT 14's heights) (710: the decks it keeps the ground under stand at their new lifts) (709: a small road's fill at a tunnel's mouth gives way) (670: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
+CEIL_KERNEL = 753          # (753, 748, 747, 740, 729: = HEIGHTS_KERNEL) (717: the decks stand at QP_FORMAT 17's heights) (711: the decks stand at SQ_FORMAT 14's heights) (710: the decks it keeps the ground under stand at their new lifts) (709: a small road's fill at a tunnel's mouth gives way) (670: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
 DECKS_FN = None             # (frame) -> the road bridges' ChainView in frame (blockworker: its bridge chain store), or None
 WATER_FN = None             # water_fn(cell key) -> the water Features (set_water_fn: mapdata.MapData), None: none read
 
@@ -135,7 +135,7 @@ def set_water_fn(fn):
 # tunnel is roads.TunnelProfiles' own solve. tests/test_tunnels.py NoRecordTunnels pins it.)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
-POOL_KERNEL = 748           # (748, 747, 740, 729: the one floor) (717, 711, 710, 709: the one floor) (708: the one floor, the road train) (697: the one roadsys floor after the friday merge, KernelFloorTest) (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
+POOL_KERNEL = 753           # (753, 748, 747, 740, 729: the one floor) (717, 711, 710, 709: the one floor) (708: the one floor, the road train) (697: the one roadsys floor after the friday merge, KernelFloorTest) (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
 
 FRAME_Z = 8                 # the region frames' Web-Mercator zoom
 CUT = (4000.0, 2000.0)       # strokes cut at a joint past every line of this grid (m, offset): net.rs Opts
@@ -2904,6 +2904,20 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         if not got:
             raw_out["raw"] = None
             return None
+    else:
+        # (the tile's own cells hold no bridge that lies wholly in the next one: the tile over there brought two that go
+        # on into each other to one height at their node, this one its half down to the ground, a step at the border)
+        own = {feature(g[0]) for g in got}
+        have = {id(f) for f in cells}
+        more = [layers[k] for k in keys if layers.get(k) is not None and id(layers[k]) not in have]
+        if more:
+            got = profiles(list(cells) + more)
+            if not own <= {feature(g[0]) for g in got}:     # (a second read short of the first: no decks from half of it)
+                import revisit
+                revisit.fault()
+                with _memo_lock:
+                    DECK_STATS["short"] += 1
+                return None
     lines = [(feature(fid), np.ascontiguousarray(np.c_[xy[:, :2], z], np.float64)) for fid, _sp, xy, z in got]
     skew_inputs = [] if raw_out is not None else None
     skews = []         # (the skewed ends the build matched: the ground roads' ends are cut along them too)
@@ -2994,7 +3008,9 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     K, F, D = np.asarray(K, np.int64), np.asarray(F, np.int64), np.asarray(D, np.float64)
     box_poly = np.asarray(quad, np.float64)
     uv_all = np.column_stack((V[:, 0] / roadmesh.DECK_TOP_TILE_M, V[:, 1]))
-    default_depth = max(depth_of.values()) if depth_of else roads.DECK_FULL_DEPTH
+    # (what stands in for a face of no feature: from the tile's own bridges, not the next cell's)
+    mine = sorted(f for f in spec_of if end_box is not None or f in own)
+    default_depth = max(depth_of[f] for f in mine) if depth_of else roads.DECK_FULL_DEPTH
     out = []
     groups = {}
     drawn = set()       # (tq335: the feature indices owning a surviving clipped top triangle: covered from these)
@@ -3002,7 +3018,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         f = feats[F[i]] if F[i] >= 0 else None
         sp = spec_of.get(f) if f is not None else None
         if sp is None:
-            sp = spec_of[min(spec_of)]
+            sp = spec_of[mine[0]]
         depth = depth_of.get(f, 0.0) if f is not None else 0.0
         if not depth > 0.0:
             depth = float(D[i]) if D[i] > 0 else default_depth

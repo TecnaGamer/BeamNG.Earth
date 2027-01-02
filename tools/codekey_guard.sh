@@ -13,8 +13,8 @@
 #   --host U@H       where to build (default: the Mini PC tecnagamer@10.0.0.5; venv ~/bnge-gate/venv).
 #   --corpus DIR     the corpus cache on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/corpus3: every weekly
 #                    dataset pinned to the builds of 2026-12-27; tools/portcheck/build.py --online fills it).
-#   --baseline DIR   the baseline outputs on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/base3-c0d5f6066,
-#                    built from c0d5f6066 (native 752, PLANS 193, FACTS 69) on corpus3).
+#   --baseline DIR   the baseline outputs on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/base3-3ca1c0147,
+#                    built from 3ca1c0147 (native 753, PLANS 194, FACTS 70) on corpus3).
 #   --force          run even when no server/native source changed (to prove the guard, or to check a baseline).
 #   --expect P F     the identical counts that must come out (default 116 plans, 1395 facts; a changed corpus or
 #                    baseline needs new numbers here: a guard that compares zero items must not pass).
@@ -32,7 +32,7 @@
 # the first command again must PASS.
 set -u
 repo=$(cd "$(dirname "$0")/.." && pwd); host="tecnagamer@10.0.0.5"; base=""; force=0; exp_p=116; exp_f=1395
-baseline='$HOME/bnge-tests/guard11/base3-c0d5f6066'; corpus='$HOME/bnge-tests/guard11/corpus3'
+baseline='$HOME/bnge-tests/guard11/base3-3ca1c0147'; corpus='$HOME/bnge-tests/guard11/corpus3'
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) base="$2"; shift 2;;

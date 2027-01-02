@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 19;           // 19: twin decks measured at two heights are not held together where measurements are missing on one or both (TWIN_OBS_NEAR_M); 18: a tram or bus road's deck that ends down a slope begins at the slope's top (banks.rs, level_banks by class); 17: no road dug under the sea (off_sea, PR 2137); 16: a fork's nose moves towards its node where the trunk's bridge begins just past it (net.rs nose_past, GitHub #514); 15: a junction inside tunnels is not held at the hill over it (bore_node), nor is a tunnel's end or a bridge at its mouth drawn to that (bore_at, chord); 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551), a ramp gives way before the road it joins (add_spans, GitHub #1785); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 20;           // 20: a bridge to its road's very end is on it at the last station (net.rs SUP_END_M), a lower deck measured under another one on its own line lies there (own_under); 19: twin decks measured at two heights are not held together where measurements are missing on one or both (TWIN_OBS_NEAR_M); 18: a tram or bus road's deck that ends down a slope begins at the slope's top (banks.rs, level_banks by class); 17: no road dug under the sea (off_sea, PR 2137); 16: a fork's nose moves towards its node where the trunk's bridge begins just past it (net.rs nose_past, GitHub #514); 15: a junction inside tunnels is not held at the hill over it (bore_node), nor is a tunnel's end or a bridge at its mouth drawn to that (bore_at, chord); 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551), a ramp gives way before the road it joins (add_spans, GitHub #1785); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -167,6 +167,8 @@ const OVER_CAP_M: f64 = 0.5;
 const CAP_GRADE_OVER: f64 = 0.03;
 const LEVEL_OVER_M: f64 = 1.0;     // m a lower deck may be measured over the one on top of it (the two on one surface)
 const HIDDEN_GAP_M: f64 = 120.0;    // m of a deck another one hides at most between two measurements of its own
+const OWN_LINE_M: f64 = 1.0;        // m such a deck's measurement under the other may lie off the line between those beside it
+const OWN_STEP_M: f64 = 0.2;        // m it may step to them over its class's grade (a survey's noise)
 const PORTAL_M: f64 = 15.0;         // m between a bridge's end and the tunnel it leads into, at most
 
 /// Whether a tunnel begins within PORTAL_M past station s of a stroke (fwd: onward), on it or on the one after it.
@@ -197,6 +199,33 @@ fn portal_cap(net: &Net, ends: &[Vec<(usize, bool)>], g: &[Vec<f64>], h: &[f64],
         if z.is_finite() { cap = cap.min(z + END_SMEAR_M + (grade_limit(net, si) + CAP_GRADE_OVER) * absf(e - s)); }
     }
     cap
+}
+
+/// Is a lower deck's measured height all[i], under another deck, its own? It is where the deck's clear measurements (ob,
+/// none under another deck) lead to it from a side, HIDDEN_GAP_M off at most, knot by knot, no step steeper than the
+/// class's grade, nor steeper than that in all; and with clear ones on both sides, no farther from the line
+/// between them than OWN_LINE_M. Where the road ends under the other deck (a ramp into another) one side is all there is.
+/// Left out with what may be the upper deck's top, two ramps of a large interchange hung up to 1.5 m under their own lidar
+/// for 90 m.
+fn own_under(ob: &[f64], all: &[f64], i: usize, h: f64, grade: f64) -> bool {
+    let v = all[i];
+    let most = (HIDDEN_GAP_M / h).ceil() as usize;
+    let g = grade + CAP_GRADE_OVER;
+    let a = (0..i).rev().take(most).find(|&k| ob[k].is_finite());
+    let b = (i + 1..ob.len()).take(most).find(|&k| ob[k].is_finite());
+    let steps = |lo: usize, hi: usize| (lo..hi).all(|m| absf(all[m + 1] - all[m]) <= g * h + OWN_STEP_M);     // (false for a NaN)
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            if b - a > most || !(steps(a, i) || steps(i, b)) { return false; }
+            let (da, db) = ((i - a) as f64 * h, (b - i) as f64 * h);
+            let line = ob[a] + (ob[b] - ob[a]) * (da / (da + db));
+            absf(v - ob[a]) <= g * da + OWN_STEP_M && absf(v - ob[b]) <= g * db + OWN_STEP_M && absf(v - line) <= OWN_LINE_M
+        }
+        // (to the road's end, or near it: no gap of its own past which it could be another's)
+        (Some(k), None) => all.len() - 1 - k <= most && steps(k, i) && absf(v - ob[k]) <= g * (i - k) as f64 * h + OWN_STEP_M,
+        (None, Some(k)) => k <= most && steps(i, k) && absf(v - ob[k]) <= g * (k - i) as f64 * h + OWN_STEP_M,
+        _ => false,
+    }
 }
 
 /// (QP 14, #1457) A survey from the air sees the topmost thing. A lower deck's line beside or past the deck over it is
@@ -1519,19 +1548,20 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         let mut runs: Vec<ObsRun> = Vec::new();
         let mut offs = Vec::new();
         // (not under another structure: a measurement there is the upper deck's top, as today's _covered_by_higher)
-        let mut under: Vec<Vec<f64>> = vec![Vec::new(); ns];
+        // (but one that lies on the lower deck's own line and leaves the upper one's clearance over it, own_under)
+        let mut under: Vec<Vec<(f64, usize, f64)>> = vec![Vec::new(); ns];
         for c in &net.crossings {
             let lo = if c.upper == c.a { c.b } else { c.a };
             let ls = if c.upper == c.a { c.sb } else { c.sa };
             if net.strokes[c.upper].support_at(if c.upper == c.a { c.sa } else { c.sb }).kind == SUP_STRUCT
-                && net.strokes[lo].support_at(ls).kind == SUP_STRUCT { under[lo].push(ls); }
+                && net.strokes[lo].support_at(ls).kind == SUP_STRUCT { under[lo].push((ls, c.upper, if c.upper == c.a { c.sa } else { c.sb })); }
         }
         for si in 0..ns {
             if !want(si) { continue; }
             let st = &net.strokes[si];
             for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
-                let i0 = (u.s0 / h[si]).ceil() as usize;
-                let i1 = ((u.s1 / h[si]).floor() as usize).min(nk[si] - 1);
+                let i0 = (u.s0 / h[si] - 1e-6).ceil().max(0.0) as usize;
+                let i1 = ((u.s1 / h[si] + 1e-6).floor() as usize).min(nk[si] - 1);
                 if i1 < i0 + 1 { continue; }
                 let mut r = ObsRun { si, i0, pts: Vec::new(), half: 0.0, level: u.level };
                 for i in i0..=i1 { r.pts.push(st.line.at((i as f64 * h[si]).min(st.len())).0); }
@@ -1541,12 +1571,32 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
             }
         }
         let got = f(&runs);
+        let mut all: Vec<Vec<f64>> = vec![Vec::new(); ns];
         for (r, z) in runs.iter().zip(got.iter()) {
             if z.len() != r.pts.len() { continue; }
-            if ob[r.si].is_empty() { ob[r.si] = vec![f64::NAN; nk[r.si]]; }
-            for (j, &v) in z.iter().enumerate() {
-                let s = (r.i0 + j) as f64 * h[r.si];
-                if v.is_finite() && !under[r.si].iter().any(|&x| absf(x - s) <= UNDER_OBS_M) { ob[r.si][r.i0 + j] = v; }
+            if all[r.si].is_empty() { all[r.si] = vec![f64::NAN; nk[r.si]]; }
+            for (j, &v) in z.iter().enumerate() { if v.is_finite() { all[r.si][r.i0 + j] = v; } }
+        }
+        for si in 0..ns {
+            if all[si].is_empty() { continue; }
+            ob[si] = all[si].clone();
+            for (i, v) in ob[si].iter_mut().enumerate() {
+                let s = i as f64 * h[si];
+                if under[si].iter().any(|&(x, ..)| absf(x - s) <= UNDER_OBS_M) { *v = f64::NAN; }
+            }
+            let clear = ob[si].clone();
+            for i in 0..clear.len() {
+                let v = all[si][i];
+                if clear[i].is_finite() || !v.is_finite() { continue; }
+                let s = i as f64 * h[si];
+                let free = under[si].iter().filter(|x| absf(x.0 - s) <= UNDER_OBS_M).all(|&(ls, up, us)| {
+                    let at = ((us / h[up]).round() as usize).min(nk[up].max(1) - 1);
+                    let r = (STALE_NEAR_M / h[up]).ceil() as usize;
+                    (0..=r).flat_map(|d| [at.checked_sub(d), Some(at + d)]).flatten()
+                        .find_map(|k| all[up].get(k).copied().filter(|z| z.is_finite()))
+                        .map(|z| v <= z - least_floor(net, si, ls)).unwrap_or(false)
+                });
+                if free && own_under(&clear, &all[si], i, h[si], grade_limit(net, si)) { ob[si][i] = v; }
             }
         }
     }
@@ -2259,6 +2309,120 @@ mod tests {
         assert!(absf(mid - 42.0) < 0.5, "{mid}");
         let (_, _, end) = solve_with(false, true);
         assert!(end < 45.0, "{end}");
+    }
+
+    /// A lower deck measured under the one over it too, on its own line: it lies as measured there. Where the survey saw
+    /// the upper deck, or something that does not lead on to the deck's own measurements, it does not count. `end`: the
+    /// lower road ends 20 m past the crossing.
+    #[test]
+    fn a_lower_deck_measured_under_the_one_above_lies_there() {
+        let own = |x: f64| 24.0 - 0.03 * absf(x);
+        let solve_over = |top: f64, end: bool, slope: f64, seen: &dyn Fn(f64) -> f64| {
+            let to = if end { 20.0 } else { 600.0 };
+            let lo = seg("lo", &[[-600.0, 0.0], [to, 0.0]], Some(if end { (300.0 / 620.0, 1.0) } else { (0.25, 0.75) }));
+            let mut up = seg("up", &[[0.0, -400.0], [0.0, 400.0]], Some((0.05, 0.95)));
+            up.level = vec![(0.05, 0.95, 2.0)];
+            let net = crate::net::build(&crate::io::Place { segs: vec![lo, up], ..Default::default() }, &[0, 1]);
+            store_clear();
+            let g = |p: &[P2]| -> Vec<f64> { vec![14.0; p.len()] };
+            let obs = |runs: &[ObsRun]| -> Vec<Vec<f64>> {
+                runs.iter().map(|r| r.pts.iter().map(|q| {
+                    if r.level > 1.5 { top } else if absf(q[0]) < 25.0 { seen(q[0]) } else if end { 24.0 + slope * q[0] } else { own(q[0]) }
+                }).collect()).collect()
+            };
+            let pr = solve_obs(&net, &g, Some(&obs), None, None);
+            let si = net.strokes.iter().position(|st| absf(st.line.at(1.0).0[1]) < 1.0).unwrap();
+            let (s, _) = net.strokes[si].line.project([0.0, 0.0], 0.0, net.strokes[si].len());
+            pr.at(si, s)
+        };
+        let solve_with = |end: bool, slope: f64, seen: &dyn Fn(f64) -> f64| solve_over(35.0, end, slope, seen);
+        let gap = solve_with(false, 0.0, &|_| f64::NAN);
+        let z = solve_with(false, 0.0, &own);
+        assert!(absf(z - 24.0) < 0.25 && z > gap + 0.1, "{z} {gap}");
+        for other in [35.0, 30.0, 27.0] {
+            assert!(absf(solve_with(false, 0.0, &|_| other) - gap) < 1e-9, "{other}");
+        }
+        // (the upper deck measured too near over it: the two are one surface there, whose height it is stays open)
+        assert!(absf(solve_over(26.0, false, 0.0, &own) - solve_over(26.0, false, 0.0, &|_| f64::NAN)) < 1e-9);
+        // (readings that jump up and down about the line)
+        let z = solve_with(false, 0.0, &|x| own(x) + if (x / 5.0).round() as i64 % 2 == 0 { 0.8 } else { -0.8 });
+        assert!(absf(z - gap) < 1e-9, "{z} {gap}");
+        let z = solve_with(true, 0.05, &|x| 24.0 + 0.05 * x);
+        assert!(absf(z - 24.0) < 0.25, "{z}");
+        let (gap, z) = (solve_with(true, 0.05, &|_| f64::NAN), solve_with(true, 0.05, &|_| 27.0));
+        assert!(absf(z - gap) < 1e-9, "{z} {gap}");
+    }
+
+    /// Three decks over each other at one place, the survey sees the top one there: neither the middle one nor the lowest is
+    /// taken up to it, nor the lowest to the middle one's height, which the survey sees beside the top one.
+    #[test]
+    fn the_lowest_of_three_decks_takes_no_other_ones_height() {
+        let solve3 = |seen: &dyn Fn(f64) -> f64| {
+            let lo = seg("lo", &[[-600.0, 0.0], [600.0, 0.0]], Some((0.25, 0.75)));
+            let mut mid = seg("mid", &[[0.0, -400.0], [0.0, 400.0]], Some((0.05, 0.95)));
+            mid.level = vec![(0.05, 0.95, 2.0)];
+            let mut top = seg("top", &[[-300.0, -300.0], [300.0, 300.0]], Some((0.05, 0.95)));
+            top.level = vec![(0.05, 0.95, 3.0)];
+            let net = crate::net::build(&crate::io::Place { segs: vec![lo, mid, top], ..Default::default() }, &[0, 1, 2]);
+            store_clear();
+            let g = |p: &[P2]| -> Vec<f64> { vec![14.0; p.len()] };
+            let obs = |runs: &[ObsRun]| -> Vec<Vec<f64>> {
+                runs.iter().map(|r| r.pts.iter().map(|q| {
+                    let under = absf(q[0]) < 25.0 && absf(q[1]) < 25.0;
+                    if r.level > 2.5 { 38.0 } else if r.level > 1.5 { if under { 38.0 } else { 31.0 } } else if under { seen(q[0]) } else { 24.0 }
+                }).collect()).collect()
+            };
+            let pr = solve_obs(&net, &g, Some(&obs), None, None);
+            let at = |d: P2| {
+                let si = net.strokes.iter().position(|st| absf(crate::geom::cross(st.line.at(1.0).1, d)) < 0.01).unwrap();
+                let (s, _) = net.strokes[si].line.project([0.0, 0.0], 0.0, net.strokes[si].len());
+                pr.at(si, s)
+            };
+            (at([1.0, 0.0]), at([0.0, 1.0]))
+        };
+        let (lo, mid) = solve3(&|_| f64::NAN);
+        assert!(lo < 25.0 && mid < 33.0, "{lo} {mid}");
+        for other in [31.0, 38.0] {
+            let (l, m) = solve3(&|_| other);
+            assert!(absf(l - lo) < 1e-9 && absf(m - mid) < 1e-9, "{other}: {l} {m} for {lo} {mid}");
+        }
+        let (l, _) = solve3(&|_| 24.0);
+        assert!(absf(l - 24.0) < 0.25, "{l}");
+    }
+
+    /// Towards a road's end under another deck there is one side to lead from: many small steps, each one allowed, are no
+    /// way up to the other deck, from either side.
+    #[test]
+    fn many_allowed_steps_do_not_lead_to_another_deck() {
+        let (h, grade, n) = (5.0, 0.06, 7usize);
+        let g = grade + CAP_GRADE_OVER;
+        let line = |rise: f64| -> Vec<f64> { (0..n).map(|k| 20.0 + rise * k as f64).collect() };
+        let clear = |all: &[f64]| -> Vec<f64> { (0..n).map(|k| if k == 0 { all[0] } else { f64::NAN }).collect() };
+        let back = |v: &[f64]| -> Vec<f64> { v.iter().rev().copied().collect() };
+        for (rise, own) in [(g * h, true), (g * h + 0.9 * OWN_STEP_M, false)] {
+            let all = line(rise);
+            let ob = clear(&all);
+            assert!(own_under(&ob, &all, 1, h, grade));
+            assert_eq!(own_under(&ob, &all, n - 1, h, grade), own, "{rise}");
+            assert_eq!(own_under(&back(&ob), &back(&all), 0, h, grade), own, "{rise} the other way");
+        }
+    }
+
+    /// A bridge to the road's very end is asked for its height at the last station too, whatever the road's length.
+    #[test]
+    fn a_bridge_is_measured_to_the_roads_end() {
+        for n in 0..80 {
+            let len = 300.0 + 1.37 * n as f64;
+            let place = crate::io::Place { segs: vec![seg("p", &[[0.0, 0.0], [len * 0.8, len * 0.6]], Some((0.4, 1.0)))], ..Default::default() };
+            let net = crate::net::build(&place, &[0]);
+            store_clear();
+            let far = std::cell::Cell::new(0.0f64);
+            let obs = |runs: &[ObsRun]| -> Vec<Vec<f64>> {
+                runs.iter().map(|r| r.pts.iter().map(|q| { far.set(far.get().max((q[0] * q[0] + q[1] * q[1]).sqrt())); 20.0 }).collect()).collect()
+            };
+            solve_obs(&net, &|p: &[P2]| vec![14.0; p.len()], Some(&obs), None, None);
+            assert!(far.get() > len - 1e-6, "{len}: {}", far.get());
+        }
     }
 
     /// (QP 12) A bridge measured well over its own ground along part of it stood when the survey was flown, whatever the

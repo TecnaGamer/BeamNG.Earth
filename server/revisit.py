@@ -1073,13 +1073,17 @@ ROADSYS_SURFACE_VERSION = 34
 # BNE_ROADSYS 37, 2026-12-31: at a deck's end a terrain node lying lower than the deck, or under a lower deck, is not
 # taken for the deck's ground (handover.rs; was up to 3 m): the ground beside a ramp took a slot out of its lane.
 # BNE_ROADSYS 38 (QP_FORMAT 19 and SQ_FORMAT 16 stay), 2027-01-02: the seventh tunnel batch (PR #2578): the ground and lids at
-# tunnel mouths. (Its longer bridge over an underpass, levelrules past_tunnels, is off: core.rs PAST_TUNNELS.)
+# tunnel mouths. (Its longer bridge over an underpass, levelrules past_tunnels, was off there.)
+# BNE_ROADSYS 39 (QP_FORMAT 20, SQ_FORMAT 17), 2027-01-02, native 753: bridges that go on into each other at a junction stay at
+# one height there (deck.rs on_nodes), a bridge to its road's very end ends there (net.rs SUP_END_M), a ramp under another bridge
+# lies at its own measured height (prof.rs own_under), PR #2573; and bridges go on past an underpass (levelrules past_tunnels).
 # BNE_ROADSYS 35, 2026-12-30: a tunnel cut short in one cell's copy read whole, dry tunnels kept, and at their joints'
 # heights, beside an underwater one (roads.TunnelProfiles._cut_cells, subsea.profiles); 34 is another branch's.
-SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
+SWITCH_VERSIONS = {"BNE_SMOOTH_ROADS": 3,
+                   "BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 38, "BNE_ROADSYS_XSEC": 1,
-                   "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1, "BNE_SMOOTH_ROADS": 3}
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 39, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
 def keyed_value(k, v):
