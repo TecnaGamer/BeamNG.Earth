@@ -11213,7 +11213,7 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
         if flags is not None:
             flags["buried"] = bool(buried)
         return _from_joints(s, gc, *_short_piece(s, gc, np.asarray(f), np.array(k, np.int64), oc, fc, cover_g is not None, min_m),
-                            oc, fc, cover_g is not None, portals)
+                            oc, fc, cover_g is not None, portals, flags)
     if cover_g is None:
         fast.require(28, "tunnel_sections")
         f, k = fast._ef.tunnel_sections(s, g, float(oc), float(fc), int(min_n))
@@ -11222,7 +11222,7 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     cover_g = np.ascontiguousarray(cover_g, np.float64)
     f, k = fast._ef.tunnel_sections_cover(s, g, cover_g, float(oc), float(fc), int(min_n))
     return _from_joints(s, cover_g, *_short_piece(s, cover_g, np.asarray(f), np.array(k, np.int64), oc, fc, True, min_m),
-                        oc, fc, True, portals)
+                        oc, fc, True, portals, flags)
 
 
 def _short_piece(s, gc, f, k, oc, fc, pinned, min_m=0.0):
@@ -11238,16 +11238,20 @@ def _short_piece(s, gc, f, k, oc, fc, pinned, min_m=0.0):
     return _shallow_full_low(s, gc, f, k)
 
 
-def _from_joints(s, gc, f, k, oc, fc, pinned, portals):
+def _from_joints(s, gc, f, k, oc, fc, pinned, portals, flags=None):
     """(f, k) with a pinned piece's first metres from a joint inside the hill (portals: False there) covered as far as the
-    hill goes over them, however short: tunnellid.rs joint_cover. Pure."""
+    hill goes over them, however short: tunnellid.rs joint_cover. flags["unjoined"]: the kinds without that, where they
+    differ. Pure."""
     if not pinned or all(portals) or not len(k):
         return f, k
     import fast
     fast.require(0, "tunnel_joint_cover")
-    return f, np.asarray(fast._ef.tunnel_joint_cover(
+    got = np.asarray(fast._ef.tunnel_joint_cover(
         np.ascontiguousarray(k, np.int64), np.ascontiguousarray(s, np.float64), np.ascontiguousarray(gc - f, np.float64),
         (not portals[0], not portals[1]), float(oc), float(fc), float(LOW_HOLE_M), float(SECTION_MIN_M)))
+    if flags is not None and (got != k).any():
+        flags["unjoined"] = np.array(k, np.int64)
+    return f, got
 
 
 def _ground_lines_near(xy, ground):
@@ -12846,6 +12850,8 @@ class TunnelProfiles(BridgeProfiles):
         floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl, portals=(not pinned[0], not pinned[1]),
                                        net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()),
                                        street=self._streets(k, xy, s, ground) if sides is not None else None)
+        if "unjoined" in fl and self._level_beside(k, pool[k][0], xy, floor, ground, kinds != fl["unjoined"]):
+            kinds = fl["unjoined"]
         return [g, gc, pinned, np.asarray(floor, np.float64), kinds, bool(fl.get("buried"))]
 
     @staticmethod
@@ -13444,6 +13450,13 @@ class TunnelProfiles(BridgeProfiles):
         q, road = (np.array([v[n] for v in at], np.int64) for n in (0, 1))
         room = np.asarray(self._ground(np.array([v[2:] for v in at], np.float64)), np.float64) - np.asarray(floor, np.float64)[q]
         return q, road, np.ascontiguousarray(room)
+
+    def _level_beside(self, k, spec, xy, floor, ground, at):
+        """Does a road on the ground run in part k's lanes at its level (lower over its floor than the lowest tube) at one of
+        its samples at (a mask)? A roof over them stood in that road's lanes as a wall 6 m high, where its lane leaves the
+        tunnel's (the 3rd Street Tunnel's south end, Washington)."""
+        on = None if spec is None else self._roads_along(k, spec, xy, floor, ground)
+        return on is not None and bool((np.asarray(at)[on[0]] & (on[2] < TUNNEL_LOW_H)).any())
 
     def _open_beside_streets(self, k, spec, xy, s, floor, kinds, ground, ends):
         """kinds with a low tube's first metres behind a mouth (ends: which ends are) open where its roof and the soil on it

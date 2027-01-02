@@ -2851,6 +2851,14 @@ def _end_key(xy):
     return tuple(np.round(np.asarray(xy, np.float64), 3))
 
 
+def _covered_joints(fid, xy, portals, open_ends):
+    """(first, last): is that end of covered section fid's line xy a joint (portals: _tunnel_sections') where no open section
+    begins (open_ends: their ends)? Ground kept past such a joint stood across the open one's lanes. Pure."""
+    return [not portals.get((str(fid), _end_key(xy[e])), True)
+            and not any(float(dnp.hypot(*(np.asarray(xy[e], np.float64)[:2] - q))) < 1.0 for q in open_ends)
+            for e in (0, -1)]
+
+
 def _past_joints(line, joints):
     """line ((n, 3): x, y, floor) of a covered tunnel going on straight 2 TUNNEL_KEEP_IN_M past each end that is a joint
     with the next covered piece (joints: (first, last)): its ground is kept from TUNNEL_KEEP_IN_M inside its ends, so
@@ -3269,10 +3277,11 @@ class _Planner:
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
+            ends = [np.asarray(xy, np.float64)[e, :2] for _f, _s, xy, _z, k in secs if k == 0 and len(xy) for e in (0, -1)]
             covers = [(run, spec.width / 2 + TUNNEL_KEEP_M) for f, spec, xy, z, k in _twin_trimmed(secs, portals) if k
                       for run in self._shallow_runs(_past_joints(
                           np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)],
-                          [not portals.get((str(f), _end_key(xy[e])), True) for e in (0, -1)]))]
+                          _covered_joints(f, xy, portals, ends)))]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed

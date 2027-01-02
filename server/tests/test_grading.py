@@ -1582,6 +1582,15 @@ class PastJointsTest(unittest.TestCase):
         np.testing.assert_allclose(on[1][1:], piece[1][1:])
         np.testing.assert_array_equal(grading._past_joints(piece[0], (False, False)), piece[0])
 
+    def test_not_past_a_joint_where_an_open_piece_begins(self):
+        """The 3rd Street Tunnel's south end, Washington: 6 m of its ground 5 m high across the open lanes before its fork."""
+        xy = np.array([[-50.0, 0.0], [0.0, 0.0]])
+        portals = {("t#0", grading._end_key(xy[0])): False, ("t#0", grading._end_key(xy[1])): False}
+        ends = lambda *q: grading._covered_joints("t#0", xy, portals, [np.array(v) for v in q])      # noqa: E731
+        self.assertEqual(ends(), [True, True])
+        self.assertEqual(ends((0.0, 0.01), (30.0, 0.0)), [True, False])
+        self.assertEqual(grading._covered_joints("t#0", xy, {}, []), [False, False])
+
 
 class DeepTunnelTest(unittest.TestCase):
     """_Planner._shallow_runs: the ground over a covered tunnel is kept where a cutting could reach the tube, not over
