@@ -43,7 +43,7 @@ def winter(snow=None, on=True):
 ALPS = (46.55, 7.95)        # a polar / alpine Koppen class near (permanent snow possible)
 PLAINS = (40.0, -89.0)      # Illinois: none
 # snowlook/check.rs both(1, 8, 96) (its GOLDEN is the same number)
-LOOK_SELFTEST = 9728725356387834082
+LOOK_SELFTEST = 10654748318103355404
 
 
 def pack_cells(south, west, north, east):

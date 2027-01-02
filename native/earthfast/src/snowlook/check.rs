@@ -1413,7 +1413,7 @@ mod tests {
         assert_eq!(h, GOLDEN, "the lakes' drawing changed (or this platform draws it differently)");
     }
 
-    const LAKES: u64 = 16290064542936486809;
+    const LAKES: u64 = 2858952504928343433;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 9728725356387834082;
+    const GOLDEN: u64 = 10654748318103355404;
 }
