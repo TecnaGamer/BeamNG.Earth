@@ -14,6 +14,7 @@ const SIDE: usize = 9;
 const WINTER_WATER: [f64; 3] = [40.0, 52.0, 56.0];
 /// The photo past the sheets' end is a far tile's, of about this many metres a texel: its patches are drawn as there.
 const SEEN_TEXEL_M: f64 = 7.0;
+const NOISE_SAMPLES: usize = 64;
 /// A tile's mean ice_white from which it gets a sheet, and how much of the water its snow must hide.
 const ICE_LEAST: f64 = 0.9;
 const HIDE_LEAST: f64 = 0.2;
@@ -55,44 +56,59 @@ pub fn near_ice_points<'py>(py: Python<'py>, tiles: PyReadonlyArray2<'py, f64>)
 impl SnowLook {
     /// (how white the ice is 0..1, how much of the water the snow on it hides 0..1, the colour) of still water at a frame
     /// point, flat at z: apply_core's of a texel WINTER_WATER the map calls still water, SEEN_TEXEL_M wide.
-    fn still_water(&self, x: f64, y: f64, z: f64) -> (f64, f64, [f64; 3]) {
+    /// (What hides enough is told by the even share, whatever the patches.)
+    fn still_water(&self, x: f64, y: f64, z: f64, patches: &(f64, Vec<f64>)) -> (f64, f64, [f64; 3]) {
         let p = &self.p;
         let q = self.point_on(x, y, z, 0.0, 0.0);
         let ice = ice_white(q.rd[ICE_SLOT], q.rd[ICE_WIDE], q.wlake);
-        let a = if q.c > 1e-4 { self.seen_share(x, y, q.c) } else { 0.0 };
+        let a = if q.c > 1e-4 { p.even(q.c, p.even_scale()) } else { 0.0 };
         if a <= 0.0 {
             return (ice, 0.0, WINTER_WATER);    // (frozen, its snow too thin to be drawn)
         }
         // (the open look and the all frozen one, and evenly between them with the ice, as apply_core's)
-        let (hide, open) = (a * self.opacity(q.d), 1.0 - p.open_dark * q.c.min(1.0));
+        let (opacity, open) = (self.opacity(q.d), 1.0 - p.open_dark * q.c.min(1.0));
+        let hide = self.seen_share(q.c, patches) * opacity;
         let (colour, sh) = (p.snow_colour(q.g.clamp(0.0, 3.0)), p.snow_shade(0.0, 1.0));
         let bed = smooth(hide, 0.0, ICE_BED_BY);
-        (ice, hide * ice, [0usize, 1, 2].map(|ch| {
+        (ice, a * opacity * ice, [0usize, 1, 2].map(|ch| {
             let under = WINTER_WATER[ch] + (ICE_BED[ch] - WINTER_WATER[ch]) * bed;
             let (wet, iced) = (WINTER_WATER[ch] * open, under + (colour[ch] * sh - under) * hide);
             wet + (iced - wet) * ice
         }))
     }
 
-    /// apply_core's share of a texel SEEN_TEXEL_M wide that a cover c hides at a frame point: its patches as far as such a
-    /// texel shows them, else an even share.
-    fn seen_share(&self, x: f64, y: f64, c: f64) -> f64 {
+    /// The far photo's patches as a sheet of one colour has them: (their weight at SEEN_TEXEL_M a texel, samples of their noise,
+    /// the same for every tile: a small one's own would make it lighter or darker than its neighbour).
+    fn seen_patches(&self) -> (f64, Vec<f64>) {
         let p = &self.p;
         let fade = |scale: f64| (1.0 - 1.5 * SEEN_TEXEL_M / scale).clamp(0.0, 1.0);
         let (w1, w2) = (p.patch_w * fade(p.patch_m.0), (1.0 - p.patch_w) * fade(p.patch_m.1));
-        let (wn, even) = ((w1 + w2).min(1.0), p.even(c, p.even_scale()));
+        let wn = (w1 + w2).min(1.0);
         if wn <= 0.0 {
+            return (0.0, Vec::new());
+        }
+        let at = |k: usize| (k as f64 * 0.731, k as f64 * 1.377);
+        (wn, (0..NOISE_SAMPLES).map(|k| {
+            let (x, y) = at(k);
+            (w1 * vnoise(x, y, 11) + w2 * vnoise(x, y, 12)) / wn
+        }).collect())
+    }
+
+    /// The mean share of the ground a cover hides in such a photo (apply_core's a, over its patches).
+    fn seen_share(&self, c: f64, patches: &(f64, Vec<f64>)) -> f64 {
+        let (p, (wn, noise)) = (&self.p, patches);
+        let even = p.even(c, p.even_scale());
+        if noise.is_empty() {
             return even;
         }
-        let m_lat = 111320.0;
-        let (ex, ny) = (self.origin.1 * m_lat * self.origin.0.to_radians().dcos() + x, self.origin.0 * m_lat + y);
-        let n = w1 * vnoise(ex / p.patch_m.0, ny / p.patch_m.0, 11) + w2 * vnoise(ex / p.patch_m.1, ny / p.patch_m.1, 12);
-        wn * ((c * p.gain - p.bias - n / wn) / p.soft + 0.5).clamp(0.0, 1.0) + (1.0 - wn) * even
+        let shares = noise.iter().map(|n| ((c * p.gain - p.bias - n) / p.soft + 0.5).clamp(0.0, 1.0)).sum::<f64>();
+        wn * shares / noise.len() as f64 + (1.0 - wn) * even
     }
 
     /// Each tile's sheet (r, g, b, 255), or zeros (it stays water), from its per_tile points.
     pub fn lake_sheet_core(&self, xs: &[f64], ys: &[f64], zs: &[f64], moving: &[u8], per_tile: usize) -> Array2<u8> {
         let mut out = Array2::<u8>::zeros((xs.len() / per_tile, 4));
+        let patches = self.seen_patches();
         for (t, mut row) in out.outer_iter_mut().enumerate() {
             let points = t * per_tile..(t + 1) * per_tile;
             let still = points.clone().filter(|&k| moving[k] == 0).count();
@@ -101,7 +117,7 @@ impl SnowLook {
             }
             let (mut ice, mut hide, mut rgb) = (0.0f64, 0.0f64, [0.0f64; 3]);
             for k in points.filter(|&k| moving[k] == 0) {
-                let at = self.still_water(xs[k], ys[k], zs[k]);
+                let at = self.still_water(xs[k], ys[k], zs[k], &patches);
                 ice += at.0;
                 hide += at.1;
                 for ch in 0..3 {
@@ -187,6 +203,19 @@ mod tests {
         }
     }
 
+    /// Uniform ice under patchy thin snow: small tiles side by side are all there and of one colour.
+    #[test]
+    fn patches_neither_open_nor_colour_a_small_tile() {
+        let mut look = lake(8);
+        for row in look.field.as_mut().unwrap().s1.as_mut().unwrap()[0].iter_mut() {
+            (row[1], row[2], row[3], row[4]) = (4.0, 1.0, 4.0, 1.0);
+        }
+        let tiles: Vec<[f64; 6]> = (0..100).map(|k| [(k % 10) as f64 * 16.0 - 80.0, (k / 10) as f64 * 16.0 - 80.0, 300.0, 16.0, 0.0, 0.0]).collect();
+        let got = sheet(&look, &tiles, |_| false);
+        assert_eq!(got[0][3], 255);
+        assert!(got.iter().all(|t| *t == got[0]), "{got:?}");
+    }
+
     #[test]
     fn open_water_and_thin_ice_get_none() {
         for ice in [0, 2, 4] {
@@ -202,7 +231,7 @@ mod tests {
         for col in [1, 3] {
             look.field.as_mut().unwrap().s1.as_mut().unwrap()[0][0][col] = 1.0;
         }
-        assert_eq!(look.still_water(0.0, 0.0, 150.0), (1.0, 0.0, WINTER_WATER));
+        assert_eq!(look.still_water(0.0, 0.0, 150.0, &look.seen_patches()), (1.0, 0.0, WINTER_WATER));
         let slope = -100.0 / (TILE[3] / SIDE as f64);
         assert_eq!(sheet(&look, &[[0.0, 0.0, 550.0, TILE[3], slope, 0.0]], |_| false)[0][3], 255);
         assert_eq!(sheet(&look, &[[0.0, 0.0, 150.0, TILE[3], 0.0, 0.0]], |_| false), [[0; 4]], "bare ice alone hides no water");

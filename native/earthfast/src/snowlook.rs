@@ -258,6 +258,7 @@ impl SnowParams {
 
 /// A frozen lake under its snow (sRGB), the same for every lake: thin snow lets it through, never the summer photo's water
 /// (the sheets near the car have no photo: they were 17 levels darker than the photo beside them, Gull Lake 2027-01-01).
+/// A pale lake so gets a little darker as it freezes under thin snow: its ice is as any other's.
 const ICE_BED: [f64; 3] = [75.0, 86.0, 86.0];
 /// How much of it the snow hides before the photo's own colour is all gone from under it (bare ice keeps the photo's).
 const ICE_BED_BY: f64 = 0.2;
