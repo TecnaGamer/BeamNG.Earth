@@ -2904,6 +2904,13 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         if not got:
             raw_out["raw"] = None
             return None
+    else:
+        # (the tile's own cells hold no bridge that lies wholly in the next one: the tile over there brought two that go
+        # on into each other to one height at their node, this one its half down to the ground, a step at the border)
+        have = {id(f) for f in cells}
+        more = [layers[k] for k in keys if layers.get(k) is not None and id(layers[k]) not in have]
+        if more:
+            got = profiles(list(cells) + more)
     lines = [(feature(fid), np.ascontiguousarray(np.c_[xy[:, :2], z], np.float64)) for fid, _sp, xy, z in got]
     skew_inputs = [] if raw_out is not None else None
     skews = []         # (the skewed ends the build matched: the ground roads' ends are cut along them too)
