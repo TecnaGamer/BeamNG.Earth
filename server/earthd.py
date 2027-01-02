@@ -16937,7 +16937,8 @@ def run(ap, args):
     log.info("Overture release %s (this build's own: %s)", overturemod.effective(), overturemod.RELEASE)
     try:                # (the settings page's Experimental switches, put in this environment before the start)
         import experimental
-        on = sorted({k for _sid, env, _n in experimental.FEATURES for k in env if os.environ.get(k)})
+        on = sorted({k for _sid, env, _n in experimental.FEATURES for k in env if os.environ.get(k)}
+                    | {k for k in ("BNE_SMOOTH_ROADS",) if os.environ.get(k)})    # (smoothroads.ENV: set beside the list)
         if on:
             log.info("experimental switches: %s", ", ".join(f"{k}={os.environ[k]}" for k in on))
     except Exception:
