@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import stat
 import sys
 import tempfile
 import time
@@ -1478,19 +1479,22 @@ class RecordTest(RunnerCase):
         self.r.remove("tool")                   # (nothing there: no error)
         self.assertEqual((self.r.removes("tool"), self.r.removes("other")), (2, 0))
 
-    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "needs a folder that refuses a delete")
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 1)() == 0, "needs a folder that refuses a delete")
     def test_remove_that_cannot_delete_everything(self):
         self.files({"file": "tool.py"})
         data = os.path.join(self.d, "data")
         os.makedirs(data)
-        open(os.path.join(data, "drive.gpx"), "w").close()
-        os.chmod(data, 0o500)
-        self.addCleanup(lambda: os.path.isdir(data) and os.chmod(data, 0o700))
+        kept = os.path.join(data, "drive.gpx")
+        open(kept, "w").close()
+        # (Windows: a write-protected file cannot be deleted; elsewhere the folder's own rights decide)
+        stuck, no, yes = (kept, stat.S_IREAD, stat.S_IWRITE) if os.name == "nt" else (data, 0o500, 0o700)
+        os.chmod(stuck, no)
+        self.addCleanup(lambda: os.path.exists(stuck) and os.chmod(stuck, yes))
         with self.assertRaisesRegex(RuntimeError, "^Not all of its files could be deleted"):
             self.r.remove("tool")
         self.assertTrue(self.r.installed("tool"), "still installed: Remove can be pressed again")
         self.assertEqual(os.listdir(self.r.folder), ["tool"], "back under its own name")
-        os.chmod(data, 0o700)
+        os.chmod(stuck, yes)
         self.r.remove("tool")
         self.assertEqual(os.listdir(self.r.folder), [])
 
@@ -1501,7 +1505,15 @@ class RecordTest(RunnerCase):
             self.r.remove("tool")
         self.assertEqual(sorted(os.listdir(self.d)), [addonrun.STATE, "tool.py"], "nothing was touched")
 
-    @unittest.skipIf(os.name == "nt", "links need a right of their own on Windows")
+    @staticmethod
+    def link_dir(target, path):
+        """path as a link to folder target. Windows: a junction, which needs no right of its own."""
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(target, path)
+        else:
+            os.symlink(target, path)
+
     def test_remove_never_leaves_its_folder(self):
         other = tempfile.mkdtemp(prefix="other_")
         self.addCleanup(shutil.rmtree, other, True)
@@ -1510,18 +1522,19 @@ class RecordTest(RunnerCase):
                 f.write('{"file": "tool.py"}')
         # links in it: the links go, what they point to stays
         self.files({"file": "tool.py"})
-        os.symlink(other, os.path.join(self.d, "folder"))
-        os.symlink(os.path.join(other, "drive.gpx"), os.path.join(self.d, "file"))
+        self.link_dir(other, os.path.join(self.d, "folder"))
+        if os.name != "nt":             # (a link to a file needs a right there)
+            os.symlink(os.path.join(other, "drive.gpx"), os.path.join(self.d, "file"))
         os.makedirs(os.path.join(self.d, "data"))
-        os.symlink(other, os.path.join(self.d, "data", "deep"))
+        self.link_dir(other, os.path.join(self.d, "data", "deep"))
         self.r.remove("tool")
         self.assertFalse(os.path.lexists(self.d))
         self.assertEqual(len(os.listdir(other)), 3)
         # its folder itself a link: refused, the link as it was
-        os.symlink(other, self.d)
+        self.link_dir(other, self.d)
         with self.assertRaises(RuntimeError):
             self.r.remove("tool")
-        self.assertTrue(os.path.islink(self.d))
+        self.assertTrue(addonrun._is_link(self.d))
         self.assertEqual(len(os.listdir(other)), 3)
         os.remove(self.d)
         # swapped for a link once it was checked: what is deleted is the folder that was checked
@@ -1531,7 +1544,7 @@ class RecordTest(RunnerCase):
         def swap(p):
             names = listdir(p)
             os.path.lexists(self.d) and os.rename(self.d, self.d + "-aside")
-            os.symlink(other, self.d)
+            self.link_dir(other, self.d)
             return names
         with mock.patch.object(addonrun.os, "listdir", swap):
             self.r.remove("tool")

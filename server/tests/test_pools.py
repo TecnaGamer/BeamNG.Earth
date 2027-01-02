@@ -2047,7 +2047,7 @@ class ElasticPoolTest(unittest.TestCase):
         p = self._pool()
         self.assertEqual(p.submit(abs, -1).result(timeout=60), 1)
         self.assertIsNone(p.extra, "one job at a time: the base alone")
-        futs = [p.submit(time.sleep, 0.5) for _ in range(3)]
+        futs = [p.submit(time.sleep, 3) for _ in range(3)]      # (longer than the extras take to start on a slow machine)
         self.assertIsNotNone(p.extra, "the base busy: extras started")
         self.assertEqual(p.inflight, 3)
         for f in futs:

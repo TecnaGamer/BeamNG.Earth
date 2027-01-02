@@ -145,7 +145,8 @@ class Server(StubServer):
 
 class AreaTest(unittest.TestCase):
     def setUp(self):
-        d = tempfile.TemporaryDirectory()
+        # (Areas.close does not wait for its thread, which may still write its list while the folder is deleted: Windows)
+        d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(d.cleanup)
         self.dir = d.name
         import roadz
