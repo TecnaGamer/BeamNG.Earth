@@ -998,7 +998,7 @@ python tools/cip_update.py apply regions/previous updates/previous-current.cipd 
 
 1. Keep the publisher's JSON output. Authorize its base manifest digest, target manifest digest and update SHA-256 through authenticated release metadata. Offer the full region if the base differs or the delta is larger. Authenticate the expected digest independently of the downloaded file.
 2. The update contains the new manifest, changed pack indexes and instructions for complete records in physical order. A record can be literal, a copy by base record number, or a copy with a replacement stamp and digest. Omitted records disappear. Only the fixed plan, elevation and optional road fact packs participate. Never distribute private revisit files.
-3. Apply into a new sibling directory with room for the changed packs. The installer checks the transfer, exact old manifest, every old pack, bounds, and every new pack's length and SHA-256. It publishes by directory rename only after success. Unchanged packs share immutable files where possible. Changed packs are assembled in full, even for a header-only change. Keep the old directory for rollback. Select the new region between sessions, with the same profile and freshness checks as a full install.
+3. Apply into a new sibling directory with room for the changed packs. The installer checks the transfer, exact old manifest, every old pack, bounds, and every new pack's length and SHA-256. It publishes by directory rename only after success. Unchanged packs share immutable files where possible. By default, changed packs are assembled in full, even for a header-only change. Keep the old directory for rollback. Select the new region between sessions, with the same profile and freshness checks as a full install.
 4. This is offline tooling. It does not fetch updates, switch the running game or change the production CDN. The update format supports manifests and indexes up to 32 MiB, records up to 64 MiB and packs up to 4 GiB. Client-specific reader limits and data licences still apply.
 
 An offline Manhattan build grew the elevation region from 808 to 845 grids. The update transferred 4,372,225 bytes for a 184,339,390-byte bundle, reusing 808 elevation and 362 fact payloads plus the complete plan pack. A rebuild from the previous 845-grid region transferred 255,108 bytes. Both reconstructed every file byte for byte. Applying them took 1.78 and 1.43 CPU seconds respectively and wrote about 181 MB each on Linux, excluding the transfer itself. These measurements cover the same map release. They do not predict how much of a future map release will change.
@@ -1006,3 +1006,32 @@ An offline Manhattan build grew the elevation region from 808 to 845 grids. The 
 ```sh
 python tools/run_tests.py test_cip_update test_terrainlinks test_worldlab test_staging test_terrain_files test_blockcache test_sidewalk_collision
 ```
+
+### Compact installs for repeat updates
+
+On a server with regional overlay support, append `--compact` to the apply command. The same authenticated delta works with both installation modes. Use full region builds on the publishing side.
+
+```sh
+python tools/cip_update.py apply regions/previous updates/previous-current.cipd regions/installed \
+  --sha256 "$TRUSTED_UPDATE_SHA256" --compact
+```
+
+Keep the installed `bake` directory together. A changed pack may contain the target index, a lookup table, replacement headers and new records. Its adjacent `.base` file is a hard link to the immutable full pack. Never edit either file in place. The manifest describes the **logical** pack. The installer reconstructs and checks its complete digest before publication. Individual reads still check their normal source, version and record digests. An older server needs a full installation.
+
+A later update can use this installation directly. Each new pack references at most one full base. Any earlier literals still needed move into the new file. Removing an obsolete installation leaves the active hard links intact. Hard links save writes while retaining the old base's disk space, including obsolete records. The installer chooses a full pack if links fail, the table would exceed 200,000 entries, or it cannot establish savings of half the base after table costs within its lookahead (8 MiB of literals plus one record). Reserve space for a full install. To consolidate on the next update, omit `--compact`.
+
+### Filling gaps in preview road ranges
+
+A complete road plan does not guarantee that the initial terrain preview can reuse every grade separation. The planner can consult a neighbour while its inputs are still being prepared. After the first preparation, use the same populated seed and settings in a fresh process. Pass both run directories to the exporter.
+
+```sh
+.venv/bin/python tools/prepare_cip_region.py --cache "$SEED" --archive "$ARCHIVE" \
+  --build 201352aeb0de6437 --map-release 2026-12-16.0 --release 0.0.13 \
+  --bbox "$BOX" --ranges-only >ranges.json
+RANGES=$(.venv/bin/python -c 'import json; print(json.load(open("ranges.json"))["run"])')
+.venv/bin/python tools/build_cip_region.py "$RUN" "$RANGES" --output "$NEW_REGION" \
+  --release 0.0.13 --bbox "$BOX" --ground-filter 1 \
+  --elevation-zoom 14 --elevation-zoom 15 --elevation-zoom 16 --require-complete
+```
+
+Inspect `missing` and `errors` in ranges.json separately from grid and plan coverage. Only ordinary persistent results from the requested cells can enter the second run. An empty cell can have no ranges. A cell relying on temporary data must still take the normal retry path. The exporter rejects conflicting results under the same key.

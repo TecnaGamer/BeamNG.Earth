@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -104,6 +105,120 @@ class UpdateTest(unittest.TestCase):
                 update.apply(self.a, self.delta, self.out, digest(self.delta.read_bytes()))
             self.assertFalse(self.out.exists())
         self.assertFalse((self.root / "evil").exists())
+
+    def test_compact_updates_flatten_and_materialize(self):
+        got = update.apply(self.a, self.delta, self.out, self.info["sha256"], compact=True)
+        self.assertEqual(sorted(got["overlay_bytes"]), ["elevation", "facts"])
+        self.assertEqual(got["linked"], ["plans"])
+        base = self.a / "bake" / "cip-elevation.cipe"
+        current = self.out
+        for i in (1, 2):
+            target = self.root / f"release{i}"
+            region(target, i)
+            # Keep one old replacement header and replace the other. The
+            # last item was a literal in the first release.
+            if i == 2:
+                for kind, name, prefix in update.PACKS[1:]:
+                    path = target / "bake" / name
+                    path.write_bytes(path.read_bytes().replace(b"\2" * prefix, b"\1" * prefix, 1))
+                    manifest = target / "manifest.json"
+                    data = json.loads(manifest.read_bytes())
+                    data[kind]["sha256"] = update._digest(path)
+                    entry = data[kind]["ranges"]["0"]
+                    entry["sha256"] = digest(path.read_bytes()[entry["offset"]:][:entry["length"]])
+                    manifest.write_text(json.dumps(data))
+            delta = self.root / f"change{i}"
+            stats = update.build(self.b, target, delta)
+            self.out = self.root / f"updated{i}"
+            update.apply(current, delta, self.out, stats["sha256"], compact=True)
+            self.assertTrue(base.samefile(self.out / "bake" / (base.name + ".base")))
+            shutil.rmtree(current)
+            current = self.out
+        shutil.rmtree(self.a)
+        self.out = self.root / "full"
+        delta = self.root / "unchanged"
+        stats = update.build(target, target, delta)
+        update.apply(current, delta, self.out, stats["sha256"])
+        self.check(target)
+
+    def test_no_hard_links_or_low_reuse(self):
+        with patch.object(update.os, "link", side_effect=OSError("cross-device")):
+            update.apply(self.a, self.delta, self.out, self.info["sha256"], compact=True)
+        self.check(self.b)
+        self.out = self.root / "low"
+        # Replacing a second body leaves too little shared data to keep the base.
+        manifest = self.b / "manifest.json"
+        data = json.loads(manifest.read_bytes())
+        for kind, name, prefix in update.PACKS[1:]:
+            path = self.b / "bake" / name
+            path.write_bytes(path.read_bytes().replace(b"c" * 299, b"x" * 299))
+            data[kind]["sha256"] = update._digest(path)
+            data[kind]["ranges"]["0"]["sha256"] = digest(bytes([1]) * prefix + b"x" * 299)
+        manifest.write_text(json.dumps(data))
+        delta = self.root / "low.cipd"
+        info = update.build(self.a, self.b, delta)
+        got = update.apply(self.a, delta, self.out, info["sha256"], compact=True)
+        self.assertFalse(got["overlay_bytes"])
+        self.check(self.b)
+
+    def test_reject_damaged_overlay(self):
+        update.apply(self.a, self.delta, self.out, self.info["sha256"], compact=True)
+        delta = self.root / "unchanged"
+        info = update.build(self.b, self.b, delta)
+        path = self.out / "bake" / "cip-facts.cipf"
+        data = path.read_bytes()
+        view = update.view
+        start = len(view.MAGIC) + view.HEADER.size + len(b"indexi")
+        for bad in (data[:-1], data + b"x", data[:-1] + b"x", data[:start] + b"\xff" * 8 + data[start + 8:]):
+            path.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                update.apply(self.out, delta, self.root / "next", info["sha256"], compact=True)
+            self.assertFalse((self.root / "next").exists())
+        path.write_bytes(data)
+        Path(view.backing(path)).unlink()
+        with self.assertRaises(OSError):
+            update.apply(self.out, delta, self.root / "next", info["sha256"], compact=True)
+        self.assertFalse((self.root / "next").exists())
+
+    def test_regional_pack_reads_logical_offsets(self):
+        import bakepack
+        for root, version in ((self.a, 0), (self.b, 1)):
+            path = root / "bake" / "cip-facts.cipf"
+            writer = bakepack.Writer(str(path))
+            for k in ("a", "b", "c"):
+                writer.add(k, bytes([version]) * 32 + k.encode() * (1000 + (version if k == "b" else 0)))
+            writer.close(dict(version=version))
+            pack = bakepack.Pack(str(path))
+            manifest = root / "manifest.json"
+            data = json.loads(manifest.read_bytes())
+            spans = {k: dict(offset=pack.base + off, length=n) for k, (off, n) in pack.items.items()}
+            data["facts"].update(sha256=update._digest(path), ranges=spans,
+                                 packed_bytes=path.stat().st_size, index_bytes=pack.base)
+            manifest.write_text(json.dumps(data))
+        delta = self.root / "packs"
+        info = update.build(self.a, self.b, delta)
+        update.apply(self.a, delta, self.out, info["sha256"], compact=True)
+        path = self.out / "bake" / path.name
+        overlay = bakepack.Pack(str(path), regional=True)
+        self.assertLess(path.stat().st_size, overlay.overlay.size)
+        self.assertEqual(overlay.meta, pack.meta)
+        for k in ("c", "b", "a", "absent"):
+            self.assertEqual(overlay.get(k), pack.get(k))
+        with self.assertRaises(ValueError):
+            bakepack.Pack(str(path), regional=True, max_index=4)
+        with self.assertRaises(ValueError):
+            overlay.overlay.locate(overlay.base, 99)
+
+        a, length = overlay.items["a"]
+        size = path.stat().st_size
+        self.assertTrue(overlay.contains(a, length, size, probe=True))
+        base = Path(update.view.backing(path))
+        base.unlink()
+        with self.assertRaises(FileNotFoundError):
+            overlay.contains(a, length, size, probe=True)
+        base.write_bytes(b"damaged")
+        self.assertFalse(overlay.contains(a, length, size, probe=True))
+        self.assertTrue(overlay.contains(*overlay.items["b"], size, probe=True))
 
     def test_bad_ranges(self):
         info = json.loads((self.a / "manifest.json").read_text())

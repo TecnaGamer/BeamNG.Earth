@@ -37,7 +37,7 @@ def unpack(data, tile):
 
 @lru_cache(maxsize=4)
 def _index(path, inode, size, mtime):
-    pack = bakepack.Pack(path, max_index=MAX_INDEX)
+    pack = bakepack.Pack(path, max_index=MAX_INDEX, regional=True)
     if pack.meta != META or not isinstance(pack.items, dict):
         raise ValueError("invalid elevation pack")
     return pack
@@ -54,7 +54,8 @@ def lookup(cache_dir, identity, tile, max_age, *, probe=False):
             return None
         off, n = entry
         if (type(off) is not int or type(n) is not int or off < 0
-                or not 40 < n <= MAX_TILE + 40 or pack.base + off + n > st.st_size):
+                or not 40 < n <= MAX_TILE + 40
+                or not pack.contains(off, n, st.st_size, probe=probe)):
             return None
         if probe:
             return True
