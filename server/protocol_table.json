@@ -502,6 +502,7 @@
     "name": {"type": "str", "optional": true},
     "mode": {"type": "str", "optional": true},
     "fast": {"type": "bool", "optional": true, "doc": "(fast: areas.py fast mode, the game paused while it runs)"},
+    "hold": {"type": "bool", "optional": true, "doc": "(nothing of it is made until the game is closed: areas.py, held areas)"},
     "routeVer": {"type": "int", "optional": true, "doc": "a route's: its estimate's area_plan_result routeVer; the server refuses the add (stale) when the GPS planned another route since"}
    }
   },
@@ -509,7 +510,7 @@
    "fields": {
     "id": {"type": "int"},
     "area": {"type": "str"},
-    "op": {"type": "str", "doc": "op: pause, resume, delete, fast, slow"}
+    "op": {"type": "str", "doc": "op: pause, resume, delete, fast, slow, hold"}
    }
   },
   "route": {
@@ -668,7 +669,7 @@
   "addon_run": {
    "fields": {
     "id": {"type": "str"},
-    "op": {"type": "str", "doc": "a program beside the game: start / stop / uninstall / autostart"}
+    "op": {"type": "str", "doc": "a program beside the game: start / stop / uninstall (uninstall:<the card's removal> names the install the player saw) / autostart"}
    }
   },
   "addon_add": {
@@ -858,7 +859,7 @@
    }
   },
   "areas": {
-   "doc": "the saved areas [{id, name, s, w, n, e, state, done, total, msg, mode, route?}] after hello, a change and while one downloads (at most every areas.STATUS_S); result: the answer to an area_add / area_cmd",
+   "doc": "the saved areas [{id, name, s, w, n, e, state, done, total, msg, mode, held?, phase? (what a running one builds: world, trees, far), route?}] after hello, a change and while one downloads (at most every areas.STATUS_S); result: the answer to an area_add / area_cmd",
    "fields": {
     "areas": {"type": "list"},
     "pinnedBytes": {"type": "int", "optional": true},

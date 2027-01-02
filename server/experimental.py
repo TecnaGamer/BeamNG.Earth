@@ -108,6 +108,11 @@ FEATURES = (
     # the local road state L1 (roadstate.py): the road skins' snow and the mesh roads' wet look per road geotile, by
     # the tile's own height and aspect (not a key: each skin's levels are in its own key, snowroad.skin_key)
     ("expLocalRoadState", {"BNE_ROAD_STATE": "local"}, "expWinter"),
+    # the mapped driving features that were environment variables only (2027-01-02, to be tried in the game): all off
+    ("expNodeMarkings", {"BNE_NODE_MARKINGS": "on"}, None),               # drivefeat.MARKINGS (PR #1759)
+    ("expRoadEnds", {"BNE_ROAD_ENDS": "on"}, None),                       # drivefeat.ENDS (PR #1595)
+    ("expCalming", {"BNE_CALMING": "on"}, None),                          # drivefeat.CALMING
+    ("expModelLod", {"BNE_3DMR_LOD": "on"}, None),                        # threedmr.lod_enabled (PR #1640; road tile keys)
 )
 IDS = tuple(f[0] for f in FEATURES)
 # A setting that counts only in a file of this version or newer (settings.lua M.VERSION): the Road signs switch was on
@@ -166,7 +171,7 @@ def read_settings(user_dir):
 @cache
 def _rules():
     import fast
-    fast.require(726, "experimental settings")
+    fast.require(751, "experimental settings")      # (751: rule() knows the mapped driving features and BNE_3DMR_LOD)
     if getattr(fast._ef, "EXPERIMENT_ABI", None) != 1:
         raise fast.NativeMissing(f"experimental settings needs EXPERIMENT_ABI 1: {fast.REBUILD}")
     return fast._ef.ExperimentRules(FEATURES)

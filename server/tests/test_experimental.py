@@ -33,6 +33,8 @@ DEFAULT_ON = ("roadSigns", "expDropRails", "expCliffWalls", "expWinter", "expWet
 DEFAULT_ENV = {"BNE_ROADSIGNS": "on", "BNE_DROP_RAILS": "on", "BNE_CLIFF_WALLS": "on", "BNE_WINTER": "on",
                "BNE_WET_ROADS": "on", "BNE_LEAF_CYCLE": "on", "BNE_LOCAL_WEATHER": "snowfield=om",
                "BNE_ROAD_STATE": "local"}
+# the switches a shared reader reads by name (drivefeat's df_settings, revisit.switch_on): no reader line of their own
+SHARED_READER = frozenset({"BNE_NODE_MARKINGS", "BNE_ROAD_ENDS", "BNE_CALMING", "BNE_3DMR_LOD"})
 WEATHER = ("expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow", "expLocalRoadState")
 WEATHER_ENV = {k: v for sid in WEATHER for k, v in BY_ID[sid].items()}
 NEEDS = {sid: needs for sid, _env, needs in experimental.FEATURES}
@@ -231,6 +233,7 @@ class ChoiceTest(unittest.TestCase):
         server = ROOT / "server"
         variables = sorted({k for f in experimental.FEATURES for k in f[1]})
         self.assertEqual(set(experimental.env_rules()), set(variables))
+        variables = [k for k in variables if k not in SHARED_READER]    # (SharedReaderTest: no reader line to read)
         derive = {     # (a reader line whose value is the raw text: the module's own test of it)
             ("snow.py", "_RAW"): lambda r, ns: r in ns["_YES"] or r in ns["PRESETS"],
             ("snowroad.py", "_W"): lambda r, ns: r in ("on", "1", "yes", "true", "real", "light", "heavy", "ice"),
@@ -317,7 +320,7 @@ class ChoiceTest(unittest.TestCase):
     def test_every_variable_is_read_by_the_server(self):
         src = "".join(Path(p).read_text(encoding="utf-8", errors="replace")
                       for p in glob.glob(str(SERVER / "*.py")) if not p.endswith("experimental.py"))
-        for k in ALL_VARS:
+        for k in sorted(set(ALL_VARS) - SHARED_READER):     # (SharedReaderTest has those)
             self.assertRegex(src, r"environ\.get\(\s*['\"]" + re.escape(k) + r"['\"]", k)
 
     def test_the_mod_has_each_setting_off_by_default(self):
@@ -339,6 +342,79 @@ class ChoiceTest(unittest.TestCase):
         self.assertEqual(experimental.SINCE_VERSION["roadSigns"], 3)
         import srvrestart
         self.assertEqual(srvrestart.GROUND_SOURCE_SINCE, 4)
+
+
+class SharedReaderTest(unittest.TestCase):
+    """The switches of SHARED_READER: the mapped road features and the models' detail levels (native since 751)."""
+    WANT = {"expNodeMarkings": "BNE_NODE_MARKINGS", "expRoadEnds": "BNE_ROAD_ENDS", "expCalming": "BNE_CALMING",
+            "expModelLod": "BNE_3DMR_LOD"}
+    PROBES = (None, "", "on", "ON", " on ", "1", "true", "True", "yes", "off", "0", "false", "no", "2", "x")
+
+    def test_the_rows(self):
+        rows = experimental.FEATURES[-len(self.WANT):]
+        self.assertEqual({sid: env for sid, env, _n in rows}, {s: {k: "on"} for s, k in self.WANT.items()})
+        self.assertEqual(SHARED_READER, set(self.WANT.values()))
+        for sid, _env, needs in rows:
+            self.assertIsNone(needs)
+            self.assertNotIn(sid, experimental.DEFAULT_ON)
+            self.assertNotIn(sid, experimental.SINCE_VERSION)
+            self.assertNotIn(sid, experimental.NEEDS.values())
+
+    def test_off_is_as_without_them(self):
+        for d in ({}, {"version": 5}, {"version": 5, "expPitches": True}):
+            for off in ({}, {sid: False for sid in self.WANT}, {sid: "yes" for sid in self.WANT}):
+                with self.subTest(d=d, off=off):
+                    f = {**d, **off}
+                    self.assertEqual(experimental.env_for(f), experimental.env_for(d))
+                    self.assertEqual(experimental.chosen(f), experimental.chosen(d))
+                    env, want = {"PATH": "x"}, {"PATH": "x"}
+                    self.assertEqual(experimental.apply(env, None, d=f), experimental.apply(want, None, d=d))
+                    self.assertEqual(env, want)
+                    self.assertFalse(SHARED_READER & set(env))
+
+    def test_on_is_the_variable_on(self):
+        for sid, k in self.WANT.items():
+            for saved in (True, "true", 1):
+                with self.subTest(sid=sid, saved=saved):
+                    env, d = {}, {"version": 5, sid: saved}
+                    self.assertEqual(experimental.apply(env, None, d=d)[-1], sid)
+                    self.assertEqual(env, {**DEFAULT_ENV, k: "on"})
+                    self.assertEqual(experimental.env_for(d), env)
+                    self.assertEqual(experimental.chosen(d)[-1], sid)
+                    self.assertTrue(experimental.settings_view(d)[sid])
+                    self.assertTrue(experimental.env_view(env)[sid])
+                    self.assertTrue(experimental.env_effective(env, sid))
+                    self.assertEqual(experimental.fixed(d, env, {}), [])
+
+    def test_set_by_hand_wins(self):
+        for sid, k in self.WANT.items():
+            for hand, on in (("off", False), ("", False), ("1", True)):
+                for saved in (True, False):
+                    with self.subTest(sid=sid, hand=hand, saved=saved):
+                        env, d = {k: hand}, {"version": 5, sid: saved}
+                        ids = experimental.apply(env, None, d=d)
+                        self.assertEqual(env[k], hand)
+                        self.assertEqual(sid in ids, on and saved)
+                        self.assertIs(experimental.env_value(env, sid), on)
+                        self.assertIs(experimental.env_view(env)[sid], on)
+                        self.assertIn(sid, experimental.fixed(d, env, {k: hand}))
+
+    def test_read_as_the_build_reads_them(self):
+        import drivefeat
+        for k in self.WANT.values():
+            for p in self.PROBES:
+                with self.subTest(k=k, p=p):
+                    env = {} if p is None else {k: p}
+                    if k == "BNE_3DMR_LOD":
+                        with mock.patch.dict(os.environ, env):
+                            if p is None:
+                                os.environ.pop(k, None)
+                            want = revisit.switch_on(k)
+                    else:
+                        cx = types.ModuleType("cx")
+                        cx.os, cx.SWITCHES = types.SimpleNamespace(environ=env), drivefeat.SWITCHES
+                        want = drivefeat._df_native().df_settings(cx)[drivefeat.SWITCHES.index(k)]
+                    self.assertIs(experimental.env_on(env, k), want)
 
 
 class KeysTest(unittest.TestCase):
@@ -379,7 +455,8 @@ class KeysTest(unittest.TestCase):
                     # (an older version shown while this one builds: what is kept is this version's either way)
                     # (winter: a live snowstate message only, snow.py; W2's snow is keyed by its specs, snowcover.key_parts)
                     self.assertIn(sid, ("expStaleRevisit", "expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow",
-                                          "expLocalRoadState"))
+                                          "expLocalRoadState", "expModelLod"))
+                    # (the models' detail levels: in the road tiles' own keys, threedmr.lod_cache_parts)
                     self.assertEqual(got, base, "not a key")
                 else:
                     self.assertNotEqual(got, base)

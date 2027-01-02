@@ -230,6 +230,41 @@ A.tick(0.1)
 T.check(mmCalls[3] == 'deleteMod truck-mod' and not files['/mods/truck-mod.zip'], 'removed through the mod manager')
 T.check(last('addon_applied').op == 'uninstall' and last('addon_applied').ok, 'uninstall reported')
 
+-- Remove acts on the install the player saw (PR #1484)
+local function listed(removal, kind)
+  A.onMessage({ type = 'addons', addons = {
+    { id = 'truck', kind = kind or 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = true, removal = removal } } })
+end
+files['/mods/truck-mod.zip'], db['truck-mod'] = 'v1', { active = true }
+listed('one')
+for _, wrong in ipairs({ 'two', '' }) do
+  local ok, why = A.manage('truck', 'uninstall', wrong)
+  T.check(not ok and why == A.REMOVAL_CHANGED, 'another install than the one on show: refused')
+end
+T.check(A.manage('truck', 'uninstall', 'one'), 'the one on show: queued')
+listed('two')
+A.tick(0.1)
+T.check(files['/mods/truck-mod.zip'] and last('addon_applied').ok == false
+  and A.uiState().addons[1].status.text == A.REMOVAL_CHANGED, 'changed before its turn: left alone, said')
+-- an update handed over first: the card still shows the copy before it
+files['/mods/truck-mod.zip.bnge-tmp'] = 'v3'
+A.onMessage({ type = 'addon_apply', id = 'truck', op = 'update', file = 'truck-mod.zip', tmp = 'truck-mod.zip.bnge-tmp', tag = 'v3' })
+T.check(A.manage('truck', 'uninstall', 'two'), 'pressed while the update waits')
+A.tick(0.1)
+A.tick(0.1)
+T.check(files['/mods/truck-mod.zip'] and A.uiState().addons[1].status.text == A.REMOVAL_CHANGED, 'the updated copy is not removed')
+T.check(not A.manage('truck', 'uninstall', ''), 'nothing to name until the server\'s next list')
+listed('three')
+A.manage('truck', 'uninstall', 'three')
+A.tick(0.1)
+T.check(not files['/mods/truck-mod.zip'] and last('addon_applied').ok, 'the install on show: removed')
+listed('four', 'companion')
+T.check(A.manage('truck', 'uninstall', 'four') and last('addon_run').op == 'uninstall:four', 'a program: the server is told which')
+T.check(A.manage('truck', 'uninstall') and last('addon_run').op == 'uninstall', 'a caller that names none: as before')
+T.check(A.manage('truck', 'stop', 'x') and last('addon_run').op == 'stop', 'the other actions name none')
+listed(nil)
+files['/mods/truck-mod.zip'], db['truck-mod'] = nil, nil
+
 -- a mod manager that stays busy
 ready = false
 A.manage('truck', 'enable')

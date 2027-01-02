@@ -5,7 +5,9 @@ feed's address, stopped and removed."""
 import io
 import json
 import os
+import shutil
 import subprocess
+import stat
 import sys
 import tempfile
 import time
@@ -473,6 +475,33 @@ class PermissionTest(unittest.TestCase):
                                                                             remove(aid))):
             a.run_op("tool", "uninstall")
         self.assertEqual(seen, [False], "taken back before the files go")
+        self.assertIsNone(a.runner.installed("tool"))
+
+    def test_remove_acts_on_the_install_shown(self):       # (PR #1484)
+        self.release(self.REPO, "v1")
+        self.local(self.entry(added=True))
+        a = self.make()
+        self.assertEqual(a.cards()[0]["removal"], "", "nothing to remove")
+        a.stage("tool", consent=True)
+        shown = a.cards()[0]["removal"]
+        self.assertEqual(a.cards()[0]["removal"], shown)
+        a.run_op("tool", "start")
+        self.release(self.REPO, "v2", b"print(2)")
+        a.stage("tool", consent=True)
+        removes, key = a.runner.removes("tool"), apppaths.addon_key(self.REPO)
+        for wrong in (shown, "", 3, {"a": 1}):
+            with self.subTest(wrong), self.assertRaises(addons.RemovalError) as got:
+                a.run_op("tool", "uninstall", removal=wrong)
+            self.assertEqual(str(got.exception), addons.REMOVAL_CHANGED)
+        self.assertEqual(a.runner.state("tool")["tag"], "v2")
+        self.assertTrue(a.runner.running("tool") and a.approvals.allowed(key), "left alone: running, still allowed")
+        self.assertEqual(a.runner.removes("tool"), removes, "and no install under way ended")
+        shown = a.cards()[0]["removal"]
+        a.run_op("tool", "uninstall", removal=shown)
+        self.assertIsNone(a.runner.installed("tool"))
+        self.refused("changed", a.run_op, "tool", "uninstall", removal=shown)
+        a.stage("tool", consent=True)
+        a.run_op("tool", "uninstall")       # (a caller that names none: as before)
         self.assertIsNone(a.runner.installed("tool"))
 
     def test_remove_with_a_damaged_record(self):
@@ -1449,6 +1478,77 @@ class RecordTest(RunnerCase):
         self.assertEqual((p.returncode, os.path.exists(self.d)), (-9, False))
         self.r.remove("tool")                   # (nothing there: no error)
         self.assertEqual((self.r.removes("tool"), self.r.removes("other")), (2, 0))
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 1)() == 0, "needs a folder that refuses a delete")
+    def test_remove_that_cannot_delete_everything(self):
+        self.files({"file": "tool.py"})
+        data = os.path.join(self.d, "data")
+        os.makedirs(data)
+        kept = os.path.join(data, "drive.gpx")
+        open(kept, "w").close()
+        # (Windows: a write-protected file cannot be deleted; elsewhere the folder's own rights decide)
+        stuck, no, yes = (kept, stat.S_IREAD, stat.S_IWRITE) if os.name == "nt" else (data, 0o500, 0o700)
+        os.chmod(stuck, no)
+        self.addCleanup(lambda: os.path.exists(stuck) and os.chmod(stuck, yes))
+        with self.assertRaisesRegex(RuntimeError, "^Not all of its files could be deleted"):
+            self.r.remove("tool")
+        self.assertTrue(self.r.installed("tool"), "still installed: Remove can be pressed again")
+        self.assertEqual(os.listdir(self.r.folder), ["tool"], "back under its own name")
+        os.chmod(stuck, yes)
+        self.r.remove("tool")
+        self.assertEqual(os.listdir(self.r.folder), [])
+
+    def test_remove_with_its_folder_in_use(self):      # (Windows: a file in it is open)
+        self.files({"file": "tool.py"})
+        with mock.patch.object(addonrun.os, "rename", side_effect=PermissionError("in use")), \
+                self.assertRaisesRegex(RuntimeError, "^Not all of its files could be deleted"):
+            self.r.remove("tool")
+        self.assertEqual(sorted(os.listdir(self.d)), [addonrun.STATE, "tool.py"], "nothing was touched")
+
+    @staticmethod
+    def link_dir(target, path):
+        """path as a link to folder target. Windows: a junction, which needs no right of its own."""
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(target, path)
+        else:
+            os.symlink(target, path)
+
+    def test_remove_never_leaves_its_folder(self):
+        other = tempfile.mkdtemp(prefix="other_")
+        self.addCleanup(shutil.rmtree, other, True)
+        for n in ("tool.py", addonrun.STATE, "drive.gpx"):
+            with open(os.path.join(other, n), "w") as f:
+                f.write('{"file": "tool.py"}')
+        # links in it: the links go, what they point to stays
+        self.files({"file": "tool.py"})
+        self.link_dir(other, os.path.join(self.d, "folder"))
+        if os.name != "nt":             # (a link to a file needs a right there)
+            os.symlink(os.path.join(other, "drive.gpx"), os.path.join(self.d, "file"))
+        os.makedirs(os.path.join(self.d, "data"))
+        self.link_dir(other, os.path.join(self.d, "data", "deep"))
+        self.r.remove("tool")
+        self.assertFalse(os.path.lexists(self.d))
+        self.assertEqual(len(os.listdir(other)), 3)
+        # its folder itself a link: refused, the link as it was
+        self.link_dir(other, self.d)
+        with self.assertRaises(RuntimeError):
+            self.r.remove("tool")
+        self.assertTrue(addonrun._is_link(self.d))
+        self.assertEqual(len(os.listdir(other)), 3)
+        os.remove(self.d)
+        # swapped for a link once it was checked: what is deleted is the folder that was checked
+        self.files({"file": "tool.py"})
+        listdir = os.listdir
+
+        def swap(p):
+            names = listdir(p)
+            os.path.lexists(self.d) and os.rename(self.d, self.d + "-aside")
+            self.link_dir(other, self.d)
+            return names
+        with mock.patch.object(addonrun.os, "listdir", swap):
+            self.r.remove("tool")
+        self.assertEqual(len(os.listdir(other)), 3)
 
     def test_forgetting_keeps_the_players_data(self):
         self.files({"file": "tool.py"})

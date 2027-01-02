@@ -73,16 +73,18 @@ class RequireTest(unittest.TestCase):
         746 (the traffic models, the offline worker, the late ground and the terrain grids, PRs #2509 to #2522)
         747 (the geotiles, the local road weather and the hourly snow records, PRs #2523 to #2532)
         748 (the sixth tunnel batch and the ramps' lanes at a bridge's end, PRs #2536 and #2543) next,
-        and 750 (lake ice, tq728: S1 tables of 8 columns; 713, 733, 743 and 790 on its branch) is it now."""
+        750 (lake ice, tq728: S1 tables of 8 columns; 713, 733, 743 and 790 on its branch) next,
+        and 751 (MODEL_BRIDGE_ABI 1, PR #1615; the mapped trees' species, PR #1608; four more settings) is it now."""
         def ef(**kw):
             kw.setdefault("SNOWLOOK_ABI", 4)
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 750)
+        self.assertEqual(fast.MIN_VERSION, 751)
+        self.assertEqual(fast.ROAD_ABIS["MODEL_BRIDGE_ABI"], 1)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=750, SPECIES_ABI=1), True), (ef(VERSION=750), False),
-                           (ef(VERSION=750, SPECIES_ABI=2), False), (ef(VERSION=748, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=751, SPECIES_ABI=1), True), (ef(VERSION=751), False),
+                           (ef(VERSION=751, SPECIES_ABI=2), False), (ef(VERSION=750, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -138,11 +140,11 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_750(self):
+    def test_lib_rs_names_species_abi_and_751(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["750"])
+                         ["751"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
         self.assertEqual(re.findall(r'pub const ABI: u32 = (\d+);', (src / "snowlook.rs").read_text(encoding="utf-8")),
@@ -200,6 +202,10 @@ class RequireTest(unittest.TestCase):
                 self.assertRaisesRegex(fast.NativeMissing, "ROADEND_CIRCLES_ABI 1.*none"):
             fast.road_api()
         old.ROADEND_CIRCLES_ABI = 1
+        with mock.patch.object(fast, "_ef", old), \
+                self.assertRaisesRegex(fast.NativeMissing, "MODEL_BRIDGE_ABI 1.*none"):     # (a module before 751)
+            fast.road_api()
+        old.MODEL_BRIDGE_ABI = 1
         with mock.patch.object(fast, "_ef", old):
             fast.road_api()
         with mock.patch.object(fast, "_ef", None), self.assertRaises(fast.NativeMissing):

@@ -31,6 +31,22 @@ def feats(kind, rows, cls, tags=None, surface=None):
 
 
 class TagsTest(unittest.TestCase):
+    def test_the_species_before_the_genus(self):
+        """PR #1608 (Robitnik): the exact name counts, a list only where its names agree, an unknown name says nothing."""
+        tags = [({"genus": "Populus", "species": "Populus tremula"}, "birch"),
+                ({"genus": "Quercus", "species:la": "Quercus ilex"}, "holm_oak"),
+                ({"genus": "Quercus", "taxon": "Quercus suber"}, "holm_oak"),
+                ({"genus": "Pinus", "species": "Picea abies"}, "fir"),
+                ({"species": "Tilia cordata"}, "deciduous"),
+                ({"genus": "unidentified"}, None),
+                ({"genus": "unidentified", "leaf_type": "needleleaved"}, "conifer"),
+                ({"genus": "Quercus", "species": "Quercus robur;Quercus ilex"}, None),
+                ({"species": "Quercus robur;"}, "oak")]
+        slots = ef.natural_tree_info([json.dumps(t) for t, _want in tags])[0]
+        for (t, want), s in zip(tags, slots):
+            with self.subTest(tags=t):
+                self.assertEqual(natural.SPECIES[s] if s < len(natural.SPECIES) else None, want)
+
     def test_species_and_sizes(self):
         tags = [{"genus": "Platanus", "species": "Platanus × hispanica", "height": "15", "circumference": "1.10"},
                 {"species": "Pinus sylvestris", "height": "12 m", "diameter_crown": "6"},

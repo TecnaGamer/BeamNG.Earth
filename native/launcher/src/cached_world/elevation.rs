@@ -37,7 +37,13 @@ pub(crate) fn asked(get: impl Fn(&str) -> Option<OsString>) -> bool {
     get(OPTION).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-pub(super) fn mode(plan: &Plan, get: impl Fn(&str) -> Option<OsString>) -> io::Result<Mode> {
+/// `cells`: whether the map cells are downloaded. The worker gets its elevation
+/// from here only together with them.
+pub(super) fn mode(
+    plan: &Plan,
+    get: impl Fn(&str) -> Option<OsString>,
+    cells: Mode,
+) -> io::Result<Mode> {
     let refuse = |why: String| Err(invalid(&why));
     if !asked(&get) {
         return Ok(Mode::Off);
@@ -46,32 +52,42 @@ pub(super) fn mode(plan: &Plan, get: impl Fn(&str) -> Option<OsString>) -> io::R
     } else if !cfg!(feature = "elevation-http") {
         return refuse(format!("{OPTION} needs a build with elevation-http"));
     }
+    let set = |name| get(name).is_some_and(|v| !v.is_empty() && v != "0");
+    let worker = set(jobs::PROGRAM);
+    if worker && cells == Mode::Off {
+        let name = jobs::PROGRAM;
+        return refuse(format!(
+            "choose either {name} or {OPTION}, or add BNGEARTH_FETCH_CELLS=1"
+        ));
+    }
     for name in [
         "BNGE_PINNED_DEM",
-        jobs::PROGRAM,
         "BNGE_ROAD_RELEASE",
         "BNGE_LIVE_WEATHER",
         "BNGE_SLOPE_ONLY",
         "BNGE_WORLDCOVER",
     ] {
-        if get(name).is_some_and(|v| !v.is_empty() && v != "0") {
+        if set(name) {
             return refuse(format!("choose either {name} or {OPTION}"));
         }
     }
-    archives(get)?;
+    archives(&get)?;
     if matches!(plan.get("--offline"), Some(Value::Boolean(true))) {
         return Ok(Mode::Disk);
     }
     let mut fits = matches!(plan.get("--imagery"), Some(Value::Imagery(None)));
-    for (flag, value) in [
-        ("--weather", "off"),
-        ("--surface", "off"),
-        ("--airports", "off"),
-        ("--near-visual", "terrain"),
-        ("--roads", "off"),
-        ("--grading", "off"),
+    for (flag, value, by_worker) in [
+        ("--weather", "off", false),
+        ("--surface", "off", true),
+        ("--airports", "off", false),
+        ("--near-visual", "terrain", false),
+        ("--roads", "off", true),
+        ("--grading", "off", true),
     ] {
-        fits &= text(plan, flag)? == value;
+        fits &= text(plan, flag)? == value || worker && by_worker;
+    }
+    if !fits && worker {
+        return refuse(format!("{OPTION} needs --weather off --imagery off --airports off --near-visual terrain, or --offline"));
     }
     if !fits {
         return refuse(format!("{OPTION} needs --weather off --imagery off --surface off --airports off --near-visual terrain --roads off --grading off, or --offline"));
@@ -134,6 +150,18 @@ impl Roots for Supplied {
 /// The packs, to stop them, and the mode for the line that says that the server
 /// is ready.
 type Download = (Arc<Packs>, String);
+
+/// The session's jobs can ask for elevation, too, if this server downloads it.
+/// `env`: what the worker is told. It reads the release that was chosen here.
+pub(super) fn for_worker(mode: Mode, release: &str, env: &mut Vec<(&'static str, String)>) {
+    if mode != Mode::Off {
+        let asks = if mode == Mode::Download { "1" } else { "0" };
+        env.push(("BNGE_DEM_CDN", release.to_owned()));
+        env.push(("BNGEARTH_ASK_ELEVATION", asks.to_owned()));
+        // It asks this server only, and its start fails with a host that has a port.
+        env.push(("BNGE_CDN_BASE", super::cells::TILES.to_owned()));
+    }
+}
 
 pub(super) fn open(
     cache: &Path,
@@ -463,6 +491,26 @@ mod web {
 }
 
 #[cfg(test)]
+#[test]
+fn a_worker_is_told_the_release_and_whether_to_ask() {
+    for (mode, want) in [
+        (Mode::Off, None),
+        (Mode::Disk, Some("0")),
+        (Mode::Download, Some("1")),
+    ] {
+        let mut env = Vec::new();
+        for_worker(mode, "0.0.13", &mut env);
+        let want: Vec<_> = want.map_or(vec![], |asks| {
+            vec![
+                ("BNGE_DEM_CDN", "0.0.13".to_owned()),
+                ("BNGEARTH_ASK_ELEVATION", asks.to_owned()),
+                ("BNGE_CDN_BASE", "https://tiles.tgforever.net".to_owned()),
+            ]
+        });
+        assert_eq!(env, want);
+    }
+}
+
 #[test]
 fn settings_of_the_archives_that_python_alone_follows_are_refused() {
     let set = |name: &str, value: &str| {

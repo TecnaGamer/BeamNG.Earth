@@ -391,6 +391,62 @@ fn a_worker_gets_the_road_tags() {
 }
 
 #[test]
+fn a_worker_gets_its_elevation() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n some pixels IEND\xaeB`\x82";
+    let tiles = host(build(&one_section()), Arc::default());
+    let mut all = files(&[512, 640], false, LIST);
+    all.insert("terrarium/11/1/2.png".into(), PNG.into());
+    let packs = Host::new(all, "-", |_| unreachable!());
+    // An empty cache, and the options that only a worker can serve. The raw ground beside it does
+    // not read the two tiles that the worker asks for.
+    let root = empty();
+    let dem = root.0.join("cache/dem");
+    for (archive, key, switch, pack, file) in [
+        (
+            "elevation",
+            [10, 640, 511],
+            "",
+            "10/80/63.bngp",
+            "mapterhorn/0.0.13/10/640/511.webp",
+        ),
+        // Without the map cells it still asks for elevation.
+        (
+            "elevation-sea",
+            [11, 1, 2],
+            "off",
+            "terrarium/11/1/2.png",
+            "aws-terrarium/11/1/2.png",
+        ),
+    ] {
+        let plan = json!({"jobs": vec!["ask 1"; 8], "archive": archive, "keys": [key]});
+        fs::write(root.0.join("plan.json"), plan.to_string()).unwrap();
+        let _ = fs::remove_file(root.0.join("seen"));
+        let mut cmd = worker_command(&root, &tiles, "--surface on --roads on --grading on");
+        cmd.env_remove("BNGE_PINNED_DEM")
+            .env("BNGEARTH_FETCH_ELEVATION", "1")
+            .env("BNGE_CDN_BASE", &packs.0)
+            .env("BNE_V2_CIP", switch);
+        let Session(mut server, _, mut player) = Session::new(cmd);
+        receive(&mut player, "anchor_ready");
+        let begun = Instant::now();
+        while !seen(&root).iter().any(|line| line["heard"]["ok"] == true) {
+            assert!(begun.elapsed() < TIMEOUT, "{archive}: {}", log(&root));
+            thread::sleep(Duration::from_millis(5));
+        }
+        stop(&mut server);
+        let start = seen(&root).swap_remove(0);
+        let told = |name: &str| start["cells"][name].as_str().unwrap_or("-").to_owned();
+        let told = ["BNE_V2_CIP", "BNGEARTH_ASK_ELEVATION", "BNGE_DEM_CDN"].map(told);
+        let cells = if switch == "off" { switch } else { "on" };
+        assert_eq!(told, [cells, "1", "0.0.13"]);
+        // The address of the host here would end the start of a real worker.
+        assert_eq!(start["base"], "https://tiles.tgforever.net");
+        assert!(dem.join(file).is_file(), "{archive}");
+        assert_eq!(packs.asked().iter().filter(|p| *p == pack).count(), 1);
+    }
+}
+
+#[test]
 fn a_worker_is_told_when_there_are_no_second_archives() {
     let mut files = build(&one_section());
     others(&mut files);

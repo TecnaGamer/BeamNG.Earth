@@ -401,6 +401,126 @@ class GermanReadGateTest(unittest.TestCase):
         self.assertFalse(self.reads("graph", self.MUNICH, west_of=-(w + 50.0)))
 
 
+class BridgeSkinTest(unittest.TestCase):
+    """An anchor's skin with the approaches of an imported bridge (#1615): kept with the content's hash, the ground box
+    and its seat's key, and shown again only while all three hold."""
+
+    BRIDGES = [(7654, [1.0, 2.0, 0.0], {"ax": 0, "z": np.array([[1.0, np.nan]])}, (0, -1.0, 0.0, 0.0, (-1.0, 1.0), None),
+                [(3.0, 4.0, 8.0, "road_asphalt_2lane", np.array([[3.0, 4.0, 8.0], [60.0, 4.0, 8.0]]))], [])]
+
+    def setUp(self):
+        import geotiles
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.out = d.name
+        self.tile = geotiles.geobox(*geotiles.tile_of(LAT, LON)[-2:])
+        self.seat = SimpleNamespace(key=("deckseat", 1, "a"), cacheable=True)
+
+    def show(self, mark, inputs, models=True, stale=False):
+        """_geo_skin of a kept skin with this mark: its digest, or "built" when it was made again."""
+        import revisit
+        name = blockworker.geo_names(self.tile.key, 1)["json"]
+        kept = ({name: b'{"anchorId":1}'}, {"h": "kept", **({"bridge": mark} if mark else {})})
+        with mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir=self.out)), \
+                mock.patch.object(blockworker, "_tile_seat", return_value=None), \
+                mock.patch.object(blockworker, "_skin_key", return_value="k"), \
+                mock.patch.object(blockworker, "_skin_inputs", return_value=inputs) as read, \
+                mock.patch.object(blockworker, "_bridge_ground", return_value=(None, self.seat)), \
+                mock.patch.object(blockworker, "_geo_skin_build", return_value=None) as build, \
+                mock.patch.object(revisit, "ON", True), mock.patch.object(revisit, "load", return_value=kept), \
+                mock.patch.object(revisit, "stale_only", return_value=stale):
+            got = blockworker._geo_skin(1, LAT, LON, 15, self.tile.gx, self.tile.gy, self.out, "/v", True, 0.0, 0.1,
+                                        lambda *a: None, ckey="c", models=models)
+        self.read = read.call_count
+        return "built" if build.called else got[1]["h"]
+
+    def test_an_ordinary_skin_reads_nothing_more(self):
+        self.assertEqual(self.show(None, {}, models=False), "kept")
+        self.assertEqual(self.read, 0)
+
+    def test_the_kept_skin_must_be_the_content_s_on_the_same_seat(self):
+        import revisit
+        mark = ["h1", [0.0, 0.0, 1.0, 1.0], ["deckseat", "1", "a"]]
+        self.assertEqual(self.show(mark, {"bridge_hash": "h1"}), "kept")
+        self.assertEqual(self.show(None, {}), "kept", "a model that is no bridge")
+        self.assertEqual(self.show(mark, {"bridge_hash": "h2"}), "built", "another content")
+        self.assertEqual(self.show(None, {"bridge_hash": "h1"}), "built", "an old skin without the approaches")
+        self.assertEqual(self.show(mark, None, stale=True), "kept")
+        self.assertEqual(self.read, 0, "an older generation's skin: not this session's content")
+        self.seat.key = ("deckseat", 1, "b")
+        self.assertEqual(self.show(mark, {"bridge_hash": "h1"}), "built", "another seat")
+        with self.assertRaises(revisit.StaleMiss):
+            self.show(mark, None, stale=True)
+
+    def test_the_prebuild_asks_the_same(self):
+        import revisit
+        mark = ["h1", [0.0, 0.0, 1.0, 1.0], ["deckseat", "1", "a"]]
+        def load(_dir, kind, _k):
+            return {}, {"bridge": "h1" if kind == "roadsg" else mark}
+        with mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir=self.out)), \
+                mock.patch.object(blockworker, "_geo_content_key", return_value="c"), \
+                mock.patch.object(blockworker, "_tile_seat", return_value=None), \
+                mock.patch.object(blockworker, "_skin_key", return_value="k"), \
+                mock.patch.object(blockworker, "_models_key", return_value=("3dmr", "x")), \
+                mock.patch.object(blockworker, "_bridge_ground", return_value=(None, self.seat)), \
+                mock.patch.object(blockworker, "roads_geo") as build, \
+                mock.patch.object(revisit, "has", return_value=True), mock.patch.object(revisit, "load", side_effect=load):
+            ask = lambda: blockworker.prebuild_geo_skin(1, LAT, LON, 15, self.tile.gx, self.tile.gy, 15, self.out, "/v",
+                                                        True, 0.0, True, False, False, 0.1, True)
+            self.assertEqual(ask(), {"content": True, "skin": True})
+            build.assert_not_called()
+            self.seat.key = ("deckseat", 1, "b")
+            self.assertEqual(ask(), {"content": True, "skin": False})
+            build.assert_called_once()
+
+    def test_the_inputs_survive_the_session_file(self):
+        import pickle
+        import plainpickle
+        p = os.path.join(self.out, "x.pkl")
+        Path(p).write_bytes(pickle.dumps(self.BRIDGES, protocol=4))
+        with open(p, "rb") as f:
+            back = plainpickle.load(f)
+        self.assertEqual(blockworker._bridge_inputs_hash(back), blockworker._bridge_inputs_hash(self.BRIDGES))
+
+    def test_the_bridges_roads_come_with_the_cells_their_approaches_reach(self):
+        import buildings
+        import mapcells
+        import revisit
+        import threedmr
+        frame, ends = self.tile.frame, {7654: [(3.0, 4.0, 8.0)]}
+        own = [mapcells.cells_for_frame_box(frame, (2.0, 3.0, 4.0, 5.0))[0]]
+        for kernel, error, faults in ((object(), None, 0), (None, None, 1), (object(), ValueError("no roads"), 1)):
+            loaded = []
+            with mock.patch.object(blockworker, "_s", SimpleNamespace(widths=None)), \
+                    mock.patch.object(threedmr, "BRIDGE_APPROACH_MAX_M", 5000.0), \
+                    mock.patch.object(threedmr, "bridge_approach_kernel", return_value=kernel), \
+                    mock.patch.object(buildings, "bridge_approach_roads", side_effect=error,
+                                      return_value=({7654: "road"}, {7654: "paint"})) as roads, \
+                    mock.patch.object(revisit, "fault") as fault:
+                got = blockworker._model_bridge_roads(frame, ["own"], own, lambda key: loaded.append(key) or key, ends,
+                                                      None, False, None)
+            self.assertEqual(got, ({}, {}) if faults else ({7654: "road"}, {7654: "paint"}))
+            self.assertEqual(fault.call_count, faults)
+            if kernel is not None:
+                self.assertGreater(len(loaded), 0)
+                self.assertNotIn(own[0], loaded)
+                self.assertEqual(roads.call_args.args[1], ["own", *loaded])
+
+    def test_an_approach_that_does_not_fit_keeps_the_standard_collider(self):
+        import revisit
+        import threedmr
+        plate = {"verts": np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]), "tris": np.array([[0, 1, 2]])}
+        names = blockworker.geo_names(self.tile.key, 1)
+        bridges = [(1, np.zeros(3), {}, None, [], [])]
+        for answers, shown, faults in (([None, plate], True, 0), ([None, None], False, 1)):
+            data = {}
+            with mock.patch.object(threedmr, "write_bridge_deck", side_effect=answers), \
+                    mock.patch.object(revisit, "fault") as fault:
+                blockworker._write_bridge_skin(data, names, self.out, "/v", self.tile, self.tile.frame, bridges,
+                                               np.zeros(3), None, .1)
+            self.assertEqual(("modelRampCol" in data, fault.call_count), (shown, faults))
+
+
 class SkinInputsTest(unittest.TestCase):
     """A geotile's skin inputs kept in memory hold only while its session file is the one they came from: a content
     restored from the revisit cache (the German junction signs switched back), by this road process or another,

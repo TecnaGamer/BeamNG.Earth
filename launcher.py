@@ -19,6 +19,7 @@ terminal when started from a file manager (else it logs to ~/.cache/beamng-earth
 
     launcher.py                  everything
     launcher.py --no-game        only the server (start the game yourself)
+    launcher.py --cache-areas    no game: downloads and builds the areas saved on the map, then ends
     launcher.py --no-gcpatch     the game without the engine patches (tools/gcpatch, enginepatch.py)
     launcher.py --launch direct  start the game without Steam (-nosteam; kept; --launch steam / auto go back)
     launcher.py --choose-game    pick the copy of the game (Steam, Epic Games, a folder) and how it starts
@@ -29,6 +30,7 @@ terminal when started from a file manager (else it logs to ~/.cache/beamng-earth
 """
 
 import argparse
+import json
 import multiprocessing
 import os
 import re
@@ -229,6 +231,12 @@ def overture_pick(args):
         return None
 
 
+def served_cache_dir(given):
+    """The folder a server given --cache-dir (None: not given) uses: earthd's rules, home expanded, relative to ROOT."""
+    return apppaths.default_cache_dir() if given is None else \
+        os.path.abspath(os.path.join(ROOT, os.path.expanduser(given)))
+
+
 def clear_cache(given):
     """--clear-cache (GitHub #1081: deleting the cache's many small files took a player very long): the download cache
     the server is about to use (given: its --cache-dir as earthd's own parse of the final argv took it, else the
@@ -236,8 +244,7 @@ def clear_cache(given):
     no server runs (the caller checked the port). given is resolved by earthd's rules (home expanded, relative to its
     folder ROOT), no longer by a scan of the options' text (tq259 round 7 own pass: "--cache-d X", "--cache-dir=~/c" or a
     relative folder from another cwd cleared another folder than the server's)."""
-    path = apppaths.default_cache_dir() if given is None else \
-        os.path.abspath(os.path.join(ROOT, os.path.expanduser(given)))
+    path = served_cache_dir(given)
     sys.path.insert(0, os.path.join(ROOT, "server"))
     try:
         import cache as cachemod
@@ -1193,6 +1200,112 @@ def signal_group(proc, sig):
         return False
     os.killpg(proc.pid, sig)
     return True
+
+
+def server_env(env, mode):
+    """The next server's --cache-areas (server/areasonly.py: mode), or none, in env."""
+    if mode:
+        import areasonly
+        areasonly.forget()          # (what an earlier run said last: "done")
+        env["BNGEARTH_CACHE_AREAS"] = mode
+    else:
+        env.pop("BNGEARTH_CACHE_AREAS", None)
+
+
+def follow_areas(server):
+    """The areas a server without a game makes (--cache-areas), said here until they are done or it has ended."""
+    import areasonly
+    say()
+    say(t("launcher.areas.running"))
+    say()
+    if areasonly.watch(server, say):
+        say(t("launcher.areas.done"))
+        return True
+    say(t("launcher.areas.notDone"))
+    return False
+
+
+HELD_WAIT_S = 30            # the countdown before the held areas are made
+
+
+def held_areas(given):
+    """The names of the areas held until the game is closed (server/areas.py) that are not done. given: the server's
+    --cache-dir, resolved as clear_cache does, None the default."""
+    cache_dir = served_cache_dir(given)
+    try:
+        with open(os.path.join(cache_dir, "areas", "areas.json"), encoding="utf-8") as f:
+            return [str(a["name"]) for a in json.load(f)["areas"]
+                    if a.get("held") is True and not a.get("complete") and not a.get("paused")]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def key_pressed():
+    """A key pressed in this window, or None. Linux: the first letter of a line (its terminal sends whole lines)."""
+    if not IS_WIN:
+        try:
+            import select
+            if sys.stdin.isatty() and select.select([sys.stdin], [], [], 0)[0]:
+                return sys.stdin.readline()[:1] or None
+        except (OSError, ValueError, AttributeError):
+            pass
+        return None
+    try:
+        import msvcrt
+        if msvcrt.kbhit():
+            k = msvcrt.getwch()
+            if k in ("\0", "\xe0"):     # (an arrow or a function key comes as two)
+                msvcrt.getwch()
+            return k
+    except (ImportError, OSError):
+        pass
+    return None
+
+
+def held_in_the_way(port):
+    """Why the held areas cannot be made now: the app was opened again meanwhile (its server has the port and uses the
+    same download cache) or the game runs again (started from Steam, or only its end was not the end). None: go on."""
+    if server_port_busy(port):
+        return "another BeamNG.Earth world server runs"
+    if game_alive():
+        return "the game runs again"
+    return None
+
+
+def offer_held(names, port, wait=HELD_WAIT_S):
+    """The game has closed and areas are held: a countdown, then "full" or "half" (key Q), or None (any other key, the
+    app opened again or the game started meanwhile: they wait for the next time)."""
+    while key_pressed() is not None:        # (typed before: no answer)
+        pass
+    say()
+    say(t("launcher.areas.held", names=", ".join(names), seconds=wait))
+    mode = "full"
+    for i in range(wait * 10):
+        k = key_pressed()
+        if k is not None:
+            if k in ("q", "Q"):
+                mode = "half"
+            elif k not in ("\r", "\n"):
+                say(t("launcher.areas.later"))
+                return None
+            break
+        if i % 50 == 49 and held_in_the_way(port):
+            break
+        time.sleep(0.1)
+    why = held_in_the_way(port)         # (right before the server is started: two on one cache would be one too many)
+    if why:
+        say(f"{t('launcher.areas.later')} ({why})")
+        return None
+    return mode
+
+
+def held_server(own, first, given):
+    """(the options, the download cache folder) of the held areas' server: the folder as saved now (changed on the
+    settings page while the game ran, its areas are there), unless the player gave one (given)."""
+    extra = restart_extra(own, first)
+    if extra is not first:
+        given = extra[1] if extra[:1] == ["--cache-dir"] and len(extra) == len(own) + 2 else None
+    return extra, given
 
 
 def wait_server(server):
@@ -2870,6 +2983,10 @@ def main():
     prune_old_copies()
     ap = argparse.ArgumentParser(description="Start the BeamNG.Earth world server and BeamNG.drive.")
     ap.add_argument("--no-game", action="store_true", help="only the server (start the game yourself)")
+    ap.add_argument("--cache-areas", nargs="?", const="full", choices=["full", "half"], metavar="POWER",
+                    help="do not start the game: download and build the areas saved on the map (Pre-cache area) that "
+                         "are not done, with every CPU core, then end; half: with half the processes (cooler and "
+                         "quieter, about twice as long)")
     ap.add_argument("--no-gcpatch", action="store_true",
                     help="the game without the engine patches (Linux: the preload library; Windows: enginepatch.py)")
     ap.add_argument("--keep-mod", action="store_true", help="leave the game's copy of the mod as it is")
@@ -3326,6 +3443,10 @@ def run(args):
         else:
             say(f"  --game-dir: BeamNG.drive is not in {args.game_dir}")
     # the copy and the launch mode, before anything starts (gameinstall.py; asks when several copies are found)
+    making = getattr(args, "cache_areas", None)
+    if making:
+        args.no_game = True
+    server_env(os.environ, making)
     launch = resolve_launch(args, user_dir, build, can_ask=not (args.no_game or running or wine))
     if not running:
         install.clear_reload_files(user_dir)
@@ -3370,6 +3491,11 @@ def run(args):
             cache_given = cache
             row(t("launcher.label.downloadCache"), cache)
     if server_port_busy(port):
+        import areasonly
+        if areasonly.running():
+            problem("BeamNG.Earth is making your saved areas in another window.",
+                    "Wait until it is done, or close that window (it goes on the next time), then start again.")
+            sys.exit(1)
         problem(f"another BeamNG.Earth world server is already running (port {port} is in use), maybe "
                 "left over from an earlier start.",
                 "Close its window (or end 'BeamNG.Earth' in the task manager), then start again.")
@@ -3393,7 +3519,7 @@ def run(args):
     server = RestartingServer(start, port, log_path, limiter=limiter)
     beammp = None
     shaders = None
-    closed = False
+    closed = made = False
     patch_stop = threading.Event()
     patch_thread = None
     try:
@@ -3424,6 +3550,11 @@ def run(args):
             row(t("launcher.label.multiplayer"), f"BeamMP not started ({e}); if this repeats, delete the BeamMP-Launcher folder in "
                                "%LOCALAPPDATA% (BeamNG.Earth downloads it again)")
             beammp = None
+        if making:
+            made = True
+            if not follow_areas(server):
+                sys.exit(1)             # (not done: a script can tell)
+            return
         if args.no_game:
             say()
             say(t("launcher.game.manualStart"))
@@ -3501,8 +3632,27 @@ def run(args):
             import bmplaunch
             bmplaunch.stop(beammp)
         stop_server(server)
+        if made and own_window():       # (a window opened for us: its last lines would be gone unread)
+            pause(t("launcher.close"))
     if closed and shaders is not None:      # (last: it can take seconds, and nothing of ours should run on meanwhile)
         shaders.ended(proc)
+    held_extra, held_dir = held_server(own_extra, extra, cache_given)
+    names = held_areas(held_dir) if closed else []
+    mode = offer_held(names, port) if names else None
+    if mode:            # (a server of its own for them: areasonly.py; the restarts so far are not its)
+        server_env(os.environ, "held:" + mode)
+        limiter = _srvrestart().Limiter()
+        server = RestartingServer(lambda: start_server(
+            user_dir, held_extra, log_path, game_running=game_alive(), restart_times=limiter.times,
+            overture_release=pick.release() if pick is not None else None), port, log_path, limiter=limiter)
+        try:
+            server_up(server, log_path, port, game_started=False)
+            follow_areas(server)
+        finally:
+            stop_server(server)
+            server_env(os.environ, None)
+        if own_window():
+            pause(t("launcher.close"))
 
 
 ORPHAN_EXIT = 3             # a spawned worker's exit code when its server process ended before it started (not 0:

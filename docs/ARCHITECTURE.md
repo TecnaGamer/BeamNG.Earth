@@ -2214,7 +2214,7 @@ every BNE_* variable; with one that reads the "drive" shards on, their build is 
   places, fords, railway signals / points / buffer stops (nodes), and the tracktype / ford / traffic_calming of highway
   ways (delta-coded id lists, `railtags.Rules`). `BNE_DRIVETAGS_DIR` reads a local build (tests). The way tags are
   joined to the decoded roads layer after it is kept (`MapData._drive`), so `roadlayercache` keeps nothing new.
-- **BNE_CALMING.** Bumps / humps / tables / cushions / dips as profiles in the road plans (`calming.py`, earthfast
+- **BNE_CALMING** (Settings > Experimental > Speed bumps). Bumps / humps / tables / cushions / dips as profiles in the road plans (`calming.py`, earthfast
   `drivefeat.rs calming_apply`: half-cosine ramps, a flat top, the plan densified every 0.25 m round each), after every
   grading pass that moves heights, so the physics lattice, meshes and decals take them. Triangle markings on humps /
   tables in the TSRGD / MUTCD countries; islands, chokers and chicanes as kerbed islands.
@@ -2224,9 +2224,9 @@ every BNE_* variable; with one that reads the "drive" shards on, their build is 
 - **BNE_ROAD_BARRIERS.** Gates, lift gates, height restrictors, bollards and cattle grids on roads
   (`tools/build_drive_props.py`'s bne_dp_* models; the cattle grid a draped stock grate). Never closed on a road the AI
   graph drives (navgraph's own rule); closed only with access=private / no on one it leaves out.
-- **BNE_ROAD_ENDS.** Turning circles as paved bulbs at dead ends, passing places as lay-bys (pseudo-corners of
+- **BNE_ROAD_ENDS** (Settings > Experimental > Mapped turning circles). Turning circles as paved bulbs at dead ends, passing places as lay-bys (pseudo-corners of
   `roadcorners`: painted, masked, cleared of trees, graded), mini roundabouts as white discs.
-- **BNE_NODE_MARKINGS.** Mapped zebras, stop lines and give-way paint (TSRGD 1003's double broken line in the UK and
+- **BNE_NODE_MARKINGS** (Settings > Experimental > Mapped stop lines and crosswalks). Mapped zebras, stop lines and give-way paint (TSRGD 1003's double broken line in the UK and
   Ireland) where the map has them, every country but Sweden and Germany (their own readings).
 - **BNE_RAIL_PROPS.** Railway signals (main / dwarf) and point machines beside the track where mapped.
 - **BNE_LAMP_TAGS.** A mapped street lamp's light:count (double arm), lamp_mount (none on walls / wires) and

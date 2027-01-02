@@ -3993,7 +3993,7 @@ class ModelBridgeTest(unittest.TestCase):
         return (P, np.zeros((len(P), 2)), np.array(T, np.int64), None, [(None, None, None, False, None)],
                 np.zeros(len(T), np.int64))
 
-    def _bake(self, **patches):
+    def _bake(self, *, approaches=None, bridge_inputs=None, **patches):
         custom = [{"id": 22, "xy": (10.0, 10.0)}]
         ground = lambda la, lo: np.zeros(np.shape(la))
         res = {"shape": "threedmr_22.cdae", "texture": None, "material": "threedmr_22", "has_alpha": False,
@@ -4009,7 +4009,8 @@ class ModelBridgeTest(unittest.TestCase):
                 with mock.patch.multiple("threedmr", **patches) if patches else mock.patch("os.sep", os.sep):
                     entries, radii, _b = bld._custom_tile_entries(
                         self.f, custom, ground, out, "/temp/beamngEarth/s1",
-                        road_ends={22: [(-80.0, 10.0, 1.0), (100.0, 10.0, 2.0)]})
+                        road_ends={22: [(-80.0, 10.0, 1.0), (100.0, 10.0, 2.0)]},
+                        road_approaches=approaches, bridge_inputs=bridge_inputs)
                 files = sorted(os.listdir(out))
         return entries, write_model, fault, files
 
@@ -4024,6 +4025,19 @@ class ModelBridgeTest(unittest.TestCase):
         self.assertAlmostEqual(threedmr.tilt_dz(tilt, [[-90.0, 0.0]])[0] + top, 1.0 + threedmr.BRIDGE_END_EPS_M,
                                delta=0.01)
         fault.assert_not_called()
+
+    def test_road_approaches_are_left_to_the_skins(self):
+        inputs = []
+        path = np.array([[-80., 10., 8.], [-150., 10., 8.]])
+        entries, _write, fault, files = self._bake(
+            approaches={22: [(-80., 10., 8., "road_asphalt_2lane", path)]}, bridge_inputs=inputs)
+        self.assertEqual([(e.get("bridge"), e.get("col", True)) for e in entries], [(True, False), (True, True)])
+        self.assertIn("threedmr_22_deck.cdae", files)
+        (mid, pos, _surf, _tilt, ends, paint), = inputs
+        self.assertEqual((mid, pos, ends[0][:2], paint), (22, [10.0, 10.0, 0.0], (-90.0, 0.0), []))
+        fault.assert_not_called()
+        plain, *_ = self._bake(bridge_inputs=[])
+        self.assertFalse(any("bridge" in e for e in plain), "without approaches: the entries as before")
 
     def test_a_failed_slab_keeps_the_models_own_collision(self):
         entries, _w, fault, _f = self._bake(write_bridge_deck=mock.Mock(side_effect=OSError("disk")))

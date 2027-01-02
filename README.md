@@ -387,11 +387,14 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   background, slower while you drive and never while the world around you loads, and carry on after a restart.
   Pre-cached areas (Places panel) show their progress, can be paused or deleted, and their data is kept when the cache
   is full or cleared. Tick **Build the world too** (areas and routes up to 155 square miles) to have the roads,
-  sidewalks, bridges, buildings and street furniture built ahead as well, so they load at once when you arrive;
+  sidewalks, bridges, buildings, street furniture, trees and the skyline built ahead as well, so they load at once when you arrive;
   otherwise the world itself is built when you get there. Tick **Fast** (or press **Fast** on a pre-cached area in the
   Places panel) to have it done in minutes instead: the game pauses and the download and building get every CPU core
   until it is done (each map host's own limits still apply); the game goes on by itself when it ends, or press
-  **Stop fast**.
+  **Stop fast**. With the game closed: start the app with `--cache-areas` (or `--cache-areas half`, with half as many
+  processes); it makes every saved area that is not done and ends. Tick **Hold until I close the
+  game** and nothing of the area is made while you play: when the game has closed, the launcher's window counts down and
+  makes it.
 - In multiplayer the map has a **Players** list: follow a player, show everyone, or set the GPS to them. Teleport
   works without a car too (the free camera goes there).
 - **Stops on a GPS route** (2D and 3D maps): once a destination is set, right-click **Add stop here** (the 2D map also has a search result's

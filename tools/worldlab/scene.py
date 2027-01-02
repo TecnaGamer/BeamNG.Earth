@@ -33,7 +33,11 @@ KIND_OF = {"deck": "deck", "bld": "building", "bld2": "building", "bld3": "build
             "railcol3": "collision", "buscol": "collision",
             "boundary": "fence", "boundary2": "fence", "boundary3": "fence", "boundary4": "fence",
             "hedge": "hedge", "hedge2": "hedge", "hedge3": "hedge", "hedge4": "hedge",
-            "hedgeStock": "hedge", "hedgeStock2": "hedge", "hedgeStock3": "hedge", "hedgeStock4": "hedge"}
+            "hedgeStock": "hedge", "hedgeStock2": "hedge", "hedgeStock3": "hedge", "hedgeStock4": "hedge",
+            # (an imported bridge's approaches, a skin part: drawn, and their own collision mesh. Like a deck they rise off
+            # the ground and carry the road)
+            "modelRamp": "deck", "modelRampCol": "collision"}
+DRAWN_ROADS = ("road", "modelRamp")     # the parts with a road's drawn surface, never solid themselves
 NUMBERED = re.compile(r"(deckCol|railcolS|railcolX|cliffCol|cliffStrip|cliff)\d*")
 NUMBERED_KIND = {"deckCol": "collision", "railcolS": "collision", "railcolX": "collision", "cliffCol": "collision", "cliffStrip": "cliff", "cliff": "cliff"}
 FAR_KINDS = {"bldfar": "F", "bldsky": "S", "brfar": "B", "bldpack": "P", "bldhz": "H"}
@@ -734,7 +738,7 @@ class Scene:
                 bld = parts_of(data).get("bld") or {}
                 x, y, z = (e["pos"] + [0.0])[:3]
                 self._add(f"roads:{key}:b3dmr{n}", "collision" if "_deck" in e["shape"] else "building", blob, src, [x, y, z],
-                          bld.get("pivot") if bld else pivot, at, key, "b3dmr")
+                          0.0 if e.get("bridge") else bld.get("pivot") if bld else pivot, at, key, "b3dmr")     # (a bridge: as its approaches, roads.lua)
                 self.objs[-1].solid = "_deck" in e["shape"] or e.get("col") is not False
             else:
                 self.left_out["models from 3dmr.eu"] += 1

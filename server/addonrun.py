@@ -15,6 +15,8 @@ import contextlib
 import json
 import logging
 import os
+import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -30,6 +32,8 @@ STATE = "installed.json"
 LOG = "run.log"
 LOG_MAX = 4 << 20           # a run's log is cut back to its last part past this many bytes (at the next start)
 STOP_WAIT_S = 3.0           # Stop: this long after terminate() before the process is killed
+# (the page shows its own translation of exactly this text: earthAddonsStore.js)
+NOT_REMOVED = "Not all of its files could be deleted. Close the programs that use them, then press Remove again."
 MANIFEST_MAX = 64 * 1024    # a mod's own declaration (addons.MANIFEST): a larger one is not read
 
 # What reading a zip someone else made can raise (tq273, Codex r273, r273b): a bad or truncated archive (BadZipFile,
@@ -110,6 +114,11 @@ def safe_file(name):
     return _store_kernel().store_safe_file(name)
 
 
+def _is_link(path):
+    isjunction = getattr(os.path, "isjunction", None)          # (Python 3.12+)
+    return os.path.islink(path) or bool(isjunction and isjunction(path))
+
+
 class Runner:
     """The companions' processes: one at most per add-on, ended with the server (stop_all, and their own parent
     watch)."""
@@ -164,12 +173,43 @@ class Runner:
 
     def remove(self, aid):
         """Stop it and delete its files (its data folder too: the add-on's own records live beside it). A start under
-        way ends first, so what it started is stopped."""
-        import shutil
+        way ends first, so what it started is stopped. RuntimeError (NOT_REMOVED) when some of them stay: it then still
+        counts as installed, for a new try."""
         with self.starting:
             self.end_installs(aid)          # (first: an install that misses a file knows why)
             self.stop(aid)
-            shutil.rmtree(self.dir(aid), ignore_errors=True)
+            try:
+                self._delete(aid)
+            except OSError as err:
+                log.warning("add-ons: %s not removed: %s", aid, err)
+                raise RuntimeError(NOT_REMOVED) from err
+
+    def _delete(self, aid):
+        """aid's folder deleted, and nothing outside it: renamed first, in one step, to a name nobody else uses, so what
+        is looked at is what is deleted, whatever comes to stand at its own name meanwhile (and on Windows a file in use
+        stops it before anything is gone). Links in it go, not what they point to; a folder that is a link itself is
+        refused. Its program and record go last: after an OSError what is left is back in place and still installed."""
+        d, away = self.dir(aid), os.path.join(self.folder, f".removing-{secrets.token_hex(8)}")
+        try:
+            os.rename(d, away)
+        except FileNotFoundError:
+            return
+        try:
+            if _is_link(away):
+                raise OSError("its folder is a link")
+            for name in sorted(os.listdir(away), key=lambda n: n == STATE or n.endswith(".py")):
+                p = os.path.join(away, name)
+                if os.path.isdir(p) and not _is_link(p):
+                    shutil.rmtree(p)        # (follows no link either)
+                else:
+                    os.remove(p)
+            os.rmdir(away)
+        except OSError:
+            try:
+                os.rename(away, d)
+            except OSError as err:
+                log.warning("add-ons: what is left of %s stays in %s: %s", aid, away, err)
+            raise
 
     def drop_record(self, aid):
         """Stop it and delete its record (STATE) alone: a program file without one is not installed and never starts.

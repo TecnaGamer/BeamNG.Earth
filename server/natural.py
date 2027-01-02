@@ -36,8 +36,9 @@ import fast
 
 log = logging.getLogger("earthd.natural")
 
-NATIVE = 611
-VERSION = 1             # (in the vegetation cells' and the sea cells' folder names while a switch is on)
+NATIVE = 751            # (751: natural_tree_info reads the species before the genus)
+VERSION = 2             # (in the vegetation cells' and the sea cells' folder names while a switch is on; 2: the species before
+                        # the genus, an unknown name is no broadleaf, PR #1608)
 
 
 TREES = os.environ.get("BNE_NATURAL_TREES", "off").strip().lower() == "on"

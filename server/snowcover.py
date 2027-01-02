@@ -42,7 +42,7 @@ ON = os.environ.get("BNE_WINTER", "off").strip().lower() in ("on", "1", "yes", "
 MODE = (os.environ.get("BNE_SNOW", "") or ("real" if ON else "none")).strip().lower()
 # The look's own version: in every spec's key part (bump it with any change of PARAMS, the kernel's snow term or how a
 # spec is cut from a field)
-LOOK_VERSION = 5          # (2: W3's road zones; 3: road classes on every texture with painted roads; 5: S1's lake ice by
+LOOK_VERSION = 6          # (6: a stream's line mapped through a lake freezes with it; 2: W3's road zones; 3: road classes on every texture with painted roads; 5: S1's lake ice by
                           # height, a lake whole or not at all, by the water that joins it, the same in every texture of a
                           # level; the map's open lakes dark as the photo's. 3 and 4 were the lake ice branch's own too)
 GEO_N = 9               # nodes a side of the geodetic grid over a texture (lat, lon, curvature drop, snowline)
@@ -854,6 +854,9 @@ WATER_MOVING, WATER_STILL, WATER_SEA = 1, 2, 3
 MOVING_WATER = {"river", "stream", "canal", "drain", "ditch", "rapids", "waterfall", "riverbank", "tidal_channel"}
 SEA_WATER = {"ocean", "sea", "bay", "strait", "sound", "fjord"}
 NOT_WATER = {"swimming_pool", "reflecting_pool", "fountain", "pool"}
+# (water that is surely standing: a river's or stream's centre line mapped through it is no open channel. Not a plain
+# "water" polygon: many a river is mapped as one, with its line inside)
+LAKE_WATER = {"lake", "pond", "reservoir", "lagoon", "oxbow", "fishpond", "basin"}
 LINE_WIDTH_M = {"river": 20.0, "canal": 10.0, "stream": 4.0, "drain": 3.0, "ditch": 2.0}
 WATER_MAX_TEXEL = 2.0       # m: the mask only where the photo's roads are painted in (their cells are on the disk)
 
@@ -873,6 +876,9 @@ def water_classes(frame, x0, y0, size, px, md):
     keys = mapcells.cells_for_bbox(s_, w_, n_, e_)
     im = Image.new("L", (px, px), 0)
     draw = ImageDraw.Draw(im)
+    lake = Image.new("L", (px, px), 0)      # (LAKE_WATER's polygons, without what a river's or the sea's polygon covers)
+    draw_lake = ImageDraw.Draw(lake)
+    lines = False
     k = px / size
 
     def to_px(xy):
@@ -904,7 +910,7 @@ def water_classes(frame, x0, y0, size, px, md):
             feats_list.append(f)
     drew = False
     box = (x0, y0, x0 + size, y0 + size)
-    for order in (WATER_STILL, WATER_SEA, WATER_MOVING):       # (a river through a lake stays a river)
+    for order in (WATER_STILL, WATER_SEA, WATER_MOVING):       # (a river's polygon through a lake stays a river)
         for f in feats_list:
             for i in range(len(f.kind)):
                 cls, vals = kind_of(f, i)
@@ -920,8 +926,11 @@ def water_classes(frame, x0, y0, size, px, md):
                                                   outer[:, 1].max()), 50.0):
                         continue
                     draw.polygon(to_px(outer), fill=cls)
+                    if cls != WATER_STILL or vals & LAKE_WATER:
+                        draw_lake.polygon(to_px(outer), fill=int(cls == WATER_STILL))
                     for a, b in zip(off[1:-1], off[2:]):        # (islands)
                         draw.polygon(to_px(pts[a:b]), fill=0)
+                        draw_lake.polygon(to_px(pts[a:b]), fill=0)
                     drew = True
                 elif cls == WATER_MOVING:
                     width = max(1, int(round(max(LINE_WIDTH_M.get(v, 0.0) for v in vals | {""}) * k))) \
@@ -934,10 +943,13 @@ def water_classes(frame, x0, y0, size, px, md):
                             continue
                         ex, ny = mapgeom.enu_xy(f, frame, line)
                         draw.line(to_px(np.column_stack([ex, ny])), fill=cls, width=width)
-                        drew = True
+                        drew = lines = True
     if not drew:
         return None
-    return np.asarray(im, np.uint8)
+    out = np.asarray(im, np.uint8)
+    if lines:       # (a line through a lake: the lake's own water, which freezes with it)
+        out = np.where((out == WATER_MOVING) & (np.asarray(lake, np.uint8) > 0), np.uint8(WATER_STILL), out)
+    return out
 
 
 def masks(frame, x0, y0, size, px, surface=None, widths=None, md=None, pads=None):

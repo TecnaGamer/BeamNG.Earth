@@ -17,6 +17,8 @@ export const consentFor = ref("")      // the add-on whose notice is showing (In
 export const actionMsg = ref({})       // id -> the last refusal from Lua ("needs your agreement first", ...)
 export const adding = ref(null)        // Add from GitHub: { state, text, id } (addons.lua)
 let detailSerial = -1
+export const removeFor = ref("")       // the add-on whose "Remove?" is showing
+let removeInstall                      // ... and the card's removal it is about (undefined: an older server sends none)
 let consentOffer = ""                  // ... and the offer that notice is about
 let timer = null
 let users = 0
@@ -124,6 +126,23 @@ export function removeCopy(card) {
     : criticalText("addons.removeFromYourModsFolder", "Remove {name} from your mods folder? Its own saves stay.", { name: card.name })
 }
 
+// Remove acts on the install on show when it was pressed: one that changed while the question was open stays (addons.py)
+export function askRemove(card) {
+  removeFor.value = card.id
+  removeInstall = card.removal
+}
+
+export function confirmRemove(card) {
+  const ask = removeFor.value, removal = removeInstall
+  cancelRemove()
+  if (ask === card.id) manage(card, "uninstall", removal)
+}
+
+export function cancelRemove() {
+  removeFor.value = ""
+  removeInstall = undefined
+}
+
 // Install / Update: the first time for an add-on, its notice first (the author, not made by BeamNG.Earth). The card's
 // offer (the file on show) goes with it: the server installs that file or none
 export function install(card) {
@@ -175,8 +194,9 @@ export function forget(card) {
   })
 }
 
-export function manage(card, op) {
-  call(`uiAddonManage(${luaStr(card.id)}, ${luaStr(op)})`, res => answer(card.id, res))
+export function manage(card, op, removal) {
+  const about = typeof removal === "string" ? `, ${luaStr(removal)}` : ""
+  call(`uiAddonManage(${luaStr(card.id)}, ${luaStr(op)}${about})`, res => answer(card.id, res))
 }
 
 function answer(id, res) {
@@ -230,10 +250,15 @@ export function day(iso) {
   return typeof iso === "string" && iso ? date(iso.slice(0, 10)) : ""
 }
 
-// A message of the server or the Lua side: the one about a changed offer in the player's language (addons.py OFFER_CHANGED)
+// A message of the server or the Lua side: these in the player's language (addons.py, addonrun.py, addons.lua)
 const OFFER_CHANGED = "The add-on offer changed or expired. Review the current offer and try again."
+const REMOVAL_CHANGED = "The installed add-on changed in the meantime: nothing was removed. Look at it and press Remove again."
+const NOT_REMOVED = "Not all of its files could be deleted. Close the programs that use them, then press Remove again."
 export function actionText(text) {
-  return text === OFFER_CHANGED ? criticalText("addons.offerChanged", OFFER_CHANGED) : text || ""
+  if (text === OFFER_CHANGED) return criticalText("addons.offerChanged", OFFER_CHANGED)
+  if (text === REMOVAL_CHANGED) return criticalText("addons.removalChanged", REMOVAL_CHANGED)
+  if (text === NOT_REMOVED) return criticalText("addons.notRemoved", NOT_REMOVED)
+  return text || ""
 }
 
 export function progressText(st) {

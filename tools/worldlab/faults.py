@@ -327,7 +327,7 @@ def gone(a, b):
         y = np.concatenate([(ln["y"] + ln["tx"] * off)[::STEP] for ln in lanes])
         z = np.concatenate([(np.full(len(ln["x"]), np.nan) if "mid" not in ln else ln["mid"] if wheel is None else ln["z"][wheel])[::STEP]
                             for ln in lanes])                                       # (none: a lane that was not judged)
-        roads = [o for o in sc.objs if o.id.startswith(("roads:", "skin:")) and o.what == "road"]
+        roads = [o for o in sc.objs if o.id.startswith(("roads:", "skin:")) and o.what in drive.scenemod.DRAWN_ROADS]
         drawn = np.full((len(x), 2), -np.inf)
         for n, pick in enumerate((lambda s: ~overlay(s), overlay)):
             pt, h, on, up = drive.Solid(sc, x, y, roads, pick).over(x, y)

@@ -1923,20 +1923,24 @@ local function onMessage(msg)
     local notice
     if msg.saved == false then
       -- A session-only launcher leaves preferences untouched. Restarting with the same arguments cannot fix this.
-      notice = 'The map cannot load because the server and game use different BeamNG user folders. '
+      local english = 'The map cannot load because the server and game use different BeamNG user folders. '
         .. 'Close the game and BeamNG.Earth. Relaunch BeamNG.Earth with the option --user-dir "'
         .. tostring(msg.game) .. '".'
-      log('E', 'beamngEarth', detail .. '. ' .. notice)
-      msg.relaunch = notice
+      log('E', 'beamngEarth', detail .. '. ' .. english)
+      msg.relaunch = english
+      notice = require('beamngEarth/i18n').t('hud.toast.userDirRelaunch', { folder = tostring(msg.game) }, english)
     else
       log('E', 'beamngEarth', detail .. (msg.kept == false and ': start BeamNG.Earth with --user-dir and that folder'
         or ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)'))
       msg.relaunch = M.RELAUNCH_TEXT
       if msg.kept == false then msg.relaunch = M.notKeptText(msg.game) end
-      notice = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
+      local english = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
         .. 'cannot load. ' .. (msg.kept == false and msg.relaunch
           or 'Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
           .. '(' .. tostring(msg.game) .. ').')
+      local i18n, params = require('beamngEarth/i18n'), { folder = tostring(msg.game) }
+      if msg.kept == false then notice = i18n.t('hud.toast.userDirNotKept', params, english)
+      else notice = i18n.t('hud.toast.userDir', params, english) end
     end
     guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning', msg = notice })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
@@ -4804,10 +4808,10 @@ function M.requestRoutePlan(id, half, mode)
   return true
 end
 -- routeVer: the estimate's (area_plan_result.routeVer): the server refuses it for another route (stale)
-function M.routeAdd(id, half, name, mode, fastOn, routeVer)
+function M.routeAdd(id, half, name, mode, fastOn, routeVer, hold)
   if not net.isConnected() then return false end
   net.send({ type = 'area_add', id = id, route = 'current', half = half, name = name, mode = mode,
-             fast = fastOn == true, routeVer = tonumber(routeVer) })
+             fast = fastOn == true, routeVer = tonumber(routeVer), hold = hold == true or nil })
   return true
 end
 function M.takeAreaPlan(id)
@@ -4984,9 +4988,10 @@ function M._restartTeardown()
   r.ours = false
   if r.phase == 'loading' or r.phase == 'done' then r.phase = nil end
 end
-function M.areaAdd(id, s, w, n, e, name, mode, fastOn)
+function M.areaAdd(id, s, w, n, e, name, mode, fastOn, hold)
   if not net.isConnected() then return false end
-  net.send({ type = 'area_add', id = id, s = s, w = w, n = n, e = e, name = name, mode = mode, fast = fastOn == true })
+  net.send({ type = 'area_add', id = id, s = s, w = w, n = n, e = e, name = name, mode = mode, fast = fastOn == true,
+             hold = hold == true or nil })
   return true
 end
 function M.areaCmd(id, area, op)

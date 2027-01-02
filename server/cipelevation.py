@@ -63,6 +63,11 @@ def lookup(cache_dir, identity, tile, max_age, *, probe=False):
                 or not pack.contains(off, n, st.st_size, probe=probe)):
             return None
         if probe:       # (its age too: a tile the read would reject must still be prefetched)
+            if pack.overlay:
+                # The fresh stamp may be inline, in the original pack or
+                # part of a new literal. Never seek a logical offset here.
+                head = pack.overlay.get(path, pack.base + off, n, prefix=32 + STAMP.size)
+                return _fresh(head, 32, max_age) or None
             with open(path, "rb") as f:
                 f.seek(pack.base + off + 32)
                 return _fresh(f.read(STAMP.size), 0, max_age) or None

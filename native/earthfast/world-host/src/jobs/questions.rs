@@ -44,6 +44,14 @@ impl Order for Nothing {
     }
 }
 
+/// The files from `supply`, if there is one.
+pub(crate) fn order(supply: Option<&dyn Supply>, archive: &str, keys: &[Key]) -> Box<dyn Order> {
+    match supply {
+        Some(supply) => supply.order(archive, keys),
+        None => Box::new(Nothing),
+    }
+}
+
 /// The questions of one job.
 #[derive(Default)]
 pub(super) struct Questions(Vec<(u64, Box<dyn Order>)>);
@@ -86,11 +94,7 @@ impl Questions {
             return Err(format!("a wrong question: {head:.200}"));
         };
         *asked += 1;
-        let order = match supply {
-            Some(supply) => supply.order(archive, &keys),
-            None => Box::new(Nothing),
-        };
-        self.0.push((*asked, order));
+        self.0.push((*asked, order(supply, archive, &keys)));
         Ok(())
     }
 

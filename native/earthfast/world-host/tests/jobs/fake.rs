@@ -17,13 +17,14 @@ mod setup;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
-/// What the host says about the map cells.
-const CELLS: [&str; 5] = [
+/// What the host says about the map cells and the elevation.
+const CELLS: [&str; 6] = [
     "BNE_V2_CIP",
     "BNE_V2_CIP_BUILD",
     "BNGE_OVERTURE_RELEASE",
     "BNGE_DEM_CDN",
     "BNGEARTH_ASK_CELLS",
+    "BNGEARTH_ASK_ELEVATION",
 ];
 
 struct Fake {
@@ -145,6 +146,7 @@ fn main() {
     fake.seen(
         &json!({"start": init["args"], "pid": process::id(), "names": names, "cells": cells,
             "second": std::env::var("BNGE_BNWT_URL").ok(),
+            "base": std::env::var("BNGE_CDN_BASE").ok(),
             "tags": std::env::var("BNGEARTH_ASK_TAGS").ok()}),
     );
     match start.as_str() {

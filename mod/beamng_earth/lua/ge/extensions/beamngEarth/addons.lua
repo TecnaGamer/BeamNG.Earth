@@ -30,6 +30,9 @@ local M = {}
 
 -- (exactly the server's text, addons.py: the page shows its translation, earthAddonsStore.js)
 M.OFFER_CHANGED = 'The add-on offer changed or expired. Review the current offer and try again.'
+-- (and these: addons.py REMOVAL_CHANGED, addonrun.py NOT_REMOVED)
+M.REMOVAL_CHANGED = 'The installed add-on changed in the meantime: nothing was removed. Look at it and press Remove again.'
+M.NOT_REMOVED = 'Not all of its files could be deleted. Close the programs that use them, then press Remove again.'
 M.CONSENT_FILE = '/settings/beamngEarth_addons.json'   -- (beside beamngEarth_places.json: no folder to make)
 M.APPLY_WAIT_S = 60          -- the mod manager busy (a level loading) this long: the hand-over fails
 M.MOUNT_CHECK_S = 3          -- after the rename the file watcher has this long to mount the file, then we ask
@@ -136,17 +139,24 @@ end
 
 -- Uninstall, enable or disable (op: 'uninstall' | 'enable' | 'disable') an installed add-on. True, or false and why.
 -- A program beside the game (kind companion): 'start' | 'stop' | 'uninstall' | 'autostart_on' | 'autostart_off', done by
--- the server.
+-- the server. removal (uninstall): the card's `removal` when he pressed, the install he saw: no other is removed; nil: an
+-- add-on's call that names none.
 local COMPANION_OPS = { start = 'Starting...', stop = 'Stopping...', uninstall = 'Removing...',
   autostart_on = 'Saving...', autostart_off = 'Saving...' }
 
-function M.manage(id, op)
+local function otherInstall(a, removal)
+  return removal ~= nil and (removal == '' or not a or a.removal ~= removal)
+end
+
+function M.manage(id, op, removal)
   local a = entry(id)
+  if op ~= 'uninstall' then removal = nil end
+  if a and otherInstall(a, removal) then return false, M.REMOVAL_CHANGED end
   if a and a.kind == 'companion' then
     if not COMPANION_OPS[op] then return false, 'unknown action' end
     if not net.isConnected() then return false, 'the BeamNG.Earth app is not connected' end
     setStatus(id, 'progress', COMPANION_OPS[op])
-    net.send({ type = 'addon_run', id = id, op = op })
+    net.send({ type = 'addon_run', id = id, op = removal and (op .. ':' .. removal) or op })
     return true
   end
   if not a or a.kind ~= 'beamng-mod' or type(a.file) ~= 'string' or not a.file:match(M.FILE) then
@@ -154,7 +164,8 @@ function M.manage(id, op)
   end
   if op ~= 'uninstall' and op ~= 'enable' and op ~= 'disable' then return false, 'unknown action' end
   if M.inMp() then return false, 'not while a BeamMP server is joined: leave it first' end
-  queue[#queue + 1] = { op = op, id = id, file = a.file, since = clock, oldCode = a.code, code = a.code }
+  queue[#queue + 1] = { op = op, id = id, file = a.file, since = clock, oldCode = a.code, code = a.code,
+    removal = removal }
   setStatus(id, 'progress', op == 'uninstall' and 'Removing...' or (op == 'enable' and 'Turning on...' or 'Turning off...'))
   return true
 end
@@ -354,11 +365,12 @@ local function run(job, mm, f)
     checks[#checks + 1] = { id = job.id, name = name, file = job.file, at = clock + M.MOUNT_CHECK_S, active = job.active }
     return true
   elseif job.op == 'uninstall' then
+    if otherInstall(entry(job.id), job.removal) then return false, M.REMOVAL_CHANGED end
     job.unloaded = M.unloadCode(job.oldCode)
     if dbEntry(mm, name) then pcall(mm.deleteMod, name)
     elseif exists(f, dst) then pcall(f.removeFile, f, dst) end
     if exists(f, '/mods/' .. job.file .. M.TMP_SUFFIX) then pcall(f.removeFile, f, '/mods/' .. job.file .. M.TMP_SUFFIX) end
-    if exists(f, dst) then return false, 'the file could not be removed' end
+    if exists(f, dst) then return false, M.NOT_REMOVED end
     return true
   else
     if not dbEntry(mm, name) then return false, 'the game does not know this mod yet' end
@@ -395,7 +407,11 @@ function M.tick(dt)
       local ok, done, why = pcall(run, job, mm, f)
       if not ok then done, why = false, tostring(done) end
       logI(job.op .. ' ' .. job.id .. ': ' .. (done and 'done' or ('failed: ' .. tostring(why))))
+      local a = entry(job.id)
+      -- (another file now: the card on show is about the one before, until the server's next list)
+      if a and a.removal and job.op ~= 'enable' and job.op ~= 'disable' and why ~= M.REMOVAL_CHANGED then a.removal = '' end
       if done then setStatus(job.id, 'done', DONE_TEXT[job.op](job) .. afterCode(job))
+      elseif why == M.REMOVAL_CHANGED or why == M.NOT_REMOVED then setStatus(job.id, 'error', why)
       else setStatus(job.id, 'error', 'Could not finish: ' .. tostring(why)) end
       applied(job.id, job.op, done, not done and tostring(why) or nil)
     elseif clock - job.since > M.APPLY_WAIT_S then
