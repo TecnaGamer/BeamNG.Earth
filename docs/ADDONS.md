@@ -105,7 +105,9 @@ folder's real files:
    that the mod manager does not know (copied by hand while the game ran) is replaced directly instead, because
    `updateZipMod` fails on those.
 4. The mod tells the server (`addon_applied`), which logs it and sends the list again. **Turn off**, **Turn on** and
-   **Remove** are `deactivateMod`, `activateMod` and `deleteMod`, as on the game's own mods page.
+   **Remove** are `deactivateMod`, `activateMod` and `deleteMod`, as on the game's own mods page. Remove names the
+   install that was on show when it was pressed (the card's `removal`): if another one is there by then, it stays and
+   the page says so.
 
 Never while a BeamMP server is joined (BeamMP turns mods off and on itself). After an update the game has the new
 files at once, but the add-on's Lua code that was already loaded keeps running until BeamNG.drive starts again; the
@@ -735,7 +737,9 @@ press Enter; anything else, or an empty box, is a No (on a Steam Deck in Desktop
 A Yes covers that repository's later installs, updates and starts, and is kept in `<data>/approvals.json`
 (`apppaths.Approvals`).
 **Remove** stops the program, forgets the Yes, then deletes the files; when the Yes cannot be taken back (a full disk),
-the files stay and the page says to press Remove again. A **Remove** pressed while the question is open wins over its
+the files stay and the page says to press Remove again. So it does when a file cannot be deleted (on Windows, one that
+another program has open): the program then stays listed as installed. Only the program's own folder is deleted: links
+in it go, not what they point to. A **Remove** pressed while the question is open wins over its
 answer: no Yes is kept and nothing starts. Pressed during an **Install** or **Update** (GitHub being read, the
 download), it ends that too: no question opens after it and no file is put in place, also when the Yes could not be
 taken back (the copy installed before stays, stopped). Taking an added entry off the list ends its question and its

@@ -803,6 +803,35 @@ test("add-ons: the notice names the file and the approved offer goes with the in
   assert.ok(lua.includes(changed) && server.includes(changed), "one text in the server, Lua and the page")
   assert.equal(store.actionText(changed), changed)
   assert.equal(build(ui.critical).store.actionText(changed), pl["addons.offerChanged"])
+
+  const runner = readFileSync(new URL("../../server/addonrun.py", import.meta.url), "utf8")
+  for (const [key, source] of [["addons.removalChanged", server], ["addons.notRemoved", runner]]) {
+    assert.ok(lua.includes(en[key]) && source.includes(en[key]), key)
+    assert.equal(build(ui.critical).store.actionText(en[key]), pl[key])
+  }
+})
+
+test("add-ons: Remove names the install on show when it was pressed (PR #1484)", () => {
+  const calls = []
+  const store = new Function("ref", "computed", "t", "criticalText", "confirmationShown", "date", "notice", "number",
+    "engineLua", "openLink", "setTimeout", withoutImports("earthAddonsStore.js") +
+    "\nreturn { removeFor, askRemove, confirmRemove, cancelRemove }")
+    (ref, computed, x => x, x => x, () => true, x => x, x => x, x => x, script => calls.push(script), () => {}, () => {})
+  const card = { id: "truck", removal: "aa11" }
+  store.confirmRemove(card)
+  store.askRemove(card)
+  store.cancelRemove()
+  store.confirmRemove(card)
+  store.askRemove(card)
+  store.confirmRemove({ id: "other", removal: "aa11" })
+  assert.equal(calls.length, 0, "nothing without its question")
+  store.askRemove(card)
+  store.confirmRemove({ ...card, removal: "bb22" })
+  assert.match(calls[0], /uiAddonManage\("truck", "uninstall", "aa11"\)/)
+  store.askRemove({ id: "truck" })
+  store.confirmRemove({ id: "truck" })
+  assert.match(calls[1], /uiAddonManage\("truck", "uninstall"\)/, "an older server's card names none")
+  assert.equal(store.removeFor.value, "")
 })
 
 test("a temporarily unavailable selected language recovers without changing the preference again", async t => {

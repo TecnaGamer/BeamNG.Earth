@@ -11641,7 +11641,12 @@ class Connection:
 
     async def addon_run(self, aid, op):
         """A program beside the game (kind companion): Start / Stop / Remove / autostart_on / autostart_off
-        (addons.Addons.run_op), with addon_status, then the list again."""
+        (addons.Addons.run_op), with addon_status, then the list again. Remove comes as "uninstall:<the card's removal>",
+        the install the player saw, or as "uninstall" from a caller that names none. (In op, not a field of its own: the
+        native request table hands on id and op only, and a field it does not know would be lost without an error.)"""
+        removal = None
+        if isinstance(op, str) and op.startswith("uninstall:"):
+            op, _, removal = op.partition(":")
         if not isinstance(aid, str) or op not in ("start", "stop", "uninstall", "autostart_on", "autostart_off"):
             return
         import addons as addonsmod
@@ -11651,7 +11656,7 @@ class Connection:
             loop.call_soon_threadsafe(self.send, {"type": "addon_status", "id": aid, "state": "progress",
                                                   "done": done, "total": total, "text": text})
         try:
-            await loop.run_in_executor(None, self.s.addons().run_op, aid, op, progress)
+            await loop.run_in_executor(None, self.s.addons().run_op, aid, op, progress, removal)
             text = {"start": "Running.", "stop": "Stopped.", "uninstall": "Removed.", "autostart_on":
                     "Starts with BeamNG.Earth.", "autostart_off": "Starts only when you press Start."}[op]
             self.send({"type": "addon_status", "id": aid, "state": "done", "text": text})
