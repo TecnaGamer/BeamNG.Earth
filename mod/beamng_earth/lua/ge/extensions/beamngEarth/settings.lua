@@ -321,6 +321,7 @@ M.SCHEMA = {
   expRoadEnds = { kind = 'bool', default = false, label = 'Mapped turning circles' },
   expCalming = { kind = 'bool', default = false, label = 'Speed bumps' },
   expModelLod = { kind = 'bool', default = false, label = '3D model detail levels' },
+  expFullSpeed = { kind = 'bool', default = false, label = 'Full server speed (Windows only)' },
   -- in Germany: the German right-of-way signs and markings at junctions, 30-zone signs and traffic that gives way
   -- accordingly (server designs.py; the message german_junctions)
   germanJunctionSigns = { kind = 'bool', default = false, label = 'German junction signs' },
@@ -429,7 +430,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
   'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
   'expLeafCycle', 'expLocalSnow', 'expLocalRoadState',
-  'expNodeMarkings', 'expRoadEnds', 'expCalming', 'expModelLod' }
+  'expNodeMarkings', 'expRoadEnds', 'expCalming', 'expModelLod', 'expFullSpeed' }
 
 -- Stored but not on the settings page
 M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, qualityDetected = true, telemetryChoice = true,
@@ -541,7 +542,7 @@ M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'seasonDate', 'serverCores', 's
   'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expAiTunnels', 'expRailCollide',
   'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight', 'expCanadaLidar',
   'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState',
-  'expNodeMarkings', 'expRoadEnds', 'expCalming', 'expModelLod' }
+  'expNodeMarkings', 'expRoadEnds', 'expCalming', 'expModelLod', 'expFullSpeed' }
 M.SAVE_FAILED = 'the settings file could not be written: the change is not kept'
 M._persisted = {}       -- (the RESTART_KEYS values the file holds: as loaded, then as last saved; M.commit)
 local lampSaveIn, lampSaveError

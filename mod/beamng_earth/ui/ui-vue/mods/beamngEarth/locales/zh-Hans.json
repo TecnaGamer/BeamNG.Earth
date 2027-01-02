@@ -1022,6 +1022,8 @@
   "settings.item.expEntranceFlares.name": "加宽出入口",
   "settings.item.expEuScenery.desc": "实验功能。欧洲各国使用本国样式的钢护栏（含未标注护栏的高速公路路缘）、标志、公交站、路缘石和人行道。法国还增加乡村道路标线和边线、弯道与交通标志、测速摄像头、电线杆和地方住宅样式，住宅区未分类的小建筑视为住宅。部分地图缺失数据采用估算。",
   "settings.item.expEuScenery.name": "法国和欧洲道路景观",
+  "settings.item.expFullSpeed.desc": "实验功能。仅限 Windows：请求 Windows 不要把世界服务器当作后台任务降速。在有快核和慢核的处理器上，后台任务可能会一直留在慢核上。高速行驶时，可能有助于前方地面及时生成。可能增加耗电和发热，使用电池时也是如此。对帧率的影响尚未测量。在其他系统上不起任何作用。下次启动世界服务器时生效。",
+  "settings.item.expFullSpeed.name": "服务器全速运行（仅限 Windows）",
   "settings.item.expGradeGuard.desc": "实验功能。按道路等级限制坡度（地形本身同样陡峭时除外），平滑高程数据造成的突起。改变所有道路的高度。",
   "settings.item.expGradeGuard.name": "道路坡度限制",
   "settings.item.expLeafCycle.desc": "实验功能，默认开启。阔叶树按当地的季节变化，秋季在数周内陆续变色落叶，春季陆续长出新叶。日期取决于纬度、海拔和气候。需要开启“冬季”。",

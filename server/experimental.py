@@ -1,7 +1,7 @@
 """The settings page's Experimental switches (the user, 2026-11-15: "add the toggles for the features that can only be
 enabled via environment variables"; the French / European scenery as one of them): each one a setting of the mod's
 settings file (settings/beamngEarth.json in the game's user folder: settings.lua SCHEMA, earthSettingsStore.js's
-Experimental page) and the BNE_* build switches it stands for.
+Experimental page) and the BNE_* build switches it stands for (expFullSpeed: BNGE_FULL_SPEED, no build switch).
 
 The switches are read when a module is imported (railways.RAIL_COLLIDE, roadsigns.ON, grading.GUARD_ON ...), in the
 server's main process and in every worker process it starts, so a switch must be in the environment before the server
@@ -113,6 +113,9 @@ FEATURES = (
     ("expRoadEnds", {"BNE_ROAD_ENDS": "on"}, None),                       # drivefeat.ENDS (PR #1595)
     ("expCalming", {"BNE_CALMING": "on"}, None),                          # drivefeat.CALMING
     ("expModelLod", {"BNE_3DMR_LOD": "on"}, None),                        # threedmr.lod_enabled (PR #1640; road tile keys)
+    # Windows only: the server and its workers ask not to be throttled as background work (budget.full_speed, which does
+    # nothing elsewhere). BNGE_, not BNE_: how the server runs, never what it builds, so it is in no cache key
+    ("expFullSpeed", {"BNGE_FULL_SPEED": "1"}, None),
 )
 IDS = tuple(f[0] for f in FEATURES)
 # A setting that counts only in a file of this version or newer (settings.lua M.VERSION): the Road signs switch was on
@@ -171,7 +174,7 @@ def read_settings(user_dir):
 @cache
 def _rules():
     import fast
-    fast.require(751, "experimental settings")      # (751: rule() knows the mapped driving features and BNE_3DMR_LOD)
+    fast.require(752, "experimental settings")      # (752: rule() knows BNGE_FULL_SPEED)
     if getattr(fast._ef, "EXPERIMENT_ABI", None) != 1:
         raise fast.NativeMissing(f"experimental settings needs EXPERIMENT_ABI 1: {fast.REBUILD}")
     return fast._ef.ExperimentRules(FEATURES)

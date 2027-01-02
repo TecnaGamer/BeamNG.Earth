@@ -286,6 +286,8 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expModelLod", type: "bool", default: false, name: "settings.item.expModelLod.name", desc: "settings.item.expModelLod.desc",
         note: RESTART_NOTE },
+      { id: "expFullSpeed", type: "bool", default: false, name: "settings.item.expFullSpeed.name", desc: "settings.item.expFullSpeed.desc",
+        note: RESTART_NOTE },
       // (Lua only, applied at once: no restart)
       { id: "trafficStyles", type: "bool", default: false, name: "settings.item.trafficStyles.name", desc: "settings.item.trafficStyles.desc" },
       { id: "winterGrip", type: "bool", default: false, name: "settings.item.winterGrip.name", desc: "settings.item.winterGrip.desc",

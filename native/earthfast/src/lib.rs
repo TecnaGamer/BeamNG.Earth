@@ -8364,6 +8364,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 751: the approaches of imported 3dmr bridges (port of PR #1615): modelbridge.rs model_bridge_approach, MODEL_BRIDGE_ABI 1.
     // natural.rs: a mapped tree's species before its genus, an unknown name is no broadleaf (from PR #1608; natural.VERSION 2).
     // experiment/core.rs knows BNE_NODE_MARKINGS, BNE_ROAD_ENDS, BNE_CALMING and BNE_3DMR_LOD. The roadsys kernels stay as they are.
+    // 752 too: experiment/core.rs knows BNGE_FULL_SPEED (the Experimental page's switch, Windows only).
     // 752: the seventh tunnel batch (PR #2578), TUNNEL_SHAPE_ABI 3: tunnel_open_beside_streets and tunnel_joint_cover are new,
     // tunnel_clear_lanes takes and returns more, LevelLayer.rules takes the tunnels for a longer bridge over an underpass (off:
     // core.rs PAST_TUNNELS), gradebins gives other ground beside a tunnel's open section. The roadsys kernels stay as they are.

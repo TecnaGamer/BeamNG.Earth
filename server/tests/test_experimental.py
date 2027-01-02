@@ -19,6 +19,7 @@ ROOT = SERVER.parent
 sys.path.insert(0, str(SERVER))
 sys.path.insert(0, str(ROOT))
 
+import budget  # noqa: E402
 import cliffsettings  # noqa: E402
 import cpupin  # noqa: E402
 import experimental  # noqa: E402
@@ -35,6 +36,8 @@ DEFAULT_ENV = {"BNE_ROADSIGNS": "on", "BNE_DROP_RAILS": "on", "BNE_CLIFF_WALLS":
                "BNE_ROAD_STATE": "local"}
 # the switches a shared reader reads by name (drivefeat's df_settings, revisit.switch_on): no reader line of their own
 SHARED_READER = frozenset({"BNE_NODE_MARKINGS", "BNE_ROAD_ENDS", "BNE_CALMING", "BNE_3DMR_LOD"})
+# read through a constant (budget.FULL_SPEED_ENV), and how the server runs, not what it builds: FullSpeedTest
+FULL_SPEED = frozenset({"BNGE_FULL_SPEED"})
 WEATHER = ("expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow", "expLocalRoadState")
 WEATHER_ENV = {k: v for sid in WEATHER for k, v in BY_ID[sid].items()}
 NEEDS = {sid: needs for sid, _env, needs in experimental.FEATURES}
@@ -233,7 +236,7 @@ class ChoiceTest(unittest.TestCase):
         server = ROOT / "server"
         variables = sorted({k for f in experimental.FEATURES for k in f[1]})
         self.assertEqual(set(experimental.env_rules()), set(variables))
-        variables = [k for k in variables if k not in SHARED_READER]    # (SharedReaderTest: no reader line to read)
+        variables = [k for k in variables if k not in SHARED_READER | FULL_SPEED]  # (their own tests: no such line)
         derive = {     # (a reader line whose value is the raw text: the module's own test of it)
             ("snow.py", "_RAW"): lambda r, ns: r in ns["_YES"] or r in ns["PRESETS"],
             ("snowroad.py", "_W"): lambda r, ns: r in ("on", "1", "yes", "true", "real", "light", "heavy", "ice"),
@@ -320,7 +323,7 @@ class ChoiceTest(unittest.TestCase):
     def test_every_variable_is_read_by_the_server(self):
         src = "".join(Path(p).read_text(encoding="utf-8", errors="replace")
                       for p in glob.glob(str(SERVER / "*.py")) if not p.endswith("experimental.py"))
-        for k in sorted(set(ALL_VARS) - SHARED_READER):     # (SharedReaderTest has those)
+        for k in sorted(set(ALL_VARS) - SHARED_READER - FULL_SPEED):     # (SharedReaderTest, FullSpeedTest)
             self.assertRegex(src, r"environ\.get\(\s*['\"]" + re.escape(k) + r"['\"]", k)
 
     def test_the_mod_has_each_setting_off_by_default(self):
@@ -351,7 +354,7 @@ class SharedReaderTest(unittest.TestCase):
     PROBES = (None, "", "on", "ON", " on ", "1", "true", "True", "yes", "off", "0", "false", "no", "2", "x")
 
     def test_the_rows(self):
-        rows = experimental.FEATURES[-len(self.WANT):]
+        rows = [f for f in experimental.FEATURES if f[0] in self.WANT]
         self.assertEqual({sid: env for sid, env, _n in rows}, {s: {k: "on"} for s, k in self.WANT.items()})
         self.assertEqual(SHARED_READER, set(self.WANT.values()))
         for sid, _env, needs in rows:
@@ -417,6 +420,54 @@ class SharedReaderTest(unittest.TestCase):
                     self.assertIs(experimental.env_on(env, k), want)
 
 
+class FullSpeedTest(unittest.TestCase):
+    """expFullSpeed, Windows only: BNGE_FULL_SPEED=1 in the server's environment, off by default."""
+    SID, VAR = "expFullSpeed", "BNGE_FULL_SPEED"
+
+    def setUp(self):
+        self.addCleanup(clean_env().stop)
+
+    def test_the_row(self):
+        rows = {sid: (env, needs) for sid, env, needs in experimental.FEATURES}
+        self.assertEqual(rows[self.SID], ({self.VAR: "1"}, None))
+        self.assertEqual(budget.FULL_SPEED_ENV, self.VAR)
+        self.assertNotIn(self.SID, experimental.DEFAULT_ON)
+        self.assertNotIn(self.SID, experimental.SINCE_VERSION)
+
+    def test_off_adds_nothing(self):
+        for d in ({}, {"version": 5}, {"version": 5, self.SID: False}, {"version": 5, self.SID: "yes"}):
+            with self.subTest(d=d):
+                env = {}
+                self.assertNotIn(self.SID, experimental.apply(env, None, d=d))
+                self.assertEqual(env, DEFAULT_ENV)
+
+    def test_on_and_set_by_hand(self):
+        env, d = {}, {"version": 5, self.SID: True}
+        self.assertIn(self.SID, experimental.apply(env, None, d=d))
+        self.assertEqual(env, {**DEFAULT_ENV, self.VAR: "1"})
+        self.assertTrue(experimental.env_view(env)[self.SID])
+        self.assertEqual(experimental.fixed(d, env, {}), [])
+        for hand, on in (("0", False), ("off", False), ("", False), ("on", True)):
+            for saved in (True, False):
+                with self.subTest(hand=hand, saved=saved):
+                    env, d = {self.VAR: hand}, {"version": 5, self.SID: saved}
+                    self.assertEqual(self.SID in experimental.apply(env, None, d=d), on and saved)
+                    self.assertEqual(env[self.VAR], hand)
+                    self.assertIs(experimental.env_view(env)[self.SID], on)
+                    self.assertIn(self.SID, experimental.fixed(d, env, {self.VAR: hand}))
+
+    def test_read_as_the_server_reads_it_and_only_on_windows(self):
+        for p in (None, "", "1", "on", "ON", " on ", "true", "True", "yes", "off", "0", "false", "no", "2", "x"):
+            env = {} if p is None else {self.VAR: p}
+            with self.subTest(p=p), mock.patch.dict(os.environ, env), \
+                    mock.patch("ctypes.WinDLL", side_effect=OSError, create=True):      # (no call into Windows)
+                with mock.patch.object(sys, "platform", "win32"):
+                    asked = budget.full_speed() is not None
+                with mock.patch.object(sys, "platform", "linux"):
+                    self.assertIsNone(budget.full_speed())
+                self.assertIs(experimental.env_on(env, self.VAR), asked)
+
+
 class KeysTest(unittest.TestCase):
     """Every switch that changes output is in the keys of what is kept: the revisit cache's (code_key, the format
     markers' switches_key), the shared decision archives' (vkey_doc), the baked packs' (meta), the helpers' hello."""
@@ -451,11 +502,11 @@ class KeysTest(unittest.TestCase):
                     seen.add(off)
                     continue
                 got = self.keys(experimental.env_for({"version": 5, sid: True, **({needs: True} if needs else {})}))
-                if all(k in revisit.NOT_SWITCHES for k in env):
+                if all(k in revisit.NOT_SWITCHES or k in FULL_SPEED for k in env):
                     # (an older version shown while this one builds: what is kept is this version's either way)
                     # (winter: a live snowstate message only, snow.py; W2's snow is keyed by its specs, snowcover.key_parts)
                     self.assertIn(sid, ("expStaleRevisit", "expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow",
-                                          "expLocalRoadState", "expModelLod"))
+                                          "expLocalRoadState", "expModelLod", "expFullSpeed"))
                     # (the models' detail levels: in the road tiles' own keys, threedmr.lod_cache_parts)
                     self.assertEqual(got, base, "not a key")
                 else:

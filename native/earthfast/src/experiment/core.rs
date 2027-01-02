@@ -79,6 +79,8 @@ pub fn rule(k: &str, raw: &str) -> Option<bool> {
             .any(|s| s.eq_ignore_ascii_case("snowfield") || s.eq_ignore_ascii_case("snowfield=om")),
         // roadstate.SWITCH
         "BNE_ROAD_STATE" => matches!(stripped().as_str(), "on" | "local" | "1" | "yes" | "true"),
+        // budget.full_speed (Windows only; how the server runs, not a build switch)
+        "BNGE_FULL_SPEED" => matches!(stripped().as_str(), "1" | "on" | "yes" | "true"),
         _ => return None,
     })
 }
@@ -304,6 +306,16 @@ mod tests {
             for off in ["", "off", "0", "false", "no", "2", "x"] {
                 assert_eq!(rule(k, off), Some(false), "{k} {off:?}");
             }
+        }
+    }
+    #[test]
+    fn full_speed_on_windows() {
+        assert!(known("BNGE_FULL_SPEED"));
+        for on in ["1", "on", "ON", " on ", "yes", "true", "True"] {
+            assert_eq!(rule("BNGE_FULL_SPEED", on), Some(true), "{on:?}");
+        }
+        for off in ["", "off", "0", "false", "no", "2", "x"] {
+            assert_eq!(rule("BNGE_FULL_SPEED", off), Some(false), "{off:?}");
         }
     }
 }

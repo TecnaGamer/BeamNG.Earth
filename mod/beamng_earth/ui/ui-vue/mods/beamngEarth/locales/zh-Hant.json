@@ -1022,6 +1022,8 @@
   "settings.item.expEntranceFlares.name": "加寬出入口",
   "settings.item.expEuScenery.desc": "實驗功能。歐洲各國使用本國樣式的鋼護欄（含未標註護欄的高速公路邊緣）、標誌、公車站、路緣石和人行道。法國還加入鄉間道路標線和邊線、彎道與交通標誌、測速照相設備、電線桿和地方住宅樣式，住宅區未分類的小型建物視為住宅。部分地圖缺漏資料採用估算。",
   "settings.item.expEuScenery.name": "法國和歐洲道路景觀",
+  "settings.item.expFullSpeed.desc": "實驗功能。僅限 Windows：要求 Windows 不要把世界伺服器當成背景工作而降速。在有快核心與慢核心的處理器上，背景工作可能一直留在慢核心上。高速行駛時，可能有助於前方地面及時生成。可能增加耗電與發熱，使用電池時也一樣。對影格率的影響尚未測量。在其他系統上不會有任何作用。下次啟動世界伺服器時生效。",
+  "settings.item.expFullSpeed.name": "伺服器全速執行（僅限 Windows）",
   "settings.item.expGradeGuard.desc": "實驗功能。按道路等級限制坡度（地形本身同樣陡峭時除外），平滑高程資料造成的突起。改變所有道路的高度。",
   "settings.item.expGradeGuard.name": "道路坡度限制",
   "settings.item.expLeafCycle.desc": "實驗功能，預設開啟。闊葉樹隨當地季節變化，秋季在數週內陸續變色落葉，春季再陸續長出新葉。時間取決於緯度、海拔和氣候。需要開啟「冬季」。",

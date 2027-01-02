@@ -533,6 +533,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);
+  **Full server speed (Windows only)** (off by default; `BNGE_FULL_SPEED=1`: Windows is asked not to throttle the world
+  server as background work; may use more power and run warmer, the effect on the frame rate is not measured yet);
   **Show the older world while rebuilding** (after an update); **Winter** (on by default and still being tested; `BNE_WINTER=on`: roads get slippery
   when the real weather brings snow, slush, frost or ice, from an hourly snow model of the last 10 days' weather; main
   roads are cleared and salted first and bridges freeze first; the road's condition shows in the status bar; broadleaf

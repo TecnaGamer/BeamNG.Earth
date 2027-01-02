@@ -902,6 +902,12 @@ in 2026-10-10-weather-probe-results.md.
 - Tests: `mod/tests/test_dev.lua`, `mod/tests/test_settings.lua`. The Vue files are checked
   in-game only.
 
+**Full server speed (Windows only)** (Settings > Experimental, or `BNGE_FULL_SPEED=1`; off by default).
+`budget.full_speed` asks Windows not to apply execution speed throttling to the process
+(`SetProcessInformation`, `ProcessPowerThrottling`). The server asks at its start and each pool worker at its own
+(`pools._named_init`), so a change on the page holds from the next start; elsewhere than on Windows it does nothing.
+It changes no output and is in no cache key. It may use more power; its effect on the game's frames is not measured.
+
 ## Network: rate limits, failover, offline (`server/netfetch.py`; built offline 2026-10-10, merged to main)
 docs/research/2026-10-10-rate-limits.md §5. Before, the thread pools were the only limiter (cold start
 ~30 req/s to USGS, up to ~80 req/s to Mapterhorn, the same after every teleport), 429/503 and

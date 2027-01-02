@@ -1036,6 +1036,8 @@
   "settings.item.expEntranceFlares.name": "Entradas alargadas",
   "settings.item.expEuScenery.desc": "Experimental. Na Europa: defensas metálicas de cada país (inclusive em rodovias sem defensas mapeadas), placas, pontos de ônibus, meios-fios e calçadas. Na França: também faixas de pista e de borda em estradas rurais, placas de curva e de trânsito, radares, postes e estilos regionais de casas. Edifícios pequenos sem tipo em áreas residenciais viram casas. Alguns dados ausentes são estimados.",
   "settings.item.expEuScenery.name": "Cenário viário francês e europeu",
+  "settings.item.expFullSpeed.desc": "Experimental. Somente no Windows: pede ao Windows que não reduza a velocidade do servidor do mundo como trabalho em segundo plano, que em um processador com núcleos rápidos e lentos pode ficar nos lentos. Pode ajudar o terreno à frente a chegar a tempo em alta velocidade. Pode consumir mais energia e esquentar mais, também na bateria. O efeito na taxa de quadros ainda não foi medido. Não faz nada em outros sistemas. Vale a partir da próxima inicialização do servidor do mundo.",
+  "settings.item.expFullSpeed.name": "Velocidade total do servidor (somente Windows)",
   "settings.item.expGradeGuard.desc": "Experimental. Limita a inclinação por classe de via, exceto onde o terreno é tão íngreme. Suaviza picos dos dados de elevação e altera a altura de todas as vias.",
   "settings.item.expGradeGuard.name": "Limite de inclinação das vias",
   "settings.item.expLeafCycle.desc": "Experimental, ativado por padrão. As árvores de folha caduca seguem as estações do local. Mudam de cor e perdem as folhas ao longo de várias semanas no outono, e brotam gradualmente na primavera. As datas dependem da latitude, altitude e clima. Requer «Inverno».",

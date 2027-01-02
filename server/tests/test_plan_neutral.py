@@ -177,6 +177,8 @@ NOT_LISTED = {
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
                      "read; its gated code also stores into its callers' objects (buildings.tile_buildings)",
+    "BNGE_FULL_SPEED": "no build switch at all (not BNE_*): whether Windows may throttle the server's processes "
+                       "(budget.full_speed)",
     "BNE_3DMR_LOD": "no build switch at all (revisit.NOT_SWITCHES): the 3dmr models of the road tiles only, in those "
                     "tiles' own keys (threedmr.lod_cache_parts)",
     "BNE_STALE_REVISIT": "no build switch at all (revisit.NOT_SWITCHES)",
