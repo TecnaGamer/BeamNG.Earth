@@ -3426,7 +3426,7 @@ class Server:
             aid, anchor.lat, anchor.lon, anchor.zooms[0], tx, ty, self.out_dir,
             self.vfs_dir, self.left_hand(anchor), self.mph(anchor), self.country(anchor), dirsignsmod.enabled(self),
             roadsignsmod.enabled(self), designsmod.enabled(self.dej_on), Server.towns_enabled(self)),
-            ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, aid), pool=self.sign_pool)
+            ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, aid))
 
     def _signs_here(self, aid, anchor, tx, ty):
         """build_signs_tile in this process (no sign process)."""

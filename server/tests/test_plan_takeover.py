@@ -271,6 +271,30 @@ class StepTest(unittest.TestCase):
             t += 1.0
         return None
 
+    def test_rank_and_token_are_of_one_reading(self):
+        """Read apart, a takeover in between gave the old holder's rank with the new one's token: an urgent waiter
+        then robbed one as urgent as itself."""
+        with open(self.lock, "w") as fh:
+            fh.write("1 10 77 far")
+        real, n = open, []
+
+        def once_then_robbed(path, *a, **k):
+            if os.fspath(path) != self.lock:
+                return real(path, *a, **k)
+            n.append(path)
+            if len(n) == 2:
+                with real(self.lock, "w") as fh:
+                    fh.write("1 0 78 near")
+            return real(path, *a, **k)
+        with mock.patch("builtins.open", once_then_robbed):
+            self.assertEqual(xproc._look_at(self.lock), ((1, 10, 77), "far"))
+        self.assertEqual(len(n), 1)
+        for text, want in (("", (None, None)), ("1 0", ((1, 0, None), None)), ("x y z t", (None, "t"))):
+            with open(self.lock, "w") as fh:
+                fh.write(text)
+            self.assertEqual(xproc._look_at(self.lock), want)
+            self.assertEqual((xproc._holder_at(self.lock), xproc._token_at(self.lock)), want)
+
     def test_limits(self):
         self.assertEqual(self.run_to(900, 0.0), (241.0, "over"))
 
@@ -337,7 +361,8 @@ class StepTest(unittest.TestCase):
                              pools.HUNG_CEILING_X * earthd.ROAD_TILE_TIMEOUT_S)
 
     def test_the_road_pools_jobs_are_waited_for_while_it_is_at_work(self):
-        """Signs, older tiles' rebuilds and the saved areas' roads were given up on at 300 s, their workers waiting on."""
+        """Older tiles' rebuilds and the saved areas' roads were given up on at 300 s, their workers waiting on. Signs
+        keep the 300 s: their job does not notice that the player has left."""
         import earthd
         s = mock.MagicMock(fast_pool=None)
         s.geo_rules.return_value = (False, False, 0.0, None, None, 15)
@@ -348,7 +373,7 @@ class StepTest(unittest.TestCase):
                          lambda: earthd.Server.stale_prebuild(s, s.anchor, 0, 0),
                          lambda: earthd.Server.prebuild_geo(s, 0, 0)):
                 call()
-        self.assertEqual([c.kwargs.get("pool") for c in run.call_args_list], [s.sign_pool, s.road_pool, s.road_pool])
+        self.assertEqual([c.kwargs.get("pool") for c in run.call_args_list], [None, s.road_pool, s.road_pool])
 
 
 if __name__ == "__main__":

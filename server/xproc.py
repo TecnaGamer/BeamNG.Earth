@@ -1105,12 +1105,24 @@ def _holder(lock):
 
 def _holder_at(lock):
     """_holder of a lock file already where() it is."""
+    return _look_at(lock)[0]
+
+
+def _look_at(lock):
+    """(_holder_at, _token_at) of one reading: two would give one holder's rank with the next one's token."""
     try:
         with open(lock, "rb") as fh:
             held = fh.read().split()
-        return int(held[0]), int(held[1]), (int(held[2]) if len(held) > 2 else None)
-    except (OSError, ValueError, IndexError):
-        return None
+    except OSError:
+        return None, None
+    try:
+        holder = int(held[0]), int(held[1]), (int(held[2]) if len(held) > 2 else None)
+    except (ValueError, IndexError):
+        holder = None
+    try:
+        return holder, (held[3].decode() if len(held) > 3 else None)
+    except UnicodeDecodeError:
+        return holder, None
 
 
 def alive(pid):
@@ -1266,8 +1278,7 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, w
                 _wait_clear()
             elif now_holder[1] > 0 and now_holder != holder:
                 holder = now_holder
-                h = _holder_at(lock)
-                seen = _token_at(lock)
+                h, seen = _look_at(lock)
                 if long is not None:
                     long.holder(seen, h)
                 pid, recheck = (h[2] if h is not None else None), time.monotonic() + ALIVE_RECHECK_S
