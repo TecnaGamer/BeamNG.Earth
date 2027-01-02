@@ -38,6 +38,7 @@ OUTPUT_MODULES = (
 
 # BNGE_* reads of those modules that change no output, and why.
 NO_OUTPUT = {
+    "BNGE_FULL_SPEED": "whether Windows may throttle the server's processes (budget.full_speed; experimental names it)",
     "BNGE_CIP_PLANS": "complete plan arrays restored byte for byte under the same planning inputs",
     "BNGE_FACTS_LOG": "a log line per cell's facts",
     "BNGE_DEC_STATS": "tq557 D3 S10: the decision archive's counters as a log line (decisions, mapdata's decode "
