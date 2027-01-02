@@ -75,17 +75,18 @@ class RequireTest(unittest.TestCase):
         748 (the sixth tunnel batch and the ramps' lanes at a bridge's end, PRs #2536 and #2543) next,
         750 (lake ice, tq728: S1 tables of 8 columns; 713, 733, 743 and 790 on its branch) next,
         751 (MODEL_BRIDGE_ABI 1, PR #1615; the mapped trees' species, PR #1608; four more settings) next,
-        and 752 (TUNNEL_SHAPE_ABI 3, the seventh tunnel batch, PR #2578) is it now."""
+        752 (TUNNEL_SHAPE_ABI 3, the seventh tunnel batch, PR #2578) next,
+        and 753 (TUNNEL_SHAPE_ABI 4, bridges past an underpass) is it now."""
         def ef(**kw):
             kw.setdefault("SNOWLOOK_ABI", 4)
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 752)
+        self.assertEqual(fast.MIN_VERSION, 753)
         self.assertEqual(fast.ROAD_ABIS["MODEL_BRIDGE_ABI"], 1)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=752, SPECIES_ABI=1), True), (ef(VERSION=752), False),
-                           (ef(VERSION=752, SPECIES_ABI=2), False), (ef(VERSION=751, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=753, SPECIES_ABI=1), True), (ef(VERSION=753), False),
+                           (ef(VERSION=753, SPECIES_ABI=2), False), (ef(VERSION=752, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -141,11 +142,11 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_752(self):
+    def test_lib_rs_names_species_abi_and_753(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["752"])
+                         ["753"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
         self.assertEqual(re.findall(r'pub const ABI: u32 = (\d+);', (src / "snowlook.rs").read_text(encoding="utf-8")),
@@ -159,10 +160,10 @@ class RequireTest(unittest.TestCase):
         self.assertEqual(re.findall(r'm\.add\("TUNNEL_SHAPE_ABI", (\d+)\)', lib), [str(fast.ROAD_ABIS["TUNNEL_SHAPE_ABI"])])
         for module in (None, types.SimpleNamespace(VERSION=9999), types.SimpleNamespace(VERSION=9999, TUNNEL_SHAPE_ABI=1)):
             with mock.patch.object(fast, "_ef", module), self.assertRaises(fast.NativeMissing) as got:
-                fast.require_abi("TUNNEL_SHAPE_ABI", 3, "tunnel_sill")
+                fast.require_abi("TUNNEL_SHAPE_ABI", 4, "tunnel_sill")
             self.assertIn(fast.REBUILD, str(got.exception))
-        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=3)):
-            fast.require_abi("TUNNEL_SHAPE_ABI", 3, "tunnel_sill")
+        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=4)):
+            fast.require_abi("TUNNEL_SHAPE_ABI", 4, "tunnel_sill")
 
     def test_road_interfaces_by_name(self):
         """A module of another branch with the same VERSION is refused at the server's start, not cell by cell."""
@@ -190,7 +191,7 @@ class RequireTest(unittest.TestCase):
             with mock.patch.object(fast, "_ef", old), \
                     self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI {fast.ROAD_ABIS['TUNNEL_SHAPE_ABI']}.*{'none' if shape is None else shape}"):
                 fast.road_api()
-        old.TUNNEL_SHAPE_ABI = 3
+        old.TUNNEL_SHAPE_ABI = 4
         for name, want in (("BRIDGE_ENDS_ABI", 3), ("RAIL_DECKS_ABI", 1)):  # (a module before the eighth bridge batch)
             for have in (None, *range(want)):
                 if have is not None:

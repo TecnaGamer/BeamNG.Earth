@@ -1073,7 +1073,7 @@ ROADSYS_SURFACE_VERSION = 34
 # BNE_ROADSYS 37, 2026-12-31: at a deck's end a terrain node lying lower than the deck, or under a lower deck, is not
 # taken for the deck's ground (handover.rs; was up to 3 m): the ground beside a ramp took a slot out of its lane.
 # BNE_ROADSYS 38 (QP_FORMAT 19 and SQ_FORMAT 16 stay), 2027-01-02: the seventh tunnel batch (PR #2578): the ground and lids at
-# tunnel mouths. (Its longer bridge over an underpass, levelrules past_tunnels, is off: core.rs PAST_TUNNELS.)
+# tunnel mouths. (Its longer bridge over an underpass, levelrules past_tunnels, was off there.)
 # BNE_ROADSYS 35, 2026-12-30: a tunnel cut short in one cell's copy read whole, dry tunnels kept, and at their joints'
 # heights, beside an underwater one (roads.TunnelProfiles._cut_cells, subsea.profiles); 34 is another branch's.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
