@@ -34,7 +34,8 @@ What the two licences with a credit ask for besides the name:
 - [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): a link to the licence and a note that the data was changed.
 
 The settings page shows the short credits (`server/credits.py`, `roof:lod2-de`). The links and the years belong in
-`lod2/ATTRIBUTION.md` on the data site, beside the shards.
+`lod2/r3/ATTRIBUTION.md` on the data site (Pages and, beside the shards, the tile host); `lod2/ATTRIBUTION.md` is that of the
+shards released versions before r3 read.
 
 ## Open points
 
@@ -57,6 +58,7 @@ The settings page shows the short credits (`server/credits.py`, `roof:lod2-de`).
    Schleswig-Holstein ("(c) GeoBasis-DE/LVermGeo SH, CC BY 4.0") to `server/credits.py` in the same change that switches
    Germany.
 3. Look at a few places in the game with `BNE_LOD2_DIR` set to the folder that holds `lod2/`.
-4. With the owner's go: `ATTRIBUTION.md` and the shards first, the manifest last. Never two builds
+4. With the owner's go: `ATTRIBUTION.md` and the shards first, the manifest last (the data repo's `lod2-r3.yml`, then
+   `rail.yml` with `site_only`: its README, "lod2/r3/"). Never two builds
    of one revision on the same day: `built` is the date, and players keep the shards of the first.
 5. Raise that country's `rev` in `server/lod2roofs.SOURCES` to `BUILD_REV`. Until then every player keeps today's roofs.

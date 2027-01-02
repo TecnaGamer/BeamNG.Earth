@@ -20,10 +20,11 @@ import pagesdata  # noqa: E402
 LAT, LON = 50.9, 9.1
 BUILT = "2026-12-01"
 MANIFEST = ('{"built": "%s"}' % BUILT).encode()     # (a revision's manifest on the site: its build)
-# Every country switched to the new shards: what these tests are about. Today's countries (rev 1): TodaysFoldersTest
+# Every country switched to the new shards: what these tests are about. Countries still on rev 1: TodaysFoldersTest
 # and test_lod2roofs_today.py.
 NEW = tuple(c._replace(rev=lr.BUILD_REV) for c in lr.SOURCES)
-TODAY = lr.SOURCES
+TODAY = tuple(c._replace(rev=1) for c in lr.SOURCES)
+REAL = lr.SOURCES
 
 
 def shard(rows, ridge=True):
@@ -136,6 +137,54 @@ class FillTest(Base):
         at = rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))
         self.assertIsNone(at["roof_shape"])
         self.assertAlmostEqual(at["height"], 8.0, 3)
+
+    def planned(self, row, hx=8.0, hy=5.0, **at):
+        """(attributes, Spec) of a 2 hx by 2 hy building in Germany with one measured record on it."""
+        rec, _ = self.records([(LAT, LON, *row)])
+        r = np.array([[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]])
+        at = rec.fill({"class": "apartments", "seed_id": "b", **at}, r[:, 0], r[:, 1])
+        return at, bld.plan(r, dict(at), neighbours=1, lat=LAT, lon=LON)
+
+    def test_a_flat_roof_of_several_levels_is_drawn_to_their_middle(self):
+        """Luebeck's old town: 24.3 m high, its lowest level 9 m, the whole outline stood 24.3 m tall."""
+        at, spec = self.planned((1000, 24.3, 15.3))
+        self.assertEqual(spec.roof, "flat")
+        self.assertAlmostEqual(spec.height, 24.3 - 15.3 / 2, 3)
+        at, spec = self.planned((1000, 20.0, 50.0))         # (a roof height over the height: a slip)
+        self.assertAlmostEqual(spec.height, 10.0, 3)
+        at, spec = self.planned((1000, 24.3, 15.3), num_floors=7)       # (the map's storeys fit in)
+        self.assertAlmostEqual(spec.height, 21.0, 3)
+        self.assertEqual(spec.floors, 7)
+
+    def test_a_plain_flat_roof_keeps_its_height(self):
+        for rise in (0.0, 0.6, 1.0, 3.0):
+            at, spec = self.planned((1000, 21.0, rise))
+            self.assertEqual((spec.roof, at.get("roof_survey")), ("flat", None))
+            self.assertAlmostEqual(spec.height, 21.0, 3)
+
+    def test_a_roof_of_no_shape_rises_as_measured(self):
+        for code in (5000, 9999):
+            at, spec = self.planned((code, 22.0, 4.1))      # (over six floors: was a flat block of 22 m)
+            self.assertNotIn("roof_shape", at)
+            self.assertIn(spec.roof, ("gabled", "hipped"))
+            self.assertAlmostEqual(spec.height, 17.9, 3)
+            self.assertAlmostEqual(spec.roof_h, 4.1, 3)
+            _, spec = self.planned((code, 20.0, 18.0))      # (a tower's top: at most half the height)
+            self.assertAlmostEqual(spec.height, 10.0, 3)
+            _, spec = self.planned((code, 22.0, 4.1), 30.0, 25.0)       # (too wide for a pitched roof: its eaves)
+            self.assertEqual(spec.roof, "flat")
+            self.assertAlmostEqual(spec.height, 17.9, 3)
+            at, _ = self.planned((code, 22.0, 0.0))         # (none measured: predicted as before)
+            self.assertNotIn("roof_survey", at)
+
+    def test_a_tagged_building_keeps_its_tags(self):
+        at, spec = self.planned((1000, 24.3, 15.3), height=12.0, height_src="OpenStreetMap")
+        self.assertAlmostEqual(spec.height, 12.0, 3)
+        at, spec = self.planned((5000, 22.0, 4.1), roof_shape="flat", height=12.0, height_src="OpenStreetMap")
+        self.assertNotIn("roof_survey", at)
+        self.assertEqual((spec.roof, spec.height), ("flat", 12.0))
+        at, spec = self.planned((5000, 22.0, 4.1), height=12.0, height_src="OpenStreetMap")     # (its top, as tagged)
+        self.assertAlmostEqual(spec.height + spec.roof_h, 12.0, 3)
 
     def test_a_record_beside_the_footprint_does_not_join(self):
         rec, _ = self.records([(LAT, LON, 3100, 9.4, 3.2)])
@@ -604,15 +653,28 @@ class TodaysFoldersTest(unittest.TestCase):
 
     def setUp(self):
         pagesdata.session_reset()
+        p = mock.patch.object(lr, "SOURCES", TODAY)
+        p.start()
+        self.addCleanup(p.stop)
 
     def one_new(self, key="de"):
         p = mock.patch.object(lr, "SOURCES", tuple(c._replace(rev=lr.BUILD_REV) if c.key == key else c for c in TODAY))
         p.start()
         self.addCleanup(p.stop)
 
-    def test_no_country_is_switched_yet(self):
-        """The new shards are not published: a country's rev is raised only after they are (lod2roofs.SOURCES)."""
-        self.assertEqual({c.key: c.rev for c in lr.SOURCES}, {"de": 1, "ch": 1, "ee": 1, "wien": 1})
+    def test_only_germany_is_switched(self):
+        """A country's rev is raised only after its new shards are published (lod2roofs.SOURCES)."""
+        self.assertEqual({c.key: c.rev for c in REAL}, {"de": 3, "ch": 1, "ee": 1, "wien": 1})
+
+    def test_what_germany_asks_the_site_for(self):
+        """Its revision's manifest on Pages, then the shard at the address that manifest names."""
+        data = "https://tiles.example/data/lod2/r3/2026_12_01-0123456789ab"
+        f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 40)]),
+                    manifest=('{"built": "%s", "data": "%s"}' % (BUILT, data)).encode())
+        x, y = lr.tile_of(LAT, LON)
+        with mock.patch.object(lr, "SOURCES", REAL):
+            self.assertIsNotNone(lr.Source(None, f).tile(geodesy.EnuFrame(LAT, LON), -200, -200, 200, 200))
+        self.assertEqual(f.urls, [f"{pagesdata.PAGES}/lod2/r3/manifest.json", f"{data}/{x}/{y}.npz"])
 
     def test_only_a_switched_country_names_a_build(self):
         from types import SimpleNamespace

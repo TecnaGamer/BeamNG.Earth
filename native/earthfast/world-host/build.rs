@@ -47,7 +47,6 @@ fn build_climate() {
         fs::write(target.join("arid-offsets.bin"), offsets).unwrap();
         fs::write(target.join("arid-edges.bin"), edges).unwrap();
     }
-    #[cfg(feature = "wet-roads")]
     {
         use climate_source::{point, HEIGHT, RES};
         // Each half row fits in 11 bits. The other five carry the class.

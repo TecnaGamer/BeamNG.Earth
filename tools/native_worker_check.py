@@ -4,11 +4,14 @@
 All are real processes of this checkout, offline, on copies of one synthetic cache (test_jobworker.make_cache). There
 are two hosts, so this needs Rust and the server's Python packages: native/earthfast/world-host/examples/job_worker.rs,
 whose worker is also killed and stopped during a job, and the native server itself (earth-launcher --server), asked by
-the same messages as the Python server. Every file of each block, its numbers and the server's replies must be equal.
+the same messages as the Python server. Every file of each block, its numbers and the server's replies must be equal,
+and the messages about progress must have the same fields and types. Then its worker is stopped until the raw block is
+there, which shows the two blocks of one request.
 
     .venv/bin/python tools/native_worker_check.py [--host PROGRAM] [--server PROGRAM] [--keep FOLDER]
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -46,12 +49,14 @@ def files(folder, stem):
 def entry(folder, msg):
     stem = msg["ter"].rsplit("/", 1)[-1][:-4]
     return {"stem": stem, "files": files(folder, stem), "numbers": [msg[k] for k in NUMBERS],
-            "layers": [name.rsplit("/", 1)[-1][len(stem):] for name in msg["layers"]]}
+            "layers": [name.rsplit("/", 1)[-1][len(stem):] for name in msg.get("layers", [])]}
 
 
 class Peer:
     def __init__(self, port):
         self.s = socket.create_connection(("127.0.0.1", port), timeout=WAIT_S)
+        self.progress = {}      # {type of a message about progress: the forms it had}
+        self.blocks = []        # (type, ticket) of each block, in the order they came
 
     def send(self, **msg):
         data = json.dumps(msg).encode()
@@ -69,23 +74,31 @@ class Peer:
     def until(self, kind):
         while True:
             msg = json.loads(self.exact(struct.unpack("<I", self.exact(4))[0]))
+            if msg["type"].endswith("_progress"):
+                self.progress.setdefault(msg["type"], []).append(form(msg))
+            if ticket := (msg.get("terrain") or msg).get("terrainTicket"):
+                self.blocks.append((msg["type"], ticket))
             if msg["type"] == kind:
                 return msg
             if msg["type"] in ("anchor_error", "terrain_error"):
                 raise RuntimeError(msg)
 
 
+def form(msg):
+    """The names of a message's fields in their order, with their types. The numbers are each server's own."""
+    return [(k, [type(x).__name__ for x in v] if isinstance(v, list) else type(v).__name__) for k, v in msg.items()]
+
+
 def compared(msg, stem):
     """A reply as both servers must give it. Not compared: the session's id and the number of the block's name (they
-    differ by their meaning), and the climate class, which the native server does not send."""
-    msg = {k: v for k, v in msg.items() if k != "koppen"}
-    text = json.dumps(msg, sort_keys=True).replace(stem, "STEM")
+    differ by their meaning)."""
+    text = json.dumps(msg).replace(stem, "STEM")
     return json.loads(re.sub(r"/temp/beamngEarth/[^/\"]+/", "/SESSION/", text))
 
 
-def session(command, top, place, env, provisional=False):
-    """The first block of a server and its next one, and the replies. provisional: the first block comes twice, before
-    and after the roads."""
+@contextlib.contextmanager
+def serve(command, top, env):
+    """A server with one player: (peer, the folder of its session, process id)."""
     user = top / "game"
     user.mkdir()
     with open(top / "server.log", "wb") as log:
@@ -101,22 +114,73 @@ def session(command, top, place, env, provisional=False):
         peer = Peer(int(port))
         peer.send(type="hello", protocol=4, format=3, streamLease=1, terrainFiles=1, geoTiles=17, roadGeo=1,
                   turbineGeo=1)
-        folder = user / "temp" / "beamngEarth" / peer.until("hello")["sessionId"]
+        yield peer, user / "temp" / "beamngEarth" / peer.until("hello")["sessionId"], p.pid
+    finally:
+        p.terminate()
+        p.wait(60)
+
+
+def session(command, top, place, env, provisional=False, twice=False):
+    """The first block of a server and its next one, the replies, the forms of the messages about progress, and the
+    order of the blocks. provisional: the first block is without its roads. twice: it comes again with them."""
+    with serve(command, top, env) as (peer, folder, _):
         peer.send(type="prepare_anchor", requestId=1, lat=place[0], lon=place[1])
         first = peer.until("anchor_ready")
         assert first["provisional"] == provisional, first
         out, aid = [entry(folder, first["terrain"])], first["anchorId"]
+        replies = [first]
         peer.send(type="commit_anchor", anchorId=aid)
         peer.send(type="commit_terrain", anchorId=aid, cx=0, cy=0)
-        if provisional:
-            out.append(entry(folder, peer.until("terrain_refresh")))
+        if twice:
+            replies.append(peer.until("terrain_refresh"))
+            out.append(entry(folder, replies[-1]))
         peer.send(type="prepare_terrain", requestId=2, anchorId=aid, cx=512, cy=0)
-        then = peer.until("terrain_ready")
-        out.append(entry(folder, then))
-        return out, [compared(msg, block["stem"]) for msg, block in ((first, out[0]), (then, out[-1]))]
-    finally:
-        p.terminate()
-        p.wait(60)
+        replies.append(peer.until("terrain_ready"))
+        out.append(entry(folder, replies[-1]))
+        peer.send(type="pose", anchorId=aid, x=0, y=0, z=0)
+        peer.until("load_progress")
+        assert all(f == forms[0] for forms in peer.progress.values() for f in forms), peer.progress
+        progress = {kind: forms[0] for kind, forms in peer.progress.items()}
+        replies = [compared(msg, block["stem"]) for msg, block in zip(replies, out)]
+        return out, replies, progress, peer.blocks
+
+
+def two_sources(command, top, place, env):
+    """The first block and the next one of a native server whose worker stands still until the raw block is there. Each
+    as (reply, entry), first the raw one. Then the form of the progress messages, the order of the blocks, and how many
+    files were left after the release of the raw blocks and of all."""
+    with serve(command, top, env) as (peer, folder, pid):
+        children = "".join(p.read_text() for p in Path(f"/proc/{pid}/task").glob("*/children"))
+        worker = int(children.split()[0])
+        out = []
+
+        def both(kind, **request):
+            os.kill(worker, signal.SIGSTOP)
+            try:
+                peer.send(**request)
+                msg = peer.until(kind)
+                block = entry(folder, msg.get("terrain", msg))
+                out.append((compared(msg, block["stem"]), block))
+                if kind == "anchor_ready":
+                    peer.send(type="commit_anchor", anchorId=msg["anchorId"])
+                    peer.send(type="commit_terrain", anchorId=msg["anchorId"], cx=0, cy=0)
+                    peer.send(type="pose", anchorId=msg["anchorId"], x=0, y=0, z=0)
+                    assert peer.until("load_progress")["ground"] == [0, 1]
+            finally:
+                os.kill(worker, signal.SIGCONT)
+            again = peer.until("terrain_refresh")
+            block = entry(folder, again)
+            out.append((compared(again, block["stem"]), block))
+            return msg["anchorId"]
+
+        aid = both("anchor_ready", type="prepare_anchor", requestId=1, lat=place[0], lon=place[1])
+        both("terrain_ready", type="prepare_terrain", requestId=2, anchorId=aid, cx=512, cy=0)
+        left, tickets = [], [ticket for _, ticket in peer.blocks]
+        for some in (tickets[::2], tickets[1::2]):
+            peer.send(type="terrain_release", tickets=some)
+            time.sleep(1)
+            left.append(len(list(folder.glob("hm_*"))))
+        return out, {kind: forms[0] for kind, forms in peer.progress.items()}, peer.blocks, left
 
 
 def native_host(program, top, place, env, harm=None):
@@ -192,7 +256,10 @@ def main():
             shutil.copytree(top / f"cache{k}", top / f"{tag}{k}" / "cache")
             return top / f"{tag}{k}"
 
-        want, replies = session(python, folder("server"), place, env, provisional=True)
+        # (on a busy computer its next block could be a provisional one, too)
+        never = dict(env, BNGE_PROVISIONAL_FOLLOW_S="0")
+        want, replies, _, order = session(python, folder("server"), place, never, True, True)
+        refresh = replies[1]
         ground = replies[0]["groundZ"]
         runs = [("native", None)]
         if os.name != "nt":         # (Windows has no way to stop a process like this)
@@ -212,24 +279,47 @@ def main():
             report(serials == ([0, 2, 4] if harm else [0, 1, 2]), f"{tag}: attempts, by the names' numbers: {serials}")
 
         # Whole sessions of both servers. Without its provisional block, the Python server's first one is finished too.
-        want2, replies = session(python, folder("finished"), place, dict(env, BNGE_PROVISIONAL="0"))
+        want2, replies, progress, _ = session(python, folder("finished"), place, dict(env, BNGE_PROVISIONAL="0"))
         report(want2[0]["files"] == want[1]["files"], "the Python server's first block is the finished one")
         native = folder("whole")
         dem = next(p for p in (native / "cache" / "dem").rglob("14") if p.is_dir()).parent
         mine = dict(env, BNGEARTH_JOB_WORKER=json.dumps([sys.executable, str(ROOT / "launcher.py")]),
-                    BNGE_PINNED_DEM=str(dem))
+                    BNGE_PINNED_DEM=str(dem), BNGE_PROVISIONAL="0")
         for tag, where, more in (("whole", native, []),
                                  ("control: without grading", folder("raw"), ["--grading", "off"])):
-            got, answers = session([str(launcher), "--server", *more], where, place, mine)
+            got, answers, seen, _ = session([str(launcher), "--server", *more], where, place, mine)
             same = not more
+            report(seen == progress and len(seen) == 2, f"{tag}: the form of {', '.join(sorted(seen))}")
             for i, name in enumerate(("anchor_ready", "terrain_ready")):
                 equal = all(got[i][key] == want2[i][key] for key in ("files", "numbers", "layers"))
                 report(equal == same, f"{tag}: place {place}, the block of {name}: {len(got[i]['files'])} files, "
                        f"{'equal' if equal else 'different'}")
                 if same:
-                    report(answers[i] == replies[i], f"{tag}: the fields of {name}: {', '.join(sorted(answers[i]))}")
+                    report(list(answers[i].items()) == list(replies[i].items()),
+                           f"{tag}: the fields of {name}: {', '.join(answers[i])}")
                     if answers[i] != replies[i]:
                         print(answers[i], replies[i], sep="\n")
+        if os.name != "nt":
+            # The raw blocks are those of a native server without a worker. The finished ones and their messages are
+            # those of the Python server's refresh, and of a server with the worker only (above).
+            alone = {k: v for k, v in mine.items() if k != "BNGEARTH_JOB_WORKER"}
+            rough = session([str(launcher), "--server", "--surface", "off"], folder("alone"), place, alone, True)[0]
+            both, seen, came, left = two_sources([str(launcher), "--server"], folder("both"), place,
+                                                 dict(mine, BNGE_PROVISIONAL="1"))
+            for (msg, block), theirs, name in zip(both, (rough[0], want[1], rough[1], want[2]),
+                                                  ("first raw", "first finished", "next raw", "next finished")):
+                report(all(block[key] == theirs[key] for key in ("files", "numbers", "layers")),
+                       f"two sources: place {place}, the {name} block: {len(block['files'])} files")
+            for (msg, _), theirs, name in zip(both[1::2], (refresh, replies[1]), ("first", "next")):
+                same = all(msg[k] == v for k, v in theirs.items() if k not in ("type", "requestId", "terrainTicket"))
+                report(same and form(msg) == form(refresh),
+                       f"two sources: the {name} terrain_refresh: {', '.join(msg)}")
+            report(both[0][0]["provisional"] is True and set(both[0][0]) == set(replies[0]),
+                   f"two sources: the fields of the raw anchor_ready: {', '.join(both[0][0])}")
+            report([kind for kind, _ in came[:2]] == [kind for kind, _ in order[:2]] and
+                   [ticket for _, ticket in came] == [1, 2, 3, 4], f"two sources: the order of the blocks: {came}")
+            report(seen == progress, f"two sources: the form of {', '.join(sorted(seen))}")
+            report(left == [2 * len(both[1][1]["files"]), 0], f"two sources: files after the releases: {left}")
         # The comparison sees a difference: the ground before and after the roads.
         report(want[0]["files"][".ter"] != want[1]["files"][".ter"], "control: provisional and graded ground differ")
     print(f"{bad} of the checks failed; files and logs: {top}" if bad or args.keep else "all checks passed")

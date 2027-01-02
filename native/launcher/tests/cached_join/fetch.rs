@@ -581,6 +581,24 @@ fn a_server_that_waits_for_the_host_still_stops_at_once() {
 }
 
 #[test]
+fn a_game_whose_download_hangs_still_hears_from_the_server() {
+    let root = empty();
+    let Session(mut server, _, mut player) = stalled(&root);
+    for beat in 1..3 {
+        let msg = frame::read_frame(&mut player).unwrap().unwrap();
+        let msg: Value = serde_json::from_slice(&msg).unwrap();
+        assert_eq!(msg["type"], "anchor_progress");
+        assert_eq!(
+            (&msg["requestId"], &msg["stage"]),
+            (&json!(1), &json!("terrain"))
+        );
+        let late = msg["elapsed"].as_f64().unwrap() - 2. * f64::from(beat);
+        assert!((0. ..1.).contains(&late), "{msg}");
+    }
+    stop(&mut server);
+}
+
+#[test]
 fn a_teleport_does_not_wait_for_the_old_place() {
     let root = empty();
     let Session(mut server, _, mut player) = stalled(&root);
@@ -713,4 +731,72 @@ fn a_far_question_that_waits_holds_up_nobody() {
     let took = start.elapsed();
     assert!(took < Duration::from_secs(15), "{took:?}");
     stop(&mut server);
+}
+
+#[test]
+fn a_block_that_waits_for_lidar_holds_up_neither_others_nor_its_player() {
+    let root = empty();
+    let near = |anchor: &Value, id: u32, x: i32| json!({"type":"prepare_terrain","requestId":id,"anchorId":anchor,"cx":x,"cy":0});
+    // Both places are on disk before the archives hang.
+    let host = Host::new(lidar(), "none", |_| unreachable!());
+    let Session(mut server, _, mut a) = Session::new(command(&root.0, &host, ""));
+    receive(&mut a, "anchor_ready");
+    go(&mut a, 2, 45.);
+    receive(&mut a, "anchor_ready");
+    stop(&mut server);
+    let host = Host::new(lidar(), "pmtiles", |b| Reply("206 OK", b.into(), 0, true));
+    // As on a computer with 16 GB: one worker.
+    let mut cmd = command(&root.0, &host, "");
+    cmd.env("BNGE_TOTAL_GB", "16");
+    let Session(mut server, line, mut a) = Session::new(cmd);
+    let own = receive(&mut a, "anchor_ready")["anchorId"].clone();
+    commit(&mut a, own.as_u64().unwrap());
+    let start = Instant::now();
+    for (id, x) in [(10, 2048), (11, -2048)] {
+        send(&mut a, near(&own, id, x));
+    }
+    while host.1.lock().unwrap().is_empty() {
+        assert!(start.elapsed() < TIMEOUT, "no request");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let words: Vec<_> = line.split([' ', ':']).collect();
+    let mut b = connect(words[4].parse().unwrap());
+    hello(&mut b, words[6]);
+    go(&mut b, 1, 45.);
+    let new = receive(&mut b, "anchor_ready")["anchorId"].clone();
+    commit(&mut b, new.as_u64().unwrap());
+    send(&mut b, near(&new, 2, 512));
+    receive(&mut b, "terrain_ready");
+    // The oldest ends for a third block of its player, and all for a teleport.
+    send(&mut a, near(&own, 12, 0));
+    let want = json!([[10, "terrain_error"], [12, "terrain_ready"]]);
+    assert_eq!(answers(&mut a, 2), want);
+    send(&mut a, near(&own, 13, 4096));
+    let ask = json!({"type":"prepare_anchor","requestId":14,"purpose":"teleport","lat":0.0,
+        "lon":45.0,"px":0,"py":0});
+    send(&mut a, ask);
+    let want = json!([
+        [11, "terrain_error"],
+        [13, "terrain_error"],
+        [14, "anchor_ready"]
+    ]);
+    assert_eq!(answers(&mut a, 3), want);
+    // Sooner than the first read of an archive ends.
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(15), "{took:?}");
+    stop(&mut server);
+}
+
+/// The next answers that are no progress, by request.
+fn answers(player: &mut TcpStream, count: usize) -> Value {
+    let mut seen = vec![];
+    while seen.len() < count {
+        let msg = frame::read_frame(player).unwrap().unwrap();
+        let msg: Value = serde_json::from_slice(&msg).unwrap();
+        if msg["type"] != "anchor_progress" {
+            seen.push(json!([msg["requestId"], msg["type"]]));
+        }
+    }
+    seen.sort_by_key(|msg| msg[0].as_u64());
+    seen.into()
 }

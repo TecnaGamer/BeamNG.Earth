@@ -125,7 +125,7 @@ class BaseRefreshBackoff(unittest.TestCase):
         info = self.s.hm[KEY]
         info.update(ter="here.ter", layers=["mask"])
         photo = object()
-        self.s._photo_revision = mock.Mock()
+        self.s._photo_revision = mock.Mock(return_value=None)
         original = self.s._base_elsewhere
 
         def render(*args, **kwargs):
