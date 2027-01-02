@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -225,8 +226,45 @@ def _profile(runs, release):
     return profiles[0]
 
 
+def add_extras(result, stage, extras):
+    """Include just the public packs of a trusted prepare_cip_roads export.
+    Check the entire payload is indexed. Never traverse the private revisit tree.
+    """
+    import cippads
+    import cipwater
+    for kind, module, limit in (("forecourts", cippads, 4 << 20), ("water", cipwater, cipwater.MAX_INDEX)):
+        src = extras / bakepack.SUBDIR / module.FILE
+        if kind == "water" and not src.exists():
+            continue
+        if src.is_symlink() or not src.is_file():
+            raise ValueError(f"missing or invalid {kind} pack")
+        dst = stage / bakepack.SUBDIR / module.FILE
+        shutil.copyfile(src, dst)
+        pack = bakepack.Pack(str(dst), max_index=limit)
+        if pack.meta != module.META or not isinstance(pack.items, dict):
+            raise ValueError(f"wrong {kind} pack")
+        maximum = cippads.LIMIT + 4096 if kind == "forecourts" else cipwater.MAX_RECORD
+        ranges = {}
+        with dst.open("rb") as f:
+            f.seek(pack.base)
+            for key, (off, length) in sorted(pack.items.items(), key=lambda pair: pair[1][0]):
+                if (type(off) is not int or type(length) is not int or off + pack.base != f.tell()
+                        or not 36 < length <= maximum or (kind == "water" and "-ep" in key)):
+                    raise ValueError(f"bad {kind} range")
+                data = f.read(length)
+                if len(data) != length:
+                    raise ValueError(f"short {kind} pack")
+                ranges[key] = dict(offset=off + pack.base, length=length, sha256=hashlib.sha256(data).hexdigest())
+            if f.read(1):
+                raise ValueError(f"unindexed {kind} payload")
+        result[kind] = dict(file=module.FILE, index_bytes=pack.base, packed_bytes=dst.stat().st_size,
+                            sha256=_sha(dst), ranges=ranges, records=len(ranges))
+    # Older updaters must fail closed instead of skipping an unchanged companion.
+    result["format"] = 2
+
+
 def build(runs, output, release, *, level=5, bbox=None, require_complete=False, zooms=(), ground_filter=None,
-          elevation_bbox=None, road_input_bbox=None, elevation_replay=None):
+          elevation_bbox=None, road_input_bbox=None, elevation_replay=None, extras=None):
     """Stage the whole bundle. A failed verification leaves no published bundle."""
     if output.exists():
         raise FileExistsError(output)
@@ -271,6 +309,8 @@ def build(runs, output, release, *, level=5, bbox=None, require_complete=False, 
         info = facts(runs, stage, level, bounds=road_input_bbox)
         if info is not None:
             result["facts"] = info
+        if extras is not None:
+            add_extras(result, stage, extras)
         (stage / "manifest.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         stage.rename(output)
     return result
@@ -292,15 +332,17 @@ if __name__ == "__main__":
     ap.add_argument("--elevation-zoom", action="append", type=int, choices=range(6, 17), default=[],
                     help="also check XYZ coverage at this zoom (repeatable)")
     ap.add_argument("--ground-filter", type=int, choices=(0, 1), help="filter to check with --elevation-zoom")
+    ap.add_argument("--extras", type=Path, help="trusted prepare_cip_roads output with forecourts and optional water")
     ap.add_argument("--require-complete", action="store_true", help="require plans and any requested elevation grids")
     args = ap.parse_args()
     result = build(args.runs, args.output, args.release, level=args.level,
                    bbox=args.bbox, require_complete=args.require_complete,
                    zooms=args.elevation_zoom, ground_filter=args.ground_filter,
                    elevation_bbox=args.elevation_bbox, road_input_bbox=args.road_input_bbox,
-                   elevation_replay=args.elevation_replay)
+                   elevation_replay=args.elevation_replay, extras=args.extras)
     for part in ("plans", "elevation"):
         result[part].pop("ranges")
-    if "facts" in result:
-        result["facts"].pop("ranges")
+    for part in ("facts", "forecourts", "water"):
+        if part in result:
+            result[part].pop("ranges")
     print(json.dumps(result, indent=2))

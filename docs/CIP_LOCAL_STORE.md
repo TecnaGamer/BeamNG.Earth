@@ -1007,7 +1007,7 @@ python tools/cip_update.py apply regions/previous updates/previous-current.cipd 
 ```
 
 1. Keep the publisher's JSON output. Authorize its base manifest digest, target manifest digest and update SHA-256 through authenticated release metadata. Offer the full region if the base differs or the delta is larger. Authenticate the expected digest independently of the downloaded file.
-2. The update contains the new manifest, changed pack indexes and instructions for complete records in physical order. A record can be literal, a copy by base record number, or a copy with a replacement stamp and digest. Omitted records disappear. Only the fixed plan, elevation and optional road fact packs participate. Never distribute private revisit files.
+2. The update contains the new manifest, changed pack indexes and instructions for complete records in physical order. A record can be literal, a copy by base record number, or a copy with a replacement stamp and digest. Omitted records disappear. The allowed packs are plans, elevation, optional road facts and the optional forecourt and water files described below. Never distribute private revisit files.
 3. Apply into a new sibling directory with room for the changed packs. The installer checks the transfer, exact old manifest, every old pack, bounds, and every new pack's length and SHA-256. It publishes by directory rename only after success. Unchanged packs share immutable files where possible. By default, changed packs are assembled in full, even for a header-only change. Keep the old directory for rollback. Select the new region between sessions, with the same profile and freshness checks as a full install.
 4. This is offline tooling. It does not fetch updates, switch the running game or change the production CDN. The update format supports manifests and indexes up to 32 MiB, records up to 64 MiB and packs up to 4 GiB. Client-specific reader limits and data licences still apply.
 
@@ -1016,6 +1016,19 @@ An offline Manhattan build grew the elevation region from 808 to 845 grids. The 
 ```sh
 python tools/run_tests.py test_cip_update test_terrainlinks test_worldlab test_staging test_terrain_files test_blockcache test_sidewalk_collision
 ```
+
+### Delivering forecourt and water changes
+
+When a new road build invalidates a forecourt key, an older outline cannot answer the first terrain request. The game may need a second base texture when the road arrives. Generate the public extras from a clean, completed, trusted road prebuild with the same source releases, server code and paint settings. Include the resulting directory in the normal region build.
+
+```sh
+python tools/prepare_cip_roads.py "$ROAD_PREBUILD" "$EXTRAS" --water
+python tools/build_cip_region.py "$RUN" "$RANGES" --output "$NEW_REGION" --release "$RELEASE" --extras "$EXTRAS"
+```
+
+Omit `--water` if the prebuild lacks finished sea cells. The region builder includes only `bake/cip-forecourts.cipf` and, when present, `bake/cip-water.cipw` from the extras directory. It checks pack type, physical ranges and file bounds. The prebuild exporter checks individual records and consumers still require matching source keys. Never distribute a local reuse folder or use a player cache as an export source.
+
+A region built with extras uses manifest format 2. Update both publisher and installer before using these manifests. An older installer rejects the format. Use the same update commands for format 1, format 2 or a transition between them. Records in changed companion files can reuse unchanged bodies over the wire. Their readers require ordinary files, so compact installs also materialize changed companions and hard-link unchanged ones where possible. A target with no extras deliberately omits both files. Keep a full release available.
 
 ### Compact installs for repeat updates
 

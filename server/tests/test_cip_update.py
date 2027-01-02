@@ -84,6 +84,33 @@ class UpdateTest(unittest.TestCase):
                 self.assertEqual(update.apply(old, delta, self.out, info["sha256"])["linked"], [])
             self.check(new)
 
+    def test_introduce_and_remove_companions_across_versions(self):
+        path = self.b / "manifest.json"
+        new = json.loads(path.read_bytes())
+        for kind, name, _ in update.EXTRAS:
+            data = b"index" + kind.encode() * 50
+            (self.b / "bake" / name).write_bytes(data)
+            new[kind] = dict(file=name, sha256=digest(data), index_bytes=5, packed_bytes=len(data),
+                             ranges={"0": dict(offset=5, length=len(data) - 5)})
+        with self.assertRaisesRegex(ValueError, "region manifest"):
+            update._manifest(json.dumps(new).encode())
+        new["format"] = 2
+        path.write_text(json.dumps(new))
+        first, second = self.root / "first", self.root / "second"
+        upgrade = update.build(self.a, self.b, first)
+        update.apply(self.a, first, self.out, upgrade["sha256"], compact=True)
+        for _, name, _ in update.EXTRAS:
+            self.assertEqual((self.out / "bake" / name).read_bytes(), (self.b / "bake" / name).read_bytes())
+        downgrade = update.build(self.out, self.a, second)
+        back = self.root / "back"
+        update.apply(self.out, second, back, downgrade["sha256"])
+        saved, self.out = self.out, back
+        self.check(self.a)
+        (saved / "bake" / update.EXTRAS[0][1]).write_bytes(b"broken")
+        with self.assertRaisesRegex(ValueError, "wrong pack"):
+            update.apply(saved, second, self.root / "failed", downgrade["sha256"])
+        self.assertFalse((self.root / "failed").exists())
+
     def test_reject_base_and_digest(self):
         with self.assertRaisesRegex(ValueError, "update digest"):
             update.apply(self.a, self.delta, self.out, "0" * 64)

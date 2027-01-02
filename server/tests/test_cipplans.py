@@ -286,6 +286,47 @@ class InstructionsTest(unittest.TestCase):
         check = result["coverage"]["elevation"]["zooms"]["14"]
         self.assertEqual(check, dict(requested=1, missing=[]))
 
+    def test_region_adds_only_named_public_extras(self):
+        import cippads
+        import cipwater
+        import cip_update
+        source, _, _ = self.mirror()
+        root = self.source.parent
+        old, new, extras = (root / k for k in ("previous", "next", "extras"))
+        (extras / "bake").mkdir(parents=True)
+        (extras / "revisit").mkdir()
+        (extras / "revisit/private.photo").write_bytes(b"private")
+        (extras / "bake/unrelated").write_bytes(b"private")
+
+        def prepare(module, content):
+            writer = bakepack.Writer(str(extras / "bake" / module.FILE))
+            for key, data in content.items():
+                writer.add(key, data)
+            writer.close(module.META)
+
+        prepare(cippads, {"a": b"a" * 81, "b": b"b" * 157})
+        prepare(cipwater, {"c": b"c" * 104, "d": b"d" * 120})
+        before = build_cip_region.build([self.run], old, source.cdn_release, extras=extras)
+        self.assertEqual(before["format"], 2)
+        self.assertEqual(before["water"]["records"], 2)
+        self.assertFalse((old / "revisit").exists())
+        self.assertFalse((old / "bake/unrelated").exists())
+        prepare(cippads, {"a": b"a" * 81, "b": b"x" * 157})
+        build_cip_region.build([self.run], new, source.cdn_release, extras=extras)
+        delta, result = root / "update", root / "installed"
+        report = cip_update.build(old, new, delta)
+        self.assertEqual(report["packs"]["forecourts"]["reused_records"], 1)
+        self.assertTrue(report["packs"]["water"]["unchanged"])
+        cip_update.apply(old, delta, result, report["sha256"], compact=True)
+        for name in (cippads.FILE, cipwater.FILE):
+            self.assertEqual((result / "bake" / name).read_bytes(), (new / "bake" / name).read_bytes())
+            self.assertFalse((result / "bake" / (name + ".base")).exists())
+        with (extras / "bake" / cippads.FILE).open("ab") as f:
+            f.write(b"trailing")
+        with self.assertRaisesRegex(ValueError, "unindexed"):
+            build_cip_region.build([self.run], root / "bad", source.cdn_release, extras=extras)
+        self.assertFalse((root / "bad").exists())
+
     def test_compact_elevation_probe_uses_the_replacement_timestamp(self):
         import cip_update
         source, path, heights = self.mirror()

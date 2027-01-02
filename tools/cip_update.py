@@ -1,6 +1,6 @@
 """Publish or install an incremental update between two build_cip_region directories.
 
-Only the three public packs are eligible. A release channel must authenticate
+Only the five named public data packs are eligible. A release channel must authenticate
 the SHA-256 of the entire update independently before installation. This tool
 does no networking and never modifies the previous installation.
 """
@@ -25,11 +25,13 @@ MAGIC = b"BNGE-CIP-UPDATE1\n"
 # with a fresh header. The manifest includes every new range and whole-file hash.
 PACKS = (("plans", "cip-plans.cipp", 0), ("elevation", "cip-elevation.cipe", 40),
          ("facts", "cip-facts.cipf", 32))
+# These two readers need a physical pack even on a compact install.
+EXTRAS = (("forecourts", "cip-forecourts.cipf", 0), ("water", "cip-water.cipw", 0))
 U32 = struct.Struct("<I")
 MAX_META = 32 << 20
 MAX_RECORD = 64 << 20
 MAX_PACK = 4 << 30
-MAX_WIRE = 3 * MAX_PACK + (128 << 20)
+MAX_WIRE = (len(PACKS) + len(EXTRAS)) * MAX_PACK + (128 << 20)
 
 
 def _read(f, n):
@@ -53,9 +55,10 @@ def _manifest(raw):
     if len(raw) > MAX_META:
         raise ValueError("oversize manifest")
     result = json.loads(raw)
-    if result["format"] != 1 or not {"plans", "elevation"} <= result.keys():
+    version = 2 if any(kind in result for kind, _, _ in EXTRAS) else 1
+    if result["format"] != version or not {"plans", "elevation"} <= result.keys():
         raise ValueError("not a region manifest")
-    for kind, name, prefix in PACKS:
+    for kind, name, prefix in PACKS + EXTRAS:
         if kind not in result:
             continue
         info = result[kind]
@@ -111,10 +114,11 @@ def _verify(path, info, *, allow_overlay=False):
 
 def _base(root, raw, *, allow_overlay=False):
     manifest = _manifest(raw)
-    for kind, name, _ in PACKS:
+    for kind, name, prefix in PACKS + EXTRAS:
         if kind in manifest:
             # The physical layout comes from the verified file, never from a manifest field.
-            manifest[kind]["overlay"] = _verify(root / "bake" / name, manifest[kind], allow_overlay=allow_overlay)
+            manifest[kind]["overlay"] = _verify(root / "bake" / name, manifest[kind],
+                                                 allow_overlay=allow_overlay and (kind, name, prefix) in PACKS)
     return manifest
 
 
@@ -159,7 +163,7 @@ def build(old, new, update):
         path = Path(temp) / "update"
         with path.open("xb") as f, gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0, compresslevel=6) as out:
             out.write(MAGIC + hashlib.sha256(before).digest() + U32.pack(len(after)) + after)
-            for kind, name, prefix in PACKS:
+            for kind, name, prefix in PACKS + EXTRAS:
                 if kind not in target:
                     continue
                 prior, info = base.get(kind), target[kind]
@@ -295,11 +299,12 @@ def apply(old, update, output, sha256, *, compact=False):
             with tempfile.TemporaryDirectory(dir=output.parent) as temp:
                 stage = Path(temp) / "region"
                 (stage / "bake").mkdir(parents=True)
-                for kind, name, prefix in PACKS:
+                for kind, name, prefix in PACKS + EXTRAS:
                     if kind not in target:
                         continue
                     prior, info = base.get(kind), target[kind]
                     src, dst = old / "bake" / name, stage / "bake" / name
+                    overlay_ok = compact and (kind, name, prefix) in PACKS
                     if prior and prior["sha256"] == info["sha256"]:
                         if prior.get("overlay"):
                             if compact and _link(view.backing(src), view.backing(dst)):
@@ -312,8 +317,8 @@ def apply(old, update, output, sha256, *, compact=False):
                         else:
                             shutil.copyfile(src, dst)
                     else:
-                        _decode(stream, src, prior, dst, info, prefix, compact)
-                    overlay = _verify(dst, info, allow_overlay=compact)
+                        _decode(stream, src, prior, dst, info, prefix, overlay_ok)
+                    overlay = _verify(dst, info, allow_overlay=overlay_ok)
                     if overlay:
                         overlays[kind] = dst.stat().st_size
                 if stream.read(1):
