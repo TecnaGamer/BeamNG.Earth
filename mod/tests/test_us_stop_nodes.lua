@@ -49,6 +49,20 @@ for _, both in ipairs({ false, true }) do
   T.check(got == want, 'ghost roads as without the nodes, ' .. name .. ':\n' .. got .. '\nnot\n' .. want)
   T.check(not net.nodes.sj and net.nodes.k.to.j.stop == true, 'the whole approach has the stop, ' .. name)
 end
+-- A bend between the stop and the junction: the approach's node is the bend, and the ghosts stop once, before it
+do
+  local g = graph(false)
+  g.nodes.b = { 0, -6, .6, 3 }
+  g.edges[5], g.edges[6] = row('k', 'b', 5, 3), row('b', 'j')
+  g.signals[1].app[1][1] = 'b'
+  local _, old = links(g)
+  T.check(old.nodes.b.to.j.stop and not old.nodes.k.to.b.stop, 'the test: without the node the stop is on the last piece')
+  g.nodes.sj, g.stopNodes = { 0, -12, 1.2, 3.6 }, { sj = { 'k', 'b', 'b', 'j' } }
+  g.edges[5], g.edges[7] = row('k', 'sj', 5, 3.6), row('sj', 'b', 3.6, 3)
+  local _, net = links(g)
+  T.check(net.nodes.k.to.b.stop and not net.nodes.b.to.j.stop, 'one stop, before the bend')
+  T.check(not net.nodes.b.to.k.stop and not net.nodes.j.to.b.stop, 'none the other way')
+end
 -- The game's signals hang on the pieces its map has: a link knows them in its own direction, the brain asks for each
 local _, net = links(graph(true, true))
 T.check(table.concat(net.nodes.k.to.j.via, ' ') == 'k sk sj j', 'the pieces towards j')

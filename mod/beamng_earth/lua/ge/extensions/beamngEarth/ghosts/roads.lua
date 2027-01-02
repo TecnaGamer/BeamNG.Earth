@@ -111,7 +111,12 @@ function M.build(graph, nav, step)
   for _, ends in pairs(split) do
     local from = net.nodes[ends[1]]
     local link = from and from.to[ends[2]]
-    if link then link.stop = true end
+    if link then
+      link.stop = true
+      from = net.nodes[ends[3]]                -- (the stop lies before a bend: not a second one on the short piece after it)
+      link = from and from.to[ends[4]]
+      if link then link.stop = nil end
+    end
   end
   return net
 end

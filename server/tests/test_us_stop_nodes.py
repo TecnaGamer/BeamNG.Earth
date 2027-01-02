@@ -112,8 +112,8 @@ class StopNodesTest(unittest.TestCase):
         g = graph(roads)
         (_j, a), = stops(g)
         self.assertNotEqual(a[0], "sid002_stopb", "the approach's own node is the bend")
-        (far, near), = g["stopNodes"].values()
-        self.assertEqual(near, a[0])
+        (far, near, app, junction), = g["stopNodes"].values()
+        self.assertEqual((near, app, junction), (a[0], a[0], _j))
         self.assertIn([far, near], [e[:2] for e in without_stop_nodes(roads)["edges"]])
 
     def test_two_stops_at_one_spot_share_a_node(self):

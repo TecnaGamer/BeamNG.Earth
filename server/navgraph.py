@@ -1169,6 +1169,7 @@ def _stop_nodes(nodes, edges, stops, made=None):
     straight line and both parts keep the edge's lanes, speeds, widths and flags, so nothing else about the road
     changes. Its name comes from the road and its end: the same one in every graph. On the approach's own edge the node
     becomes the approach node (app[0]). made: filled with {new node: [its edge's far end, the end nearer the junction]},
+    and past a bend also the approach's node and its junction: the same stop, not a second one there;
     the graph's "stopNodes": the game side merges none of them away, and what reads a road edge by edge (ghost traffic,
     the driver styles' junction and obstacle checks) takes the edge as it was."""
     at = {(min(e[0], e[1]), max(e[0], e[1])): e for e in edges}
@@ -1204,6 +1205,8 @@ def _stop_nodes(nodes, edges, stops, made=None):
             made[name] = [b, a]
         if a == chain[0] or row[0] == b:
             row[0] = name
+        elif made is not None:
+            made[name] += [row[0], chain[0]]
     if not cuts:
         return edges
     out = []
