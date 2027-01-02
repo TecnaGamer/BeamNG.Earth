@@ -338,7 +338,7 @@ class AgreementTableTest(unittest.TestCase):
         self.assertEqual(fields["saved"], F(bool, OPT))
         self.assertNotIn("relaunch", fields)
         core = code_only((LUA / "core.lua").read_text(encoding="utf-8"), "--")
-        self.assertIn("msg.relaunch = notice", core)
+        self.assertIn("msg.relaunch = english", core)
         self.assertIn("msg.relaunch = M.RELAUNCH_TEXT", core)
 
     def test_hello_api_caps(self):
