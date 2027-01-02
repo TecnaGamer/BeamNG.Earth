@@ -137,6 +137,54 @@ class FillTest(Base):
         self.assertIsNone(at["roof_shape"])
         self.assertAlmostEqual(at["height"], 8.0, 3)
 
+    def planned(self, row, hx=8.0, hy=5.0, **at):
+        """(attributes, Spec) of a 2 hx by 2 hy building in Germany with one measured record on it."""
+        rec, _ = self.records([(LAT, LON, *row)])
+        r = np.array([[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]])
+        at = rec.fill({"class": "apartments", "seed_id": "b", **at}, r[:, 0], r[:, 1])
+        return at, bld.plan(r, dict(at), neighbours=1, lat=LAT, lon=LON)
+
+    def test_a_flat_roof_of_several_levels_is_drawn_to_their_middle(self):
+        """Luebeck's old town: 24.3 m high, its lowest level 9 m, the whole outline stood 24.3 m tall."""
+        at, spec = self.planned((1000, 24.3, 15.3))
+        self.assertEqual(spec.roof, "flat")
+        self.assertAlmostEqual(spec.height, 24.3 - 15.3 / 2, 3)
+        at, spec = self.planned((1000, 20.0, 50.0))         # (a roof height over the height: a slip)
+        self.assertAlmostEqual(spec.height, 10.0, 3)
+        at, spec = self.planned((1000, 24.3, 15.3), num_floors=7)       # (the map's storeys fit in)
+        self.assertAlmostEqual(spec.height, 21.0, 3)
+        self.assertEqual(spec.floors, 7)
+
+    def test_a_plain_flat_roof_keeps_its_height(self):
+        for rise in (0.0, 0.6, 1.0, 3.0):
+            at, spec = self.planned((1000, 21.0, rise))
+            self.assertEqual((spec.roof, at.get("roof_survey")), ("flat", None))
+            self.assertAlmostEqual(spec.height, 21.0, 3)
+
+    def test_a_roof_of_no_shape_rises_as_measured(self):
+        for code in (5000, 9999):
+            at, spec = self.planned((code, 22.0, 4.1))      # (over six floors: was a flat block of 22 m)
+            self.assertNotIn("roof_shape", at)
+            self.assertIn(spec.roof, ("gabled", "hipped"))
+            self.assertAlmostEqual(spec.height, 17.9, 3)
+            self.assertAlmostEqual(spec.roof_h, 4.1, 3)
+            _, spec = self.planned((code, 20.0, 18.0))      # (a tower's top: at most half the height)
+            self.assertAlmostEqual(spec.height, 10.0, 3)
+            _, spec = self.planned((code, 22.0, 4.1), 30.0, 25.0)       # (too wide for a pitched roof: its eaves)
+            self.assertEqual(spec.roof, "flat")
+            self.assertAlmostEqual(spec.height, 17.9, 3)
+            at, _ = self.planned((code, 22.0, 0.0))         # (none measured: predicted as before)
+            self.assertNotIn("roof_survey", at)
+
+    def test_a_tagged_building_keeps_its_tags(self):
+        at, spec = self.planned((1000, 24.3, 15.3), height=12.0, height_src="OpenStreetMap")
+        self.assertAlmostEqual(spec.height, 12.0, 3)
+        at, spec = self.planned((5000, 22.0, 4.1), roof_shape="flat", height=12.0, height_src="OpenStreetMap")
+        self.assertNotIn("roof_survey", at)
+        self.assertEqual((spec.roof, spec.height), ("flat", 12.0))
+        at, spec = self.planned((5000, 22.0, 4.1), height=12.0, height_src="OpenStreetMap")     # (its top, as tagged)
+        self.assertAlmostEqual(spec.height + spec.roof_h, 12.0, 3)
+
     def test_a_record_beside_the_footprint_does_not_join(self):
         rec, _ = self.records([(LAT, LON, 3100, 9.4, 3.2)])
         at = rec.fill({"roof_shape": None, "height": None}, *ring(40, 0))
