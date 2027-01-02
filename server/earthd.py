@@ -3613,6 +3613,15 @@ class Server:
                                    for n in [os.path.basename(got[0])] + list(got[4].values())):
             return got
         _lh, _mph, _buried, lamps, _country, gzoom = self.geo_rules(gx, gy, z)
+        retry = None
+        if staging.ADAPTIVE:
+            # A failed background tile stays pending in the tracker. Don't put
+            # another expensive build on the shared road pool on every pose.
+            key = owner, kind, gx, gy, gzoom
+            with _FAR_GEO_LOCK:
+                retry = self.__dict__.setdefault("_far_geo_retry", {})
+                if time.monotonic() < retry.get(key, (0., 0.))[0]:
+                    return None
         t0 = time.perf_counter()
         # (the small tier's road processes (smallorder.py): after the road tiles, dropped at a teleport; else as ever)
         far = getattr(self.far_bld_pool, "submit_far", None)
@@ -3621,6 +3630,14 @@ class Server:
             got = submit(blockworker.far_geo, kind, gx, gy, gzoom, self.out_dir, self.vfs_dir, lamps).result()
         except concurrent.futures.CancelledError:
             return None                 # (a teleport dropped it queued: asked for again on a later pose if wanted)
+        except demmod.DemUnavailable:
+            if retry is not None:
+                with _FAR_GEO_LOCK:
+                    _delay_missing_dem(retry, key, time.monotonic())
+            raise
+        if retry is not None and got is not None:
+            with _FAR_GEO_LOCK:
+                retry.pop(key, None)
         dt = time.perf_counter() - t0
         st = self.__dict__.setdefault("_far_geo_time", {})      # kind -> [n, s] (far_geo_summary)
         e = st.setdefault(kind, [0, 0.0])
@@ -10754,7 +10771,15 @@ def _far_dem_failed(conn, aid, ck, now):
     this connection's far builds. Never cache a failed height or hold the near terrain."""
     if getattr(conn, "_dem_retry_anchor", None) != aid:
         conn._dem_retry_anchor, conn._dem_retry = aid, {}
-    retry = conn._dem_retry
+    _delay_missing_dem(conn._dem_retry, ck, now)
+
+
+# Far scenery trackers run on different threads. The lock covers just the
+# retry table, never a DEM request, queue wait or publication.
+_FAR_GEO_LOCK = threading.Lock()
+
+
+def _delay_missing_dem(retry, ck, now):
     until, delay = retry.pop(ck, (now, 0.))
     delay = min(10., 2 * delay) if delay and now - until < 30. else 1.
     if len(retry) >= 256:

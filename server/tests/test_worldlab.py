@@ -3271,7 +3271,8 @@ class CommandTest(Base):
         code, out = self.run_cli("render", cap, "--camera", "top:50", "--mode", "look,kind", "--size", "64x64", "--json")
         made = json.loads(out)
         self.assertEqual((code, [m["mode"] for m in made]), (0, ["look", "kind"]))
-        self.assertEqual(Image.open(made[0]["path"]).size, (64, 64))
+        with Image.open(made[0]["path"]) as rendered:
+            self.assertEqual(rendered.size, (64, 64))
         code, out = self.run_cli("pick", cap, "32", "32", "--camera", "top:50", "--size", "64x64", "--json")
         self.assertEqual(json.loads(out)["kind"], "road")
         self.assertEqual(self.run_cli("check", cap), (0, "nothing found\n"))
@@ -3280,6 +3281,19 @@ class CommandTest(Base):
         with self.assertRaisesRegex(SystemExit, "no AI road graph"):
             self.run_cli("drive", cap, "--vehicle", "car", "--near", f"{LAT},{LON}")
         self.assertEqual({p: hashlib.sha256(Path(cap, p).read_bytes()).hexdigest() for p in before}, before)
+
+    def test_render_empty_view_warns_or_fails_before_writing(self):
+        cap = self.sound().done().path
+        args = ("render", cap, "--camera", f"top:50@{LAT + 0.2},{LON}", "--size", "64x64", "--json")
+        with self.assertRaisesRegex(SystemExit, "sees no geometry"):
+            self.run_cli(*args, "--require-visible")
+        self.assertFalse(list(Path(cap, "renders").glob("*.png")))
+        with contextlib.redirect_stderr(io.StringIO()) as warn:
+            code, out = self.run_cli(*args)
+        self.assertIn("sees no geometry", warn.getvalue())
+        self.assertEqual((code, json.loads(out)[0]["empty_pixels"]), (0, 4096))
+        code, _ = self.run_cli("render", cap, "--camera", "top:50", "--size", "64x64", "--require-visible")
+        self.assertEqual(code, 0)
 
     def test_check_fails_on_an_error(self):
         w = self.sound()

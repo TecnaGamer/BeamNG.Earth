@@ -21,7 +21,7 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
 1. `capture` the place. It ends when the server's own progress says everything has come and no file came for 20 s, or at
    `--timeout`. The progress does not count far buildings: one or two may still be on their way.
 2. `check` lists findings, the worst first. Each names a place and a ready `--camera`.
-3. `render --camera <that>` to look. `--mode kind` tells road from sidewalk from terrain; `--wire` shows triangles.
+3. `render --camera <that>` to look. Add `--require-visible` for comparisons so a camera with no visible geometry fails the command. Without it, the renderer warns on stderr and saves the empty image. `--mode kind` tells road from sidewalk from terrain; `--wire` shows triangles.
 4. `pick X Y` with the same camera and `--size` says what a pixel is: object id, material, triangle, height, latitude
    and longitude, when it came, and the number of its message in `messages.jsonl` (counted from 0).
 5. Change the code, `capture` again to another folder, `compare` the two. `--server-dir` runs another checkout's server;

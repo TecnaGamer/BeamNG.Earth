@@ -117,6 +117,12 @@ def do_render(a):
     made = []
     for camera in a.camera or ["orbit"]:
         view = _view(a, sc, camera)
+        empty = int((view.owner < 0).sum())
+        if empty == view.owner.size:
+            reason = f"camera {camera} at {sc.t:.1f} s sees no geometry. Check the position, time and selected layers."
+            if a.require_visible:
+                raise SystemExit(reason)
+            print(f"warning: {reason}", file=sys.stderr)
         for mode in _words(a.mode):
             if mode not in raster.MODES:
                 raise SystemExit(f"--mode {mode!r}: one of {', '.join(raster.MODES)}")
@@ -127,7 +133,7 @@ def do_render(a):
             path = os.path.join(a.out or os.path.join(a.capture, "renders"), name + ".png")
             raster.save(path, img, legend, f"{camera}  {mode}  at {sc.t:.1f} s")
             made.append({"path": path, "camera": camera, "mode": mode, "at_s": round(sc.t, 2),
-                         "triangles": sum(len(i.tris) for i in view.items), "empty_pixels": int((view.owner < 0).sum())})
+                         "triangles": sum(len(i.tris) for i in view.items), "empty_pixels": empty})
     if a.json:
         print(json.dumps(made, indent=1))
     else:
@@ -341,6 +347,7 @@ def parser():
     p.add_argument("capture")
     p.add_argument("--camera", action="append", metavar="SPEC", help="repeatable (default: orbit)")
     p.add_argument("--mode", default="look", metavar="A,B", help="how to colour it (default %(default)s)")
+    p.add_argument("--require-visible", action="store_true", help="fail if a camera sees no geometry")
     p.add_argument("--wire", action="store_true", help="draw the triangles' edges")
     p.add_argument("--out", help="folder for the pictures (default: CAPTURE/renders)")
     looks(p)

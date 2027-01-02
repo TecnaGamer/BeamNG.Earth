@@ -1135,3 +1135,9 @@ With `BNGE_CIP_ADAPTIVE=1`, a low-speed CIP start in detail mode checks whether 
 With `BNGE_CIP_OUTPUT=1` as well, the worker can send back up to 3 MiB of height and layer arrays for an eligible first block. A ready photo classifies the samples before the first terrain write. If a ground stand-in or cutbank needs the file sooner, the server publishes it first. The preview, graded terrain and live refresh paths keep their existing material and snow rules. No new persistent file or CDN format is needed.
 
 For a repeat test, compare the `anchor_ready` terrain, masks and ground photo by digest as well as the later graded blocks. Compare process writes before motion and while driving separately. The first block can save a preview JPEG and its packed DDS even when later speculation varies enough to obscure that change in a whole-drive total.
+
+### Retry delay for distant scenery
+
+When a distant bridge or building tile fails because no elevation source could provide its data, the small machine's road worker can spend most of the next minute rebuilding the same tile. With `BNGE_CIP_ADAPTIVE=1`, the server waits 1, 2, 4 and 8 seconds, then up to 10 seconds between attempts after repeated `DemUnavailable` errors. The tracker keeps the tile pending. The key includes the anchor, scenery type, coordinates and elevation zoom. Success clears the delay. A new failure more than 30 seconds after the previous deadline starts at one second again. The table holds at most 256 entries.
+
+The delay applies only to distant scenery. It leaves ordinary missing cells, near roads, collisions and terrain requests alone. A missing source can still leave a gap in the background until it recovers. The next retry may lag that recovery by up to 10 seconds, plus any queue time. No placeholder elevation enters the cache.
