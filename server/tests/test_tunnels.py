@@ -2570,6 +2570,14 @@ class LevelBores(unittest.TestCase):
         self.assertTrue((kinds(0.0, off=30.0)[:3] > 0).all())
         self.assertTrue((kinds(0.0) == 0).all())
         self.assertTrue((kinds(5.0)[:3] > 0).all())         # (a street on the ground over it)
+        self.assertTrue((kinds(-20.0)[:3] > 0).all())       # (a road far under it)
+        # (only the joint that road runs beside loses its roof)
+        t = roads.TunnelProfiles(geodesy.EnuFrame(46.6, 8.6), lambda key: None, None)
+        t._ground, t._hw = (lambda q: np.full(len(q), 6.0)), {("R", "g"): 4.0}
+        at = np.r_[True, True, np.zeros(len(x) - 5, bool), np.ones(3, bool)]
+        got = t._level_beside(("A", 0), Spec(8.0, "paved", False, "trunk"), xy, np.full(len(x), 6.0),
+                              {("R", "g"): [np.array([[-20.0, 7.0], [30.0, 7.0]])]}, at)
+        self.assertEqual(np.flatnonzero(got).tolist(), [0, 1])
 
     def test_side_by_side_bores_share_the_lower_floor(self):
         a0, b0 = self.floors(False, 2.0)

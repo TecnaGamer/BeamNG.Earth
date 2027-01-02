@@ -1590,6 +1590,8 @@ class PastJointsTest(unittest.TestCase):
         self.assertEqual(ends(), [True, True])
         self.assertEqual(ends((0.0, 0.01), (30.0, 0.0)), [True, False])
         self.assertEqual(grading._covered_joints("t#0", xy, {}, []), [False, False])
+        # (a joint outside the cell's own box: what begins there is not known here)
+        self.assertEqual(grading._covered_joints("t#0", xy, portals, [], (-60.0, -5.0, -1.0, 5.0)), [True, False])
         # (a covered piece of a few metres between that joint and a portal is all mouth; a longer one is not)
         for length, open_ in ((6.0, True), (20.0, False)):
             piece = np.array([[0.0, 0.0], [length, 0.0]])

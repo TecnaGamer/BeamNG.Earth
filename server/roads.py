@@ -12850,8 +12850,9 @@ class TunnelProfiles(BridgeProfiles):
         floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl, portals=(not pinned[0], not pinned[1]),
                                        net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()),
                                        street=self._streets(k, xy, s, ground) if sides is not None else None)
-        if "unjoined" in fl and self._level_beside(k, pool[k][0], xy, floor, ground, kinds != fl["unjoined"]):
-            kinds = fl["unjoined"]
+        if "unjoined" in fl:
+            on = self._level_beside(k, pool[k][0], xy, floor, ground, kinds != fl["unjoined"])
+            kinds = np.where(on, fl["unjoined"], kinds)
         return [g, gc, pinned, np.asarray(floor, np.float64), kinds, bool(fl.get("buried"))]
 
     @staticmethod
@@ -13452,11 +13453,18 @@ class TunnelProfiles(BridgeProfiles):
         return q, road, np.ascontiguousarray(room)
 
     def _level_beside(self, k, spec, xy, floor, ground, at):
-        """Does a road on the ground run in part k's lanes at its level (lower over its floor than the lowest tube) at one of
-        its samples at (a mask)? A roof over them stood in that road's lanes as a wall 6 m high, where its lane leaves the
-        tunnel's (the 3rd Street Tunnel's south end, Washington)."""
+        """The runs of part k's samples at (a mask) where a road on the ground runs in its lanes at its level (lower over its
+        floor than the lowest tube, no more than LOW_HOLE_M under it), as a mask. A roof over them stood in that road's lanes as a
+        wall 6 m high, where its lane leaves the tunnel's (the 3rd Street Tunnel's south end, Washington)."""
+        at, out = np.asarray(at, bool), np.zeros(len(at), bool)
         on = None if spec is None else self._roads_along(k, spec, xy, floor, ground)
-        return on is not None and bool((np.asarray(at)[on[0]] & (on[2] < TUNNEL_LOW_H)).any())
+        if on is not None:
+            level = np.zeros(len(at), bool)
+            level[on[0][(on[2] < TUNNEL_LOW_H) & (on[2] > -LOW_HOLE_M)]] = True
+            edge = np.flatnonzero(np.diff(np.r_[False, at, False].astype(np.int8)))
+            for a, b in edge.reshape(-1, 2):
+                out[a:b] = level[a:b].any()
+        return out
 
     def _open_beside_streets(self, k, spec, xy, s, floor, kinds, ground, ends):
         """kinds with a low tube's first metres behind a mouth (ends: which ends are) open where its roof and the soil on it

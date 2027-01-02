@@ -2865,12 +2865,18 @@ def _open_ends(secs, portals):
     return out
 
 
-def _covered_joints(fid, xy, portals, open_ends):
+def _covered_joints(fid, xy, portals, open_ends, box=None):
     """(first, last): is that end of covered section fid's line xy a joint (portals: _tunnel_sections') where no open section
-    begins (open_ends: their ends)? Ground kept past such a joint stood across the open one's lanes. Pure."""
-    return [not portals.get((str(fid), _end_key(xy[e])), True)
-            and not any(float(dnp.hypot(*(np.asarray(xy[e], np.float64)[:2] - q))) < 1.0 for q in open_ends)
-            for e in (0, -1)]
+    begins (open_ends: _open_ends')? Ground kept past such a joint stood across the open one's lanes. Not one outside box
+    (x0, y0, x1, y1; None: anywhere): what begins there only the cells it lies in know, and the points near it read theirs too.
+    Pure."""
+    ends = np.asarray(xy, np.float64)[[0, -1], :2]
+    there = np.zeros(2, bool)
+    if len(open_ends):
+        d = ends[:, None] - np.asarray(open_ends, np.float64).reshape(-1, 2)[None]
+        there = (dnp.hypot(d[..., 0], d[..., 1]) < 1.0).any(1)
+    return [not portals.get((str(fid), _end_key(xy[e])), True) and not there[e]
+            and (box is None or bool(box[0] <= ends[e][0] <= box[2] and box[1] <= ends[e][1] <= box[3])) for e in (0, -1)]
 
 
 def _past_joints(line, joints):
@@ -3293,11 +3299,11 @@ class _Planner:
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            ends = _open_ends(secs, portals)
+            ends, own = _open_ends(secs, portals), self._clip_box(key, TUNNEL_OWN_MARGIN_M)
             covers = [(run, spec.width / 2 + TUNNEL_KEEP_M) for f, spec, xy, z, k in _twin_trimmed(secs, portals) if k
                       for run in self._shallow_runs(_past_joints(
                           np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)],
-                          _covered_joints(f, xy, portals, ends)))]
+                          _covered_joints(f, xy, portals, ends, own)))]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
