@@ -42,6 +42,9 @@ const RAMP_SHARE: f64 = 0.5;
 /// the hill carries it. (Up to 60 m in, a flyover at Porte Maillot went on over a tunnel 24 to 32 m inside and came out 4 m
 /// above the measured deck, and the roundabout behind it with it)
 const PORTAL_NEAR_M: f64 = 20.0;
+/// Layer::past_tunnels is off: in a dense city centre a longer bridge ended with a gap over a 6 m drop, a 1.7 m ledge in a
+/// street and a dip in a trunk road, which the shorter one did not have. On again with those put right (then: FACTS_FORMAT).
+const PAST_TUNNELS: bool = false;
 /// m past the two roads' half widths within which a tunnel that leaves the bridge's road is joined to it at the bridge's end
 const JOINED_M: f64 = 2.0;
 /// How many joined pieces of tunnel to_portal follows to a portal
@@ -602,6 +605,9 @@ impl<'a> Layer<'a> {
                     }
                 }
                 for (end, at) in [(0usize, a0 * l), (1, b0 * l)] {
+                    if !PAST_TUNNELS {
+                        break;
+                    }
                     let far = self.past_tunnels(i, &m, end, at, ring[0], kx, ky, up_w);
                     // (past the road's end on into the one it goes on as, though the map's range ends short of that end)
                     let past = if end == 0 { far - at } else { at + far - l };
