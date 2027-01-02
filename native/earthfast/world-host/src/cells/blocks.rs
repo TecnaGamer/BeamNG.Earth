@@ -30,6 +30,7 @@ pub(super) const COVER: Rules = Rules {
     spare: 0.,
     attempts: 2,
     delay: 0.25,
+    open: 30.,
 };
 
 pub(super) struct Blocks {

@@ -77,7 +77,7 @@ BUILD_REV = 3                   # what tools/build_lod2_roofs.py makes (its REV;
 # steel: the roof_material word of a steel roof there ("corrugated_iron": New Zealand's painted corrugated sheet; else "metal")
 Country = namedtuple("Country", "key folder box credit rev steel", defaults=("metal",))
 SOURCES = (
-    Country("de", "lod2", (47.2, 5.8, 55.1, 15.1), "roof:lod2-de", 1),              # the German states (AdV)
+    Country("de", "lod2", (47.2, 5.8, 55.1, 15.1), "roof:lod2-de", 3),              # the German states (AdV): r3, 2027-01-01
     Country("ch", "lod2-ch", (45.8, 5.9, 47.85, 10.55), "roof:lod2-ch", 1),        # swissBUILDINGS3D: CH and Liechtenstein
     Country("ee", "lod2-ee", (57.45, 21.6, 59.85, 28.25), "roof:lod2-ee", 1),      # Estonia
     Country("wien", "lod2-wien", (48.11, 16.17, 48.33, 16.58), "roof:lod2-wien", 1),   # Vienna (the city's roof model)
@@ -94,10 +94,17 @@ if os.environ.get("BNE_LOD2_DIR"):      # (a local folder's shards: testing a bu
 # out at 5.2 m a storey on two-storey houses (Winterthur; Freising 3.1, Vienna 3.0), about 4 m too tall a house.
 OVER_GUESS = {"de", "ee", "wien"}
 BOX = SOURCES[0].box            # (Germany's: kept for callers that ask for it)
-# AdV roofType -> roof:shape. 5000 (mixed), 9999 (other) and an empty code say nothing about the shape: predicted.
+# AdV roofType -> roof:shape. 5000 (mixed), 9999 (other) and an empty code say nothing about the shape: predicted, with
+# the measured roof height as its rise (roof_survey: buildings.plan).
 SHAPES = {1000: "flat", 2100: "skillion", 2200: "skillion", 3100: "gabled", 3200: "hipped", 3300: "half-hipped",
           3400: "mansard", 3500: "pyramidal", 3600: "pyramidal", 3700: "dome", 3800: "skillion", 3900: "round",
           4000: "pyramidal"}
+# A record's height is its highest point, its roof height that less its lowest eaves. A flat roof with more than this
+# between them (m) is several levels under one outline (0.6 % of Germany's flat records, 1.8 % of Vienna's, none of
+# Switzerland's): drawn to the middle of them, not the whole outline to the highest. Against OSM's storeys on such
+# buildings (Luebeck, Stuttgart, the Rhine, Vienna; 2027-01-01) the highest point is 3 to 4 m too tall at the median, the
+# lowest eaves 3 m too low, the middle 0.2 m off. A lift housing or a parapet (up to 3 m) changes nothing.
+LEVELS_M = 3.0
 
 
 TILE_MARGIN_M = 100.0       # m round a tile's box its measured roofs are read from (Source.tile)
@@ -478,14 +485,20 @@ class Records:
             return at
         i = self.tallest(ii)
         shape = SHAPES.get(int(self.code[i]))
-        if shape and not at.get("roof_shape"):
+        mapped = bool(at.get("roof_shape"))
+        if shape and not mapped:
             at["roof_shape"] = shape
             if self.roof[i] > 0 and not _known(at.get("roof_height")):
                 at["roof_height"] = float(self.roof[i])
         if self.height[i] > 0 and (not _known(at.get("height")) or (self.over_guess[i] and _guessed(at))):
             at["height"] = float(self.height[i])
+            if shape == "flat" and at.get("roof_shape") == "flat" and self.roof[i] > LEVELS_M:
+                at["height"] = levels_height(at["height"], float(self.roof[i]), at.get("num_floors"))
             if at.get("height_src"):
                 at["height_src"] = "lod2"       # (no longer the guess: plan's floors check and twins' rank read it)
+        if not shape and not mapped and self.roof[i] > 0 and not _known(at.get("roof_height")) \
+                and _known(at.get("height")) and not _guessed(at):
+            at["roof_survey"] = float(self.roof[i])     # (a rise without a shape: plan predicts the shape with it)
         az = self.ridge_of(ii, i)
         if az is not None:          # (buildings.ridge_frame: a mapped roof:orientation or roof:direction still wins)
             at["roof_ridge"] = az if lonlat is None else along_outline(az, lonlat)
@@ -496,6 +509,16 @@ class Records:
             if not _text(at.get("roof_material")) and at.get("roof_shape") in PITCHED:
                 at["roof_material"] = roof_material(c, self.steel[i])
         return at
+
+
+def levels_height(height, roof, floors=None):
+    """The height (m) a flat roof of several levels (LEVELS_M) is drawn with: the middle between its highest point and
+    its lowest eaves (height - roof), not under the storeys the map gives it. Pure."""
+    import buildings
+    body = height - min(roof, height) / 2
+    if _known(floors) and floors > 0:
+        body = max(body, min(height, float(floors) * buildings.FLOOR_M))
+    return body
 
 
 M_PER_DEG = 111132.0        # m a degree of latitude (along_outline: only the outline's proportions count)

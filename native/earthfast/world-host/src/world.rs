@@ -1,6 +1,7 @@
 //! Common game-facing state for the native world services. Resource ownership
 //! changes immediately on the host thread, prior to the next service call.
 pub mod anchors;
+mod beside;
 pub mod first;
 pub mod first_pool;
 mod follow;
@@ -10,9 +11,11 @@ pub mod handoff;
 pub mod maintenance;
 pub mod materials;
 mod notices;
+pub mod pair;
 mod pose;
 pub mod preparations;
 pub mod prepare;
+mod progress;
 pub mod provisional;
 pub mod revision;
 mod view;
@@ -79,6 +82,7 @@ pub struct Client {
     blocks: follow::Blocks,
     pub view: handoff::View,
     pub preparations: preparations::Preparations,
+    loading: progress::Loading,
     sessions: BTreeSet<String>,
 }
 

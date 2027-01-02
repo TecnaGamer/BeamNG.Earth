@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import geodesy  # noqa: E402
 import guardrails  # noqa: E402
 import medians  # noqa: E402
 import roads  # noqa: E402
@@ -206,6 +207,38 @@ class MedianTest(unittest.TestCase):
             self.assertAlmostEqual(abs(c1[1]), 1.0, places=6)          # the jersey runs along its y axis
         self.assertTrue(set(rows[:, 0].astype(int)) <= {guardrails.G_JERSEY, guardrails.G_JERSEY_END})
         self.assertEqual(guardrails.GROUPS[guardrails.G_CABLE], "cable")
+
+    def test_rails_stay_up_over_an_underpass(self):
+        """(#450) An underpass's trench 6.5 m deep in the gap between two carriageways, 20 m along them: the rails along
+        their edges ran down into it, through the roof of the tunnel under them. A wall in the gap's middle has nothing
+        to stand on there."""
+        frame = geodesy.EnuFrame(36.7, -4.6)
+
+        reach = [10.0]
+
+        def ground(la, lo):         # (geodetic m: 7 m over the frame, the trench 0.5 m)
+            e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
+            z = np.where((np.abs(n) < reach[0]) & (np.abs(e) < 4.0), 0.5, 7.0)
+            return np.asarray(frame.enu_to_geodetic(e, n, z)[2])
+
+        def rows(country, gap):
+            near = [(f, s, p + (0.0, 0.0, 7.0), z) for f, s, p, z in pair(gap)]
+            return np.asarray(medians.tile_rows(frame, near, BOX, ground, country=country))
+
+        rails = rows("ES", 8.0)
+        self.assertEqual(set(rails[:, 0].astype(int)), {0, 3})
+        self.assertLess(np.abs(rails[:, 3] - 7.0).max(), 0.05)
+        over = np.abs(rails[:, 2]) < 8.0
+        self.assertGreater(int(over.sum()), 8)                          # (it goes on over the trench)
+        wall = rows("DE", 8.0)
+        self.assertLess(np.abs(wall[:, 3] - 7.0).max(), 0.05)
+        self.assertEqual(int((np.abs(wall[:, 2]) < 8.0).sum()), 0)
+        self.assertGreater(int((np.abs(wall[:, 2]) > 13.0).sum()), 80)   # (and beside it as before)
+        # a ditch all along the median keeps its barrier, down in it
+        reach[0] = 70.0
+        wall = rows("DE", 8.0)
+        self.assertGreaterEqual(int((np.abs(wall[:, 2]) < 60.0).sum()), 80)
+        self.assertLess(np.abs(wall[np.abs(wall[:, 2]) < 60.0, 3] - 0.5).max(), 0.05)
 
     def test_style_regions(self):
         self.assertIs(medians.style("us"), medians.STYLES["na"])

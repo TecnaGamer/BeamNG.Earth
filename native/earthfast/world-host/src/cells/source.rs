@@ -1,9 +1,9 @@
-//! The three files that say which map cells there are: the switch file, the
-//! release's latest.json and the build's index. They are read once, when the
-//! server starts, from the cache or from their hosts, and kept in the cache
-//! where the Python server looks for them.
+//! The files that say which map cells there are: the switch file, the release's
+//! latest.json, the build's index, those of the second archives and the manifest
+//! of the road tags. They are read once, when the server starts, from the cache or
+//! from their hosts, and kept in the cache where the Python server looks for them.
 use super::{
-    index::{self, Index, Refused, Second, Wanted, SECOND},
+    index::{self, Index, Refused, Second, Tags, Wanted, SECOND},
     switch::{self, Choice, Env},
 };
 use crate::elevation::fetch::{
@@ -29,6 +29,8 @@ const LONG: Duration = Duration::from_secs(60);
 /// And for the indexes of all second archives together, 0.7 MB.
 const OTHERS: Duration = Duration::from_secs(20);
 const LATEST_LIMIT: usize = 4096;
+/// The manifest of the road tags, a new one each week (pagesdata.MANIFEST_TTL_S).
+const FRESH_TAGS: f64 = 24. * 3600.;
 
 /// One request, and none again for ten seconds (netfetch's policy).
 const SWITCH: Rules = Rules {
@@ -37,11 +39,14 @@ const SWITCH: Rules = Rules {
     spare: 0.,
     attempts: 1,
     delay: 0.,
+    ..Rules::TILES
 };
-/// The tile host, but given up earlier (netfetch's lane "cip").
+/// The tile host, but given up earlier (netfetch's lane "cip"), and asked again
+/// every 30 s: a player waits for the map, and one request does no harm.
 pub(super) const CELLS: Rules = Rules {
     attempts: 2,
     delay: 0.25,
+    open: 30.,
     ..Rules::TILES
 };
 
@@ -78,6 +83,17 @@ fn ago(seconds: f64) -> String {
     }
 }
 
+/// Is a downloaded file kept in the cache?
+#[derive(Clone, Copy, PartialEq)]
+enum Keep {
+    /// If that is possible. Without a copy, the next start asks again.
+    Maybe,
+    /// The Python worker reads it there: elsewhere it is of no use.
+    Must,
+    /// Not here, but by the one who asks, who may have given up.
+    Not,
+}
+
 type Check<T> = Box<dyn Fn(&[u8]) -> Result<T, String> + Send>;
 
 type Answer<T> = mpsc::Receiver<Result<T, String>>;
@@ -102,34 +118,36 @@ impl<T: Send + 'static> Wants<T> {
 
     /// The file from its host. What is not whole or not right is not kept.
     fn ask(self, client: &Arc<Client>, url: String) -> Result<T, String> {
-        // Without a copy, the next start asks again.
-        self.wait(client, url, false)
+        self.wait(client, url, Keep::Maybe)
     }
 
     /// The same for a file that the Python worker reads from the cache: it is
     /// of no use if it cannot be kept there.
     fn need(self, client: &Arc<Client>, url: String) -> Result<T, String> {
-        self.wait(client, url, true)
+        self.wait(client, url, Keep::Must)
     }
 
-    fn wait(self, client: &Arc<Client>, url: String, needed: bool) -> Result<T, String> {
+    fn wait(self, client: &Arc<Client>, url: String, keep: Keep) -> Result<T, String> {
         let patience = self.patience;
-        let told = self.begin(client, url, needed)?;
+        let told = self.begin(client, url, keep)?;
         told.recv_timeout(patience)
             .unwrap_or_else(|_| Err("no answer in time".into()))
     }
 
     /// The same, but the answer comes later.
-    fn begin(self, client: &Arc<Client>, url: String, needed: bool) -> Result<Answer<T>, String> {
+    fn begin(self, client: &Arc<Client>, url: String, keep: Keep) -> Result<Answer<T>, String> {
         let client = Arc::clone(client);
         let (tell, told) = mpsc::channel();
         let ask = move || {
             let got = client.get(&url, self.limit, &AtomicBool::new(false));
             let got = got.and_then(|body| {
                 let got = (self.check)(&body)?;
+                if keep == Keep::Not {
+                    return Ok(got);
+                }
                 match store::put(&self.path, &body, |_| false) {
                     // Another program may have put it there meanwhile.
-                    Err(e) if needed && self.copy(0.).is_none() => {
+                    Err(e) if keep == Keep::Must && self.copy(0.).is_none() => {
                         Err(format!("it cannot be kept in the cache: {e}"))
                     }
                     _ => Ok(got),
@@ -340,7 +358,7 @@ impl Source {
             let (base, client) = client.as_ref().ok_or("not in the cache")?;
             // bnwt.index_url: the versions of the format and of the content.
             let url = format!("{base}/bnwt2/{overture}/{}.c1.index.json", archive.name);
-            Ok((archive.name, Err(wants.begin(client, url, true)?)))
+            Ok((archive.name, Err(wants.begin(client, url, Keep::Must)?)))
         };
         // Asked for at the same time.
         let asked: Vec<Result<_, String>> = SECOND.into_iter().map(ask).collect();
@@ -356,6 +374,48 @@ impl Source {
             Ok((name, index))
         };
         asked.into_iter().map(index).collect()
+    }
+
+    /// The build of the road tags, by the manifest in the folder `base` at its
+    /// host. The worker reads the copy in the cache, too, and takes it whatever
+    /// its age: from here on, nothing in this session may replace it.
+    pub fn tags(&mut self, (base, way): &(String, Arc<dyn Transport>)) -> Result<Tags, String> {
+        let base = base.trim_end_matches('/');
+        let path = self.cache.join("pagesdata/osmtags/manifest.json");
+        let folder = base.to_owned();
+        let wants = Wants {
+            name: "road tags",
+            path: path.clone(),
+            limit: index::TAGS_LIMIT,
+            patience: SHORT,
+            check: Box::new(move |data| {
+                let tags = Tags::read(data, &folder).map_err(|why| why.to_string())?;
+                Ok((tags, data.to_vec()))
+            }),
+        };
+        let copy = wants.copy(self.clock.wall());
+        let copy = copy.map(|((tags, _), age)| (tags, age));
+        let copy = match copy {
+            Some((tags, age)) if age < FRESH_TAGS => return Ok(tags),
+            copy => copy,
+        };
+        let clock = Arc::clone(&self.clock);
+        let client = Arc::new(Client::with_rules(Arc::clone(way), clock, SWITCH));
+        let got = wants.wait(&client, format!("{base}/manifest.json"), Keep::Not);
+        let got = got.and_then(|(tags, body)| {
+            let kept = store::put(&path, &body, |_| false);
+            kept.map_err(|e| format!("it cannot be kept in the cache: {e}"))?;
+            Ok(tags)
+        });
+        match (got, copy) {
+            (Err(cause), Some((old, age))) => {
+                let age = ago(age);
+                let note = format!("road tags: {cause}: the copy from {age} ago is used");
+                self.notes.push(note);
+                Ok(old)
+            }
+            (got, _) => got,
+        }
     }
 }
 

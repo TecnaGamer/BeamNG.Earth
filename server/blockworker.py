@@ -2968,8 +2968,9 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
                         country, q, (aid, lat, lon), (lat, lon),
                         pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=out_dir, vfs_dir=vfs_dir,
                         de_junctions=de_junctions, towns_on=towns_on, wear=wear, seat=seat)
+    openings = roadsmod.mouth_openings(P.tunnels, _road_cell, frame, P.drawn, P.box, heightmap.SQUARE, q)
     mesh = roadmeshmod.build(frame, P.chunks, P.elev, P.origin, lift, clip=P.box, follow=True, q=q, drawn=P.drawn,
-                             context=P.ctx)
+                             context=P.ctx, openings=openings)
     mark("mesh")
     if not lift:                    # (detail mode, the road lift over the drawn block: the block draws the squares)
         mesh = _with_plazas(mesh, frame, P.box, P.elev, P.origin, getattr(_s, "surface", None))
@@ -3997,8 +3998,9 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
         snow_lines, snow_decks = _snow_lines(frame, bbox), _snow_lines(frame, bbox, bridges=True)
         chunks = snowroad.remap_chunks(chunks, snow_lines, snow, snow_decks)
         mark("snow")
+    openings = roadsmod.mouth_openings(tunnels, cell_fn, frame, drawn, bbox, heightmap.SQUARE, q)
     mesh = roadmeshmod.build(frame, chunks, elev, origin, lift, clip=bbox, follow=True, q=q, drawn=drawn,
-                             context=ctx, clip_poly=quad)
+                             context=ctx, clip_poly=quad, openings=openings)
     mark("mesh")
     if not lift:                    # (detail mode, the road lift over the drawn block: the block draws the squares)
         mesh = _with_plazas(mesh, frame, bbox, elev, origin, getattr(_s, "surface", None), quad=quad)
@@ -4035,7 +4037,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
         # the puddles (roadwear.puddle_chunks): a mesh of their own, draped as the road's, which the mod draws only
         # while the ground is wet (roads.lua setPuddles)
         pmesh = roadmeshmod.build(frame, chunks, elev, origin, lift, clip=bbox, follow=True, q=q, drawn=drawn,
-                                  clip_poly=quad, puddles=True) if any(c.get("puddle") for c in chunks) else None
+                                  clip_poly=quad, puddles=True, openings=openings) if any(c.get("puddle") for c in chunks) else None
         if pmesh is not None:
             roadmeshmod.write(os.path.join(out_dir, names["puddle"]), pmesh)
             # (with the spots the mod's aquaplaning looks the tyres up in: roadwear.puddle_spots)
@@ -4240,7 +4242,7 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
     import roads as roadsmod
     import roadsys
     import roadsurf3
-    fast.require(670, "roadsys_handover_zone")
+    fast.require(roadsys.STRUCTURES_KERNEL, "roadsys_handover_zone")
     shape = cdae.decode(blob)
     meshes = [m for m in shape["meshes"] if m.get("type") == 0]
     names = [m["name"] for m in shape["materials"]]
@@ -5076,6 +5078,11 @@ def _rail_tunnel_parts(frame):
         return None
     load = lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")   # noqa: E731
     return lambda box: railways.tunnel_hole_parts(frame, load, store.elev, box)
+
+
+def _road_cell(key):
+    """Map cell key's roads (None: none)."""
+    return _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
 
 
 def tunnel_profiles(aid, frame, elev, g=None):

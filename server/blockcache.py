@@ -159,7 +159,7 @@ _ENV_IGNORED = frozenset({
     "BNGE_MEMATTR_S", "BNGE_MAX_RAM_GB", "BNGE_TOTAL_GB", "BNGE_LOW_FREE_GB", "BNGE_TREE", "BNGE_TREE_MB",
     "BNGE_ROTATE_MB", "BNGE_CGROUP_MEM", "BNGE_EMERGENCY_TRIM", "BNGE_IDLE_SHED_S", "BNGE_LEAN", "BNGE_LEAN_POOLS",
     "BNGE_LEAN_PROCS", "BNGE_POOL_EXTRA_IDLE_S", "BNGE_TASKS_PER_CHILD", "BNGE_WIN_TRIM", "BNGE_HUNG_DUMP_S",
-    "BNGE_NETLOG_STACK", "BNGE_IMG_HOST_POOLS", "BNGE_CACHE_WALK_DELAY_S",
+    "BNGE_FULL_SPEED", "BNGE_NETLOG_STACK", "BNGE_IMG_HOST_POOLS", "BNGE_CACHE_WALK_DELAY_S",
     "BNGE_CACHE_WALK_BACKGROUND", "BNGE_SMALL_COMPACT", "BNGE_AHEAD_BATCH",
     "BNGE_PREFETCH_SPARE", "BNGE_FULL_PIN_GAME", "BNGE_PHOTO_PROCESS", "BNGE_IGN_RATE", "BNGE_CATCHUP_LEND_NORMAL",
     "BNGE_LIDAR_THREADS", "BNGE_LIDAR_CLAIMS",
@@ -201,7 +201,11 @@ _ENV_UNSET_AT = {"BNGE_DEC_NS": "off"}
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
 _SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB",
                                 # (xproc: where lock files go, never what is made; earthd sets the last two itself)
-                                "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT"})
+                                "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT",
+                                # (the CIP local store's switches, all of _ENV_IGNORED's BNGE_CIP_ names: the same blocks)
+                                "BNGE_CIP_BATCH", "BNGE_CIP_PACKS", "BNGE_CIP_DIRECT", "BNGE_CIP_OUTPUT",
+                                "BNGE_CIP_REUSE", "BNGE_CIP_GROUND", "BNGE_CIP_DEFER_PHOTO", "BNGE_CIP_PLANS",
+                                "BNGE_CIP_DRIVE", "BNGE_CIP_ADAPTIVE", "BNGE_CIP_ELEVATION"})
 
 _code = []
 _lock = threading.Lock()

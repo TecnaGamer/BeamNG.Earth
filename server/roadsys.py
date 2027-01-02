@@ -109,9 +109,9 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 740        # (740: the gap where two decks part, the ninth bridge batch; QP_FORMAT 18 and SQ_FORMAT 15 stay) (729: QP_FORMAT 18, SQ_FORMAT 15, the bridge landing) (717: QP_FORMAT 17, no road dug under the sea, PR #2137) (711: QP_FORMAT 16, SQ_FORMAT 14, fast.py's note) (710: the deck ends' lifts, a mapped bridge's end, fast.py's note) (709: SQ_FORMAT 13, the lanes' rows, fast.py's note) (708, the road train: QP_FORMAT 15, SQ_FORMAT 12) (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
-STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
-SURFACE_KERNEL = 740        # (740, 729: = HEIGHTS_KERNEL) (717, 711, 710, 709: = HEIGHTS_KERNEL) (708: = HEIGHTS_KERNEL, the road train) (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
+HEIGHTS_KERNEL = 748        # (748: the one floor, handover.rs, PR #2543; the formats stay) (747: QP_FORMAT 19, SQ_FORMAT 16, one height for a bridge and its ramps, PR #2540) (740: the gap where two decks part, the ninth bridge batch; QP_FORMAT 18 and SQ_FORMAT 15 stay) (729: QP_FORMAT 18, SQ_FORMAT 15, the bridge landing) (717: QP_FORMAT 17, no road dug under the sea, PR #2137) (711: QP_FORMAT 16, SQ_FORMAT 14, fast.py's note) (710: the deck ends' lifts, a mapped bridge's end, fast.py's note) (709: SQ_FORMAT 13, the lanes' rows, fast.py's note) (708, the road train: QP_FORMAT 15, SQ_FORMAT 12) (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
+STRUCTURES_KERNEL = 748     # (748: no slot in a ramp's lane at a bridge's end, PR #2543; 603 before) earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
+SURFACE_KERNEL = 748        # (748, 747, 740, 729: = HEIGHTS_KERNEL) (717, 711, 710, 709: = HEIGHTS_KERNEL) (708: = HEIGHTS_KERNEL, the road train) (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
 # (native/roadsys skew.rs, roadshape's: a structure of 100 m or less, a crossing 5 degrees or more off square, the US
 # bridge inventory's skew first) says so: the hand-over's ends (RoadsysEnds' crossed / nbi) and the deck faces' end rows
@@ -121,7 +121,7 @@ SKEW_KERNEL = 627
 # under a deck at most at its soffit less 0.3 m (bridgerewrite/DESIGN.md G5; native/roadsys ceil.rs), every evaluator of
 # the physics ground (ground_cut through roads.block_arch_raise)
 CEIL = SURFACE
-CEIL_KERNEL = 740          # (740, 729: = HEIGHTS_KERNEL) (717: the decks stand at QP_FORMAT 17's heights) (711: the decks stand at SQ_FORMAT 14's heights) (710: the decks it keeps the ground under stand at their new lifts) (709: a small road's fill at a tunnel's mouth gives way) (670: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
+CEIL_KERNEL = 748          # (748, 747, 740, 729: = HEIGHTS_KERNEL) (717: the decks stand at QP_FORMAT 17's heights) (711: the decks stand at SQ_FORMAT 14's heights) (710: the decks it keeps the ground under stand at their new lifts) (709: a small road's fill at a tunnel's mouth gives way) (670: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
 DECKS_FN = None             # (frame) -> the road bridges' ChainView in frame (blockworker: its bridge chain store), or None
 WATER_FN = None             # water_fn(cell key) -> the water Features (set_water_fn: mapdata.MapData), None: none read
 
@@ -135,7 +135,7 @@ def set_water_fn(fn):
 # tunnel is roads.TunnelProfiles' own solve. tests/test_tunnels.py NoRecordTunnels pins it.)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
-POOL_KERNEL = 740           # (740, 729: the one floor) (717, 711, 710, 709: the one floor) (708: the one floor, the road train) (697: the one roadsys floor after the friday merge, KernelFloorTest) (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
+POOL_KERNEL = 748           # (748, 747, 740, 729: the one floor) (717, 711, 710, 709: the one floor) (708: the one floor, the road train) (697: the one roadsys floor after the friday merge, KernelFloorTest) (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
 
 FRAME_Z = 8                 # the region frames' Web-Mercator zoom
 CUT = (4000.0, 2000.0)       # strokes cut at a joint past every line of this grid (m, offset): net.rs Opts
@@ -854,7 +854,8 @@ def _obs(frame):
         for pts, half, level in runs:
             z = None
             try:
-                z = prov.observed(frame, np.asarray(pts, np.float64), float(half), max(1, int(round(level))), "")
+                z = prov.observed(frame, np.asarray(pts, np.float64), float(half), max(1, int(round(level))), "",
+                                  partial=True)
             except Exception as e:          # (the inference rather than no deck, as the deck builder does)
                 log.debug("roadsys observed: %s: %s", type(e).__name__, e)
             out.append(np.full(len(pts), np.nan) if z is None else np.asarray(z, np.float64).reshape(-1))
@@ -1557,7 +1558,9 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     lines = me.pins()
     # (SQ_FORMAT 8: how far each point's ground is raised to the profile; none with a module before it)
     fills = me.fills() if hasattr(me, "fills") else [np.zeros(len(x[1])) for x in lines]
-    for (feat, pts, tans, w, share, half, hand, low), fill in zip(lines, fills):
+    # (how near its own deck's end is where a line passes under another deck too; none with a module before it)
+    ontos = me.ontos() if hasattr(me, "ontos") else [np.zeros(len(x[1])) for x in lines]
+    for (feat, pts, tans, w, share, half, hand, low), fill, onto in zip(lines, fills, ontos):
         box = [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
         nb = []
         for q in fast._ef.roadsys_squares_of_box(box):
@@ -1580,7 +1583,8 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
                             np.asarray(z[run], np.float64), round(float(half), 3),
                             np.round(np.asarray(w, np.float64)[run], 4), np.round(np.asarray(share, np.float64)[run], 4),
                             np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4),
-                            np.round(np.asarray(fill, np.float64)[run], 4)))
+                            np.round(np.asarray(fill, np.float64)[run], 4),
+                            np.round(np.asarray(onto, np.float64)[run], 4)))
     entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items())), out)
     with _memo_lock:
         STATS["pins_squares"] += 1
@@ -1648,7 +1652,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                     revisit.fault(here=True)
                     missed()
                     continue
-                for xy, pla, plo, z, half, w, share, hand, low, fill in got:
+                for xy, pla, plo, z, half, w, share, hand, low, fill, onto in got:
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
                         continue
@@ -1660,7 +1664,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                     idx = np.flatnonzero(keep)
                     for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
                         if len(run) >= 2:
-                            lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run]))
+                            lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run], onto[run]))
     pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
     holding = hasattr(fast._ef, "PIN_HOLD")
     holds, still = [], []
@@ -1670,7 +1674,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
     allo = np.concatenate([x[1] for x in lines])
     today = np.asarray(today_ll(alla, allo), np.float64)
     k = 0
-    for pla, plo, z, half, w, share, hand, low, fill in lines:
+    for pla, plo, z, half, w, share, hand, low, fill, onto in lines:
         t = today[k:k + len(pla)]
         k += len(pla)
         # (M3: the plans' ground stays the plans' (their approach fills: the chains meet them, chain_heights) but round a
@@ -1709,6 +1713,10 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
             continue
         no = np.zeros(len(pla))
         entry = (pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share) + ((fill,) if fill.any() else ())
+        # (one onto its own deck that passes under other decks too has no hold: there its own target is its ground's, and it
+        # has its say however near the two are, in full over the half of the reach at the deck: pins.rs changing)
+        if holding and onto.any() and w.any():
+            entry = entry[:7] + (fill, np.minimum(2.0 * onto, 1.0))
         # (a road that stays where it is keeps its ground beside one that is raised (pins.rs kept_beside): it takes part
         # there alone, with no change and no weight of its own)
         rest = (pla, plo, no, np.round(t, 4), half, no, share, no)

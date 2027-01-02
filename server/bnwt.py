@@ -570,13 +570,14 @@ class Reader(pmtiles.Reader):
             body, _ = part._get(a, b, kind, part.head(kind)[2])
             stats["requests"] += 1
             stats["bytes"] += len(body)
-            records = []
-            for c in todo[i:j]:
-                data = body[c[1] - a:c[1] - a + c[2]]
-                for t in by_content[c]:
-                    records.append((_zxy(t), data))
-            arch.save_tiles(records)
-            stats["fetched"] += len(records)
+
+            def records():      # (one at a time: loose files never hold a second copy of the whole part)
+                for c in todo[i:j]:
+                    data = body[c[1] - a:c[1] - a + c[2]]
+                    for t in by_content[c]:
+                        yield _zxy(t), data
+                        stats["fetched"] += 1
+            arch.save_tiles(records())
             if progress is not None:
                 progress(stats)
             i = j

@@ -243,6 +243,7 @@ ENV_INVENTORY = {
     "BNGE_FIN_WORKER": (ROUTE, "earthd: which process renders the finishes (A/B)"),
     "BNGE_FULL_PIN_GAME": (ROUTE, "earthd: the game's CPU pinning"),
     "BNGE_HELPER_RADIUS_M": (ROUTE, "sharehelper: which cells a helper plans (where, not what)"),
+    "BNGE_FULL_SPEED": (ROUTE, "budget.full_speed: whether Windows may throttle the server's processes"),
     "BNGE_HUNG_DUMP_S": (ROUTE, "pools: when a hung job's stacks are dumped"),
     "BNGE_IDLE_SHED_S": (ROUTE, "budget: when an idle server sheds memory"),
     "BNGE_IGN_RATE": (ROUTE, "netfetch: IGN's request rate"),
@@ -473,7 +474,8 @@ NEW_ROUTE = frozenset({"BNGE_CIP_BATCH", "BNGE_CIP_PACKS", "BNGE_CIP_DIRECT", "B
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_XPROC_WAITS",
                        "BNGE_DEC_STATS", "BNGE_CACHE_WALK_BACKGROUND", "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
-                       "BNGE_RANGE_MAP", "BNGE_SHADER_STAMP", "BNGE_SOURCE_ID", "BNGE_SHAREDMEM"})
+                       "BNGE_RANGE_MAP", "BNGE_SHADER_STAMP", "BNGE_SOURCE_ID", "BNGE_SHAREDMEM",
+                       "BNGE_FULL_SPEED"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
@@ -638,6 +640,22 @@ class MapdataMbServerEnvTest(unittest.TestCase):
             self.assertNotEqual(other, unset)
             with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "BNGE_MAPDATA_MB=384 MALLOC_CONF=prof:true"}):
                 self.assertEqual(blockcache.env_key(), other)
+
+
+class CipSwitchesServerEnvTest(unittest.TestCase):
+    def test_inside_server_env_key_as_unset(self):
+        """PR #2544: the CIP local store's switches through BNGE_SERVER_ENV key as unset, as when set directly."""
+        import blockcache
+        names = sorted(n for n in blockcache._ENV_IGNORED if n.startswith("BNGE_CIP_"))
+        self.assertEqual(len(names), 11)
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+            for text in [n + "=1" for n in names] + [" ".join(n + "=1" for n in names)]:
+                with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
+                    self.assertEqual(blockcache.env_key(), unset)
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "BNGE_CIP_PLANS=1 MALLOC_CONF=prof:true"}):
+                self.assertNotEqual(blockcache.env_key(), unset)
 
 
 class JobTraceKeyTest(unittest.TestCase):

@@ -1,10 +1,10 @@
-//! The cells for the Python worker's jobs, those of the second archives, and the
-//! ground cover. A question stays open while the host may come back. Without a
+//! The cells for the Python worker's jobs, those of the second archives, the
+//! ground cover and the road tags. A question stays open while the host may come back. Without a
 //! cell the job is given up: a block without it would lack its roads and never
 //! be built again.
 use super::{
     fetch::{Cells, State, Ticket},
-    index::ZOOM,
+    index::{TAGS_ZOOM, ZOOM},
 };
 use crate::jobs::{Key, Order, Reply, Supply};
 use serde_json::Value;
@@ -49,6 +49,8 @@ struct Archive {
 const CELLS: &str = "cells";
 /// The ground cover. A block has the zoom 16, the number of its file and its own.
 const COVER: &str = "worldcover";
+/// The road tags.
+const TAGS: &str = "osmtags";
 
 impl Archive {
     /// The cells of a key. The second archives are asked for whole squares, as
@@ -57,8 +59,8 @@ impl Archive {
         let on_map = |v: u32| u16::try_from(v).ok();
         let one = (on_map(x)?, on_map(y)?);
         match (self.name, z) {
-            (COVER, 16) | (CELLS, ZOOM) => Some(vec![one]),
-            (COVER | CELLS, _) => None,
+            (COVER, 16) | (CELLS, ZOOM) | (TAGS, TAGS_ZOOM) => Some(vec![one]),
+            (COVER | CELLS | TAGS, _) => None,
             (_, SQUARE..=ZOOM) => {
                 let side = 1 << (ZOOM - z);
                 let from = one.0.checked_mul(side)?..;
@@ -83,6 +85,11 @@ pub struct ForJobs {
     /// Of the tile host, which has all archives but the ground cover.
     away: Arc<AtomicBool>,
     refused: AtomicBool,
+    /// The build of the road tags, if they are brought.
+    tags: Option<String>,
+    no_tags: AtomicBool,
+    /// The log has said so.
+    pub(super) tags_said: AtomicBool,
 }
 
 impl ForJobs {
@@ -99,6 +106,9 @@ impl ForJobs {
             patience,
             away,
             refused: AtomicBool::new(false),
+            tags: None,
+            no_tags: AtomicBool::new(false),
+            tags_said: AtomicBool::new(false),
         }
     }
 
@@ -123,9 +133,25 @@ impl ForJobs {
         self
     }
 
+    /// And the road tags of `build`, from the tile host.
+    pub fn and_tags(mut self, build: String, cells: Cells) -> Self {
+        self.tags = Some(build);
+        self.archives.push(Archive {
+            name: TAGS,
+            cells,
+            away: self.away.clone(),
+        });
+        self
+    }
+
     /// The worker does not take this build: nothing is needed ahead of it.
     pub fn refused(&self) -> bool {
         self.refused.load(Ordering::Relaxed)
+    }
+
+    /// The same of the road tags.
+    pub fn no_tags(&self) -> bool {
+        self.no_tags.load(Ordering::Relaxed)
     }
 }
 
@@ -136,7 +162,7 @@ impl Supply for ForJobs {
             let cells: Option<Vec<_>> = keys.iter().map(|key| a.cells(key)).collect();
             let mut cells = cells?.concat();
             // A square may go over the edge of what an archive says anything about.
-            if ![CELLS, COVER].contains(&a.name) {
+            if ![CELLS, COVER, TAGS].contains(&a.name) {
                 cells.retain(|&cell| a.cells.covers(cell));
             }
             Some((a, cells))
@@ -179,6 +205,22 @@ impl Supply for ForJobs {
         let _ = writeln!(
             stderr(),
             "earthd: map cells: the worker does not take build {build}, blocks have what is on disk: {why}"
+        );
+    }
+
+    fn tags(&self, build: &Value) {
+        let Some(own) = &self.tags else {
+            return;
+        };
+        let taken = build.as_str() == Some(own);
+        self.no_tags.store(!taken, Ordering::Relaxed);
+        // Without the cells it does not matter yet.
+        if self.refused() || self.tags_said.swap(!taken, Ordering::Relaxed) || taken {
+            return;
+        }
+        let _ = writeln!(
+            stderr(),
+            "earthd: map cells: the worker does not take the road tags of {own}, blocks have what is on disk: it says {build}"
         );
     }
 }
@@ -339,11 +381,12 @@ mod tests {
     #[test]
     fn a_question_waits_as_long_as_its_cells_keep_coming() {
         let set = Set::new("slow");
-        let supply = supply(&set, 600);
+        // (The second cell comes after the patience of the first moment, with 800 ms to spare for a slow machine.)
+        let supply = supply(&set, 2_000);
         // The directories, so that each cell below is one request.
         assert_eq!(end(ask(&supply, &[0, 5])), Reply::Ready);
         set.change(|part, _, body| {
-            let time = if part == "a" { 400 } else { 850 };
+            let time = if part == "a" { 1_200 } else { 2_400 };
             thread::sleep(Duration::from_millis(time));
             Ok(body)
         });

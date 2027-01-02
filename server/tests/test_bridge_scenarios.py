@@ -588,6 +588,29 @@ class OnewayStreetDecks(unittest.TestCase):
         np.testing.assert_allclose([rw[1], re[1], re[2]], 6.0, atol=0.05)
         self.assertEqual(rw[1], re[1], "the copies of one road")
 
+    def test_a_long_viaduct_is_looked_at_piece_by_piece(self):
+        """The streets in a long bridge's box that lie away from each of its pieces are left out (_deck_room_made): the
+        room is the same as with every pair measured, to the last bit."""
+        rng = np.random.default_rng(3)
+        long_ = np.cumsum(rng.uniform((5.0, -25.0), (40.0, 45.0), (30, 2)), axis=0) - (350.0, 150.0)
+        lines = [long_.tolist()]
+        for k in range(60):
+            at = int(rng.integers(0, 28))
+            if k % 3:                   # (beside two of its pieces, 1 to 9 m away)
+                lines.append((long_[at:at + 3] + rng.uniform(-6.5, 6.5, 2)).tolist())
+            else:                       # (somewhere in its box)
+                a = rng.uniform(long_.min(0), long_.max(0))
+                lines.append([a.tolist(), (a + rng.uniform(-60.0, 60.0, 2)).tolist()])
+        n = len(lines)
+        f = features(lines, ["tertiary"] * n, levels=[(i, 1) for i in range(n)])
+        f.rules["oneway"] = rules([(i, 1.0) for i in range(n)], "float")
+        limit, own = max(roads.ONEWAY_DECK_M, roads.ONEWAY_DECK_TERTIARY_M), roads._tag_ranges_all(f)
+        line = [roads._whole_line(f, i) for i in range(n)]
+        want = [min(roads._deck_distance(line[i], [(u, v) for u, v, kind in own[i] if kind == "bridge"], line[j], limit)
+                    for j in range(n) if j != i) for i in range(n)]
+        self.assertGreater(sum(w < limit for w in want), 20)
+        self.assertEqual(roads._deck_room(f, roads._spec_inputs(f)).tolist(), [w if w < limit else np.inf for w in want])
+
     def test_a_ground_road_keeps_its_own_width_beside_the_rule(self):
         """_structure_width: the least width is a bridge's, not the ground roads' _mapped_rows reads there too."""
         f = features([[(0, -100), (0, 100)], [(50, -100), (50, 100)]], ["tertiary", "tertiary"], levels=[(0, 1)])

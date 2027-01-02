@@ -34,9 +34,11 @@ class StreamedShieldsTest(unittest.TestCase):
     def test_shield_candidates_roundtrip_and_respect_road_and_route_identities(self):
         import cipfacts
         import json
+        import roadsurf
         import staging
+        # (roadsurf off: this PC's own surface verdicts for these cells would rightly rule the cached shields out)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(staging, 'ADAPTIVE', True), \
-                mock.patch.object(revisit, 'ON', True):
+                mock.patch.object(revisit, 'ON', True), mock.patch.object(roadsurf, 'ON', False):
             f = junction()
             index = ready_snapshot().index
             key = mapcells.cell_of(LAT, LON + 100. / M_LON)

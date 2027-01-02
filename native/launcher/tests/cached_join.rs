@@ -23,6 +23,10 @@ use std::{
 #[cfg(feature = "elevation-http")]
 #[path = "cached_join/fetch.rs"]
 mod fetch;
+#[path = "cached_join/messages.rs"]
+mod messages;
+#[path = "cached_join/raw.rs"]
+mod raw;
 #[path = "cached_join/worker.rs"]
 mod worker;
 
@@ -204,10 +208,16 @@ fn send(s: &mut TcpStream, msg: Value) {
         .unwrap();
 }
 
+/// The next message that is not about progress alone. Those have their own tests (messages.rs).
 fn receive(s: &mut TcpStream, kind: &str) -> Value {
-    let msg: Value = serde_json::from_slice(&frame::read_frame(s).unwrap().unwrap()).unwrap();
-    assert_eq!(msg["type"], kind, "{msg}");
-    msg
+    loop {
+        let bytes = frame::read_frame(s).unwrap().unwrap();
+        let msg: Value = serde_json::from_slice(&bytes).unwrap();
+        if msg["type"] != "load_progress" && msg["stage"] != "terrain" {
+            assert_eq!(msg["type"], kind, "{msg}");
+            return msg;
+        }
+    }
 }
 
 fn hello(s: &mut TcpStream, sid: &str) -> String {
@@ -308,7 +318,7 @@ fn offline_first_join_publishes_and_releases_a_ticketed_revision() {
     assert!(png.is_file() && ter.is_file());
     send(&mut player, json!({"type":"terrain_release","tickets":[1]}));
     let start = Instant::now();
-    while png.try_exists().unwrap() || ter.try_exists().unwrap() {
+    while png.try_exists().unwrap_or(true) || ter.try_exists().unwrap_or(true) {
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "ticket files retained"
@@ -565,7 +575,8 @@ fn commit(s: &mut TcpStream, aid: u64) {
 fn release(s: &mut TcpStream, ticket: u64, paths: &[PathBuf]) {
     send(s, json!({"type":"terrain_release","tickets":[ticket]}));
     let start = Instant::now();
-    while paths.iter().any(|p| p.try_exists().unwrap()) {
+    // (Windows: "access denied" for a moment while the file goes: still there)
+    while paths.iter().any(|p| p.try_exists().unwrap_or(true)) {
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "ticket {ticket} retained"

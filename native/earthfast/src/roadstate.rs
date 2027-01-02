@@ -29,10 +29,18 @@ pub const P_WALK: usize = P_DECK + CLASSES;
 pub const P_BANK: usize = P_WALK + WALKS;
 pub const P_DIRT: usize = P_BANK + CLASSES;
 pub const NL: usize = P_DIRT + CLASSES;
-/// The state key's elevation band (m), as the snow state's re-fetch step (snow.py REZ_M).
-pub const BAND_M: i32 = 25;
+#[path = "../../world-server/src/road_sites.rs"]
+pub mod sites;
+pub use sites::BAND_M;
 /// The wetness steps of the instance darkening.
-pub const WET_STEPS: i64 = 16;
+#[path = "../../world-server/src/road_display.rs"]
+mod display;
+#[path = "roadstate/presentation.rs"]
+mod presentation;
+pub use display::{delay_s, ease, edge_wet, smooth, WET_STEPS};
+use display::{targets, HourlyLevels};
+#[cfg(test)]
+use display::{index_of, neighbours, WORLD};
 /// Permille edges of the three-step levels (paint hidden, deck cover) and the hysteresis either side (a quarter of a
 /// step: a level changes only once the value is that far past the edge).
 pub const EDGES_PERMILLE: [i64; 3] = [167, 500, 833];
@@ -40,8 +48,6 @@ pub const HYST_PERMILLE: i64 = 83;
 /// Sidewalk cover (eighths) edges and hysteresis.
 pub const EDGES_WALK: [i64; 3] = [1, 3, 6];
 pub const HYST_WALK: i64 = 0;
-/// A tile's slope (rise over run, permille) below which it is flat for the aspect.
-pub const FLAT_PERMILLE: i64 = 50;
 /// The wetness (permille) of each road condition (snow.rs CONDITION_NAMES order; the mod's wetlook.CONDITION_WET).
 pub const COND_WET: [i64; 13] = [0, 350, 800, 800, 150, 500, 400, 900, 1000, 300, 200, 200, 300];
 
@@ -128,181 +134,7 @@ fn replay(f: &[i32], upto: usize, site: Site, regime: i64) -> (KeyOut, KeyOut) {
     (previous, current)
 }
 
-/// A tile's state key parts from the DEM at its centre and four points `step_m` north, south, east and west (m):
-/// (band index, aspect -1 facing the pole / 0 flat / +1 facing the equator). north: the latitude is north of the
-/// equator (the pole is north).
-pub fn site_key(zc: f64, zn: f64, zs: f64, ze: f64, zw: f64, step_m: f64, north: bool) -> (i32, i32) {
-    let band = if zc.is_finite() { (zc / BAND_M as f64).floor() as i32 } else { 0 };
-    let ok = [zn, zs, ze, zw].iter().all(|v| v.is_finite()) && step_m > 0.0;
-    if !ok {
-        return (band, 0);
-    }
-    // (permille rise over run; the ground falling toward the pole faces it)
-    let gy = ((zn - zs) * 1000.0 / (2.0 * step_m)).round() as i64;
-    let gx = ((ze - zw) * 1000.0 / (2.0 * step_m)).round() as i64;
-    let toward_pole = if north { -gy } else { gy };
-    if gx * gx + gy * gy < FLAT_PERMILLE * FLAT_PERMILLE {
-        return (band, 0);
-    }
-    // (facing the pole or the equator by more than it faces east or west: else flat)
-    if toward_pole.abs() * 2 < gx.abs() {
-        return (band, 0);
-    }
-    (band, if toward_pole > 0 { -1 } else { 1 })
-}
-
-/// A tile's fixed delay (s, 0..max_s) before it follows a change of its target (an hourly step rolls through the area
-/// instead of flipping it): splitmix64 of its index.
-pub fn delay_s(gx: i64, gy: i64, max_s: i64) -> i64 {
-    if max_s <= 0 {
-        return 0;
-    }
-    let mut x = (gx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (gy as u64).wrapping_add(0xD1B5_4A32_D192_ED03);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^= x >> 31;
-    (x % (max_s as u64 + 1)) as i64
-}
-
-fn index_of(tiles: &[(i64, i64)]) -> Vec<usize> {
-    let mut idx: Vec<usize> = (0..tiles.len()).collect();
-    idx.sort_by_key(|&i| tiles[i]);
-    idx
-}
-
-fn find(tiles: &[(i64, i64)], sorted: &[usize], t: (i64, i64)) -> Option<usize> {
-    sorted.binary_search_by_key(&t, |&i| tiles[i]).ok().map(|p| sorted[p])
-}
-
-const WORLD: i64 = 1 << 17; // road geotile zoom
-
-fn neighbours(tiles: &[(i64, i64)], sorted: &[usize], i: usize) -> Vec<usize> {
-    let (x, y) = tiles[i];
-    [((x - 1).rem_euclid(WORLD), y), ((x + 1).rem_euclid(WORLD), y), (x, y - 1), (x, y + 1)].iter().filter_map(|&t| find(tiles, sorted, t)).collect()
-}
-
-/// The lower Lipschitz envelope of each component over the tiles' 4-neighbour grid: out[i] = min over the tiles j
-/// connected to i of (v[j] + their grid distance), so neighbours differ by at most one step and no tile gets more
-/// than its own value. The unique fixed point of out = min(v, min of the neighbours + 1): the same whatever the order.
-pub fn smooth(tiles: &[(i64, i64)], v: &[Vec<i64>]) -> Vec<Vec<i64>> {
-    let sorted = index_of(tiles);
-    let nb: Vec<Vec<usize>> = (0..tiles.len()).map(|i| neighbours(tiles, &sorted, i)).collect();
-    let mut out: Vec<Vec<i64>> = v.to_vec();
-    loop {
-        let mut changed = false;
-        // Gauss-Seidel sweeps propagate a minimum along a whole row or column.
-        // Values only decrease; the fixed point is unique even for disjoint patches.
-        for &i in sorted.iter().chain(sorted.iter().rev()) {
-            for &j in &nb[i] {
-                for c in 0..out[i].len().min(out[j].len()) {
-                    let ceiling = out[j][c] + 1;
-                    if out[i][c] > ceiling {
-                        out[i][c] = ceiling;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if !changed { return out; }
-    }
-}
-
-type HourlyLevels = (Vec<i64>, Vec<i64>, i64);
-
-/// Two independently smoothed hourly vectors and the distance to missing input.
-fn targets(halo: &[(i64, i64)], states: &[HourlyLevels], sites: &[usize], centres: &[usize],
-           offsets: Option<&[i64]>, second: i64) -> Vec<Vec<i64>> {
-    let raw: Vec<_> = sites.iter().enumerate().map(|(i, &k)| {
-        let Some((previous, current, wet)) = states.get(k) else { return vec![0; 2 * NL + 2] };
-        let mut row = current.clone();
-        row.extend(previous);
-        row.push(offsets.map_or(*wet, |x| edge_wet(x[i], second - 64)));
-        row.push(WET_STEPS);
-        row
-    }).collect();
-    let smoothed = smooth(halo, &raw);
-    centres.iter().map(|&i| smoothed[i].clone()).collect()
-}
-
-/// One easing tick: each tile whose levels are not its target's (and that is ready: its delay passed) steps every
-/// component one level toward the target, unless that step would leave it more than one level from a neighbour's
-/// shown level where it was not already; nearest the player first (squared tile distance, then the index), at most
-/// max_changes tiles (urgent tiles first and outside the count: a tile under teleport cover). Returns the tiles
-/// changed, in order; shown is updated in place.
-pub fn ease(tiles: &[(i64, i64)], shown: &mut [Vec<i64>], target: &[Vec<i64>], ready: &[bool], urgent: &[bool],
-            players: &[(i64, i64)], max_changes: usize, cursor: usize) -> (Vec<usize>, usize) {
-    let sorted = index_of(tiles);
-    let mut changed = Vec::new();
-    let mut players = players.to_vec();
-    players.sort_unstable();
-    players.dedup();
-    let n = players.len().max(1);
-    // Within each footprint, nearest first. Interleave the footprints, with a
-    // grant-based rotation so a pair of moving players cannot monopolise both slots.
-    let mut groups = vec![Vec::new(); n];
-    for i in 0..tiles.len() {
-        if shown[i] == target[i] || urgent[i] || !ready[i] { continue; }
-        let (distance, owner) = players.iter().enumerate().map(|(j, &(x, y))| {
-            let dx = (tiles[i].0 - x).rem_euclid(WORLD);
-            let (dx, dy) = (dx.min(WORLD - dx), tiles[i].1 - y);
-            (dx * dx + dy * dy, j)
-        }).min().unwrap_or((0, 0));
-        groups[owner].push((distance, tiles[i], i));
-    }
-    for group in &mut groups {
-        group.sort_unstable_by(|a, b| b.cmp(a)); // nearest first when popped
-    }
-    // Compute the urgent region as a batch. Both bounds extend the fixed
-    // ordinary boundary inward, so adjacent covered tiles can jump together.
-    if urgent.iter().any(|&u| u) {
-        let bounds: Vec<_> = shown.iter().zip(urgent).map(|(v, &u)| {
-            v.iter().flat_map(|&s| if u { [WET_STEPS, WET_STEPS] } else { [s, -s] }).collect()
-        }).collect();
-        let bounds = smooth(tiles, &bounds);
-        for i in 0..tiles.len() {
-            if !urgent[i] { continue; }
-            let next: Vec<_> = target[i].iter().enumerate().map(|(c, &v)| {
-                v.min(bounds[i][2*c]).max(-bounds[i][2*c+1])
-            }).collect();
-            if next != shown[i] { shown[i] = next; changed.push(i); }
-        }
-    }
-    let mut next_cursor = cursor;
-    let mut owner = cursor % n;
-    let mut skipped = 0;
-    let mut grants = 0;
-    while grants < max_changes && skipped < n {
-        skipped += 1;
-        while let Some((_, _, i)) = groups[owner].pop() {
-            let nb = neighbours(tiles, &sorted, i);
-            let mut next = shown[i].clone();
-            for c in 0..next.len().min(target[i].len()) {
-                let cur = shown[i][c];
-                let want = cur + (target[i][c] - cur).signum();
-                if want == cur {
-                    continue;
-                }
-                let ok = nb.iter().all(|&j| {
-                    let w = shown[j].get(c).copied().unwrap_or(want);
-                    (want - w).abs() <= 1 || (want - w).abs() < (cur - w).abs()
-                });
-                if ok {
-                    next[c] = want;
-                }
-            }
-            if next != shown[i] {
-                shown[i] = next;
-                changed.push(i);
-                grants += 1;
-                skipped = 0;
-                next_cursor = (owner + 1) % n;
-                break;
-            }
-        }
-        owner = (owner + 1) % n;
-    }
-    (changed, next_cursor)
-}
+pub use sites::site_key;
 
 /// The dev-only synthetic fields (the design's section 9 test fields, BNE_RS_FIELD): deterministic forcings like the
 /// winter presets, the same on every machine. `snowline`: z_ref m is the place's ground; the forcing cell sits there
@@ -343,11 +175,6 @@ pub fn synth(name: &str, z_ref: i32) -> Option<(Vec<i32>, i64, i32)> {
     // (snowline: regime M4, the alpine passes' packed-snow policy (Stelvio and Pikes Peak are Dfc / ET): main roads
     // plowed, not salted, so the snow stays on the road above the line; edge: M2)
     Some((out, if name == "snowline" { 4 } else { 2 }, z_ref))
-}
-
-/// The `edge` field's wetness of a tile whose centre is x m east of the anchor, the edge at edge_x m: wet west of it.
-pub fn edge_wet(x_m: i64, edge_x_m: i64) -> i64 {
-    if x_m < edge_x_m { WET_STEPS } else { 0 }
 }
 
 pub mod py {
@@ -405,7 +232,7 @@ pub mod py {
             || centres.iter().any(|&i| i >= halo.len()) {
             return Err(PyValueError::new_err("roadstate_targets: inconsistent tile or level arrays"));
         }
-        Ok(py.detach(|| targets(&halo, &states, &sites, &centres, offsets.as_deref(), second)))
+        Ok(py.detach(|| targets::<NL>(&halo, &states, &sites, &centres, offsets.as_deref(), second)))
     }
 
     /// (band, aspect) of a tile from its DEM heights (site_key).
@@ -460,6 +287,7 @@ pub mod py {
     }
 
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        presentation::register(m)?;
         m.add_function(wrap_pyfunction!(roadstate_eval, m)?)?;
         m.add_function(wrap_pyfunction!(roadstate_site, m)?)?;
         m.add_function(wrap_pyfunction!(roadstate_targets, m)?)?;
@@ -686,7 +514,7 @@ mod tests {
     fn canonical_and_previous_are_independently_smoothed_across_dateline() {
         let halo = [(0, 2), (WORLD-1, 2)];
         let state = [(vec![3; NL], vec![0; NL], 16), (vec![0; NL], vec![3; NL], 0)];
-        let out = targets(&halo, &state, &[0, 1], &[0, 1], None, 0);
+        let out = targets::<NL>(&halo, &state, &[0, 1], &[0, 1], None, 0);
         assert_eq!((out[0][NL], out[1][0], out[0][2*NL]), (1, 1, 1));
         let mut shown = vec![vec![0]; 2];
         let (grants, _) = ease(&[(WORLD-1, 2), (4, 2)], &mut shown, &vec![vec![2];2],

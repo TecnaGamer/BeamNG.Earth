@@ -314,6 +314,15 @@ class InstructionsTest(unittest.TestCase):
                 self.assertIsNone(source._packed_elevation(KEY))
         with patch.object(dem, "MIRROR_MAX_AGE_S", -1):
             self.assertIsNone(source._packed_elevation(KEY))
+            self.assertIsNone(source._packed_elevation(KEY, probe=True))
+        # The prefetch leaves a tile to the pack only while the read would take it.
+        for age, asked in ((dem.MIRROR_MAX_AGE_S, []), (-1, [KEY])):
+            with (self.subTest(age=age), patch.object(dem, "MIRROR_MAX_AGE_S", age),
+                  patch.object(cipelevation, "ENABLED", True), patch.object(source, "_listed", return_value=True),
+                  patch.object(source, "archives", object()),
+                  patch.object(source, "_from_archives", return_value={}) as fetch):
+                source._archive_batch([KEY], "demand")
+                self.assertEqual([k for c in fetch.call_args_list for k in c.args[0]], asked)
         pack.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
         self.assertIsNone(source._packed_elevation(KEY))
         pack.write_bytes(raw[:start])
@@ -469,6 +478,7 @@ class InstructionsTest(unittest.TestCase):
                        bakepack.MAGIC + struct.pack("<Q", 2**63)):
             self.pack.write_bytes(broken)
             self.assertIsNone(self.client.load(KEY))
+            self.assertFalse(self.client.has(KEY))
         self.pack.write_bytes(data)
         self.assertIsNotNone(self.client.load(KEY))
 

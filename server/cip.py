@@ -184,7 +184,10 @@ def decode_cell(key, cell, names=None):
             continue
         data, arrs = item[2], {}
         for name, dt, shape, off, nb in item[3]:
-            dt = np.dtype(dt)
+            try:
+                dt = np.dtype(dt)
+            except TypeError as e:      # (a damaged cell: its callers drop it and read the sources)
+                raise ValueError(f"{name}: {e}") from None
             n = nb // dt.itemsize if dt.itemsize else 0
             shape = tuple(int(d) for d in shape)
             arrs[name] = np.frombuffer(data, dt, n, off).reshape(shape) if n else np.zeros(shape, dt)

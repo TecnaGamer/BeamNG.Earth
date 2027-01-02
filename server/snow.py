@@ -63,12 +63,6 @@ RELIEF_ZOOM = 9
 RELIEF_N = 41               # samples a side (~280 m apart over a 0.1-degree cell)
 RELIEF_MAX = 512            # cells kept
 
-# Open-Meteo hourly name -> (kernel field, scale to the kernel's integer unit)
-FIELDS = (("temperature_2m", "F_T2M", 100), ("dew_point_2m", "F_TD", 100), ("wet_bulb_temperature_2m", "F_TW", 100),
-          ("precipitation", "F_PRECIP", 100), ("snowfall_water_equivalent", "F_SNOWWE", 100),
-          ("wind_speed_10m", "F_WIND", 10), ("shortwave_radiation", "F_SW", 1),
-          ("soil_temperature_0cm", "F_TSURF", 100), ("freezing_level_height", "F_ZFREEZE", 1),
-          ("snow_depth", "F_DEPTH", 1000), ("relative_humidity_2m", "F_RH", 1), ("cloud_cover", "F_CLOUD", 1))
 # snow.rs's record layout (F_* indices; NF columns)
 F = {"F_T2M": 0, "F_TD": 1, "F_TW": 2, "F_PRECIP": 3, "F_SNOWWE": 4, "F_WIND": 5, "F_SW": 6, "F_TSURF": 7,
      "F_ZFREEZE": 8, "F_DEPTH": 9, "F_RH": 10, "F_HOUR": 11, "F_MONTH": 12, "F_CLOUD": 13}
@@ -76,30 +70,27 @@ NF = 14
 MISSING = -2 ** 31
 
 
-def _int(v, scale):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-        return MISSING
-    return int(round(v * scale))
+def _forcing_native():
+    fast.require(NATIVE, "hourly snow records")
+    fast.require_abi("ROAD_FORCING_ABI", 1, "hourly snow records")
+    return fast._ef
 
 
 def records(om):
     """(records [n, NF] int32, unix times [n], the data's elevation m, UTC offset s) of an hourly response."""
+    ef = _forcing_native()
     hourly = om.get("hourly") or {}
-    times = [int(t) for t in hourly.get("time") or [] if isinstance(t, (int, float))]
-    n = len(times)
-    out = np.full((n, NF), MISSING, np.int32)
-    for name, key, scale in FIELDS:
-        vals = hourly.get(name) or []
-        col = F[key]
-        for i in range(min(n, len(vals))):
-            out[i, col] = _int(vals[i], scale)
-    off = om.get("utc_offset_seconds") if isinstance(om.get("utc_offset_seconds"), int) else 0
-    for i, t in enumerate(times):
-        out[i, F["F_HOUR"]] = ((t + off) // 3600) % 24
-        out[i, F["F_MONTH"]] = time.gmtime(t).tm_mon
+    off = om.get("utc_offset_seconds")
+    off = off if isinstance(off, int) else 0
+    def series(name):
+        values = hourly.get(name) or []
+        return values if type(values) is list else list(values)
+
+    columns = [series(name) for name in ef.SNOW_FIELD_NAMES]
+    rows, times = ef.snow_hourly_rows(series("time"), columns, off % 86400)
     elev = om.get("elevation")
     z_cell = int(round(elev)) if isinstance(elev, (int, float)) and math.isfinite(elev) else 0
-    return out, times, z_cell, off
+    return rows, times, z_cell, off
 
 
 def hour_index(times, now):
@@ -663,24 +654,14 @@ class Service:
             raise IOError("snow: the shared fetch for this cell failed")
         try:
             past, ahead = self.window
-            # Pad the relative request by an hour at either end. Replay exactly
-            # the captured UTC hour's window even if the HTTP call crosses it.
-            response = self.fetch(k[0], k[1], past + 2 * int(local), ahead + int(local))
+            ef = _forcing_native()
+            response = self.fetch(k[0], k[1], *ef.snow_request_hours(past, ahead, local))
             recs, times, z_cell, _off = records(response)
-            if not times or times[0] > k[2] * 3600:     # (one that only starts later says nothing of now)
-                raise IOError("snow: no hourly data for this hour")
+            elev = response.get("elevation")
+            start, end = ef.snow_forcing_window(times, recs, k[2], local, past, ahead,
+                                                isinstance(elev, (int, float)) and math.isfinite(elev))
             if local:
-                utc = k[2] * 3600
-                row = hour_index(times, utc)
-                start, end = row - past - 1, row + ahead + 1
-                if not (times[row] <= utc < times[row] + 3600 and start >= 0 and end <= len(times)):
-                    raise IOError("snow: incomplete forcing window for requested UTC hour")
                 times, recs = times[start:end], recs[start:end]
-                if any(b - a != 3600 for a, b in zip(times, times[1:])) or np.any(
-                        recs[:, [F["F_T2M"], F["F_PRECIP"]]] == MISSING):
-                    raise IOError("snow: missing hourly temperature or precipitation")
-                if not isinstance(response.get("elevation"), (int, float)) or not math.isfinite(response["elevation"]):
-                    raise IOError("snow: missing forcing elevation")
             hit = (recs, times, z_cell, k[0], k[1])
             self.fetches += 1
             with self.lock:

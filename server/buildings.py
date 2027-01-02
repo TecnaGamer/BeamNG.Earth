@@ -1478,6 +1478,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     roof_given = ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower())
     measured_rise = attrs.get("roof_rise")      # (France's BD TOPO: a measured roof rise; None elsewhere)
     measured_rise = float(measured_rise) if measured_rise is not None and np.isfinite(measured_rise) else None
+    # (a measured LoD2 roof of no known shape, mixed or other: how far it rises over its lowest eaves, lod2roofs.fill)
+    survey_rise = attrs.get("roof_survey")
     h_src = str(attrs.get("height_src") or "")
     holed = bool(attrs.get("_holes"))           # (a block round a yard: tile_buildings' inner rings)
     if roof_given in ("gabled", "hipped", "flat", "pyramidal", "half-hipped", "mansard", "gambrel", "skillion"):
@@ -1490,7 +1492,15 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         roof = "round"                              # (a barrel vault: hangars, halls; was drawn gabled)
     else:
         detached_house = (cls in HOUSE_CLASSES or (area < 260 and not shop)) and not industrial and not row
-        if measured_rise is not None and not church:
+        if survey_rise is not None:
+            # 97 % of Germany's mixed / other roofs that rise RISE_FLAT_M or more are pitched ones (their faces read:
+            # 1.25 M records, 2027-01-01); predicted flat they stood as blocks up to the ridge (Luebeck's old town)
+            roof = "flat" if survey_rise < RISE_FLAT_M else \
+                ("gabled" if church or seed < 1.0 - style.hipped else "hipped")
+            if h is not None:       # (at most half the height: over that the top is a tower's, not this roof's)
+                survey_rise = min(survey_rise, h / 2)
+                attrs = dict(attrs, roof_height=survey_rise)
+        elif measured_rise is not None and not church:
             # France's measured roofs (bdtopo.py: IGN BD TOPO's roof rise, no shape): flat under RISE_FLAT_M, else a
             # pitched roof of the region's forms (Aix-en-Provence's old town, rises of 1.2-4.5 m: attached houses
             # under tiled pitched roofs, predicted flat as a block before)
@@ -1602,6 +1612,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             # a measured rise the outline cannot carry as a pitched roof (flattened above), or a block's lift housing:
             # the walls to the eaves (BD TOPO's hauteur), not to the top
             h = max(2.5, h - measured_rise)
+        elif roof == "flat" and not roof_given and survey_rise is not None and survey_rise >= RISE_FLAT_M:
+            h = max(2.5, h - survey_rise)       # (likewise a measured LoD2 roof's: its walls to the eaves)
         if nf is None:
             # a church: one tall storey (Cluj's St. Michael's, 25 m, came out as three 8 m floors)
             nf = 1 if church or vault_hall else max(1, int(round(h / floor_h)))

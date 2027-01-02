@@ -319,8 +319,13 @@ class KeepSaying(unittest.TestCase):
             while os.path.getmtime(path) == 0 and time.time() - t0 < 5:
                 time.sleep(0.05)
             self.assertGreater(os.path.getmtime(path), 0)
-            with open(path) as f:
-                self.assertIn("not applied: x", f.read())
+            # (the file is opened, and so emptied, before its line is written: read until the line is there)
+            said = ""
+            while "not applied: x" not in said and time.time() - t0 < 5:
+                with open(path) as f:
+                    said = f.read()
+                time.sleep(0.01)
+            self.assertIn("not applied: x", said)
 
 
 if __name__ == "__main__":

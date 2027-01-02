@@ -767,6 +767,7 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
     // corners hand over (within END_TOL_M); U (cleared) its approach squares; Keep the rest
     let mut cls: BTreeMap<(i64, i64), (Cls, usize)> = BTreeMap::new();
     let mut hand: BTreeSet<(i64, i64)> = BTreeSet::new();
+    let mut raised: BTreeMap<(i64, i64), (i64, i64)> = BTreeMap::new();     // a low corner at the deck's height -> its square
     for (&(i, j), &(r, k, _)) in &raw {
         let cs = corners_of(i, j);
         let mut c = Cls::Keep;
@@ -788,13 +789,13 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
                     // sides too, so the zone does not meet the kept deck beside its hand-over)
                     let want = side || dmin <= d0 + BLEND_M;
                     let mut zs: Vec<f64> = Vec::new();
-                    let mut bare: Vec<(i64, i64)> = Vec::new();         // (undropped corners with no top near their ground)
+                    let mut lift: Vec<(i64, i64)> = Vec::new();         // (its low corners at the deck's height)
                     let mut ok = want;
                     for &(a, b) in &cs {
                         if !ok { break; }
                         let (_z, dr) = g.node(a, b).unwrap();
                         match dk[&(a, b)] {
-                            None => { if dr > 0.0 { ok = false; } else { bare.push((a, b)); } }
+                            None => { if dr > 0.0 { ok = false; } }
                             Some(dz) => { if dr > 0.0 { zs.push(dz); } else if absf(g.pre(a, b).unwrap() - dz) > END_TOL_M { ok = false; } }
                         }
                     }
@@ -803,12 +804,23 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
                         let hi = zs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
                         ok = hi - lo <= ZRANGE_M;
                     }
-                    // (GitHub #1744: a corner with its ground far below this deck, in a cutting for the road beside, is no
-                    // ground the deck meets: its polygons ran down to it, pits 6 m deep in the lanes. By the heights
-                    // alone: the top over it may be the next tile's)
+                    // (GitHub #1744: an undropped corner whose ground, or whose own top, lies lower than this deck (a
+                    // cutting or lower ground beside it, a lower deck) is no ground the deck meets: its polygons ran
+                    // down to it, pits 6 m deep in the lanes, a slot 2 m deep along a ramp's. By the heights alone: the
+                    // top over it may be the next tile's. The deck is kept there; in the end's first row, which has to
+                    // meet the ground before it, the corner past the drop's start takes the deck's height instead)
                     if ok && !zs.is_empty() {
-                        ok = bare.iter().all(|&(a, b)| zs[0] - g.pre(a, b).unwrap() <= TOP_NEAR_M);
+                        let lo = zs.iter().cloned().fold(f64::INFINITY, f64::min);
+                        let under = |a: i64, b: i64| lo - g.pre(a, b).unwrap();
+                        for &(a, b) in cs.iter().filter(|&&(a, b)| g.node(a, b).unwrap().1 <= 0.0) {
+                            let low = match dk[&(a, b)] { None => under(a, b) > END_TOL_M, Some(dz) => lo - dz > ZRANGE_M };
+                            if !low { continue; }
+                            let past = ends.local(k, g.xy(a, b)).0 >= d0;
+                            if !side || (!past && under(a, b) > TOP_NEAR_M) { ok = false; break; }
+                            if past { lift.push((a, b)); }
+                        }
                     }
+                    if ok { for c in lift { raised.entry(c).or_insert((i, j)); } }
                     if ok && !zs.is_empty() { c = Cls::Z; if r == Raw::H { hand.insert((i, j)); } }
                 }
             }
@@ -878,6 +890,18 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
             };
             corner_z.insert(c, v);
         }
+    }
+    // (a raised corner: the height of the deck's corner beside it across the deck)
+    for (&c, &(i, j)) in &raised {
+        let k = cls[&(i, j)].1;
+        let d = ends.local(k, g.xy(c.0, c.1)).0;
+        let mut best: Option<(f64, f64)> = None;
+        for q in corners_of(i, j) {
+            if (q.0 != c.0) == (q.1 != c.1) || g.node(q.0, q.1).unwrap().1 <= 0.0 { continue; }
+            let off = absf(ends.local(k, g.xy(q.0, q.1)).0 - d);
+            if best.map_or(true, |b| off < b.0) { best = Some((off, corner_z[&q])); }
+        }
+        if let Some((_, z)) = best { corner_z.insert(c, z); }
     }
     // (4) every triangle meeting a classified square cut into lattice squares; each piece by its square's class
     let zone_rng = |i: i64, j: i64| -> (f64, f64) {
@@ -1229,11 +1253,13 @@ mod tests {
         s
     }
 
-    fn road_ends() -> Ends {
+    fn road_ends() -> Ends { road_ends_on(1.0) }
+
+    fn road_ends_on(s: f64) -> Ends {
         // a deck from x = 0.3 to 60 along y = 0.2, its approach on the ground before it
         let b = Part { pts: vec![[0.3, 0.2], [60.0, 0.2]], hw: 4.0 };
         let gnd = Part { pts: vec![[-40.0, 0.2], [0.3, 0.2]], hw: 4.0 };
-        Ends::new(&[b], vec![gnd], &[], 1.0)
+        Ends::new(&[b], vec![gnd], &[], s)
     }
 
     /// (627) A 40 m overpass over a road at 60 degrees ends along it: the drop starts D0 past the skewed end line on
@@ -1498,6 +1524,70 @@ mod tests {
         let (o0, _) = zone(&deck, 1, &e, &flat_grid(-20, -10, 60, 1.0, 100.0, &e), 3.0);
         let area0: f64 = o0.t.iter().map(|t| { let q = t.map(|v| o0.p[v as usize]); 0.5 * absf((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1])) }).sum();
         assert!(absf(area - area0) < 0.01, "{area} {area0}");
+    }
+
+    /// The deck's height at (x, y) in the zone's output: its highest top there.
+    fn top_at(o: &Soup, x: f64, y: f64) -> f64 {
+        o.t.iter().filter_map(|t| ray_tri(&t.map(|v| o.p[v as usize]), x, y)).fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// The same where the ground lies only 1.5 m or 0.5 m under the deck, and the deck's top beyond the node is another
+    /// shape's (a ramp's slab beside it), or where a lower deck lies on that ground: no slot in its top. Ground at the
+    /// deck's own height is still met.
+    #[test]
+    fn lower_ground_or_a_lower_deck_beside_takes_no_slot_out_of_a_deck() {
+        let e = road_ends();
+        for (low, hands, slab) in [(98.5, false, false), (99.5, false, false), (99.9, true, false), (98.5, false, true)] {
+            let mut g = flat_grid(-20, -10, 60, 1.0, 100.0, &e);
+            for y in 1i64..8 { for x in 3i64..30 {
+                let at = ((y + 10) * 60 + x + 20) as usize;
+                g.drop[at] = 0.0;
+                g.z[at] = low;
+            } }
+            // (its top ends at y = 0.9, before the nodes at y = 1)
+            let mut deck = deck_soup(0.3, 60.0, 4.0, 100.0);
+            for p in deck.p.iter_mut() { if p[1] > 0.9 { p[1] = 0.9; } }
+            if slab {
+                let mut b = deck_soup(0.3, 60.0, 1.5, low);
+                let n = deck.p.len() as u32;
+                for p in b.p.iter_mut() { p[1] += 2.45; }
+                deck.p.extend(b.p); deck.uv.extend(b.uv); deck.m.extend(b.m);
+                deck.t.extend(b.t.iter().map(|t| t.map(|v| v + n)));
+            }
+            let (o, st) = zone(&deck, 1, &e, &g, 3.0);
+            assert!(st.squares_h > 0);
+            for x in [3.5, 4.5, 6.5] {
+                let z = top_at(&o, x, 0.7);
+                assert!(if hands { z < 99.99 } else { (z - 100.0).abs() < 1e-9 }, "{low} {slab} {x}: {z}");
+            }
+        }
+    }
+
+    /// Ground falling away from the lane's edge at an ordinary deck's end: the first row still meets the ground before it
+    /// (no step across the end's front), on both lattices.
+    #[test]
+    fn a_decks_front_meets_ground_that_falls_beside_its_lane() {
+        for s in [1.0, 2.0] { let e = road_ends_on(s); for fall in [0.7, 1.2] { for over in [0.0, 0.05] {
+            let mut g = flat_grid(-20, -10, 40, s, 100.0, &e);
+            for b in 0..40usize { for a in 0..40usize {
+                let y = (b as f64 - 10.0) * s;
+                g.z[b * 40 + a] -= fall * (absf(y - 0.2) - 4.0).max(0.0);
+            } }
+            let (o, st) = zone(&deck_soup(0.3, 60.0, 4.45, 100.0 + over), 1, &e, &g, 3.0);
+            assert!(st.squares_h > 0);
+            // (the front: the first lattice line past the drop's start whose nodes keep their ground)
+            let x = (0..10).map(|a| a as f64 * s).take_while(|&x| g.node((x / s) as i64, 0).unwrap().1 <= 0.0).last().unwrap();
+            // (from the middle to the edge with a low node beside it; the node by the other edge has a top near its ground)
+            for k in 0..21 {
+                let y = 0.2 * k as f64 + 0.011;
+                let j = (y / s).floor() as i64;
+                let f = y / s - j as f64;
+                let at = |j: i64| g.node((x / s) as i64, j).unwrap().0;
+                let ground = at(j) + (at(j + 1) - at(j)) * f;
+                let z = top_at(&o, x + 1e-6, y);
+                assert!(absf(z - ground) < 0.03, "lattice {s} fall {fall} over {over} y {y}: deck {z} ground {ground}");
+            }
+        } } }
     }
 
     #[test]
