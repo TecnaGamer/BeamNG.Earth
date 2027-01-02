@@ -93,6 +93,7 @@ And the ground stays under a bridge:
 """
 import copy
 import hashlib
+import importlib
 import logging
 import math
 import os
@@ -102,8 +103,20 @@ import time
 import weakref
 from collections import OrderedDict, deque
 
-import dmath
-import dnp
+
+class _Late:
+    """A module read at its first use: the launcher asks this file only for the setting (srvrestart, experimental), and loads neither numpy
+    nor earthfast for it"""
+    def __init__(self, name):
+        self._name = name
+
+    def __getattr__(self, what):
+        got = getattr(importlib.import_module(self._name), what)
+        setattr(self, what, got)
+        return got
+
+
+dmath, dnp = _Late("dmath"), _Late("dnp")
 
 VERSION = "1"                   # of the long roads kept on disk (_Roads)
 log = logging.getLogger("earthd.smoothroads")
@@ -3854,7 +3867,7 @@ def _covers():
     import grading
     import numpy as np
     import roads
-    real, plain = grading._Planner._over_tunnels, grading._Planner.apply
+    real, plain = grading._Planner._over_tunnels, grading._Planner._apply_cells
 
     def floors(self, keys):
         """[(point, height)]: the floor at the mouths of the tunnels of the cells keys"""
@@ -3903,7 +3916,7 @@ def _covers():
 
     def beds(self, p, keys, zones, lift):
         """[(how far each of the points p over tunnels is from a road's line, 1 at the edge of its lanes and inf past it, the road's
-        height there, whether it runs across a tunnel, its rank, the points on its lanes or right beside them)]"""
+        height there, whether it runs across the tunnel under that point, its rank, the points on its lanes or right beside them)]"""
         with self.lock:
             plans = [(k, *r) for k in (self.cells if keys is None else keys) for r in self.cells.get(k, ())]
 
@@ -3920,7 +3933,9 @@ def _covers():
         # (not a street where its own tunnel begins: the piece of floor in the mouth, and what goes on from there)
         mouth = [grading.TUNNEL_TAG in f and f.endswith(("m0", "m1")) for _k, f, _q in plans]
         long = [past_border(self, k, ln) for (k, _f, _q), ln in zip(plans, roads_)]
-        across = {name[n] for ln, cr in zip(lines, roads._crossings_by(long, lines)) for n, _s, pt in cr
+        # (by the tunnel: a road counts as one over it for the points of a tunnel it crosses itself, or a point's height hung on which
+        # others were asked with it: one road over the next tunnel, 6.7 m apart between two tiles)
+        across = {(name[n], t) for t, (ln, cr) in enumerate(zip(lines, roads._crossings_by(long, lines))) for n, _s, pt in cr
                   if not mouth[n] and dnp.hypot(*(ln[[0, -1]] - pt).T).min() > JOIN_M}
         # (each only as far as it counts: the points may be those of a bridge through half a city)
         wides = [q.road_half + max(0.0, float(np.max(w)) if (w := getattr(q, "widen", None)) is not None and len(w) else 0.0) + COVER_BY_M
@@ -3937,10 +3952,13 @@ def _covers():
                     kept |= (o <= wide) & (a > grading.TUNNEL_KEEP_IN_M) & (a < _run(tube) - grading.TUNNEL_KEEP_IN_M)
                 else:
                     far = np.minimum(far, o)
-            over = f in across and not m
+            over = np.zeros(len(p), bool)
+            for t, ((_ln, wide), (o, _a)) in enumerate(zip(tubes, feet)):
+                if not m and (f, t) in across:
+                    over |= o <= wide + 0.01
             run, wide = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))], getattr(q, "widen", None)
             half = q.road_half + (0.0 if wide is None else dnp.interp(at, run, np.asarray(wide, np.float64)))
-            by = (off < half + (0.0 if m else COVER_BY_M)) & ~kept & (over or off < far - 0.1)
+            by = (off < half + (0.0 if m else COVER_BY_M)) & ~kept & (over | (off < far - 0.1))
             if by.any():
                 out.append((np.where(by & (off < half), off / np.maximum(half, 1e-9), np.inf),
                             dnp.interp(at, run, np.asarray(q.z, np.float64)) + lift, over, q.rank, by))
@@ -3960,12 +3978,13 @@ def _covers():
                 ln = np.concatenate([more, ln] if at == 0 else [ln, more])
         return ln
 
-    def apply(self, lat, lon, base, lift=0.0, roads_only=False, planned_only=False, pinned=False):
+    # (not apply: that asks the points of each set of cells by themselves, and _over_tunnels numbers the points of one such set)
+    def _apply_cells(self, own_keys, lat, lon, base, lift, roads_only, planned_only, pinned):
         if roads_only or getattr(_who, "bare", False):
-            return plain(self, lat, lon, base, lift, roads_only, planned_only, pinned)
+            return plain(self, own_keys, lat, lon, base, lift, roads_only, planned_only, pinned)
         _who.over = None
         try:
-            out = plain(self, lat, lon, base, lift, roads_only, planned_only, pinned)
+            out = plain(self, own_keys, lat, lon, base, lift, roads_only, planned_only, pinned)
             over = _who.over
         finally:
             del _who.over
@@ -3975,7 +3994,7 @@ def _covers():
         flat = np.asarray(out, np.float64).ravel()
         _who.bare = True
         try:
-            own = np.asarray(plain(self, *(np.asarray(v, np.float64).ravel()[pts] for v in (lat, lon, base)), lift, False, planned_only,
+            own = np.asarray(plain(self, own_keys, *(np.asarray(v, np.float64).ravel()[pts] for v in (lat, lon, base)), lift, False, planned_only,
                                    pinned), np.float64)
         finally:
             _who.bare = False
@@ -3985,11 +4004,11 @@ def _covers():
         cuts = np.zeros(len(pts), bool)         # (on the lanes of a road over the tunnel that lies too low for it)
         for off, z, across, rank, by in beds(self, p, keys, zones, lift):
             on = rank - off / 2 > first         # (the biggest road whose lanes a point is on, then the nearest)
-            first[on], bed[on] = (rank - off / 2)[on], np.where(z >= least, z, -np.inf)[on] if across else -np.inf
-            cuts[on] = across & (z < least)[on]
-            if not across:
-                lanes |= np.isfinite(off)
-                low[by], high[by] = np.minimum(low, z)[by], np.maximum(high, z)[by]
+            first[on], bed[on] = (rank - off / 2)[on], np.where(across & (z >= least), z, -np.inf)[on]
+            cuts[on] = (across & (z < least))[on]
+            lanes |= np.isfinite(off) & ~across
+            by = by & ~across
+            low[by], high[by] = np.minimum(low, z)[by], np.maximum(high, z)[by]
         # (the ground of a street along a tunnel, as high as its own bed or between that and the next road's)
         beside = lanes & (own > low - COVER_SAME_M) & (own < high + COVER_SAME_M)
         # (and no lower than its own height, the whole lanes: over a mouth they sagged towards the pit before it)
@@ -4003,7 +4022,7 @@ def _covers():
         return flat.reshape(np.shape(out))
     for cls in [c for c in vars(grading).values() if isinstance(c, type) and vars(c).get("_over_tunnels") is real]:
         cls._over_tunnels = _over_tunnels
-    grading._Planner.apply = apply
+    grading._Planner._apply_cells = _apply_cells
     return True
 
 

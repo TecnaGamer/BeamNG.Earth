@@ -1063,6 +1063,9 @@ class Planner:
         return [z for v in covers.values() for z in v]
 
     def apply(self, lat, lon, base, lift=0.0, roads_only=False, planned_only=False, pinned=False):
+        return self._apply_cells(None, lat, lon, base, lift, roads_only, planned_only, pinned)
+
+    def _apply_cells(self, keys, lat, lon, base, lift, roads_only, planned_only, pinned):
         own = np.where(np.abs(np.asarray(lat, float) - 20.0) < 3.0, 97.0, 91.0)     # (a road across at 97, the street's bed at 91)
         keep = self._over_tunnels(lat, lon)
         return own if keep is None else np.where(keep, base, own)

@@ -2220,6 +2220,10 @@ every BNE_* variable; with one that reads the "drive" shards on, their build is 
   places, fords, railway signals / points / buffer stops (nodes), and the tracktype / ford / traffic_calming of highway
   ways (delta-coded id lists, `railtags.Rules`). `BNE_DRIVETAGS_DIR` reads a local build (tests). The way tags are
   joined to the decoded roads layer after it is kept (`MapData._drive`), so `roadlayercache` keeps nothing new.
+- **BNE_SMOOTH_ROADS** (Settings > Experimental > Smooth roads; `smoothroads.py`, PR #2472). Main roads without humps and
+  trenches at bridges and short tunnels, bridges high enough for what is under them. While it is on, `attach()` at the end of
+  eight server modules wraps functions of theirs; off, it returns at once. It sets the switches in `smoothroads.BUILD` too,
+  and does nothing with the revamped roads. A change of its output needs a new number in `revisit.SWITCH_VERSIONS`.
 - **BNE_CALMING** (Settings > Experimental > Speed bumps). Bumps / humps / tables / cushions / dips as profiles in the road plans (`calming.py`, earthfast
   `drivefeat.rs calming_apply`: half-cosine ramps, a flat top, the plan densified every 0.25 m round each), after every
   grading pass that moves heights, so the physics lattice, meshes and decals take them. Triangle markings on humps /

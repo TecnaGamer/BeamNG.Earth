@@ -99,6 +99,14 @@ if __name__ == "__main__":
         print("heights", name, pack_heights(heights(name)), flush=True)
 """
 GRID_M, GRID_STEP_M = 200.0, 8.0
+# The ground of a point is the same whichever points are asked with it (test_drivability's, with the switch on)
+BATCH = """
+import sys
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/tests"]
+import drivability
+if __name__ == "__main__":
+    print([(name, f) for name in sys.argv[2:] for f in drivability.batch_faults(name) if "ground" in f.split(":")[0]])
+"""
 ORDER = """
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -188,6 +196,16 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(r.stdout.strip().splitlines()[-1], "[]")
 
 
+class BatchTest(unittest.TestCase):
+    """The ground kept over tunnels was written to the points of another cell, metres off, and hung on the tunnels near any point asked."""
+
+    def test_the_ground_hangs_on_no_other_point(self):
+        r = run(["-c", BATCH, str(HERE), "a5_underpass", "casagranda_portal", "paris_maillot_1083"],
+                **smoothroads.env_for({smoothroads.KEY: True}))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "[]")
+
+
 class SettingTest(unittest.TestCase):
     def applied(self, settings, **env):
         experimental.apply(env, None, d=settings)
@@ -197,12 +215,18 @@ class SettingTest(unittest.TestCase):
         for d in ({}, {"smoothRoads": False}, {"smoothRoads": "yes"}):
             self.assertFalse(set(self.applied(d)) & {smoothroads.ENV, *smoothroads.BUILD}, d)
 
+    def test_the_launcher_loads_no_numpy_for_it(self):
+        r = run(["-c", "import sys; sys.path.insert(0, sys.argv[1]); import smoothroads, srvrestart; "
+                       "print([m for m in ('numpy', 'earthfast', 'dnp', 'dmath') if m in sys.modules])", str(HERE)])
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertEqual(r.stdout.strip(), "[]")
+
     def test_on_sets_the_switches(self):
         env = self.applied({"smoothRoads": True}, BNE_GRADE_MAJOR="60")
         self.assertEqual(env[smoothroads.ENV], "on")
         self.assertEqual({k: env[k] for k in smoothroads.BUILD}, {**smoothroads.BUILD, "BNE_GRADE_MAJOR": "60"}, "one set by hand stays")
         self.assertTrue(revisit.keyed_env(smoothroads.ENV) and all(revisit.keyed_env(k) for k in smoothroads.BUILD))
-        self.assertEqual(revisit.keyed_value(smoothroads.ENV, "on"), "BNE_SMOOTH_ROADS=on@v3")
+        self.assertEqual(revisit.keyed_value(smoothroads.ENV, "on"), "BNE_SMOOTH_ROADS=on@v4")
 
     def test_not_by_hand_off_nor_with_the_revamped_roads(self):
         self.assertNotIn("BNE_GRADE_MAJOR", self.applied({"smoothRoads": True}, BNE_SMOOTH_ROADS="off"))
