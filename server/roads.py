@@ -3562,12 +3562,18 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
                     got = nvdb_widths.adjust_specs(feats, got)
             if widths is None:
                 _made("specs")          # (a measured one's plain specs counted by its own call above)
-            clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0 and rd.until is None
-                     and not feats.__dict__.get("_lidar_rule"))
+            # (whole: nothing in the making was short, no rule row was read in it, which faults: _level_memo. On a layer on
+            # its session's lidar rule such specs stay on that layer's object alone, which keeps its rule until it is
+            # let go: no facts, no _FACTS_MEM, no towns (road_towns answers as before). They were made anew at every
+            # ask: central Berlin's first visit, 196 makings of 67 layers' specs in one cell's plans, 2027-01-02)
+            whole = revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0 and rd.until is None
+            clean = whole and not feats.__dict__.get("_lidar_rule")
             if urban_fn is None and clean and _facts_key(feats, "specs", extra) is not None:
                 # (their stored form only where it is kept)
                 _facts_store(feats, "specs", extra, _specs_json(got))
-            keep = clean
+            keep = whole
+            if not clean:
+                towns = None
             if plain and revisit.thread_faults() != f0 and _marked(feats.__dict__):
                 # (as _cell_memo: kept short until the layer is decoded again. Each rail node's window asked the specs
                 # of every cell round it, and each ask made them anew: railways._road_crossings)
