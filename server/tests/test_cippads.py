@@ -1,4 +1,6 @@
 """Prebuilt forecourts must match the exact road content before any paint is applied."""
+import hashlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -71,6 +73,43 @@ class ForecourtTest(unittest.TestCase):
         self.assertEqual((blobs, extra), (self.files, self.extra))
         self.assertIsInstance(blobs[self.mesh], roadassets.Asset)
         self.assertEqual(self.nearby(self.key), self.pads)
+
+    @staticmethod
+    def photo():
+        from PIL import Image
+        import terraincache
+        f = io.BytesIO()
+        Image.new("RGB", (1024, 1024)).save(f, format="JPEG")
+        dds = (b"DDS " + bytes(80) + b"DX10").ljust(terraincache._bc7_bytes(1024), b"\0")
+        return {"photo": f.getvalue(), "base.dds": dds, "dds.sha256": hashlib.sha256(dds).digest(),
+                "classes.v1": b"\x55" * (1024 * 1024 // 4)}
+
+    def test_finished_photos_stay_local_and_keep_original_classes(self):
+        self.store()
+        parts = self.photo()
+        self.assertTrue(revisit.store(self.src, "basephoto", "7" * 40, parts))
+        self.assertTrue(revisit.store(self.src, "basephoto", "4" * 40, parts, until=1e12))
+        self.assertTrue(revisit.store(self.src, "basephoto", "5" * 40,
+                                      {k: v for k, v in parts.items() if k != "classes.v1"}))
+        with self.assertRaisesRegex(ValueError, "local reuse"):
+            prepare_cip_roads.prepare(self.src, self.out, False, photos=True)
+        report = prepare_cip_roads.prepare(self.src, self.out, True, photos=True)
+        self.assertEqual(report["photos"], 1)
+        blobs, _ = revisit.load(self.out, "basephoto", "7" * 40)
+        self.assertEqual(blobs["classes.v1"], parts["classes.v1"])
+        for name in ("photo", "base.dds"):
+            self.assertEqual(blobs[name].read(), parts[name])
+        self.assertIsNone(revisit.load(self.out, "basephoto", "4" * 40))
+        self.assertIsNone(revisit.load(self.out, "basephoto", "5" * 40))
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_local_texture_rejects_changed_dds(self):
+        parts = self.photo()
+        parts["dds.sha256"] = bytes(32)
+        self.assertTrue(revisit.store(self.src, "basephoto", self.key, parts))
+        with self.assertRaisesRegex(ValueError, "changed base DDS"):
+            prepare_cip_roads.local_photos(self.src, self.out)
+        self.assertFalse(revisit.has(self.out, "basephoto", self.key))
 
     def test_reject_incomplete_or_ambiguous_prebuild(self):
         self.store(until=1e12)

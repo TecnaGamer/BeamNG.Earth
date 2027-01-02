@@ -7,6 +7,7 @@ import struct
 
 import bakepack
 import cipfacts
+import dmath
 import geotiles
 
 FILE = "cip-forecourts.cipf"
@@ -18,7 +19,7 @@ def checked(tile, pads):
     """Only small, local fuel polygons. Never import bus yard height changes or frontage."""
     z, gx, gy = geotiles.parse(tile)
     lat, _, south, west, north, east = geotiles.info(gx, gy, z)
-    lon_pad = 0.005 / max(0.05, math.cos(math.radians(lat)))
+    lon_pad = 0.005 / max(0.05, dmath.cos(math.radians(lat)))
     if not isinstance(pads, list) or not 0 < len(pads) <= 128:
         raise ValueError("bad forecourt count")
     import surface

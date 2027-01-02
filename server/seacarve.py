@@ -287,8 +287,10 @@ def _open_compact(path, record=None):
     # At most one slot per block plus the land slot. Check the expanded
     # length before the native decoder is asked to allocate anything.
     n = CELL_PX + 2  # sea_finish retains one border pixel on each side
-    count = ((n + RAW_BLOCK_PX - 1) // RAW_BLOCK_PX) ** 2
-    limit = 4 * (RAW_HEAD + count) + (count + 1) * RAW_BLOCK_PX ** 2 * RAW_DTYPE.itemsize
+    side = (n + RAW_BLOCK_PX - 1) // RAW_BLOCK_PX
+    count = side * side
+    slot_bytes = RAW_BLOCK_PX * RAW_BLOCK_PX * RAW_DTYPE.itemsize
+    limit = 4 * (RAW_HEAD + count) + (count + 1) * slot_bytes
     if record is None:
         with open(path, "rb") as f:
             record = f.read(32 + limit + 65537)
