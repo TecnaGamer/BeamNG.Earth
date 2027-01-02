@@ -2489,6 +2489,30 @@ local function sourceText()
   end
   return i18n.t('weather.source.real', nil, 'real')
 end
+-- The status line's compass point, translated (M.compass stays English).
+local function compassText(name)
+  if name == 'N' then return i18n.t('weather.compass.N', nil, name)
+  elseif name == 'NE' then return i18n.t('weather.compass.NE', nil, name)
+  elseif name == 'E' then return i18n.t('weather.compass.E', nil, name)
+  elseif name == 'SE' then return i18n.t('weather.compass.SE', nil, name)
+  elseif name == 'S' then return i18n.t('weather.compass.S', nil, name)
+  elseif name == 'SW' then return i18n.t('weather.compass.SW', nil, name)
+  elseif name == 'W' then return i18n.t('weather.compass.W', nil, name)
+  end
+  return i18n.t('weather.compass.NW', nil, name)
+end
+
+-- (the console window asks for the status line every frame: the distance's text is kept while it and the language are)
+local kmMemo = {}
+local function kmText(metres)
+  local km = string.format('%.0f', metres / 1000)
+  if kmMemo.km ~= km or kmMemo.revision ~= i18n.revision then
+    kmMemo.text = i18n.t('weather.status.km', { km = km }, km .. ' km')
+    kmMemo.km, kmMemo.revision = km, i18n.revision
+  end
+  return kmMemo.text
+end
+
 function M.statusLine()
   local m = shownMsgOf() or lastMsg
   local source = sourceText()
@@ -2496,8 +2520,8 @@ function M.statusLine()
   local w = m.wind or {}
   local temperature = string.format('%.0f', tonumber(m.tempC) or tonumber(m.slTempC) or 0)
   local speed = string.format('%.0f', tonumber(w.ms) or 0)
-  local direction = M.compass(w.fromDeg)
-  local visibility = m.visM and string.format('%.0f km', m.visM / 1000) or '?'
+  local direction = compassText(M.compass(w.fromDeg))
+  local visibility = m.visM and kmText(m.visM) or '?'
   local english = M.PRESET_LABELS[m.preset]
   local condition = english and presetLabel(m.preset, english:lower()) or describeWeather(m.code)
   return i18n.t('weather.status.conditions', {

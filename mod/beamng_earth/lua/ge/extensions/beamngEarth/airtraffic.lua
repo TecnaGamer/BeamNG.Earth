@@ -1596,9 +1596,15 @@ function M.identify()
     end
   end
   if not best then
-    local why = status.connected and string.format('%d aircraft tracked; none near the middle of the screen',
-      status.count) or ('no data: ' .. tostring(status.error or 'waiting for the first answer'))
-    message('Live air traffic: ' .. why .. M.skyReport(), 7)
+    local why
+    if status.connected then
+      local count = string.format('%d', status.count)
+      why = i18n.t('airtraffic.noneInMiddle', { count = count }, count .. ' aircraft tracked; none near the middle of the screen')
+    else
+      local reason = tostring(status.error or i18n.t('airtraffic.waitingFirst', nil, 'waiting for the first answer'))
+      why = i18n.t('airtraffic.noData', { why = reason }, 'no data: ' .. reason)
+    end
+    message(i18n.t('airtraffic.prefix', { text = why }, 'Live air traffic: ' .. why) .. M.skyReport(), 7)
     return
   end
   local a = best.raw
@@ -1606,16 +1612,24 @@ function M.identify()
   local txt = flight .. '  ' .. typ
   if a.r ~= '' and a.r ~= flight then txt = txt .. ' (' .. a.r .. ')' end
   if best.base.ground then
-    txt = txt .. (best.base.gs > 4 and ', taxiing' or ', on the ground')
+    txt = txt .. ', ' .. (best.base.gs > 4 and i18n.t('airtraffic.taxiing', nil, 'taxiing')
+      or i18n.t('map.aircraft.ground', nil, 'on the ground'))
   else
-    txt = txt .. string.format(', %d ft, %d kt, heading %03d', math.floor((best.base.baroFt or best.altFt) / 100 + 0.5)
-      * 100, math.floor(best.base.gs + 0.5), math.floor(best.trk + 0.5) % 360)
+    local alt = string.format('%d', math.floor((best.base.baroFt or best.altFt) / 100 + 0.5) * 100)
+    local speed = string.format('%d', math.floor(best.base.gs + 0.5))
+    local heading = string.format('%03d', math.floor(best.trk + 0.5) % 360)
+    txt = txt .. ', ' .. i18n.t('airtraffic.flying', { alt = alt, speed = speed, heading = heading },
+      alt .. ' ft, ' .. speed .. ' kt, heading ' .. heading)
   end
   if a.d and a.d ~= '' then
-    txt = txt .. ', ' .. (a.o and a.o ~= '' and (a.o .. ' to ') or 'to ') .. a.d
+    local route
+    if a.o and a.o ~= '' then route = i18n.t('airtraffic.fromTo', { from = a.o, to = a.d }, a.o .. ' to ' .. a.d)
+    else route = i18n.t('airtraffic.to', { to = a.d }, 'to ' .. a.d) end
+    txt = txt .. ', ' .. route
     if a.dn and a.dn ~= '' then txt = txt .. ' (' .. a.dn .. ')' end
   end
-  txt = txt .. string.format(', %.1f km away', best.dist / 1000)
+  local km = string.format('%.1f', best.dist / 1000)
+  txt = txt .. ', ' .. i18n.t('airtraffic.away', { km = km }, km .. ' km away')
   message(txt, 8)
 end
 
@@ -1644,7 +1658,7 @@ function M.stopFollow(why)
     local c = rawget(_G, 'commands')
     if c and c.setGameCamera then pcall(c.setGameCamera) end
   end
-  if why then message('Live air traffic: ' .. why, 4) end
+  if why then message(i18n.t('airtraffic.prefix', { text = why }, 'Live air traffic: ' .. why), 4) end
 end
 
 local function pickTarget()
@@ -1730,7 +1744,7 @@ local function updateCabin(dt, it, d)
   end
   cab.heading, cab.lastQ, cab.eye = heading, q, eye
   local ok = pcall(core_camera.setPosRot, 0, eye.x, eye.y, eye.z, q.x, q.y, q.z, q.w)
-  if not ok then M.stopFollow('the camera could not be moved') end
+  if not ok then M.stopFollow(i18n.t('airtraffic.cameraFailed', nil, 'the camera could not be moved')) end
 end
 
 -- Just before the frame is drawn: wherever the camera really is (the game may apply or smooth its move a moment
@@ -1762,7 +1776,7 @@ end
 function M.toggleFollow()
   if follow then
     if not follow.cabin and dimsOf(follow.it).seat then M.toggleCabin() return end
-    M.stopFollow('camera back')
+    M.stopFollow(i18n.t('airtraffic.cameraBack', nil, 'camera back'))
     return
   end
   if not M.enabled then message(i18n.t('airtraffic.disabledHelp', nil, 'Live air traffic is off (Ctrl+Alt+A, or the settings page)'), 4) return end
@@ -1781,7 +1795,7 @@ local function updateFollow(dt)
   if not follow then return end
   local it = follow.it
   if items[it.id] ~= it or it.missing and clock - it.missing > 5 then
-    M.stopFollow('the aircraft you followed is out of the data; camera back')
+    M.stopFollow(i18n.t('airtraffic.followLost', nil, 'the aircraft you followed is out of the data; camera back'))
     return
   end
   -- (the game's own camera key can switch away from the free camera: back to it, and ignore the jump in view)
@@ -1821,7 +1835,7 @@ local function updateFollow(dt)
     follow.lastQ = q
   end
   local ok = pcall(core_camera.setPosRot, 0, cam.x, cam.y, cam.z, q.x, q.y, q.z, q.w)
-  if not ok then M.stopFollow('the camera could not be moved') end
+  if not ok then M.stopFollow(i18n.t('airtraffic.cameraFailed', nil, 'the camera could not be moved')) end
 end
 M._updateFollow = updateFollow
 function M._following() return follow and follow.it or nil end
