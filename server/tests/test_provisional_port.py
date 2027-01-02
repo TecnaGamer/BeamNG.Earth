@@ -278,9 +278,11 @@ class AgainstTheOldCodeTest(unittest.TestCase):
     @mock.patch.object(earthd.staging, "GROUND", True)
     @mock.patch.object(earthd.genground, "ON", True)
     def test_only_cold_cip_defers_the_full_render(self):
-        for enabled, warm in ((True, False), (True, True), (False, False)):
+        for enabled, warm, adaptive in ((True, False, False), (True, True, False), (False, False, False),
+                                        (False, False, True), (True, False, True)):
             defer = enabled and not warm
-            with self.subTest(warm=warm, enabled=enabled), mock.patch.object(
+            with self.subTest(warm=warm, enabled=enabled, adaptive=adaptive), mock.patch.object(
+                    earthd.staging, "ADAPTIVE", adaptive), mock.patch.object(
                     earthd.staging, "DEFER_PHOTO", enabled), mock.patch.object(
                     earthd.Server, "base_kept", return_value=warm):
                 host = Host()
@@ -295,6 +297,25 @@ class AgainstTheOldCodeTest(unittest.TestCase):
                 self.assertLess(preview, built)
                 self.assertIn("urgent_base_pool's future", result["kept"][1])
                 self.assertEqual("photoAfterHeights" in result["info"], defer)
+
+    @mock.patch.object(earthd.staging, "ADAPTIVE", True)
+    @mock.patch.object(earthd.terraincache, "COMPACT_OUTPUT", True)
+    @mock.patch.object(earthd.Server, "base_kept", return_value=True)
+    def test_cached_first_photo_only_needs_a_preview_if_still_pending(self, kept):
+        for ready in (True, False):
+            with self.subTest(ready=ready):
+                host = Host()
+                host.s.mapdata = types.SimpleNamespace(cip=object())
+                photo = types.SimpleNamespace(done=lambda: ready, __name__="cached")
+                host.s.urgent_base_pool.submit = mock.Mock(return_value=photo)
+                calls = host.play("make_provisional", None)["log"]
+                kept.assert_called_with(host.s, host.anchor, 1024., -2048.)
+                self.assertIs(host.anchor.first_base[1], photo)
+                self.assertTrue(any("defer_ter=True" in v for v in calls))
+                previews = [i for i, v in enumerate(calls) if v.startswith("quick_early.submit")]
+                self.assertEqual(len(previews), int(not ready))
+                if not ready:
+                    self.assertGreater(previews[0], calls.index("photo process.result(None)"))
 
     def test_a_follow_block(self):
         self.same("follow")

@@ -510,7 +510,7 @@ RUN=$(.venv/bin/python -c 'import json; print(json.load(open("run.json"))["run"]
 
 ### Photo restore costs
 
-Under ADAPTIVE the server can keep a 1,024 or 2,048 px packed JPEG terrain texture as a separate DDS file. The live and retained DDS can share a filesystem inode. The original JPEG stays private so touching the record cannot make a displayed source newer than its packed texture. Check the staged DDS size and SHA-256 before publication, copy when a link fails and repaint on corruption. Other volumes or unsupported configurations can still use the compact record. Adaptive photo key version 2 can require one fresh render. Old entries expire under ordinary eviction.
+Under ADAPTIVE the server can keep a 1,024 or 2,048 px packed JPEG terrain texture as a separate DDS file. The live and retained DDS can share a filesystem inode. With REUSE enabled too, a paired JPEG can also share an inode. The server leaves the source timestamp alone so the game keeps using the newer DDS. Check the staged DDS size and SHA-256 before publication, copy when a link fails and repaint on corruption. Other volumes or unsupported configurations can still use the compact record. Adaptive photo key version 2 can require one fresh render. Old entries expire under ordinary eviction.
 
 On Linux, `tools/benchmark_cip_output.py CACHE --runs 7 --repeat` alternated compact and linked restores. All restored bytes matched. Median CPU for six Kansas textures fell from 106.9 to 22.6 ms and for four Manhattan textures from 60.2 to 15.6 ms. Payload writes fell from 33.55 and 22.37 MB respectively to zero. Filesystem metadata still costs writes. Retaining the ready DDS after the game files are gone cost about 9.8 MB extra across the six Kansas records. Measure on the actual game filesystem before enabling broadly.
 
@@ -914,10 +914,32 @@ Start with a dedicated, clean pre-generation cache on this machine. Run an offli
 
 * The default output is `bake/cip-forecourts.cipf`. Copy this file alongside the existing plans and elevation packs under the new cache's `bake/`. It contains indexed, losslessly compressed polygon coordinates and station IDs. Only ordinary fuel and charging site paint is included. No meshes, serialized Python objects, heights, bus yards or frontage are in this file. Only use trusted offline builds. The integrity checks do not authenticate a publisher.
 * `--local-reuse` additionally produces a **machine-local** `revisit/` directory. Use that directory directly at a new cache root or copy it there before launch. Leave existing revisit folders alone. Never distribute this directory on the CDN. It contains generated game files and platform-specific working data, including the engine's existing private draping inputs. The tool never interprets those inputs. On one volume the verified, immutable meshes can share files with the prebuild. A copy to another disk needs the full space. The tool reloads each exported record and compares every byte. Ordinary local cache eviction still applies.
-* Add `--local-photos` with `--local-reuse` to include completed local ground photos and their game textures. This optional step costs extra space. The exporter keeps the original key including paint, season and forecourts, both material bit planes from before JPEG encoding, and any canopy data. It skips expiring records and older photos without the material planes or a separate DDS. It checks the JPEG, DDS length, header and stored DDS digest, then compares every copied blob. The finished texture and the cache's private photo can share storage with the trusted prebuild. The displayed photo is still a private copy so its timestamp cannot trigger a game repack. Nothing from this step belongs in the regional data pack.
+* Add `--local-photos` with `--local-reuse` to include completed local ground photos and their game textures. This optional step costs extra space. The exporter keeps the original key including paint, season and forecourts, both material bit planes from before JPEG encoding, and any canopy data. It skips expiring records and older photos without the material planes or a separate DDS. It checks the JPEG, DDS length, header and stored DDS digest, then compares every copied blob. The finished texture and the cache's private photo can share storage with the trusted prebuild. The exporter also checks the JPEG digest when present. Only records with that digest qualify for sharing the displayed JPEG. Nothing from this step belongs in the regional data pack.
 * Use the same server version and inputs. Enable `BNGE_CIP_ADAPTIVE=1`, `BNGE_CIP_PLANS=1` and `BNGE_CIP_REUSE=1` with the existing local CIP pilot. Local content records retain their full original keys. A skin additionally requires the matching anchor, grade, seat and rendering inputs. The tool skips incomplete or expiring content, rejects mixed content variants per tile and does not copy stale-generation indexes. A missing tile or skin takes the usual build path.
 * Before drawing a new block, its terrain worker checks nearby forecourts against the same complete content key the road worker uses. The digest covers the tile ID, key and compressed data. Input size, ring counts, coordinates and location are bounded. Disabled gas stations, stale anchors, incompatible sources and corrupt records leave normal delivery in charge. A first build containing the paint does not mark itself for a second build. Other affected blocks still receive refreshes.
 * The local export saves repeated work for an area prepared in advance. A completely new location still pays to solve bridge chains, grade terrain and generate meshes. Include pre-generation and installation costs separately when deciding which regions to prepare. Nothing uploads or downloads these files automatically.
+
+### Fill road plan gaps outside the terrain box
+
+Inspect the WorldLab report for the completed drive. The JSON comparison includes two separate kinds of evidence for each drive.
+
+* `performance[].outside_cip` lists XYZ cells the server logged as outside its CIP archive. Counts include repeated mentions. A fallback can still supply these inputs. Inspect the archive coverage and restore the missing source cells from the pinned build before preparing plans again.
+* `performance[].plans.provisional_cells` lists distinct road plans that workers reported as incomplete. The planner reads beyond the road cell, so these keys can differ from the missing inputs. A later retry may have completed the work. Missing logs or traces cannot establish full coverage.
+
+To prepare extra plans, pass the same `--road-cell` arguments to `prepare_cip_region.py`, its optional `--ranges-only` pass and `build_cip_region.py`. Keep the original `--bbox` to preserve the anchor and the requested elevation grids. For example, the Lower Manhattan drive needed `--road-cell 14/4825/6159 --road-cell 14/4825/6160`. Duplicate cells count once. With `--require-complete`, a missing plan for either cell prevents publication of the local bundle. Only the completed, verified packs belong in an incremental update.
+
+### Check a route before installing local roads
+
+Record the first drive and the return in WorldLab with the same build, map snapshot and settings. Stop the prebuild server. Select the union of the roads delivered on both drives with this command.
+
+```sh
+.venv/bin/python tools/prepare_cip_roads.py "$PREBUILD" "$NEW_REGION" \
+  --local-reuse --local-photos --local-drive "$FIRST" --local-drive "$RETURN"
+```
+
+Each `--local-drive` points to a capture directory. The tool reads `messages.jsonl` and checks the geotile content IDs, the placement of each surface and its named mesh digests. Session names, anchor numbers and temporary slot paths can vary. Conflicting versions, unpaired deliveries and missing completed records stop the export before it writes local meshes. Repeat the offline preparation for missing tiles with the original inputs. Export to a new directory once the route is covered. The check covers deliveries in the captures. It cannot detect roads that never arrived or guarantee a cache hit after settings change.
+
+`local_content` counts the selected geotiles. `content` counts all complete geotiles available for the regional forecourt pack. The drive filter only limits private road files. All eligible local photos remain included with `--local-photos`. Use the output directly as a fresh cache root on the same volume to preserve shared files. Keep captures, private photo files and the entire `revisit/` directory off the CDN.
 
 ### Reproducing the pilot
 
@@ -975,6 +997,14 @@ Repeated the Lower Manhattan setup above on `dc39f47`, using the same control ca
 
 Installation of local roads wrote another 80.23 MB. Regional files were already on disk. At delivery of the last shared road, the candidate had written 386.57 and 206.32 MB against 724.07 and 216.60 MB. The return drive settled at 274.4 s and recorded one 2.1 s event loop delay during distant cover preparation. Other drives ran for about 285 s without settling. The candidate visits matched on all four final height and material grids, all four full photos and 58 common road surfaces. Offline source warnings, 45 of 504 ground edge samples over 0.75 m and some road clearance warnings remained on both candidate visits. Agreement measures repeatability, not survey accuracy.
 
+## Reusing source photos on a return drive
+
+With `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_REUSE=1`, completed JPEGs paired with verified DDS files can share storage between sessions and the revisit cache. The server checks the JPEG digest on the staged file before decoding and publishing it. A missing digest, disabled reuse or unavailable hard link keeps a private game copy. A mismatched digest causes a cache miss. RGB images skip a redundant conversion. Material classification still uses the decisions recorded before JPEG compression.
+
+Keep shared files immutable. Cache lookups leave source photo timestamps alone, so a frequently used photo can age out ahead of its pack. On a coarse clock or after clock skew, the server backdates a private copy if the DDS would otherwise be as old as the JPEG. Crossing a volume boundary also costs a copy. Unlinking a cache entry leaves live game files intact. An in-place external edit affects all links until the next validation.
+
+To compare CPU and write counters on identical data, run `python tools/benchmark_cip_output.py CACHE --photos --runs 8` on a WorldLab cache. This copies the inputs to a temporary directory, verifies RGB equivalence and checks the published bytes. It includes JPEG decode and publication. It excludes the DDS, other game files and filesystem metadata outside the process counters.
+
 ## Reusing finished terrain on a return drive
 
 With both `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_REUSE=1`, the server can publish the same terrain file again through a hard link. The existing block cache retains a reference when the game drops a slot. This works across server restarts on the same filesystem. It costs directory entries, reads for verification and space to retain recently used outputs. The block cache budget and pruning still apply. Turning off the block cache disables these links.
@@ -999,7 +1029,7 @@ python tools/cip_update.py apply regions/previous updates/previous-current.cipd 
 ```
 
 1. Keep the publisher's JSON output. Authorize its base manifest digest, target manifest digest and update SHA-256 through authenticated release metadata. Offer the full region if the base differs or the delta is larger. Authenticate the expected digest independently of the downloaded file.
-2. The update contains the new manifest, changed pack indexes and instructions for complete records in physical order. A record can be literal, a copy by base record number, or a copy with a replacement stamp and digest. Omitted records disappear. Only the fixed plan, elevation and optional road fact packs participate. Never distribute private revisit files.
+2. The update contains the new manifest, changed pack indexes and instructions for complete records in physical order. A record can be literal, a copy by base record number, or a copy with a replacement stamp and digest. Omitted records disappear. The allowed packs are plans, elevation, optional road facts and the optional forecourt and water files described below. Never distribute private revisit files.
 3. Apply into a new sibling directory with room for the changed packs. The installer checks the transfer, exact old manifest, every old pack, bounds, and every new pack's length and SHA-256. It publishes by directory rename only after success. Unchanged packs share immutable files where possible. By default, changed packs are assembled in full, even for a header-only change. Keep the old directory for rollback. Select the new region between sessions, with the same profile and freshness checks as a full install.
 4. This is offline tooling. It does not fetch updates, switch the running game or change the production CDN. The update format supports manifests and indexes up to 32 MiB, records up to 64 MiB and packs up to 4 GiB. Client-specific reader limits and data licences still apply.
 
@@ -1009,9 +1039,37 @@ An offline Manhattan build grew the elevation region from 808 to 845 grids. The 
 python tools/run_tests.py test_cip_update test_terrainlinks test_worldlab test_staging test_terrain_files test_blockcache test_sidewalk_collision
 ```
 
+### Reusing the manifest and indexes
+
+For small updates, the manifest and pack indexes can dwarf the new data. Publishers can opt into update format 2 after upgrading the installer.
+
+```sh
+python tools/cip_update.py build regions/previous regions/current updates/previous-current-v2.cipd --delta-metadata
+python tools/cip_update.py apply regions/previous updates/previous-current-v2.cipd regions/installed --compact --sha256 "$TRUSTED_UPDATE_SHA256"
+```
+
+The publisher looks for runs of at least 32 matching bytes in the corresponding old manifest or logical pack index. Each instruction gives a literal length, a source offset and a copy length, followed by any new literal bytes. References are restricted to the same verified metadata field. The installer checks bounds and forward progress, reconstructs each field to its exact size, checks the new manifest digest and verifies all resulting packs as usual. The old transfer format remains the default. The new installer reads both. The update version is independent of the region manifest version and of the local `--compact` layout.
+
+With four new Manhattan lane tables and 573 reused road facts, the transfer fell from 175,682 to 13,920 bytes for the same 222,184,457-byte logical region. Both compact installations matched byte for byte. This reduces network traffic. The client still verifies all files and writes the new manifest and changed local overlays.
+
+### Delivering forecourt and water changes
+
+When a new road build invalidates a forecourt key, an older outline cannot answer the first terrain request. The game may need a second base texture when the road arrives. Generate the public extras from a clean, completed, trusted road prebuild with the same source releases, server code and paint settings. Include the resulting directory in the normal region build.
+
+```sh
+python tools/prepare_cip_roads.py "$ROAD_PREBUILD" "$EXTRAS" --water
+python tools/build_cip_region.py "$RUN" "$RANGES" --output "$NEW_REGION" --release "$RELEASE" --extras "$EXTRAS"
+```
+
+For a profiled region, keep the generated `forecourts.json` beside the extras directory’s `bake` subdirectory. This preparation file binds the forecourt pack digest to the road build recorded on its contributing tiles. The region builder rejects a nonempty forecourt pack with a missing or mismatched stamp before publishing the local bundle. Re-export older extras from a matching prebuild. The stamp stays on the preparation machine. The player still checks each tile’s full content key.
+
+Omit `--water` if the prebuild lacks finished sea cells. The region builder includes only `bake/cip-forecourts.cipf` and, when present, `bake/cip-water.cipw` from the extras directory. It checks pack type, physical ranges and file bounds. The prebuild exporter checks individual records and consumers still require matching source keys. Never distribute a local reuse folder or use a player cache as an export source.
+
+A region built with extras uses manifest format 2. Update both publisher and installer before using these manifests. An older installer rejects the format. Use the same update commands for format 1, format 2 or a transition between them. Records in changed companion files can reuse unchanged bodies over the wire. Their readers require ordinary files, so compact installs also materialize changed companions and hard-link unchanged ones where possible. A target with no extras deliberately omits both files. Keep a full release available.
+
 ### Compact installs for repeat updates
 
-On a server with regional overlay support, append `--compact` to the apply command. The same authenticated delta works with both installation modes. Use full region builds on the publishing side.
+On a server with regional overlay support, append `--compact` to the apply command. The same authenticated delta works with both installation modes. The publisher can read either a complete full build or a compact installation for either input. It verifies each logical pack against the manifest and streams records directly from the overlay and backing file. This avoids writing a full intermediate region. Keep both inputs immutable during publication.
 
 ```sh
 python tools/cip_update.py apply regions/previous updates/previous-current.cipd regions/installed \
@@ -1038,6 +1096,52 @@ RANGES=$(.venv/bin/python -c 'import json; print(json.load(open("ranges.json"))[
 
 Inspect `missing` and `errors` in ranges.json separately from grid and plan coverage. Only ordinary persistent results from the requested cells can enter the second run. An empty cell can have no ranges. A cell relying on temporary data must still take the normal retry path. The exporter rejects conflicting results under the same key.
 
+### Keeping travel sign inputs in a clipped download
+
+The travel board worker reads a road cell and its eight neighbours. Its ordinary road specifications and grade separations can be prepared ahead of time. Placement still uses the live route memberships, boundaries and terrain. The regional pack adds no rendered signs or separate client cache. This pass is optional. First check how much the full run already contains.
+
+Use the populated preparation cache and the same releases as the full run. The separate process asks for plain road specifications and level ranges over the box plus one ring. The limit of 4,096 cells includes neighbours. Check both `missing_specs` and `missing` (ranges), along with `errors`. A missing input still takes the normal runtime path. Only clean results admitted by the existing road producers can be exported.
+
+```sh
+.venv/bin/python tools/prepare_cip_region.py --cache "$SEED" --archive "$ARCHIVE" \
+  --build 201352aeb0de6437 --map-release 2026-12-16.0 --release 0.0.13 \
+  --bbox "$BOX" --sign-inputs-only >signs.json
+SIGNS=$(.venv/bin/python -c 'import json; print(json.load(open("signs.json"))["run"])')
+.venv/bin/python tools/build_cip_region.py "$RUN" --output "$NEW_REGION" \
+  --release 0.0.13 --bbox "$BOX" --road-input-bbox "$BOX" --sign-input-run "$SIGNS" \
+  --ground-filter 1 --elevation-zoom 14 --elevation-zoom 15 --elevation-zoom 16 --require-complete
+```
+
+Use `--sign-input-run` only for a clipped export. The limit for this run is one cell beyond `--road-input-bbox`, including corners. Choose that box to include the road cells served along the drive. Other facts retain their original bounds. The option accepts only specifications and ranges at the road zoom from a matching preparation profile. It contributes no plans or elevation tiles. The manifest records `input_bounds.sign_neighbour_rings`. Plan and grid coverage checks remain independent of sign input coverage.
+
+For an unclipped export, supply the sign run as an ordinary additional run if needed. The exporter keeps one copy of identical records and rejects conflicts. In a four-cell Lower Manhattan pilot, the full run already included all 32 sign inputs. Clipping road facts to the four cells retained eight. Restoring the other 24 increased the fact pack from 233,776 to 364,594 bytes. The incremental update with `--delta-metadata` was 134,888 bytes. The compact installer linked both unchanged packs and wrote a 135,444-byte facts overlay plus the manifest. These sizes depend on the preparation profile and input coverage.
+
+### Preparing provisional lane counts
+
+In a separate offline pass, compute both the ordinary and ramp lane counts used by the provisional terrain worker. Use the same pinned releases, road coverage and populated preparation cache as the other passes. Add the resulting directory to the regional export. Include any extra `--road-cell` arguments on all passes.
+
+```sh
+.venv/bin/python tools/prepare_cip_region.py --cache "$SEED" --archive "$ARCHIVE" \
+  --build 201352aeb0de6437 --map-release 2026-12-16.0 --release 0.0.13 \
+  --bbox "$BOX" --lane-flow-only >flow.json
+FLOW=$(.venv/bin/python -c 'import json; print(json.load(open("flow.json"))["run"])')
+.venv/bin/python tools/build_cip_region.py "$RUN" "$RANGES" "$FLOW" --output "$NEW_REGION" \
+  --release 0.0.13 --bbox "$BOX" --ground-filter 1 \
+  --elevation-zoom 14 --elevation-zoom 15 --elevation-zoom 16 --require-complete
+```
+
+Inspect `missing`, `errors` and `facts` in flow.json. A first pass can populate source headers. Retry missing cells in a fresh process after those inputs are available. Optional counts require a clean road layer, three complete rings of neighbouring cells and the context for any additional lane sections. The pass rejects unpinned road files. If a surrounding cell needs a corrected road layer, an operator can explicitly pin the SHA-256 of the verified public source file with `--lane-repair Z/X/Y=SHA256`. A matching file must also be present locally at use time. The centre cell must come from the CIP build. Never pin private data. The table contains the pin, no file contents.
+
+With `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_PLANS=1`, the provisional worker checks source stamps already available on disk, the build, join and rule versions, feature order and any pinned hashes. A missing or different input, short read, old pack or disabled cell cache leaves the live solver in place. A cold start may lack the source headers. The worker does not fetch neighbours to validate a table. It uses the matching counts only on the current decoded layer. Road classification, flattening and final grading still use the normal code.
+
+For the four Manhattan cells around spawn, 10,433 features took 10,813 bytes including dependency lists and checksums. Each feature uses one byte for the two lane counts. The four records occupied 987 bytes in a standalone compressed pack. Preparation took about 15 seconds with populated inputs. Both sets of counts matched direct solves for every feature.
+
+In six alternating worker runs on those four cells, median CPU time for reading the layers and obtaining both sets of counts fell from 2.69 to 1.37 seconds. Median elapsed time fell from 2.44 to 1.40 seconds. For three Kansas cells with 44 features the CPU difference was small, 1.24 vs 1.18 seconds. All six outputs on each route matched. These measurements use local inputs and exclude full scene generation. In two Manhattan WorldLab returns the first block's road stage fell from 8.07 and 7.59 seconds to 1.48 and 2.08 seconds, while total CPU rose from 1,002 to 1,162 seconds. Whole-drive costs include signs, distant scenery and variable settling time. Treat these tables as an optional pilot.
+
+```sh
+.venv/bin/python tools/run_tests.py test_cipflow test_cip_update test_cipplans test_l0roads test_worldlab
+```
+
 ## Road plans outside the driving path
 
 With both `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_PLANS=1`, the speculative plan queue uses the two-kilometre radius around the car. The native planner still collects the physics block footprints along the predicted path, followed by the surrounding square. The server keeps every path cell, every listed bridge priority and every surrounding cell whose nearest edge or corner reaches the radius, using the same local latitude and longitude scales as the square. LiDAR prefetch still gets the original list. Direct requests, source validation, rendering distances and cache formats are unchanged.
@@ -1045,3 +1149,35 @@ With both `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_PLANS=1`, the speculative plan que
 In Lower Manhattan a corner of the square reached 14/4825/6158. The recorded drive never needed a road plan there. Preparing it in the background cost 59.29 CPU seconds on the first visit and 49.99 on return. It was provisional both times. With the radius check the two drives skipped that work, and all 16 LiDAR cells still loaded. Steering toward the cell can bring it back into the queue. This change cannot make a missing source complete. A sudden turn toward a corner can leave less preparation time.
 
 To check a new route, compare WorldLab job traces for completed plan events, provisional source warnings, the first road and terrain times, and the number of delivered tiles. A shorter queue alone does not establish equivalent coverage. Compare final terrain heights, material indices, photos and shared road surfaces as well.
+
+## Cached photos on the first terrain block
+
+With `BNGE_CIP_ADAPTIVE=1`, a low-speed CIP start in detail mode checks whether the local store has the first block’s full photo. The photo job still verifies its inputs and runs alongside the provisional height worker. A hit gives it until the heights arrive before scheduling a stand-in. A pending photo still gets a preview with the usual bounded wait. A cold start keeps its early preview, including when `BNGE_CIP_DEFER_PHOTO=1` delays painting the full photo.
+
+With `BNGE_CIP_OUTPUT=1` as well, the worker can send back up to 3 MiB of height and layer arrays for an eligible first block. A ready photo classifies the samples before the first terrain write. If a ground stand-in or cutbank needs the file sooner, the server publishes it first. The preview, graded terrain and live refresh paths keep their existing material and snow rules. No new persistent file or CDN format is needed.
+
+For a repeat test, compare the `anchor_ready` terrain, masks and ground photo by digest as well as the later graded blocks. Compare process writes before motion and while driving separately. The first block can save a preview JPEG and its packed DDS even when later speculation varies enough to obscure that change in a whole-drive total.
+
+### Retry delay for distant scenery
+
+When a distant bridge or building tile fails because no elevation source could provide its data, the small machine's road worker can spend most of the next minute rebuilding the same tile. With `BNGE_CIP_ADAPTIVE=1`, the server waits 1, 2, 4 and 8 seconds, then up to 10 seconds between attempts after repeated `DemUnavailable` errors. The tracker keeps the tile pending. The key includes the anchor, scenery type, coordinates and elevation zoom. Success clears the delay. A new failure more than 30 seconds after the previous deadline starts at one second again. The table holds at most 256 entries.
+
+The delay applies only to distant scenery. It leaves ordinary missing cells, near roads, collisions and terrain requests alone. A missing source can still leave a gap in the background until it recovers. The next retry may lag that recovery by up to 10 seconds, plus any queue time. No placeholder elevation enters the cache.
+
+### Checking repeat drives in WorldLab
+
+For a restart with the same game profile path, use [`--repeat-profile`](WORLDLAB.md#testing-repeat-visits) on the first and subsequent captures. Changing the profile path changes the terrain cache keys. The default WorldLab capture still starts under a random path.
+
+With `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_REUSE=1`, recent terrain files can use two alternate buckets if their first choice is occupied. Two 1024-square files would exceed one bucket's 4 MiB limit. The pool still has 32 buckets and uses the same block cache budget. A hit checks the linked file before publishing it. Photo and snow revisions use the complete corrected terrain bytes and encoded mask bytes for reuse. A change to the heights or material listing prevents a match even when the photo is the same.
+
+Use `python tools/worldlab check CAPTURE --only log` on each visit. WorldLab reports disk reserve cutbacks and long road waits separately from the common warnings. It counts the road tracker's warning once even when the server also prints several stack dumps. Ordinary cache eviction at the size cap can occur without a reserve warning.
+
+If the disk crosses the reserve, the cache can evict source files that an offline replay cannot download again. Keep that run as a low-space test. For the usual comparison, free space elsewhere, restore the same input set and restart the series from the first visit. Include room for WorldLab's own capture files on the same drive.
+
+For render comparisons, use `render --require-visible` with a camera at the actual route endpoint. Check the terrain alone as well as the whole scene. A pass verifies that the camera saw geometry. Compare the shared terrain samples, material indices and road surfaces separately.
+
+### Limiting startup writes on repeat visits
+
+The server normally merges three or more idle revisit packs below 8 MiB. That can copy tens of megabytes before a car moves, even when all the records are current. With `BNGE_CIP_ADAPTIVE=1`, the startup prune first applies the usual size limit and saved-area protection. It then considers leaving up to 16 of the largest small packs in place, starting at 256 KiB including their indexes. A pack qualifies when all its entries survive, each key occurs once in that pack and none of its keys overlap a pack outside the merge. Older copies in other merge candidates still drop out.
+
+Keeping more files costs directory lookups and up to two open handles per retained pack per reader. At 64 packs in the directory the usual merge runs. When copying out repeated entries from a single pack, adaptive mode takes the newest readable copy that passes the stored length and CRC checks. The disk reserve, record format and on-read checks are unchanged.

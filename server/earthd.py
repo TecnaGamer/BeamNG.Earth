@@ -1597,7 +1597,12 @@ def _provisional_pool(s):
 
 
 def _provisional_heights(pool, s, anchor, cx, cy, q, names, **options):
-    return pool.submit(blockworker.build, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
+    job = blockworker.build
+    if (staging.ADAPTIVE and plancachemod.CIP_PLANS
+            and getattr(getattr(s, "mapdata", None), "cip", None) is not None):
+        import cipflow
+        job = cipflow.build
+    return pool.submit(job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
                        s.layout.block, s.out_dir, names[0], names[1], provisional=True, **options).result()
 
 
@@ -3608,6 +3613,15 @@ class Server:
                                    for n in [os.path.basename(got[0])] + list(got[4].values())):
             return got
         _lh, _mph, _buried, lamps, _country, gzoom = self.geo_rules(gx, gy, z)
+        retry = None
+        if staging.ADAPTIVE:
+            # A failed background tile stays pending in the tracker. Don't put
+            # another expensive build on the shared road pool on every pose.
+            key = owner, kind, gx, gy, gzoom
+            with _FAR_GEO_LOCK:
+                retry = self.__dict__.setdefault("_far_geo_retry", {})
+                if time.monotonic() < retry.get(key, (0., 0.))[0]:
+                    return None
         t0 = time.perf_counter()
         # (the small tier's road processes (smallorder.py): after the road tiles, dropped at a teleport; else as ever)
         far = getattr(self.far_bld_pool, "submit_far", None)
@@ -3616,6 +3630,14 @@ class Server:
             got = submit(blockworker.far_geo, kind, gx, gy, gzoom, self.out_dir, self.vfs_dir, lamps).result()
         except concurrent.futures.CancelledError:
             return None                 # (a teleport dropped it queued: asked for again on a later pose if wanted)
+        except demmod.DemUnavailable:
+            if retry is not None:
+                with _FAR_GEO_LOCK:
+                    _delay_missing_dem(retry, key, time.monotonic())
+            raise
+        if retry is not None and got is not None:
+            with _FAR_GEO_LOCK:
+                retry.pop(key, None)
         dt = time.perf_counter() - t0
         st = self.__dict__.setdefault("_far_geo_time", {})      # kind -> [n, s] (far_geo_summary)
         e = st.setdefault(kind, [0, 0.0])
@@ -6049,16 +6071,19 @@ class Server:
         base = None
         detail = self.near_visual == "detail"
         pool = _provisional_pool(self)
-        defer_photo = False
+        defer_photo = warm = False
         if native.provisional_photo(detail, detail and self.imagery is not None, None):
             # On a cold CIP start the detailed photo and the provisional worker
             # both decode and join the same city roads. Let the worker publish
             # its joins before starting the full photo. The preview still runs
             # beside the heights. Warm photos keep their original head start.
-            defer_photo = (staging.DEFER_PHOTO and pool is not None and PROVISIONAL_ELSEWHERE
-                           and getattr(getattr(self, "mapdata", None), "cip", None) is not None
-                           and getattr(self, "speed", 0.) < QUICK_SYNC_MAX_V
-                           and not Server.base_kept(self, anchor, x, y))
+            if (pool is not None and PROVISIONAL_ELSEWHERE
+                    and getattr(getattr(self, "mapdata", None), "cip", None) is not None
+                    and getattr(self, "speed", 0.) < QUICK_SYNC_MAX_V
+                    and (staging.DEFER_PHOTO or staging.ADAPTIVE)):
+                kept = Server.base_kept(self, anchor, x, y)
+                defer_photo = staging.DEFER_PHOTO and not kept
+                warm = staging.ADAPTIVE and kept
             if not defer_photo:
                 base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
                 anchor.first_base = ((x, y), base)
@@ -6069,14 +6094,22 @@ class Server:
                                                  ground_at=ground_at, ground=True)
             _provisional_log("provisional block %s in %.2f s (%s)", key, time.perf_counter() - t0, info)
             return info
-        if defer_photo or (base is not None and native.provisional_photo(
+        if defer_photo or (not warm and base is not None and native.provisional_photo(
                 True, True, (getattr(self, "speed", 0.), QUICK_SYNC_MAX_V))):
             self.quick_futs[key] = self.quick_early.submit(
                 self._quick_once, anchor, x, y, lambda: self.write_quick_base(anchor, cx, cy, first_photo=True)
                 if defer_photo else self.write_quick_base(anchor, cx, cy))
         sent = time.time()
         with self.writing_block(key) as names:
-            info = _provisional_heights(pool, self, anchor, x, y, q, names, ground_at=tuple(ground_at))
+            # A cached photo usually wins the race against provisional heights. Let
+            # that photo classify the pending .ter before its first publication.
+            options = {"defer_ter": True} if warm and terraincache.COMPACT_OUTPUT else {}
+            info = _provisional_heights(pool, self, anchor, x, y, q, names, ground_at=tuple(ground_at), **options)
+            if warm and not base.done():
+                # A hit is only a hint. Keep the bounded preview wait if validation
+                # or replacement of the cached photo is still in progress.
+                self.quick_futs[key] = self.quick_early.submit(
+                    self._quick_once, anchor, x, y, lambda: self.write_quick_base(anchor, cx, cy))
             if defer_photo:
                 base = self.urgent_base_pool.submit(self._base_photo, anchor, x, y, None, True, True)
                 anchor.first_base = ((x, y), base)
@@ -6760,20 +6793,18 @@ class Server:
                 return None
             name = self.base_name((anchor.id, cx, cy), rev)
             path = os.path.join(self.out_dir, name)
-            ph = blobs["photo"]
-            data = ph.read() if isinstance(ph, revisitmod.Side) else ph
-            with Image.open(io.BytesIO(data)) as im:
-                rgb = np.asarray(im.convert("RGB"), np.uint8)
-            if rgb.shape[:2] != (self.base_px, self.base_px):
-                return None
-            revisitmod.place(data, path)            # (a copy: a link's time would move at the next load, _base_keep)
+            with terraincache.restore_photo(blobs["photo"], blobs.get("photo.sha256"), path) as data:
+                with Image.open(io.BytesIO(data)) as im:
+                    rgb = np.asarray(im if im.mode == "RGB" else im.convert("RGB"), np.uint8)
+                if rgb.shape[:2] != (self.base_px, self.base_px):
+                    raise ValueError("wrong terrain photo dimensions")
             canopy = CanopyLater.of(rgb, blobs)
             if "base.dds" in blobs:         # (after the photo: the cache entry must be the newer file; its own copy)
                 b = blobs["base.dds"]
                 os.makedirs(terraincache.cache_dir(self.user_dir), exist_ok=True)
                 Server._record_pack(self, name)
                 if "dds.sha256" in blobs and isinstance(b, revisitmod.Side):
-                    terraincache.restore_side(b, blobs["dds.sha256"], self._base_pack_path(name), path, self.base_px)
+                    terraincache.restore_side(b, blobs["dds.sha256"], self._base_pack_path(name), path, self.base_px, data)
                 else:
                     revisitmod.place(b.read() if isinstance(b, revisitmod.Side) else b, self._base_pack_path(name))
         except Exception as e:          # (painted again rather than no photo)
@@ -6817,7 +6848,7 @@ class Server:
             n = rgb.shape[0] * rgb.shape[1]
             diff = np.unpackbits(np.frombuffer(zlib.decompress(m), np.uint8))[:n]
             with Image.open(io.BytesIO(j)) as im:
-                c = np.asarray(im.convert("RGB"), np.uint8)
+                c = np.asarray(im if im.mode == "RGB" else im.convert("RGB"), np.uint8)
             if c.shape != rgb.shape or diff.size != n:
                 return None
             return np.where(diff.reshape(rgb.shape[:2])[..., None].astype(bool), c, rgb)
@@ -6834,17 +6865,18 @@ class Server:
         size = self.layout.block * heightmap.SQUARE
         if not self._photo_data_cached(anchor, cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M, size):
             return
-        # Keep the photo private. Cache hits touch side files, and a newer
+        # Only the packed texture can safely get a newer timestamp. A touched
         # source photo would trigger a main-thread repack (7.9 s, 2026-12-15).
-        # Only the already packed texture can safely get a newer timestamp.
         blobs = {}
         try:
             with open(os.path.join(self.out_dir, name), "rb") as f:
                 blobs["photo"] = f.read()
             if not terraincache.NO_PACK:
                 pack = self._base_pack_path(name)
-                if not (staging.ADAPTIVE and rgb is not None and terraincache.PHOTO_EXT == ".jpg"
+                if (staging.ADAPTIVE and rgb is not None and terraincache.PHOTO_EXT == ".jpg"
                         and terraincache.keep_side(blobs, pack, self.base_px, self.cache_dir)):
+                    terraincache.keep_photo(blobs, os.path.join(self.out_dir, name))
+                else:
                     with open(pack, "rb") as f:
                         terraincache.keep_pack(blobs, f.read(), self.base_px)
         except OSError:             # (gone with its block meanwhile, or held by another program: not kept)
@@ -7007,7 +7039,7 @@ class Server:
             else:
                 base.add_done_callback(skip)
             base_wait = 0.0                 # (waited for already: the rest below at once)
-        if "_terrain" in info and (base is None or ground):
+        if "_terrain" in info and base is None:
             surfacemod.finish_terrain(self.out_dir, info)
         if base is not None:
             t1 = time.perf_counter()
@@ -7036,6 +7068,8 @@ class Server:
                 # (a teleport's first block, no imagery stand-in (its imagery not on disk, or the early one late): the
                 # stand-in from its own ground layers, l0roads.py; the car is placed now and the photo comes as
                 # block_base)
+                if "_terrain" in info:
+                    surfacemod.finish_terrain(self.out_dir, info)
                 quick = self.write_ground_base(anchor, cx, cy, info)
                 info["stages"]["baseGround"] = time.perf_counter() - t1
             if not base.done() and not quick and early is None and getattr(self, "speed", 0.0) < QUICK_SYNC_MAX_V \
@@ -10737,7 +10771,15 @@ def _far_dem_failed(conn, aid, ck, now):
     this connection's far builds. Never cache a failed height or hold the near terrain."""
     if getattr(conn, "_dem_retry_anchor", None) != aid:
         conn._dem_retry_anchor, conn._dem_retry = aid, {}
-    retry = conn._dem_retry
+    _delay_missing_dem(conn._dem_retry, ck, now)
+
+
+# Far scenery trackers run on different threads. The lock covers just the
+# retry table, never a DEM request, queue wait or publication.
+_FAR_GEO_LOCK = threading.Lock()
+
+
+def _delay_missing_dem(retry, ck, now):
     until, delay = retry.pop(ck, (now, 0.))
     delay = min(10., 2 * delay) if delay and now - until < 30. else 1.
     if len(retry) >= 256:

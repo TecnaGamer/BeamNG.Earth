@@ -14,6 +14,7 @@ and origin rebases) and keeps everything in one folder, a "capture":
   jobtrace/        the server's job trace (BNGE_JOBTRACE; tools/jobtrace_report.py reads it too)
   server.log
 """
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -519,6 +520,9 @@ def check_extra(extra):
             raise SystemExit(f"--extra {t}: {', '.join(OWN_OPTIONS)} are worldlab's own (--cache names the cache)")
 
 
+SETTLE_AFTER_DRIVE = 120.0
+
+
 class Player:
     """The mod's side of one session."""
 
@@ -716,6 +720,7 @@ class Player:
         loaded, quiet_s = session_tool().loaded, session_tool().QUIET_S
         a, end, last = self.a, time.monotonic() + self.a.timeout, 0.0
         drive0, vx, vy = None, 0.0, 0.0
+        stopped = False
         while time.monotonic() < end:
             now = time.monotonic()
             quiet = now - self.rec.last_file >= quiet_s
@@ -731,9 +736,10 @@ class Player:
                     h = math.radians(a.heading)
                     vx, vy = a.speed * math.sin(h), a.speed * math.cos(h)
             elif now - drive0 >= a.drive_s:
-                if vx or vy:
+                if not stopped:
+                    stopped = True
                     vx = vy = 0.0
-                    end = min(end, now + 120)
+                    end = min(end, now + getattr(a, "settle_after_drive", SETTLE_AFTER_DRIVE))
                 if quiet and loaded(self.progress):
                     return True
             if now - last >= POSE_S:
@@ -792,6 +798,26 @@ def chosen(a):
     return out
 
 
+@contextlib.contextmanager
+def capture_user(cache, repeat):
+    """Keep the profile path in the block keys stable across restarts, never the files."""
+    if repeat:
+        identity = os.fsencode(os.path.normcase(os.path.realpath(cache)))
+        tag = hashlib.sha256(identity).hexdigest()[:24]
+        user = os.path.join(tempfile.gettempdir(), "worldlab-user-" + tag)
+        try:
+            os.mkdir(user, 0o700)
+        except FileExistsError:
+            raise SystemExit("--repeat-profile: temporary folder already exists (another capture or interrupted "
+                             f"run). Refusing to reuse it: {user}") from None
+    else:
+        user = tempfile.mkdtemp(prefix="worldlab-user-")
+    try:
+        yield user
+    finally:
+        shutil.rmtree(user, ignore_errors=True)
+
+
 def capture(a):
     """Run one capture (a: the CLI's arguments) and return its meta."""
     a.out, a.cache = os.path.abspath(os.path.expanduser(a.out)), os.path.abspath(os.path.expanduser(a.cache))
@@ -809,14 +835,14 @@ def capture(a):
     env.update(getattr(a, "own_env", None) or {})           # (pack.py's)
     given = env_given(a)
     env.update(given)
-    user = tempfile.mkdtemp(prefix="worldlab-user-")
-    try:
-        settings.write(user)
-        env, ids, release, why = server_env(a.server_dir, user, env, ["--cache-dir", a.cache]
-                                            + (["--offline"] if a.offline else []) + a.extra)
-    except BaseException:
-        shutil.rmtree(user, ignore_errors=True)
-        raise
+    with capture_user(a.cache, getattr(a, "repeat_profile", False)) as user:
+        return _record(a, settings, env, given, user)
+
+
+def _record(a, settings, env, given, user):
+    settings.write(user)
+    env, ids, release, why = server_env(a.server_dir, user, env, ["--cache-dir", a.cache]
+                                        + (["--offline"] if a.offline else []) + a.extra)
     meta = {"format": FORMAT, "lat": a.lat, "lon": a.lon, "settings": settings.given, "quick": a.quick, "small": a.small,
             "graphics": {k: v for k, v in settings.after_hello()[-1].items() if k != "type"}, "experimental": ids,
             "switches": switches_of(env), "map_release": release, "map_release_why": why,
@@ -824,6 +850,10 @@ def capture(a):
             "extra": options_without_secrets(a.extra), "drive": {"heading": a.heading, "speed": a.speed, "seconds": a.drive_s},
             "server": git_state(a.server_dir), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "cpus": os.cpu_count(), "offline": a.offline, "settled": False}
+    if a.drive_s:
+        meta["settle_after_drive_s"] = getattr(a, "settle_after_drive", SETTLE_AFTER_DRIVE)
+    if getattr(a, "repeat_profile", False):
+        meta["repeat_profile"] = True
     write_meta(a.out, meta)
     for p in (os.path.join(a.server_dir, "tests"), a.server_dir):
         if p not in sys.path:
@@ -866,7 +896,6 @@ def capture(a):
         if rec:
             rec.close()
         log.close()
-        shutil.rmtree(user, ignore_errors=True)
         write_meta(a.out, meta)
     return meta
 

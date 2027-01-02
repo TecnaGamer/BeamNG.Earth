@@ -54,6 +54,8 @@ class ForecourtTest(unittest.TestCase):
         self.store()
         report = prepare_cip_roads.prepare(self.src, self.out, False)
         self.assertEqual(report["forecourts"], 1)
+        stamp = json.loads((self.out / "forecourts.json").read_text())
+        self.assertEqual(stamp, dict(code=revisit.code_key(), sha256=report["sha256"]))
         self.assertFalse((self.out / "revisit").exists())
         self.assertEqual(self.nearby(self.key), self.pads)
         self.assertEqual(self.nearby("4" * 40), [])
@@ -73,6 +75,76 @@ class ForecourtTest(unittest.TestCase):
         self.assertEqual((blobs, extra), (self.files, self.extra))
         self.assertIsInstance(blobs[self.mesh], roadassets.Asset)
         self.assertEqual(self.nearby(self.key), self.pads)
+
+    def drive(self, *, surface=True, content="h", mesh=b"tile", anchor=7, position=1):
+        folder = self.root / f"drive{anchor}"
+        folder.mkdir(exist_ok=True)
+        name = f"/temp/session/rs_{anchor}_{self.tile}"
+        road = dict(type="roads_tile", key=self.tile, h=content)
+        data = dict(anchorId=anchor, key=self.tile, road=dict(shape=name + "_road.cdae", pos=[position]))
+        skin = dict(type="roads_skin", key=self.tile, anchorId=anchor, path=name + ".json", data=data)
+        messages = [dict(d="in", m=dict(type="roads_tile", key="s0_0")), dict(d="in", m=road)]
+        if surface:
+            files = {name + "_road.cdae": hashlib.sha256(mesh).hexdigest() + ".cdae",
+                     "/temp/session/slot_00001.cdae": "unused"}
+            messages.append(dict(d="in", m=skin, f=files))
+        (folder / "messages.jsonl").write_text("".join(json.dumps(m) + "\n" for m in messages))
+        return folder
+
+    def seed_skin(self, key="4", mesh=b"tile"):
+        name = f"rs_@A@_{self.tile}"
+        data = dict(anchorId=0, key=self.tile, road=dict(shape=f"@V@/{name}_road.cdae", pos=[1]))
+        files = {name + ".json": json.dumps(data).encode(), name + "_road.cdae": mesh}
+        self.assertTrue(revisit.store(self.src, "rskin", key * 40, files, {"h": "abc"}))
+
+    def test_drive_selects_matching_surfaces_without_session_names_or_slots(self):
+        self.store()
+        self.seed_skin()
+        self.seed_skin("5", b"different")
+        report = prepare_cip_roads.prepare(self.src, self.out, True,
+                                           drives=[self.drive(), self.drive(anchor=11)])
+        self.assertEqual((report["local_content"], report["skins"]), (1, 1))
+        self.assertTrue(revisit.has(self.out, "rskin", "4" * 40))
+        self.assertFalse(revisit.has(self.out, "rskin", "5" * 40))
+        self.assertEqual(self.nearby(self.key), self.pads)
+
+    def test_drive_rejects_partial_or_mixed_inputs(self):
+        with self.assertRaisesRegex(ValueError, "local reuse"):
+            prepare_cip_roads.prepare(self.src, self.out, False, drives=[self.drive()])
+        with self.assertRaisesRegex(ValueError, "unpaired"):
+            prepare_cip_roads.drive_roads([self.drive(surface=False)])
+        with self.assertRaisesRegex(ValueError, "mixed"):
+            prepare_cip_roads.drive_roads([self.drive(), self.drive(anchor=2, content="other")])
+        with self.assertRaisesRegex(ValueError, "missing 1 complete"):
+            prepare_cip_roads.prepare(self.src, self.out, True, drives=[self.drive()])
+        self.store()
+        with self.assertRaisesRegex(ValueError, "changed road"):
+            prepare_cip_roads.prepare(self.src, self.out, True, drives=[self.drive(content="other")])
+
+    def test_drive_rejects_missing_mesh_before_copying(self):
+        self.store()
+        self.seed_skin()
+        capture = self.drive()
+        path = capture / "messages.jsonl"
+        messages = list(map(json.loads, path.read_text().splitlines()))
+        messages[-1]["f"] = {}
+        path.write_text("\n".join(map(json.dumps, messages)))
+        with self.assertRaisesRegex(ValueError, "missing skin mesh"):
+            prepare_cip_roads.prepare(self.src, self.out, True, drives=[capture])
+        with self.assertRaisesRegex(ValueError, "matching road skins"):
+            prepare_cip_roads.prepare(self.src, self.out, True, drives=[self.drive(position=2)])
+        self.assertFalse((self.out / "revisit").exists())
+
+    def test_incompatible_drive_leaves_no_partial_export(self):
+        self.store()
+        self.seed_skin()
+        for options in ({"position": 2}, {"mesh": b"edited"}):
+            dest = self.root / "export"
+            args = ["prepare_cip_roads", str(self.src), str(dest), "--local-reuse",
+                    "--local-drive", str(self.drive(**options))]
+            with patch.object(sys, "argv", args), self.assertRaisesRegex(ValueError, "matching road skins"):
+                prepare_cip_roads.main()
+            self.assertFalse(dest.exists())
 
     @staticmethod
     def photo():
@@ -102,6 +174,15 @@ class ForecourtTest(unittest.TestCase):
         self.assertIsNone(revisit.load(self.out, "basephoto", "4" * 40))
         self.assertIsNone(revisit.load(self.out, "basephoto", "5" * 40))
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_local_texture_rejects_changed_jpeg(self):
+        parts = self.photo()
+        parts["photo.sha256"] = hashlib.sha256(parts["photo"]).digest()
+        parts["photo"] += b"modified"
+        self.assertTrue(revisit.store(self.src, "basephoto", self.key, parts))
+        with self.assertRaisesRegex(ValueError, "changed base JPEG"):
+            prepare_cip_roads.local_photos(self.src, self.out)
+        self.assertFalse(revisit.has(self.out, "basephoto", self.key))
 
     def test_local_texture_rejects_changed_dds(self):
         parts = self.photo()

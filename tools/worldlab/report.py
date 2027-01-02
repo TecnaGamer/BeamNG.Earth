@@ -139,6 +139,24 @@ def _named(m, files, data=None):
             sorted(v or "" for v in files.values() if not str(v).endswith(".json"))]
 
 
+def _motion_samples(samples, drive):
+    start, seconds = drive.get("started_s"), drive.get("seconds")
+    if samples and start is not None and seconds:
+        end = start + seconds
+        a, b = (min(samples, key=lambda s: abs(s["t"] - t)) for t in (start, end))
+        if abs(a["t"] - start) <= 1.5 and abs(b["t"] - end) <= 1.5 and a["t"] < b["t"]:
+            return a, b
+
+
+def _motion_cpu(usage, drive):
+    # CPU is sampled even on systems without /proc/PID/io.
+    pair = _motion_samples([s for s in usage if "cpu_s" in s], drive)
+    if pair:
+        a, b = pair
+        if b["cpu_s"] >= a["cpu_s"]:
+            return dict(from_s=a["t"], to_s=b["t"], cpu_s=_r(b["cpu_s"] - a["cpu_s"]))
+
+
 def write_counts(usage, drive):
     """Cumulative Linux counters and approximate deltas over the actual motion
     interval. A missing boundary sample or backwards counter is not a zero."""
@@ -148,45 +166,57 @@ def write_counts(usage, drive):
         return {}
     last = valid[-1]
     stats = {"time_s": last["t"], **{k: last[k] for k in keys}}
-    start, seconds = drive.get("started_s"), drive.get("seconds")
-    if start is not None and seconds:
-        end = start + seconds
-        a, b = (min(valid, key=lambda s: abs(s["t"] - t)) for t in (start, end))
-        if (abs(a["t"] - start) <= 1.5 and abs(b["t"] - end) <= 1.5 and a["t"] < b["t"]
-                and all(b[k] >= a[k] for k in keys)):
+    pair = _motion_samples(valid, drive)
+    if pair:
+        a, b = pair
+        if all(b[k] >= a[k] for k in keys):
             stats["drive"] = {"from_s": a["t"], "to_s": b["t"], **{k: b[k] - a[k] for k in keys}}
             if "cpu_s" in a and "cpu_s" in b and b["cpu_s"] >= a["cpu_s"]:
                 stats["drive"]["cpu_s"] = _r(b["cpu_s"] - a["cpu_s"])
     return stats
 
 
-def missing_elevation(path):
-    """Distinct XYZs needed to repair a test fixture. Counts are log
-    mentions, including retries, not counts of failed network requests."""
+def _coverage_gaps(path):
+    """Logged misses can include retries. An archive miss may have a working fallback."""
     pattern = re.compile(r"(?:DemUnavailable.*?DEM tile |offline elevation input )(\d{1,2})/(\d{1,8})/(\d{1,8})(?=:|$)")
+    outside = re.compile(r"cip 14/\d+/\d+: Unavailable: (14)/(\d{1,5})/(\d{1,5}): outside the build's coverage")
     missing = collections.Counter()
+    uncovered = collections.Counter()
     try:
         with open(os.path.join(path, "server.log"), encoding="utf-8", errors="replace") as f:
             for line in f:
-                match = pattern.search(line)
+                if "outside the build's coverage" in line:
+                    match, counts = outside.search(line), uncovered
+                else:
+                    match, counts = pattern.search(line), missing
                 if match:
                     z, x, y = map(int, match.groups())
                     if z <= 24 and max(x, y) < (1 << z):
-                        missing[f"{z}/{x}/{y}"] += 1
+                        counts[f"{z}/{x}/{y}"] += 1
     except OSError:
         pass
-    return dict(missing.most_common())
+    return dict(missing.most_common()), dict(uncovered.most_common())
+
+
+def missing_elevation(path):
+    return _coverage_gaps(path)[0]
 
 
 def server(cap):
     """The server's side: CPU, memory, its jobs by kind, waits and downloads (usage.jsonl, jobtrace/)."""
     out = {}
-    missing = missing_elevation(cap.path)
+    missing, uncovered = _coverage_gaps(cap.path)
+    if uncovered:
+        out["outside_cip"] = uncovered
     if missing:
         out["missing_elevation"] = missing
     usage = _lines(os.path.join(cap.path, "usage.jsonl"))
     if usage:
-        writes = write_counts(usage, cap.meta.get("drive", {}))
+        drive = cap.meta.get("drive", {})
+        motion = _motion_cpu(usage, drive)
+        if motion:
+            out["motion"] = motion
+        writes = write_counts(usage, drive)
         if writes:
             out["writes"] = writes
         out["cpu_s"] = usage[-1]["cpu_s"]
@@ -228,6 +258,18 @@ def server(cap):
     if plans:
         out["plans"] = {"made": len(plans), "short": sum(not p.get("whole") for p in plans),
                         "slowest_s": _r(max(float(p.get("wall") or 0) for p in plans))}
+        cells = set()
+        for plan in plans:
+            if not plan.get("whole") and isinstance(plan.get("cell"), str):
+                cell = plan["cell"].replace("_", "/")
+                if re.fullmatch(r"14/\d{1,5}/\d{1,5}", cell) and max(map(int, cell.split("/")[1:])) < 1 << 14:
+                    cells.add(cell)
+        if cells:
+            out["plans"]["provisional_cells"] = sorted(cells)
+        built = [p for p in plans if p.get("mine")]
+        if built and all(p.get("cpu") is not None for p in built):
+            out["plans"]["builder_cpu_s"] = _r(sum(float(p["cpu"]) for p in built))
+            out["plans"]["built"] = len(built)
     return out
 
 
@@ -307,12 +349,17 @@ def text(r):
             if counts:
                 L.append(f"writes {scope}  {counts['write_bytes'] / 1e6:.2f} MB charged, "
                          f"{counts['cancelled_write_bytes'] / 1e6:.2f} MB cancelled, {counts['syscw']} write calls")
-        if "cpu_s" in w.get("drive", {}):
-            L.append(f"server CPU while driving: {w['drive']['cpu_s']} s")
+    if s.get("motion"):
+        L.append(f"server CPU while driving  {s['motion']['cpu_s']} s")
     if s.get("missing_elevation"):
         missing = s["missing_elevation"]
         L.append(f"missing elevation: {len(missing)} tiles (log mentions including retries): "
                  + ", ".join(f"{k} ({n})" for k, n in list(missing.items())[:10]))
+    if s.get("outside_cip"):
+        L.append(f"Cells outside CIP coverage ({len(s['outside_cip'])})  " + ", ".join(list(s["outside_cip"])[:10]))
+    provisional = s.get("plans", {}).get("provisional_cells")
+    if provisional:
+        L.append("Provisional road cells  " + ", ".join(provisional[:10]))
     if s.get("jobs"):
         L.append(f"{'job':<22}{'n':>5}{'median':>8}{'p95':>8}{'wall s':>9}{'cpu s':>8}{'plan wait':>10}")
         for k, v in list(s["jobs"].items())[:10]:
@@ -425,9 +472,15 @@ def compare(a, b, scenes=None):
     la_, lb_ = loading(a)[0], loading(b)[0]
     out["last_s"] = {k: [la_.get(k, {}).get("last_s"), lb_.get(k, {}).get("last_s")] for k in GROUPS.values()
                      if k in la_ or k in lb_}
-    ca, cb = server(a).get("cpu_s"), server(b).get("cpu_s")
-    if ca is not None and cb is not None:
-        out["server_cpu_s"] = [ca, cb]
+    servers = [server(a), server(b)]
+    if all("cpu_s" in s for s in servers):
+        out["server_cpu_s"] = [s["cpu_s"] for s in servers]
+    out["performance"] = [
+        {"duration_s": cap.meta.get("seconds"),
+         "drive": {k: cap.meta.get("drive", {}).get(k) for k in ("heading", "speed", "seconds")},
+         "tiles": {k: row["tiles"] for k, row in loaded.items()},
+         **{k: s[k] for k in ("writes", "motion", "plans", "outside_cip") if k in s}}
+        for cap, s, loaded in zip((a, b), servers, (la_, lb_))]
     return out
 
 
@@ -498,6 +551,31 @@ def _materials(s):
     return ["far" if m.startswith("bngEarthFar") else m for m in s.materials]
 
 
+def _performance_text(pair):
+    """Only display measurements that exist. Keep missing values distinct from a measured zero."""
+    a, b = pair
+    if a["drive"] != b["drive"]:
+        yield "WARNING: drive heading, speed or duration differs"
+    for label, path, unit in (
+            ("capture length", ("duration_s",), "s"),
+            ("gross server writes", ("writes", "write_bytes"), "MB"),
+            ("writes while driving", ("writes", "drive", "write_bytes"), "MB"),
+            ("CPU while driving", ("motion", "cpu_s"), "s"),
+            ("road plan builder CPU", ("plans", "builder_cpu_s"), "s"),
+            ("provisional road plans", ("plans", "short"), "")):
+        values = []
+        for record in pair:
+            for key in path:
+                record = record.get(key, {})
+            value = record if isinstance(record, (float, int)) else None
+            values.append("n/a" if value is None else f"{value / 1e6:.2f}" if unit == "MB" else str(value))
+        if values != ["n/a", "n/a"]:
+            yield f"{label}  {values[0]} -> {values[1]} {unit}".rstrip()
+    for kind in ("road surfaces", "ground tiles", "far buildings"):
+        if any(kind in x["tiles"] for x in pair):
+            yield f"distinct {kind}  {a['tiles'].get(kind, 0)} -> {b['tiles'].get(kind, 0)}"
+
+
 def compare_text(d):
     L = [f"{n}: {d[n]}  settings changed: {', '.join(f'{x}={v}' for x, v in (d['settings'][k] or {}).items()) or 'none'}; switches on: "
          + (", ".join(d["experimental"][k] or []) or "none") for k, n in enumerate("ab")]
@@ -530,6 +608,8 @@ def compare_text(d):
     L.append("last tile (s): " + ", ".join(f"{k} {v[0]} -> {v[1]}" for k, v in d["last_s"].items()))
     if d.get("server_cpu_s"):
         L.append(f"server CPU: {d['server_cpu_s'][0]} -> {d['server_cpu_s'][1]} s (one run each: not a benchmark)")
+    if d.get("performance"):
+        L.extend(_performance_text(d["performance"]))
     if d["changed_total"] > 12:
         L.append(f"{d['changed_total']} objects changed, the 12 with the most triangles changed:")
     for c in d["changed"][:12]:

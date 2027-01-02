@@ -124,6 +124,7 @@ class BasePhotoRevisitTest(unittest.TestCase):
     @mock.patch.object(earthd.staging, "ADAPTIVE", True)
     @mock.patch.object(terraincache, "PHOTO_EXT", ".jpg")
     @mock.patch.object(terraincache, "PHOTO_PNG", False)
+    @mock.patch.object(earthd.staging, "REUSE", True)
     def test_verified_pack_reuse_never_touches_the_shown_source(self):
         from pathlib import Path
         srv = fake_server(self.tmp.name, 1024)
@@ -144,6 +145,9 @@ class BasePhotoRevisitTest(unittest.TestCase):
         self.assertIn("dds.sha256", blobs)
         shown = Path(srv.out_dir, name)
         old = shown.stat().st_mtime_ns
+        source = Path(blobs["photo"].path)
+        self.assertIn("photo.sha256", blobs)
+        self.assertTrue(shown.samefile(source))
         for rev in (1, 2):
             with contextlib.ExitStack() as cm:
                 if rev == 2:
@@ -152,12 +156,30 @@ class BasePhotoRevisitTest(unittest.TestCase):
             target = Path(srv._base_pack_path(got))
             self.assertEqual(target.read_bytes(), data)
             self.assertLess(Path(srv.out_dir, got).stat().st_mtime_ns, target.stat().st_mtime_ns)
+            restored = Path(srv.out_dir, got)
+            self.assertEqual(restored.read_bytes(), shown.read_bytes())
             if rev == 2:
                 self.assertFalse(target.samefile(side))
-            elif side.samefile(pack):
+                self.assertFalse(restored.samefile(source))
+            else:
+                self.assertTrue(restored.samefile(source))
                 self.assertTrue(target.samefile(side))
+        revisit.locate(srv.cache_dir, "basephoto", bk)
         self.assertEqual(shown.stat().st_mtime_ns, old)
-        self.assertFalse(shown.samefile(blobs["photo"].path))
+        # Coarse clocks and clock skew must not change an earlier session's inode.
+        future = time.time_ns() + 60_000_000_000
+        os.utime(source, ns=(future, future))
+        future = source.stat().st_mtime_ns
+        later = srv._base_revisited(a, 0., 384., bk, [], rev=4)
+        private = Path(srv.out_dir, later)
+        self.assertFalse(private.samefile(source))
+        self.assertLess(private.stat().st_mtime_ns, Path(srv._base_pack_path(later)).stat().st_mtime_ns)
+        self.assertEqual(source.stat().st_mtime_ns, future)
+        original = source.read_bytes()
+        source.write_bytes(original + b"altered but still decodes")
+        self.assertIsNone(srv._base_revisited(a, 0., 384., bk, [], rev=5))
+        self.assertFalse(Path(srv.out_dir, srv.base_name((a.id, 0., 384.), 5)).exists())
+        source.write_bytes(original)
         data[-1] = 1
         side.write_bytes(data)
         self.assertIsNone(srv._base_revisited(a, 0., 384., bk, [], rev=3))

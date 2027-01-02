@@ -29,18 +29,35 @@ def stop_server(proc):
     # (a test's temp folder removed under them: "Directory not empty", 1 run in 6)
     end = time.monotonic() + 10
     while kids and time.monotonic() < end:
-        kids = [k for k in kids if os.path.exists(f"/proc/{k}")]
+        kids = [k for k in kids if _running(k)]
         if kids:
             time.sleep(0.1)
 
 
-def _children(pid):
-    """The pids of a process's children (Linux; [] elsewhere)."""
+def _running(pid):
+    """An exited worker awaiting reaping can no longer publish files."""
     try:
-        with open(f"/proc/{pid}/task/{pid}/children") as f:
-            return [int(k) for k in f.read().split()]
-    except (OSError, ValueError):
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+    except (OSError, IndexError):
+        return False
+
+
+def _children(pid):
+    """Linux lists only children started by the particular thread queried."""
+    tasks = f"/proc/{pid}/task"
+    try:
+        threads = os.listdir(tasks)
+    except OSError:
         return []
+    kids = set()
+    for tid in threads:
+        try:
+            with open(f"{tasks}/{tid}/children") as f:
+                kids.update(map(int, f.read().split()))
+        except (OSError, ValueError):
+            continue  # another thread may still own live workers
+    return sorted(kids)
 
 
 class Client:

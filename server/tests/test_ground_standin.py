@@ -7,6 +7,7 @@ import sys
 import time
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -35,6 +36,36 @@ class GroundStandInTest(unittest.TestCase):
         t0 = time.perf_counter()
         out = earthd.Server._finish_heightmap_now(self.s, self.anchor, 0.0, 0.0, info, t0, base, None, ground=ground)
         return out, time.perf_counter() - t0
+
+    def test_pending_terrain_written_once_before_ground_or_with_ready_photo(self):
+        self.s.out_dir = "out"
+        for ready in (True, False):
+            base = concurrent.futures.Future()
+            photo = object()
+            if ready:
+                base.set_result(("photo.jpg", [photo], 0.01))
+            info = dict(stages={}, ter="x.ter", layers=["mask"], provisional=True, _terrain=object())
+            events = []
+
+            def publish(folder, block, rgb=None, **kw):
+                block.pop("_terrain")
+                events.append(rgb)
+                return True
+
+            def ground(*args):
+                self.assertNotIn("_terrain", info)
+                events.append("ground")
+                return "standin.jpg"
+
+            self.s.write_ground_base = ground
+            with self.subTest(ready=ready), mock.patch.object(earthd.surfacemod, "finish_terrain", publish), \
+                    mock.patch.object(earthd.surfacemod, "photo_lawns") as repaint:
+                out = earthd.Server._finish_heightmap_now(
+                    self.s, self.anchor, 0., 0., info, time.perf_counter(), base, None, base_wait=0., ground=True)
+                self.assertEqual(events, [photo] if ready else [None, "ground"])
+                self.assertEqual(out["base"], "photo.jpg" if ready else "standin.jpg")
+                self.assertNotIn("_terrain", out)
+                repaint.assert_not_called()
 
     def test_ground_stand_in_instead_of_the_long_wait(self):
         old = earthd.BASE_WAIT_S, earthd.BASE_NO_STANDIN_MAX_S

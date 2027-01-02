@@ -44,6 +44,7 @@ import mapcells
 import revisit
 import roads as roadsmod
 import staging
+import terrainlinks
 
 log = logging.getLogger("earthd.surface")
 
@@ -1617,11 +1618,6 @@ def message_materials(layers):
     return MATERIALS[:len(layers)] if layers else MATERIALS
 
 
-def _write_mask_bytes(tmp, data):
-    with open(tmp, "wb") as f:
-        f.write(data)
-
-
 def write_masks(idx, out_dir, stem, south_first=False):
     """One 0/255 greyscale PNG per material (rows as the heightmap's: row 0 = north), written
     atomically. Returns the file names (in out_dir), in MATERIALS order: the first 20 always, then up to the last layer
@@ -1650,17 +1646,13 @@ def write_masks(idx, out_dir, stem, south_first=False):
                 empty = data
         else:
             data = empty
-        if not blank and staging.ADAPTIVE and staging.REUSE:
-            import hashlib
-            import terrainlinks
-            if terrainlinks.enabled(path):
-                terrainlinks.publish("mask", path, hashlib.sha256(data).hexdigest(),
-                                     lambda tmp: _write_mask_bytes(tmp, data))
-                continue
+        if not blank:
+            terrainlinks.encoded("mask", path, data)
+            continue
         with staging.staged_write(path) as tmp:
             # Blank masks within this one block are identical. Later edits
             # replace a mask atomically, never modifying the shared inode.
-            if blank and empty_path is not None and tmp != path + ".tmp":
+            if empty_path is not None and tmp != path + ".tmp":
                 try:
                     os.link(empty_path, tmp)
                 except OSError:
@@ -1669,7 +1661,7 @@ def write_masks(idx, out_dir, stem, south_first=False):
                     continue
             with open(tmp, "wb") as f:
                 f.write(data)
-        if blank and terraincache.COMPACT_OUTPUT:
+        if terraincache.COMPACT_OUTPUT:
             empty_path = path
     return names
 
@@ -1758,9 +1750,7 @@ def photo_revision(out_dir, info, names, rgb, *, fuel=None):
     for i in touched:
         layers[i] = masks[i]
         if i not in redraw:
-            with staging.staged_write(os.path.join(out_dir, masks[i])) as tmp:
-                with open(tmp, "wb") as f:
-                    f.write(info["_photo_masks"][i])
+            terrainlinks.encoded("mask", os.path.join(out_dir, masks[i]), info["_photo_masks"][i])
     _write_changes(out_dir, os.path.join(out_dir, names[1]), masks, data, off, lay, changes)
     return names[1], layers, changes[0]
 
@@ -1818,10 +1808,7 @@ def _write_changes(out_dir, path, mask_names_, data, off, lay, changes):
         return 0
     count, local, masks = changes
     data[off:off + lay.size] = local
-    tmp = staging.tmp_for(path)
-    with open(tmp, "wb") as f:
-        f.write(data)
-    staging.replace(tmp, path)
+    terrainlinks.encoded("terrain", path, data)
     _changed_masks(out_dir, mask_names_, lay, masks)
     return count
 
@@ -1830,9 +1817,14 @@ def _changed_masks(out_dir, mask_names_, lay, masks):
     north = lay[::-1]
     for i in masks:
         p = os.path.join(out_dir, mask_names_[i])
-        tmp = staging.tmp_for(p)
-        Image.fromarray(fast._ef.block_mask(north, i), "L").save(tmp, format="PNG", compress_level=1)
-        staging.replace(tmp, p)
+        image = Image.fromarray(fast._ef.block_mask(north, i), "L")
+        if staging.ADAPTIVE and staging.REUSE and max(lay.shape) <= 1024:
+            buf = io.BytesIO()
+            image.save(buf, format="PNG", compress_level=1)
+            terrainlinks.encoded("mask", p, buf.getvalue())
+        else:
+            with staging.staged_write(p) as tmp:
+                image.save(tmp, format="PNG", compress_level=1)
 
 
 # Winter (snowcover.py, BNE_WINTER): a block's samples under deep snow (depth bin D3, 5 cm, and up; full cover) take

@@ -1,6 +1,7 @@
 """The regional update carries data only. Installation is all or nothing."""
 import gzip
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -73,6 +74,55 @@ class UpdateTest(unittest.TestCase):
             update.apply(self.a, self.delta, self.out, self.info["sha256"])
         self.check(self.b)
 
+    def test_metadata_roundtrip_and_compact_base(self):
+        # Introduce a new index, then update it from an overlay. Keep the
+        # target bytes exact even when indentation and key order change.
+        small = self.root / "small"
+        region(small, 0, facts=False)
+        index = self.b / "manifest.json"
+        index.write_text(json.dumps(json.loads(index.read_bytes()), sort_keys=True, indent=2))
+        old = small
+        for i, target in enumerate((self.a, self.b, self.a, small)):
+            delta = self.root / f"spans{i}.cipd"
+            self.out = self.root / f"dest{i}"
+            info = update.build(old, target, delta, delta_metadata=True)
+            self.assertTrue(gzip.decompress(delta.read_bytes()).startswith(update.METADATA_MAGIC))
+            got = update.apply(old, delta, self.out, info["sha256"], compact=i == 1)
+            if i == 1:
+                self.assertTrue(got["overlay_bytes"])
+            else:
+                self.check(target)
+            self.assertEqual(got["target"], digest((target / "manifest.json").read_bytes()))
+            old = self.out
+
+    def test_metadata_spans_and_partial_windows(self):
+        base = bytes(range(256)) * 100
+        for target in (base, b"xyz" + base[54:] + b"tail", base[:31], base[:32], base[:33],
+                       b"other data", base[::-1], b"X" * 999):
+            stream = io.BytesIO()
+            update._write_spans(stream, base, target)
+            if target == base:
+                self.assertLess(stream.tell(), len(base) // 10)
+            stream.seek(0)
+            self.assertEqual(update._read_spans(stream, base, len(target)), target)
+            self.assertEqual(stream.read(), b"")
+
+    def test_reject_invalid_spans_and_target_digest(self):
+        for span in ((0, 0, 0), (0, 0, 31), (1, 0, 32), (0, 1, 32), (31, 0, 0), (32, 1, 0), (32, 0, 0)):
+            with self.subTest(span=span), self.assertRaises(ValueError):
+                update._read_spans(io.BytesIO(update.SPAN.pack(*span)), bytes(32), 32)
+        for n in (0, update.MAX_META + 1):
+            with self.assertRaises(ValueError):
+                update._read_spans(io.BytesIO(), b"", n)
+        delta = self.root / "spans.cipd"
+        update.build(self.a, self.b, delta, delta_metadata=True)
+        raw = bytearray(gzip.decompress(delta.read_bytes()))
+        raw[len(update.METADATA_MAGIC) + 32 + update.U32.size] ^= 1
+        delta.write_bytes(gzip.compress(raw))
+        with self.assertRaisesRegex(ValueError, "target manifest"):
+            update.apply(self.a, delta, self.out, digest(delta.read_bytes()))
+        self.assertFalse(self.out.exists())
+
     def test_optional_pack_added_or_removed(self):
         small = self.root / "small"
         region(small, 1, facts=False)
@@ -83,6 +133,33 @@ class UpdateTest(unittest.TestCase):
             with patch.object(update.os, "link", side_effect=OSError("cross-device")):
                 self.assertEqual(update.apply(old, delta, self.out, info["sha256"])["linked"], [])
             self.check(new)
+
+    def test_introduce_and_remove_companions_across_versions(self):
+        path = self.b / "manifest.json"
+        new = json.loads(path.read_bytes())
+        for kind, name, _ in update.EXTRAS:
+            data = b"index" + kind.encode() * 50
+            (self.b / "bake" / name).write_bytes(data)
+            new[kind] = dict(file=name, sha256=digest(data), index_bytes=5, packed_bytes=len(data),
+                             ranges={"0": dict(offset=5, length=len(data) - 5)})
+        with self.assertRaisesRegex(ValueError, "region manifest"):
+            update._manifest(json.dumps(new).encode())
+        new["format"] = 2
+        path.write_text(json.dumps(new))
+        first, second = self.root / "first", self.root / "second"
+        upgrade = update.build(self.a, self.b, first)
+        update.apply(self.a, first, self.out, upgrade["sha256"], compact=True)
+        for _, name, _ in update.EXTRAS:
+            self.assertEqual((self.out / "bake" / name).read_bytes(), (self.b / "bake" / name).read_bytes())
+        downgrade = update.build(self.out, self.a, second)
+        back = self.root / "back"
+        update.apply(self.out, second, back, downgrade["sha256"])
+        saved, self.out = self.out, back
+        self.check(self.a)
+        (saved / "bake" / update.EXTRAS[0][1]).write_bytes(b"broken")
+        with self.assertRaisesRegex(ValueError, "wrong pack"):
+            update.apply(saved, second, self.root / "failed", downgrade["sha256"])
+        self.assertFalse((self.root / "failed").exists())
 
     def test_reject_base_and_digest(self):
         with self.assertRaisesRegex(ValueError, "update digest"):
@@ -140,6 +217,34 @@ class UpdateTest(unittest.TestCase):
         stats = update.build(target, target, delta)
         update.apply(current, delta, self.out, stats["sha256"])
         self.check(target)
+
+    def test_unchanged_compact_pair_is_reported_as_linked(self):
+        update.apply(self.a, self.delta, self.out, self.info["sha256"], compact=True)
+        delta, next_dir = self.root / "same", self.root / "next"
+        info = update.build(self.b, self.b, delta, delta_metadata=True)
+        got = update.apply(self.out, delta, next_dir, info["sha256"], compact=True)
+        self.assertEqual(set(got["linked"]), {"plans", "elevation", "facts"})
+        for path in (self.out / "bake").iterdir():
+            self.assertTrue(path.samefile(next_dir / "bake" / path.name))
+
+    def test_publish_from_compact_and_to_compact(self):
+        update.apply(self.a, self.delta, self.out, self.info["sha256"], compact=True)
+        self.assertTrue((self.out / "bake" / "cip-elevation.cipe.base").exists())
+        third = self.root / "third"
+        region(third, 2)
+        for i, (old, new) in enumerate(((self.b, third), (self.a, self.b))):
+            full = self.root / f"full{i}"
+            compact = self.root / f"compact{i}"
+            expected = update.build(old, new, full)
+            actual = update.build(self.out if old == self.b else old, self.out if new == self.b else new, compact)
+            self.assertEqual(actual, expected)
+            self.assertEqual(compact.read_bytes(), full.read_bytes())
+        base = self.out / "bake" / "cip-elevation.cipe.base"
+        data = base.read_bytes()
+        base.write_bytes(data.replace(b"a" * 297, b"x" * 297))
+        with self.assertRaisesRegex(ValueError, "wrong pack"):
+            update.build(self.out, third, self.root / "bad")
+        self.assertFalse((self.root / "bad").exists())
 
     def test_no_hard_links_or_low_reuse(self):
         with patch.object(update.os, "link", side_effect=OSError("cross-device")):

@@ -93,34 +93,72 @@ def _make_room(folder, names, prefix, remaining):
             pass
 
 
-def publish(kind, path, key, write):
-    """Call write(tmp) on a miss. Only retain a hard link, never a copy."""
+def _buckets(kind, key, slots):
+    # Two 1024-square .ter files do not fit in one 4 MiB bucket. Give
+    # collisions two other places in the same budget. Keep the original
+    # bucket first for existing installs. An odd stride visits different
+    # buckets for the power-of-two terrain pool.
+    start = int(key[:2], 16)
+    stride = int(key[2:4], 16) | 1
+    for i in range(3 if kind == "terrain" else 1):
+        yield os.path.join(_root, f"output-{kind}-{(start + i * stride) % slots}")
+
+
+def _lookup(kind, path, key):
+    """Return a hit or the preferred location for a miss, if usable."""
     slots, limit = _LIMITS[kind]
-    folder = os.path.join(_root, f"output-{kind}-{int(key[:2], 16) % slots}")
     prefix = key + "-"
+    target = None
     try:
+        for folder in _buckets(kind, key, slots):
+            try:
+                names = os.listdir(folder)
+            except FileNotFoundError:
+                names = []
+            if _restore(folder, prefix, names, path, limit):
+                return True, None
+            if any(name.startswith(prefix) for name in names):
+                # Repair a damaged record in place.
+                target = folder, names
+                break
+            # A prune can empty an earlier bucket. Always check the
+            # remaining candidates for a hit before writing anything.
+            if target is None or (target[1] and not names):
+                target = folder, names
+    except (OSError, NotImplementedError):
+        return False, None
+    return False, target
+
+
+def _retain(tmp, target, key, limit):
+    folder, names = target
+    prefix = key + "-"
+    if not names:
         os.makedirs(folder, exist_ok=True)
         names = os.listdir(folder)
-        if _restore(folder, prefix, names, path, limit):
-            return
-    except (OSError, NotImplementedError):
-        names = []
-    # Also give misses a unique name. A crash between link and rename
-    # must never leave a shared inode at a writer's reusable staging path.
+    digest = _digest(tmp, limit)
+    if digest:
+        # Concurrent writers can briefly overshoot until the next
+        # miss or the block cache's regular size/age pruning.
+        _make_room(folder, names, prefix, limit - os.stat(tmp).st_size)
+        os.link(tmp, os.path.join(folder, prefix + digest + ".b"), follow_symlinks=False)
+
+
+def publish(kind, path, key, write):
+    """Call write(tmp) on a miss. Only retain a hard link, never a copy."""
+    hit, target = _lookup(kind, path, key)
+    if hit:
+        return
+    # A crash between link and rename must never leave a shared inode
+    # at a writer's reusable staging path.
     tmp = os.path.join(os.path.dirname(staging.tmp_for(path)), "output_" + uuid.uuid4().hex + ".tmp")
     try:
         write(tmp)
-        try:
-            digest = _digest(tmp, limit)
-            if not digest:
-                raise ValueError("uncacheable output")
-            name = prefix + digest + ".b"
-            # Concurrent writers can briefly overshoot until the next
-            # miss or the block cache's regular size/age pruning.
-            _make_room(folder, names, prefix, limit - os.stat(tmp).st_size)
-            os.link(tmp, os.path.join(folder, name), follow_symlinks=False)
-        except (OSError, NotImplementedError, ValueError):
-            pass
+        if target is not None:
+            try:
+                _retain(tmp, target, key, _LIMITS[kind][1])
+            except (OSError, NotImplementedError):
+                pass
         staging.replace(tmp, path)
     finally:
         try:
@@ -128,17 +166,23 @@ def publish(kind, path, key, write):
         except FileNotFoundError:
             pass
 
+
+def encoded(kind, path, data, minimum=1):
+    """Share exact output bytes, including corrections after initial delivery."""
+    def write(tmp):
+        with open(tmp, "wb") as f:
+            f.write(data)
+
+    if minimum <= len(data) <= _LIMITS[kind][1] and enabled(path):
+        publish(kind, path, hashlib.sha256(data).hexdigest(), write)
+    else:
+        with staging.staged_write(path) as tmp:
+            write(tmp)
+
+
 def building(path, data):
     """Share exact skyline and far building bytes, even for a provisional tile.
 
     No geometry or source checks are skipped. Only the file write is saved.
     """
-    def write(tmp):
-        with open(tmp, "wb") as f:
-            f.write(data)
-
-    if 32768 <= len(data) <= _LIMITS["building"][1]:
-        publish("building", path, hashlib.sha256(data).hexdigest(), write)
-    else:
-        with staging.staged_write(path) as tmp:
-            write(tmp)
+    encoded("building", path, data, minimum=32768)

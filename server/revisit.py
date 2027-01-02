@@ -1744,10 +1744,19 @@ def _link_or_copy(src, dst):
     import shutil
     tmp = f"{dst}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
-        os.link(src, tmp)
-    except OSError:
-        shutil.copyfile(src, tmp)
-    os.replace(tmp, dst)
+        try:
+            os.link(src, tmp)
+        except OSError:
+            # A crashed writer may have left a hard link here. Never truncate it.
+            with open(src, "rb") as inp, open(tmp, "xb") as out:
+                shutil.copyfileobj(inp, out)
+        os.replace(tmp, dst)
+    finally:
+        # Replacing two names for the same inode is a no-op on POSIX.
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
 
 
 def place(blob, dst):
@@ -1961,7 +1970,7 @@ def _load(cache_dir, kind, k):
 def locate(cache_dir, kind, k):
     """(where item k's record lies (revisitpack.Store.locate), {side name: kept file}) of a pack item, or None (none
     kept, kept in a zip of before, or one of its side files gone): for a native reader of many items at once
-    (farrestore). The side files are touched, as a load does. In a stale() scope: an older generation's in its place."""
+    (farrestore). Side files except source photos are touched, as a load does. In a stale() scope: an older generation's in its place."""
     got = None if _stale_alone(kind) else _locate(cache_dir, kind, k)
     if got is None:
         for _gid, alt in _stale_alts(kind, k):
@@ -1987,7 +1996,10 @@ def _locate(cache_dir, kind, k):
         for n in SIDE_NAMES:
             sp = _side(path, n)
             try:
-                os.utime(sp, None)
+                if n == "photo":
+                    os.stat(sp)
+                else:
+                    os.utime(sp, None)
             except FileNotFoundError:
                 continue
             except OSError:
@@ -1998,7 +2010,7 @@ def _locate(cache_dir, kind, k):
 
 def _with_sides(path, blobs, meta):
     """(blobs with the item's side files as Side, extra), or None when one of them is gone (cut back alone: built
-    again). The side files are touched (used: kept longest when cut back)."""
+    again). Source photos keep their creation mtime. Touching a linked JPEG would make the game repack its DDS."""
     extra = meta.get("extra")
     if isinstance(extra, dict) and extra.get(UNTIL_KEY) is not None and time.time() >= float(extra[UNTIL_KEY]):
         return None             # (built on an answer that has expired since: built again)
@@ -2011,6 +2023,8 @@ def _with_sides(path, blobs, meta):
         if not os.path.exists(sp):
             return None
         blobs[n] = Side(sp)
+        if n == "photo":
+            continue
         try:
             os.utime(sp, None)
         except OSError:

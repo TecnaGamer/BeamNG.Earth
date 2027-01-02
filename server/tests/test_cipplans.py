@@ -138,6 +138,65 @@ class InstructionsTest(unittest.TestCase):
         self.assertEqual(result["missing"], [str(c) for c in cells[1:]])
         self.assertEqual(result["errors"], {str(cells[2]): "OSError"})
 
+    def test_sign_inputs_expand_once_and_count_each_kind_separately(self):
+        import prepare_cip_region as prep
+        import roads
+        from unittest.mock import Mock
+        homes = [mapcells.parse(f"14/{x}/6000") for x in (4000, 4001)]
+        cells = prep.sign_cells(iter(homes + homes))
+        self.assertEqual(cells[:2], homes)
+        self.assertEqual(set(cells), {mapcells.parse(f"14/{x}/{y}") for x in range(3999, 4003)
+                                     for y in range(5999, 6002)})
+        self.assertEqual(len(cells), 12)
+        with self.assertRaisesRegex(ValueError, "neighbours"):
+            prep.sign_cells(homes, limit=11)
+        md = Mock()
+
+        def lookup(key, **kwargs):
+            md.cip.manifest.assert_called_once_with()
+            return SimpleNamespace(layers={"roads": [key]})
+
+        def specs(layer):
+            if layer[0] != homes[0]:
+                save(layer[0], "specs", "plain", b"complete")
+            save(layer[0], "walls", "ignore", b"unrelated")
+            save("14/3998/6000", "specs", "ignore", b"outside")
+
+        def level(layer, i):
+            if layer[i] != homes[1]:
+                save(layer[i], "ranges", "ground", b"complete")
+
+        md.cell.side_effect = lookup
+        extra = self.run.with_name("signs")
+        with prep.record_facts(extra, md, False, ranges=set(map(str, cells)), signs=True) as save:
+            with patch.object(roads, "road_specs", side_effect=specs), patch.object(roads, "level_ranges", side_effect=level):
+                result = prep.prepare_ranges(md, extra, cells, signs=True)
+        self.assertEqual(result["errors"], {})
+        self.assertEqual(result["facts"], 22)
+        self.assertEqual(result["missing_specs"], [str(homes[0])])
+        self.assertEqual(result["missing"], [str(homes[1])])
+
+    def test_sign_pass_does_not_capture_width_or_left_hand_variants(self):
+        import cipfacts
+        import prepare_cip_region as prep
+        import roads
+        cell = str(mapcells.CellKey(*KEY))
+        feats = SimpleNamespace(_bnge_cell=(cell,), _bnge_cip_stamp="cip build " + cell)
+        run = self.run.with_name("plain")
+        with (patch.object(roads, "_facts_store") as local,
+              patch.object(roads, "_facts_key", side_effect=lambda f, k, extra: str(extra)),
+              patch.object(roads, "_specs_facts_extra", return_value=(False, False)),
+              patch.object(cipfacts, "allowed", return_value=True),
+              prep.record_facts(run, None, False, ranges={cell}, signs=True)):
+            for widths in (False, True):
+                for left in (False, True):
+                    roads._facts_store(feats, "specs", (widths, left), [widths, left])
+            del feats._bnge_cip_stamp
+            roads._facts_store(feats, "specs", (False, False), ["local"])
+        self.assertEqual(local.call_count, 5)
+        only, = (run / "cip-facts").glob("*.bin")
+        self.assertEqual(json.loads(only.read_bytes()), [False, False])
+
     def test_shield_export_requires_snapshot_and_preserves_empty_result(self):
         import cipfacts
         import prepare_cip_region
@@ -269,6 +328,28 @@ class InstructionsTest(unittest.TestCase):
             build_cip_region.build([self.run], folder, src.cdn_release)
         self.assertFalse(folder.exists())
 
+    def test_extra_road_cells_keep_anchor_and_grid_coverage_separate(self):
+        import mapcells
+        src, _, _ = self.mirror()
+        folder = self.source.parent / "expanded"
+        lat, lon = mapcells.CellKey(*KEY).center()
+        bbox = lat, lon, lat + .00001, lon + .00001
+        extra = ["14/4001/6000", "14_4001_6000", "14/4000/6000"]
+        self.assertEqual(build_cip_plans.road_cells(bbox, extra), [KEY, (14, 4001, 6000)])
+        with self.assertRaisesRegex(ValueError, "zoom"):
+            build_cip_plans.road_cells(bbox, ["15/4000/6000"])
+        with self.assertRaisesRegex(ValueError, "too many"):
+            build_cip_plans.road_cells(bbox, extra, limit=1)
+        with self.assertRaisesRegex(ValueError, "road coverage incomplete"):
+            build_cip_region.build([self.run], folder, src.cdn_release, bbox=bbox,
+                                   require_complete=True, road_cells=extra)
+        self.assertFalse(folder.exists())
+        result = build_cip_region.build([self.run], folder, src.cdn_release, bbox=bbox,
+                                        road_cells=extra, zooms=[14], ground_filter=1)
+        self.assertEqual(result["coverage"]["requested"], 2)
+        self.assertEqual(result["coverage"]["missing"], ["14_4001_6000"])
+        self.assertEqual(result["coverage"]["elevation"]["zooms"]["14"]["requested"], 1)
+
     def test_grid_coverage_requires_exact_zoom_and_ground_filter(self):
         import mapcells
         src, _, _ = self.mirror()
@@ -285,6 +366,73 @@ class InstructionsTest(unittest.TestCase):
         result = build(14, 1)
         check = result["coverage"]["elevation"]["zooms"]["14"]
         self.assertEqual(check, dict(requested=1, missing=[]))
+
+    def test_region_adds_only_named_public_extras(self):
+        import cippads
+        import cipwater
+        import cip_update
+        source, _, _ = self.mirror()
+        root = self.source.parent
+        old, new, extras = (root / k for k in ("previous", "next", "extras"))
+        (extras / "bake").mkdir(parents=True)
+        (extras / "revisit").mkdir()
+        (extras / "revisit/private.photo").write_bytes(b"private")
+        (extras / "bake/unrelated").write_bytes(b"private")
+
+        def prepare(module, content):
+            writer = bakepack.Writer(str(extras / "bake" / module.FILE))
+            for key, data in content.items():
+                writer.add(key, data)
+            writer.close(module.META)
+
+        prepare(cippads, {"a": b"a" * 81, "b": b"b" * 157})
+        prepare(cipwater, {"c": b"c" * 104, "d": b"d" * 120})
+        before = build_cip_region.build([self.run], old, source.cdn_release, extras=extras)
+        self.assertEqual(before["format"], 2)
+        self.assertEqual(before["water"]["records"], 2)
+        self.assertFalse((old / "revisit").exists())
+        self.assertFalse((old / "bake/unrelated").exists())
+        prepare(cippads, {"a": b"a" * 81, "b": b"x" * 157})
+        build_cip_region.build([self.run], new, source.cdn_release, extras=extras)
+        delta, result = root / "update", root / "installed"
+        report = cip_update.build(old, new, delta)
+        self.assertEqual(report["packs"]["forecourts"]["reused_records"], 1)
+        self.assertTrue(report["packs"]["water"]["unchanged"])
+        cip_update.apply(old, delta, result, report["sha256"], compact=True)
+        for name in (cippads.FILE, cipwater.FILE):
+            self.assertEqual((result / "bake" / name).read_bytes(), (new / "bake" / name).read_bytes())
+            self.assertFalse((result / "bake" / (name + ".base")).exists())
+        with (extras / "bake" / cippads.FILE).open("ab") as f:
+            f.write(b"trailing")
+        with self.assertRaisesRegex(ValueError, "unindexed"):
+            build_cip_region.build([self.run], root / "bad", source.cdn_release, extras=extras)
+        self.assertFalse((root / "bad").exists())
+
+    def test_profiled_region_verifies_the_forecourt_build_and_pack_together(self):
+        import cippads
+        source, _, _ = self.mirror()
+        root = self.source.parent
+        extras = root / "extras"
+        (extras / "bake").mkdir(parents=True)
+        pack = extras / "bake" / cippads.FILE
+        writer = bakepack.Writer(str(pack))
+        writer.add("a", b"a"*81)
+        writer.close(cippads.META)
+        profile = dict(build="cip", map_release="map", elevation_release=source.cdn_release,
+                       plans="marker", code="a"*16)
+        (self.run / "cip-profile.json").write_text(json.dumps(profile))
+        stamp = extras / "forecourts.json"
+        digest = hashlib.sha256(pack.read_bytes()).hexdigest()
+        for code, sha in [(None, None), ("b"*16, digest), ("a"*16, "0"*64)]:
+            if code:
+                stamp.write_text(json.dumps(dict(code=code, sha256=sha)))
+            with self.assertRaisesRegex(ValueError, "forecourt"):
+                build_cip_region.build([self.run], root / "bad", source.cdn_release, extras=extras)
+            self.assertFalse((root / "bad").exists())
+        stamp.write_text(json.dumps(dict(code=profile["code"], sha256=digest)))
+        result = build_cip_region.build([self.run], root / "good", source.cdn_release, extras=extras)
+        self.assertEqual(result["forecourts"]["sha256"], digest)
+        self.assertFalse((root / "good" / stamp.name).exists())
 
     def test_compact_elevation_probe_uses_the_replacement_timestamp(self):
         import cip_update
@@ -389,6 +537,45 @@ class InstructionsTest(unittest.TestCase):
             self.assertTrue(includes(mapcells.cell_of(0., 179.999, z)))
             self.assertTrue(includes(mapcells.cell_of(0., -179.999, z)))
             self.assertFalse(includes(mapcells.cell_of(0., 0., z)))
+
+    def test_sign_run_only_widens_the_clipped_window_for_adjacent_sign_inputs(self):
+        src, _, _ = self.mirror()
+        folder = self.source.parent
+        signs = self.run.with_name("signs")
+        (signs / "cip-facts").mkdir(parents=True)
+        profile = dict(build="cip", map_release="map", elevation_release=src.cdn_release,
+                       plans="marker", code="source")
+        for run in (self.run, signs):
+            (run / "cip-profile.json").write_text(json.dumps(profile))
+        center = mapcells.CellKey(*KEY).center()
+        home = self.fact_file("specs", "a"*64, b"home")
+        shutil.copy(home, signs / "cip-facts")
+        for key, name, kind in (("b", "14_3999_5999", "specs"), ("c", "14_4001_6000", "ranges"),
+                                ("d", "14_4002_6000", "ranges")):
+            data = key.encode()
+            f = f"{name}.{kind}.{key*64}.{hashlib.sha256(data).hexdigest()}.bin"
+            (signs / "cip-facts" / f).write_bytes(data)
+        # A non-sign fact in the neighbouring main run remains clipped.
+        other = self.fact_file("layer", "e"*64, b"outside")
+        other.rename(other.with_name(other.name.replace("6000", "6001", 1)))
+
+        def build(dest, **opts):
+            return build_cip_region.build([self.run], folder / dest, src.cdn_release, **opts)
+
+        clipped = build("clipped", road_input_bbox=(*center, *center))
+        expanded = build("expanded", road_input_bbox=(*center, *center), sign_runs=[signs])
+        self.assertEqual(clipped["plans"], expanded["plans"])
+        self.assertEqual(clipped["elevation"], expanded["elevation"])
+        self.assertEqual(expanded["input_bounds"]["sign_neighbour_rings"], 1)
+        self.assertEqual(set(clipped["facts"]["ranges"]), {"a"*64})
+        self.assertEqual(set(expanded["facts"]["ranges"]), {k*64 for k in "abc"})
+        with self.assertRaisesRegex(ValueError, "road-input-bbox"):
+            build("unbounded", sign_runs=[signs])
+        with self.assertRaisesRegex(ValueError, "sign inputs only"):
+            build("other", road_input_bbox=(*center, *center), sign_runs=[self.run])
+        (signs / "cip-profile.json").write_text(json.dumps(dict(profile, code="different")))
+        with self.assertRaisesRegex(ValueError, "profiles"):
+            build("wrong", road_input_bbox=(*center, *center), sign_runs=[signs])
 
     def test_replay_includes_only_matching_prepared_grids(self):
         src, path, _ = self.mirror()

@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -142,11 +143,22 @@ def elevation(sources, dest, release, level=5, *, bounds=None, replay=None):
     return report
 
 
-def facts(runs, dest, level, *, bounds=None):
+def facts(runs, dest, level, *, bounds=None, sign_runs=()):
     """Combine complete facts without admitting conflicting duplicate identities."""
     included = _window(bounds)
-    todo = sorted(f for run in runs for f in (run / "cip-facts").glob("*.bin")
-                  if not included or included(mapcells.parse(f.name.split(".", 1)[0])))
+    todo = [f for run in runs for f in (run / "cip-facts").glob("*.bin")
+            if not included or included(mapcells.parse(f.name.split(".", 1)[0]))]
+    # A sign worker also reads the eight adjacent road cells. Keep this
+    # exception limited to the explicit supplemental runs and one ring.
+    for run in sign_runs:
+        for f in (run / "cip-facts").glob("*.bin"):
+            name, kind, _ = f.name.split(".", 2)
+            cell = mapcells.parse(name)
+            if kind not in ("ranges", "specs") or cell.z != mapcells.ZOOM:
+                raise ValueError("expected sign inputs only")
+            if not included or included(cell) or any(included(n) for n in cell.neighbours()):
+                todo.append(f)
+    todo.sort()
     if not todo:
         return None
     path = dest / bakepack.SUBDIR / cipfacts.FILE
@@ -158,7 +170,7 @@ def facts(runs, dest, level, *, bounds=None):
         for file in todo:
             cell, kind, key, checksum, _ = file.name.split(".")
             mapcells.parse(cell)
-            if kind not in ("ranges", "specs", "walls", "layer", "shields", "source") or not re.fullmatch("[a-f0-9]{64}", key):
+            if kind not in ("ranges", "specs", "walls", "layer", "shields", "source", "flow") or not re.fullmatch("[a-f0-9]{64}", key):
                 raise ValueError("invalid road fact name")
             with file.open("rb") as f:
                 data = f.read(cipfacts.MAX_FACT + 1)
@@ -225,18 +237,71 @@ def _profile(runs, release):
     return profiles[0]
 
 
+def add_extras(result, stage, extras):
+    """Include just the public packs of a trusted prepare_cip_roads export.
+    Check the entire payload is indexed. Never traverse the private revisit tree.
+    """
+    import cippads
+    import cipwater
+    for kind, module, limit in (("forecourts", cippads, 4 << 20), ("water", cipwater, cipwater.MAX_INDEX)):
+        src = extras / bakepack.SUBDIR / module.FILE
+        if kind == "water" and not src.exists():
+            continue
+        if src.is_symlink() or not src.is_file():
+            raise ValueError(f"missing or invalid {kind} pack")
+        dst = stage / bakepack.SUBDIR / module.FILE
+        shutil.copyfile(src, dst)
+        pack = bakepack.Pack(str(dst), max_index=limit)
+        if pack.meta != module.META or not isinstance(pack.items, dict):
+            raise ValueError(f"wrong {kind} pack")
+        maximum = cippads.LIMIT + 4096 if kind == "forecourts" else cipwater.MAX_RECORD
+        ranges = {}
+        with dst.open("rb") as f:
+            f.seek(pack.base)
+            for key, (off, length) in sorted(pack.items.items(), key=lambda pair: pair[1][0]):
+                if (type(off) is not int or type(length) is not int or off + pack.base != f.tell()
+                        or not 36 < length <= maximum or (kind == "water" and "-ep" in key)):
+                    raise ValueError(f"bad {kind} range")
+                data = f.read(length)
+                if len(data) != length:
+                    raise ValueError(f"short {kind} pack")
+                ranges[key] = dict(offset=off + pack.base, length=length, sha256=hashlib.sha256(data).hexdigest())
+            if f.read(1):
+                raise ValueError(f"unindexed {kind} payload")
+        result[kind] = dict(file=module.FILE, index_bytes=pack.base, packed_bytes=dst.stat().st_size,
+                            sha256=_sha(dst), ranges=ranges, records=len(ranges))
+    # The reader ignores paint with stale road content keys. Catch a stale
+    # companion here, before the first block needs an extra texture refresh.
+    if result["forecourts"]["records"] and result.get("profile"):
+        stamp = extras / "forecourts.json"
+        if stamp.is_symlink() or not stamp.is_file() or stamp.stat().st_size > 1024:
+            raise ValueError("missing forecourt build stamp, rerun prepare_cip_roads.py")
+        expected = dict(code=result["profile"]["code"], sha256=result["forecourts"]["sha256"])
+        if json.loads(stamp.read_text(encoding="utf-8")) != expected:
+            raise ValueError("forecourt pack or road build mismatch, rebuild with the regional profile")
+    # Older updaters must fail closed instead of skipping an unchanged companion.
+    result["format"] = 2
+
+
 def build(runs, output, release, *, level=5, bbox=None, require_complete=False, zooms=(), ground_filter=None,
-          elevation_bbox=None, road_input_bbox=None, elevation_replay=None):
+          elevation_bbox=None, road_input_bbox=None, elevation_replay=None, extras=None, road_cells=(), sign_runs=()):
     """Stage the whole bundle. A failed verification leaves no published bundle."""
     if output.exists():
         raise FileExistsError(output)
     if bbox is not None and len(bbox) != 4:
         raise ValueError("expected S,W,N,E")
+    if road_cells and not bbox:
+        raise ValueError("--road-cell needs --bbox")
     if require_complete and not bbox:
         raise ValueError("--require-complete needs --bbox")
-    if not runs or any(r.parent.name != "plans" for r in runs):
+    sources = [*runs, *sign_runs]
+    if sign_runs and road_input_bbox is None:
+        raise ValueError("--sign-input-run requires --road-input-bbox")
+    if not runs or any(r.parent.name != "plans" for r in sources):
         raise ValueError("pass finished <cache>/plans/<run> directories")
-    profile = _profile(runs, release)
+    profile = _profile(sources, release)
+    if sign_runs and profile is None:
+        raise ValueError("sign inputs require preparation profiles")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "bundle"
@@ -250,7 +315,7 @@ def build(runs, output, release, *, level=5, bbox=None, require_complete=False, 
                 item["sha256"] = hashlib.sha256(data).hexdigest()
         complete = {r["cell"] for r in plans["ranges"].values()}
         attempted = {f.stem for run in runs for f in run.glob("*/*/*/*.npz")}
-        wanted = ({"%d_%d_%d" % tuple(k) for k in mapcells.cells_for_bbox(*bbox, max_cells=200000)}
+        wanted = ({"%d_%d_%d" % tuple(k) for k in build_cip_plans.road_cells(bbox, road_cells, limit=200000)}
                   if bbox else attempted)
         missing = sorted(wanted - complete)
         if require_complete and (missing or not wanted):
@@ -268,9 +333,13 @@ def build(runs, output, release, *, level=5, bbox=None, require_complete=False, 
                 raise ValueError("elevation coverage incomplete")
         if elevation_bbox is not None or road_input_bbox is not None:
             result["input_bounds"] = dict(elevation=elevation_bbox, facts=road_input_bbox)
-        info = facts(runs, stage, level, bounds=road_input_bbox)
+        if sign_runs:
+            result["input_bounds"]["sign_neighbour_rings"] = 1
+        info = facts(runs, stage, level, bounds=road_input_bbox, sign_runs=sign_runs)
         if info is not None:
             result["facts"] = info
+        if extras is not None:
+            add_extras(result, stage, extras)
         (stage / "manifest.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         stage.rename(output)
     return result
@@ -283,24 +352,31 @@ if __name__ == "__main__":
     ap.add_argument("--release", required=True, help="pinned Mapterhorn release")
     ap.add_argument("--level", type=int, choices=range(1, 20), default=5)
     ap.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), help="road coverage S,W,N,E")
+    ap.add_argument("--road-cell", action="append", default=[], metavar="Z/X/Y",
+                    help="also check this road cell in the coverage report (repeatable)")
     ap.add_argument("--elevation-bbox", type=lambda s: tuple(map(float, s.split(","))),
                     help="export only elevation tiles intersecting S,W,N,E (include a margin for neighbouring inputs)")
     ap.add_argument("--elevation-replay", type=Path,
                     help="also include prepared grids requested by a clean, dedicated WorldLab cache")
     ap.add_argument("--road-input-bbox", type=lambda s: tuple(map(float, s.split(","))),
                     help="export only road facts intersecting S,W,N,E, retaining all complete plans")
+    ap.add_argument("--sign-input-run", action="append", type=Path, default=[],
+                    help="add specs and ranges from a sign-only run within one cell of --road-input-bbox (repeatable)")
     ap.add_argument("--elevation-zoom", action="append", type=int, choices=range(6, 17), default=[],
                     help="also check XYZ coverage at this zoom (repeatable)")
     ap.add_argument("--ground-filter", type=int, choices=(0, 1), help="filter to check with --elevation-zoom")
+    ap.add_argument("--extras", type=Path, help="trusted prepare_cip_roads output with forecourts and optional water")
     ap.add_argument("--require-complete", action="store_true", help="require plans and any requested elevation grids")
     args = ap.parse_args()
     result = build(args.runs, args.output, args.release, level=args.level,
                    bbox=args.bbox, require_complete=args.require_complete,
                    zooms=args.elevation_zoom, ground_filter=args.ground_filter,
                    elevation_bbox=args.elevation_bbox, road_input_bbox=args.road_input_bbox,
-                   elevation_replay=args.elevation_replay)
+                   elevation_replay=args.elevation_replay, extras=args.extras, road_cells=args.road_cell,
+                   sign_runs=args.sign_input_run)
     for part in ("plans", "elevation"):
         result[part].pop("ranges")
-    if "facts" in result:
-        result["facts"].pop("ranges")
+    for part in ("facts", "forecourts", "water"):
+        if part in result:
+            result[part].pop("ranges")
     print(json.dumps(result, indent=2))

@@ -871,6 +871,57 @@ class CallSitesTest(unittest.TestCase):
     """T2: the default layout and every non-classed route make the same submits as before; the classed pool gets the
     same function and arguments in its own lanes."""
 
+    @unittest.mock.patch.object(earthd.staging, "ADAPTIVE", True)
+    def test_missing_far_elevation_waits_only_on_that_request(self):
+        pool = FarStub(("submit",))
+        server = far_server(pool)
+        server.FAR_GEO_KEPT = earthd.Server.FAR_GEO_KEPT
+        failed = concurrent.futures.Future()
+        failed.set_exception(earthd.demmod.DemUnavailable("height"))
+        ready = ("/v/bridge.json", 1, (0., 0.), 0., {})
+        pool.submit = unittest.mock.Mock(return_value=failed)
+
+        def request(owner=9, kind="brfar", gx=3):
+            return earthd.Server.build_far_geo(server, kind, gx, 4, owner=owner)
+
+        with unittest.mock.patch.object(earthd.time, "monotonic", return_value=10.) as clock:
+            with self.assertRaises(earthd.demmod.DemUnavailable):
+                request()
+            clock.return_value = 10.99
+            self.assertIsNone(request())
+            pool.submit.assert_called_once()
+            pool.submit.return_value = done_future()
+            request(owner=10)
+            request(kind="bldsky")
+            request(gx=4)
+            self.assertEqual(pool.submit.call_count, 4)
+            clock.return_value = 11.
+            pool.submit.return_value = failed
+            with self.assertRaises(earthd.demmod.DemUnavailable):
+                request()
+            clock.return_value = 12.9
+            self.assertIsNone(request())
+            self.assertEqual(pool.submit.call_count, 5)
+            clock.return_value = 13.
+            pool.submit.return_value = done_future(ready)
+            self.assertEqual(request(), ready)
+            self.assertEqual(server._far_geo_retry, {})
+            self.assertEqual(pool.submit.call_count, 6)
+
+    def test_no_far_delay_for_ordinary_miss_or_disabled_mode(self):
+        pool = FarStub(("submit",))
+        server = far_server(pool)
+        for enabled, exc in ((False, earthd.demmod.DemUnavailable()), (True, OSError())):
+            failed = concurrent.futures.Future()
+            failed.set_exception(exc)
+            pool.submit = unittest.mock.Mock(side_effect=[failed, done_future(), done_future()])
+            with unittest.mock.patch.object(earthd.staging, "ADAPTIVE", enabled):
+                with self.assertRaises(type(exc)):
+                    earthd.Server.build_far_geo(server, "bldsky", 3, 4)
+                for _ in range(2):
+                    self.assertIsNone(earthd.Server.build_far_geo(server, "bldsky", 3, 4))
+                self.assertEqual(pool.submit.call_count, 3)
+
     def test_far_geo_default_route_unchanged(self):
         for names in (("submit", "submit_low", "submit_low_lazy"), ("submit",)):     # (SlotPool / RespawningPool)
             pool = FarStub(names)

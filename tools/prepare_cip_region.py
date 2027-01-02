@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sys
 from unittest.mock import patch
 
@@ -40,7 +41,7 @@ def configure(args):
 
 
 @contextmanager
-def record_facts(run, md, inputs, *, ranges=None):
+def record_facts(run, md, inputs, *, ranges=None, signs=False):
     """Capture only the normal producers' completed products. Like bake_area,
     run in a dedicated process with no other clients of the patched stores."""
     import cipfacts
@@ -72,8 +73,10 @@ def record_facts(run, md, inputs, *, ranges=None):
     folder = run / "cip-facts"
     folder.mkdir(parents=True, exist_ok=True)
 
+    kinds = {"ranges", "specs"} if signs else {"ranges"}
+
     def save(cell, kind, key, data):
-        if ranges is not None and (kind != "ranges" or str(cell) not in ranges):
+        if ranges is not None and (str(cell) not in ranges or kind not in kinds):
             return
         if key and 0 < len(data) <= cipfacts.MAX_FACT:
             # Keep conflicting duplicate identities visible to the exporter.
@@ -82,6 +85,8 @@ def record_facts(run, md, inputs, *, ranges=None):
             path.write_bytes(data)
 
     def store(feats, kind, extra, data):
+        if signs and kind == "specs" and extra != roads._specs_facts_extra(feats, None, False):
+            return original(feats, kind, extra, data)
         key = cipfacts.identity(feats, roads._facts_key(feats, kind, extra))
         if key:
             save(feats._bnge_cell[0], kind, key, json.dumps(data).encode("utf-8"))
@@ -143,18 +148,26 @@ def prepare(args):
     if args.bbox is None:
         raise ValueError("--bbox is required for preparation")
     import blockworker
-    import mapcells
+    import build_cip_plans
     import pagesdata
     import plancache
     if len(args.bbox) != 4:
         raise ValueError("expected S,W,N,E")
-    cells = mapcells.cells_for_bbox(*args.bbox, max_cells=4096)
-    if not cells:
-        raise ValueError("empty region")
+    cells = build_cip_plans.road_cells(args.bbox, getattr(args, "road_cell", ()))
+    flow = getattr(args, "lane_flow_only", False)
+    signs = getattr(args, "sign_inputs_only", False)
+    pins = getattr(args, "lane_repair", ())
+    if pins and not flow:
+        raise ValueError("--lane-repair requires --lane-flow-only")
+    if flow and (args.road_inputs or args.elevation_zoom or signs or getattr(args, "ranges_only", False)
+                 or getattr(args, "shield_bbox", None) is not None):
+        raise ValueError("use --lane-flow-only in a separate pass")
     ranges = None
-    if getattr(args, "ranges_only", False):
+    if signs or getattr(args, "ranges_only", False):
         if args.road_inputs or args.elevation_zoom or getattr(args, "shield_bbox", None) is not None:
-            raise ValueError("use --ranges-only in a separate pass after full preparation")
+            raise ValueError("prepare ranges or sign inputs in a separate pass after full preparation")
+        if signs:
+            cells = sign_cells(cells)
         ranges = {str(cell) for cell in cells}
     cache = str(args.cache.resolve())
     plancache.start_run(cache)
@@ -165,11 +178,13 @@ def prepare(args):
     state = blockworker._s
     if state.dem.cdn_release != args.release:
         raise ValueError("worker and requested elevation releases differ")
-    with record_facts(run, state.md, args.road_inputs, ranges=ranges) as save:
-        if ranges is None:
+    with record_facts(run, state.md, args.road_inputs, ranges=ranges, signs=signs) as save:
+        if flow:
+            result = prepare_flow(state.md, run, cells, save, pins)
+        elif ranges is None:
             result = generate(args, state, run, cells)
         else:
-            result = prepare_ranges(state.md, run, cells)
+            result = prepare_ranges(state.md, run, cells, signs=signs)
         if getattr(args, "shield_bbox", None) is not None:
             result["shields"] = prepare_shields(state.md, args.shield_bbox, save)
             result["facts"] = len(list((run / "cip-facts").glob("*.bin")))
@@ -178,7 +193,74 @@ def prepare(args):
     return result
 
 
-def prepare_ranges(md, run, cells):
+def prepare_flow(md, run, cells, save, pins):
+    """Capture both lane solves with the original map data and no client state."""
+    import cipflow
+    import mapcells
+    import plancache
+    import revisit
+    import roadlayercache
+    import roads
+
+    Path(plancache.frames_dir(str(run))).mkdir(parents=True, exist_ok=True)
+    repairs = {}
+    for pin in pins:
+        name, _, text = pin.partition("=")
+        key = mapcells.parse(name)
+        if key.z != mapcells.ZOOM or key in repairs or not re.fullmatch("[a-fA-F0-9]{64}", text):
+            raise ValueError("expected one SHA-256 pin per road cell")
+        repairs[key] = bytes.fromhex(text)
+    if not cipflow.sources(md, repairs, repairs):
+        raise ValueError("lane repair does not match pinned source")
+    missing, errors = [], {}
+    # Read the original joins so every remote lane-section dependency is
+    # visible, including slip roads whose mouths lie outside the halo.
+    with patch.object(roadlayercache, "ON", False):
+        for cell in cells:
+            try:
+                required = cipflow.halo(cell)
+                with revisit.scope(local=True) as reads:
+                    layers = {c: md.cell(c, layers=("roads",), kind="demand").layers.get("roads")
+                              for c in sorted(required)}
+                    if not all(cipflow.clean(md, c, f, repairs) for c, f in layers.items()):
+                        missing.append(str(cell))
+                        continue
+                    context = [pair for f in layers.values() for pair in f._bnge_ctx]
+                    if not all(ok for _, ok in context):
+                        missing.append(str(cell))
+                        continue
+                    extra = {mapcells.parse(k) for k, _ in context} - required
+                    key = cipflow.identity(md, cell)
+                    if cell in repairs or not key or not cipflow.sources(md, required | extra, repairs):
+                        missing.append(str(cell))
+                        continue
+                    f = layers[cell]
+                    counts = [roads._lane_flow_home(f, i) for i in range(2)]
+                if (not reads.complete or key != cipflow.identity(md, cell)
+                        or not cipflow.sources(md, required | extra, repairs)
+                        or not all(cipflow.clean(md, c, f, repairs) for c, f in layers.items())):
+                    missing.append(str(cell))
+                    continue
+                used = {k: v for k, v in repairs.items() if k in required or k in extra}
+                save(cell, "flow", key, cipflow.encode(f, counts, extra, used))
+            except Exception as exc:
+                missing.append(str(cell))
+                errors[str(cell)] = type(exc).__name__
+    return dict(run=str(run), requested=len(cells), missing=missing, errors=errors,
+                facts=len(list((run / "cip-facts").glob("*.flow.*.bin"))))
+
+
+def sign_cells(cells, limit=4096):
+    """The same one-ring road neighbourhood used by travelboards.Source._cell."""
+    result = dict.fromkeys(cells)
+    for cell in list(result):
+        result.update(dict.fromkeys(cell.neighbours()))
+        if len(result) > limit:
+            raise ValueError("too many sign input cells including neighbours")
+    return list(result)
+
+
+def prepare_ranges(md, run, cells, *, signs=False):
     """Retry the preview's grade separations in a fresh worker with warm inputs.
     Only the ordinary producer's clean, persistent results count. A completed
     call can still have used a temporary LiDAR rule or a partial neighbour.
@@ -188,20 +270,29 @@ def prepare_ranges(md, run, cells):
     # The multi-run exporter validates the frame directory of every run.
     # This run deliberately contributes zero plans and only road facts.
     Path(plancache.frames_dir(str(run))).mkdir(parents=True, exist_ok=True)
-    missing, errors = [], {}
+    if signs and getattr(md, "cip", None) is not None:
+        md.cip.manifest()  # open the pinned archive before testing the first layer's source stamp
+    errors = {}
     for cell in cells:
         try:
             layer = md.cell(cell, layers=("roads",), kind="demand").layers.get("roads")
             if layer is not None:
+                if signs:
+                    roads.road_specs(layer)
                 for i in range(len(layer)):
                     roads.level_ranges(layer, i)
         except Exception as exc:
             errors[str(cell)] = type(exc).__name__
-        name = str(cell).replace("/", "_")
-        if not any((run / "cip-facts").glob(f"{name}.ranges.*.bin")):
-            missing.append(str(cell))
-    return dict(run=str(run), requested=len(cells), missing=missing, errors=errors,
-                facts=len(list((run / "cip-facts").glob("*.bin"))))
+    files = list((run / "cip-facts").glob("*.bin"))
+
+    def missing(kind):
+        done = {p.name.split(".", 1)[0] for p in files if f".{kind}." in p.name}
+        return [str(c) for c in cells if str(c).replace("/", "_") not in done]
+
+    result = dict(run=str(run), requested=len(cells), missing=missing("ranges"), errors=errors, facts=len(files))
+    if signs:
+        result["missing_specs"] = missing("specs")
+    return result
 
 
 def prepare_shields(md, bbox, save):
@@ -278,12 +369,21 @@ if __name__ == "__main__":
     parser.add_argument("--build", required=True)
     parser.add_argument("--release", required=True, help="pinned Mapterhorn release")
     parser.add_argument("--bbox", type=lambda s: tuple(map(float, s.split(","))), help="S,W,N,E")
+    parser.add_argument("--road-cell", action="append", default=[], metavar="Z/X/Y",
+                        help="also request a specific road plan outside the elevation box (repeatable)")
     parser.add_argument("--check-manifest", type=Path,
                         help="check the intended build and settings against this local manifest without preparing")
     parser.add_argument("--shield-bbox", type=lambda s: tuple(map(float, s.split(","))),
                         help="also prepare US route shield candidates over S,W,N,E with a pinned local index")
-    parser.add_argument("--ranges-only", action="store_true",
-                        help="retry road level ranges over the box in a fresh run after full preparation")
+    parser.add_argument("--lane-repair", action="append", default=[], metavar="Z/X/Y=SHA256",
+                        help="allow this exact corrected road input in the lane count halo (repeatable)")
+    retry = parser.add_mutually_exclusive_group()
+    retry.add_argument("--lane-flow-only", action="store_true",
+                       help="prepare provisional road lane counts from complete pinned CIP sources")
+    retry.add_argument("--sign-inputs-only", action="store_true",
+                       help="prepare ordinary road specs and level ranges over the box and one ring of sign neighbours")
+    retry.add_argument("--ranges-only", action="store_true",
+                       help="retry road level ranges over the box in a fresh run after full preparation")
     parser.add_argument("--road-inputs", action="store_true",
                         help="also capture newly built joined roads and building walls (use a fresh seed)")
     parser.add_argument("--elevation-zoom", type=int, choices=range(6, 17), action="append", default=[],

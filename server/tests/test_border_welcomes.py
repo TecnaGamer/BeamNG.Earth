@@ -83,9 +83,12 @@ class BorderWelcomesTest(unittest.TestCase):
         rng=np.random.default_rng(5);seen=set()
         for lat,lon in ((39.72,-75.79),(41.,-104.05),(39.29,-76.6),(37.,-109.05),(45.,-111.),(30.,-95.),(0.,0.)):
             for span in (.002,.05):
-                paths=[np.array([lon,lat])+rng.uniform(-span,span,(3,2))+rng.uniform(-3*span,3*span,2) for _ in range(60)]
+                paths=[np.array([lon,lat])+rng.uniform(-span,span,(3,2))+rng.uniform(-3*span,3*span,2) for _ in range(68)]
                 near=(*np.min([p.min(0) for p in paths],axis=0).tolist(),*np.max([p.max(0) for p in paths],axis=0).tolist())
-                for p in paths:
+                hits=boards._border_hits([(None,p) for p in paths],[(p.min(0),p.max(0)) for p in paths])
+                self.assertEqual(len(hits),len(paths))
+                for p,hit in zip(paths,hits):
+                    self.assertEqual(hit,boards.boundary_near(p,near))
                     want=boards.boundary_near(p);seen.add(want)
                     self.assertEqual(boards.boundary_near(p,near),want)
         # (a box that just touches an edge's corner still counts)
@@ -94,6 +97,31 @@ class BorderWelcomesTest(unittest.TestCase):
             p=np.array([corner,corner+[1e-4,1e-4]])
             self.assertEqual(boards.boundary_near(p,(*p.min(0).tolist(),*p.max(0).tolist())),boards.boundary_near(p))
         self.assertEqual(seen,{True,False})
+
+    def test_border_batches_include_late_edges_and_corner_contacts(self):
+        points=np.column_stack((np.arange(600.),np.zeros(600)))
+        paths=[np.array([p,p+[.5,1.]]) for p in points]
+        boxes=[(p[0],p[1]) for p in paths]
+        # All paths pass the state box. Only half touch an actual edge.
+        lower=points+[.5,1.]
+        lower[::2,1]+=1.
+        outlines=(np.array([[0.,0.]]),np.array([[600.,3.]]),[(lower,lower+.2)])
+        with mock.patch.object(boards,'_outlines_near',return_value=outlines):
+            got=boards._border_hits([(None,p) for p in paths],boxes)
+        np.testing.assert_array_equal(got,np.arange(600)%2==1)
+
+    def test_numbered_continuation_qualifies_an_unnumbered_approach(self):
+        a,b=rows(split=True,oneway=True)
+        a['routes']=[]
+        a['path'][-1]=b['path'][0]=ll(-100)
+        with mock.patch.object(signstates,'states',side_effect=states), \
+             mock.patch.object(boards,'boundary_near',side_effect=lambda p,place:p[0,0]<ll(-150)[0]):
+            found=boards.border_welcomes([a,b])
+        self.assertEqual([x['travelboard']['state'] for x in found],['WY'])
+        b['routes']=[]
+        with mock.patch.object(signstates,'states',side_effect=AssertionError('no numbered road')), \
+             mock.patch.object(boards,'boundary_near',return_value=True):
+            self.assertEqual(boards.border_welcomes([a,b]),[])
 
     def test_unmapped_crossing_has_receiving_state_in_both_directions(self):
         result=self.crossings(rows())

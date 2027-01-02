@@ -1,6 +1,6 @@
 """Publish or install an incremental update between two build_cip_region directories.
 
-Only the three public packs are eligible. A release channel must authenticate
+Only the five named public data packs are eligible. A release channel must authenticate
 the SHA-256 of the entire update independently before installation. This tool
 does no networking and never modifies the previous installation.
 """
@@ -21,15 +21,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import cipoverlay as view
 
 MAGIC = b"BNGE-CIP-UPDATE1\n"
+METADATA_MAGIC = b"BNGE-CIP-UPDATE2\n"
+SPAN = struct.Struct("<III")  # literal length, source offset, copy length
+MATCH = 32
 # Payloads after the elevation digest and stamp, or fact digest, can be reused
 # with a fresh header. The manifest includes every new range and whole-file hash.
 PACKS = (("plans", "cip-plans.cipp", 0), ("elevation", "cip-elevation.cipe", 40),
          ("facts", "cip-facts.cipf", 32))
+# These two readers need a physical pack even on a compact install.
+EXTRAS = (("forecourts", "cip-forecourts.cipf", 0), ("water", "cip-water.cipw", 0))
 U32 = struct.Struct("<I")
 MAX_META = 32 << 20
 MAX_RECORD = 64 << 20
 MAX_PACK = 4 << 30
-MAX_WIRE = 3 * MAX_PACK + (128 << 20)
+MAX_WIRE = (len(PACKS) + len(EXTRAS)) * MAX_PACK + (128 << 20)
 
 
 def _read(f, n):
@@ -53,9 +58,10 @@ def _manifest(raw):
     if len(raw) > MAX_META:
         raise ValueError("oversize manifest")
     result = json.loads(raw)
-    if result["format"] != 1 or not {"plans", "elevation"} <= result.keys():
+    version = 2 if any(kind in result for kind, _, _ in EXTRAS) else 1
+    if result["format"] != version or not {"plans", "elevation"} <= result.keys():
         raise ValueError("not a region manifest")
-    for kind, name, prefix in PACKS:
+    for kind, name, prefix in PACKS + EXTRAS:
         if kind not in result:
             continue
         info = result[kind]
@@ -111,49 +117,93 @@ def _verify(path, info, *, allow_overlay=False):
 
 def _base(root, raw, *, allow_overlay=False):
     manifest = _manifest(raw)
-    for kind, name, _ in PACKS:
+    for kind, name, prefix in PACKS + EXTRAS:
         if kind in manifest:
-            overlay = _verify(root / "bake" / name, manifest[kind], allow_overlay=allow_overlay)
-            if overlay:
-                manifest[kind]["overlay"] = overlay
+            # The physical layout comes from the verified file, never from a manifest field.
+            manifest[kind]["overlay"] = _verify(root / "bake" / name, manifest[kind],
+                                                 allow_overlay=allow_overlay and (kind, name, prefix) in PACKS)
     return manifest
 
 
-def _encode(stream, src, prior, dst, info, prefix):
+def _write_spans(stream, base, target):
+    """Copy matching runs in opaque metadata, even after an insertion shifts offsets."""
+    # Bound the publisher's lookup even at MAX_META. No per-byte index on the client.
+    stride = max(MATCH, len(base) // 262144)
+    chunks = {base[i:i + MATCH]: i for i in range(0, len(base) - MATCH + 1, stride)}
+    left = pos = 0
+    while chunks and pos + MATCH <= len(target):
+        offset = chunks.get(target[pos:pos + MATCH])
+        if offset is None:
+            pos += 1
+            continue
+        end = pos + MATCH
+        while pos > left and offset and base[offset - 1] == target[pos - 1]:
+            pos -= 1
+            offset -= 1
+        stop = min(len(target), pos + len(base) - offset)
+        while end < stop and target[end] == base[offset + end - pos]:
+            end += 1
+        stream.write(SPAN.pack(pos - left, offset, end - pos))
+        stream.write(target[left:pos])
+        left = pos = end
+    if left < len(target):
+        stream.write(SPAN.pack(len(target) - left, 0, 0))
+        stream.write(target[left:])
+
+
+def _read_spans(stream, base, size):
+    """Read exactly size bytes. Every span must advance by a match or end the field."""
+    if not 0 < size <= MAX_META:
+        raise ValueError("invalid metadata size")
+    result = bytearray()
+    while len(result) < size:
+        literal, offset, count = SPAN.unpack(_read(stream, SPAN.size))
+        left = size - len(result)
+        tail = not count and not offset and literal == left
+        if not tail and (count < MATCH or literal + count > left or offset + count > len(base)):
+            raise ValueError("invalid metadata span")
+        result.extend(_read(stream, literal))
+        result.extend(memoryview(base)[offset:offset + count])
+    return bytes(result)
+
+
+def _encode(stream, src, prior, dst, info, prefix, delta_metadata):
     # One instruction per destination record, in physical order. References
     # are record numbers in the authenticated base, never paths or byte ranges.
     lookup = {}
+    old_index = b""
     if prior:
-        with src.open("rb") as f:
-            f.seek(prior["index_bytes"])
-            for number, entry in enumerate(prior["ranges"]):
-                data = _read(f, entry["length"])
-                lookup[hashlib.sha256(memoryview(data)[prefix:]).digest()] = number, data[:prefix]
+        records = _records(src, prior, prior.get("overlay"))
+        old_index = next(records)
+        for number, data in enumerate(records):
+            lookup[hashlib.sha256(memoryview(data)[prefix:]).digest()] = number, data[:prefix]
     copied = count = changed_headers = 0
-    with dst.open("rb") as f:
-        stream.write(_read(f, info["index_bytes"]))
-        for entry in info["ranges"]:
-            data = _read(f, entry["length"])
-            match = lookup.get(hashlib.sha256(memoryview(data)[prefix:]).digest())
-            if match is None:
-                stream.write(b"L")
-                stream.write(data)
-                continue
-            number, head = match
-            fresh = head != data[:prefix]
-            stream.write((b"H" if fresh else b"C") + U32.pack(number))
-            if fresh:
-                stream.write(data[:prefix])
-                changed_headers += 1
-            copied += len(data) - (prefix if fresh else 0)
-            count += 1
+    records = _records(dst, info, info.get("overlay"))
+    if delta_metadata:
+        _write_spans(stream, old_index, next(records))
+    else:
+        stream.write(next(records))
+    for data in records:
+        match = lookup.get(hashlib.sha256(memoryview(data)[prefix:]).digest())
+        if match is None:
+            stream.write(b"L")
+            stream.write(data)
+            continue
+        number, head = match
+        fresh = head != data[:prefix]
+        stream.write((b"H" if fresh else b"C") + U32.pack(number))
+        if fresh:
+            stream.write(data[:prefix])
+            changed_headers += 1
+        copied += len(data) - (prefix if fresh else 0)
+        count += 1
     return dict(reused_records=count, fresh_headers=changed_headers, reused_bytes=copied)
 
 
-def build(old, new, update):
+def build(old, new, update, *, delta_metadata=False):
     """Create a version-pinned delta and return publication metadata."""
     before, after = _metadata(old), _metadata(new)
-    base, target = _base(old, before), _base(new, after)
+    base, target = _base(old, before, allow_overlay=True), _base(new, after, allow_overlay=True)
     if update.exists():
         raise FileExistsError(update)
     update.parent.mkdir(parents=True, exist_ok=True)
@@ -161,15 +211,22 @@ def build(old, new, update):
     with tempfile.TemporaryDirectory(dir=update.parent) as temp:
         path = Path(temp) / "update"
         with path.open("xb") as f, gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0, compresslevel=6) as out:
-            out.write(MAGIC + hashlib.sha256(before).digest() + U32.pack(len(after)) + after)
-            for kind, name, prefix in PACKS:
+            magic = METADATA_MAGIC if delta_metadata else MAGIC
+            out.write(magic + hashlib.sha256(before).digest() + U32.pack(len(after)))
+            if delta_metadata:
+                out.write(hashlib.sha256(after).digest())
+                _write_spans(out, before, after)
+            else:
+                out.write(after)
+            for kind, name, prefix in PACKS + EXTRAS:
                 if kind not in target:
                     continue
                 prior, info = base.get(kind), target[kind]
                 if prior and prior["sha256"] == info["sha256"]:
                     stats[kind] = dict(unchanged=True, reused_bytes=info["packed_bytes"])
                     continue
-                stats[kind] = _encode(out, old / "bake" / name, prior, new / "bake" / name, info, prefix)
+                stats[kind] = _encode(out, old / "bake" / name, prior, new / "bake" / name, info, prefix,
+                                      delta_metadata)
         if path.stat().st_size > MAX_WIRE:
             raise ValueError("oversize update")
         size = len(after) + sum(target[k]["packed_bytes"] for k in stats)
@@ -224,11 +281,15 @@ def _instructions(stream, src, prior, info, prefix):
             yield offset, n, head
 
 
-def _decode(stream, src, prior, dst, info, prefix, compact):
+def _decode(stream, src, prior, dst, info, prefix, compact, delta_metadata):
     old = prior.get("overlay") if prior else None
     backing = view.backing(src) if old else src
     count = len(info["ranges"])
-    index = _read(stream, info["index_bytes"])
+    if delta_metadata:
+        old_index = next(_records(src, prior, old)) if prior else b""
+        index = _read_spans(stream, old_index, info["index_bytes"])
+    else:
+        index = _read(stream, info["index_bytes"])
     instructions = _instructions(stream, src, prior, info, prefix)
     linked = False
     if compact and prior and 0 < count <= view.MAX_ROWS:
@@ -285,28 +346,39 @@ def apply(old, update, output, sha256, *, compact=False):
             raise ValueError("wrong update digest")
         raw.seek(0)
         with gzip.GzipFile(fileobj=raw) as stream:
-            if _read(stream, len(MAGIC) + 32) != MAGIC + hashlib.sha256(before).digest():
+            magic = _read(stream, len(MAGIC))
+            delta_metadata = magic == METADATA_MAGIC
+            if magic not in (MAGIC, METADATA_MAGIC) or _read(stream, 32) != hashlib.sha256(before).digest():
                 raise ValueError("wrong version or base manifest")
             base = _base(old, before, allow_overlay=True)
             n, = U32.unpack(_read(stream, U32.size))
             if n > MAX_META:
                 raise ValueError("oversize manifest")
-            after = _read(stream, n)
+            if delta_metadata:
+                expected = _read(stream, 32)
+                after = _read_spans(stream, before, n)
+                if hashlib.sha256(after).digest() != expected:
+                    raise ValueError("wrong target manifest")
+            else:
+                after = _read(stream, n)
             target = _manifest(after)
             output.parent.mkdir(parents=True, exist_ok=True)
             linked, overlays = [], {}
             with tempfile.TemporaryDirectory(dir=output.parent) as temp:
                 stage = Path(temp) / "region"
                 (stage / "bake").mkdir(parents=True)
-                for kind, name, prefix in PACKS:
+                for kind, name, prefix in PACKS + EXTRAS:
                     if kind not in target:
                         continue
                     prior, info = base.get(kind), target[kind]
                     src, dst = old / "bake" / name, stage / "bake" / name
+                    overlay_ok = compact and (kind, name, prefix) in PACKS
                     if prior and prior["sha256"] == info["sha256"]:
                         if prior.get("overlay"):
                             if compact and _link(view.backing(src), view.backing(dst)):
-                                if not _link(src, dst):
+                                if _link(src, dst):
+                                    linked.append(kind)
+                                else:
                                     shutil.copyfile(src, dst)
                             else:
                                 _materialize(src, prior, dst)
@@ -315,8 +387,8 @@ def apply(old, update, output, sha256, *, compact=False):
                         else:
                             shutil.copyfile(src, dst)
                     else:
-                        _decode(stream, src, prior, dst, info, prefix, compact)
-                    overlay = _verify(dst, info, allow_overlay=compact)
+                        _decode(stream, src, prior, dst, info, prefix, overlay_ok, delta_metadata)
+                    overlay = _verify(dst, info, allow_overlay=overlay_ok)
                     if overlay:
                         overlays[kind] = dst.stat().st_size
                 if stream.read(1):
@@ -335,7 +407,10 @@ def main():
         sub = modes.add_parser(mode)
         for name in names:
             sub.add_argument(name, type=Path)
-        if mode == "apply":
+        if mode == "build":
+            sub.add_argument("--delta-metadata", action="store_true",
+                             help="reuse the base manifest and pack indexes (requires update v2 support)")
+        else:
             sub.add_argument("--compact", action="store_true",
                              help="install local overlays referencing immutable base packs where possible")
             sub.add_argument("--sha256", required=True, help="authenticated SHA-256 of the update")

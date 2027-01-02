@@ -747,6 +747,24 @@ class ChecksTest(Base):
         self.assertIn("'roads': [3, 9]", got[("session", "warning")]["title"])
         self.assertIn(("ground", "warning"), got)       # (a hole is no error while tiles are still coming)
 
+    def test_cache_pressure_and_road_waits(self):
+        cap = self.sound().done()
+        with open(os.path.join(cap.path, "server.log"), "a") as f:
+            def warning(msg):
+                f.write("2026-12-27 01:00:00,000 WARNING earthd." + msg + "\n")
+
+            warning("cache: cache: evicted 3 least recently used files")
+            warning("stackdump: road geotile (1, 2) of anchor 1 not ready after 90 s (process 1)")
+            f.flush()
+            got = self.found(cap)
+            self.assertNotIn(("log", "warning"), got)
+            warning("cache: cache: the disk has 1.89 GB free, under its reserve: the cache is cut back to 0.00 GB")
+            warning("roads: road geotile (1, 2) of anchor 1: not ready after 90 s (4 in flight, 34 sent)")
+            warning("roads: roads tile (3, 4) of anchor 1: not ready after 60 s (2 tiles in flight, 3 sent)")
+        got = [e for e in checks.run(cap, only=["log"]) if e["severity"] == "warning"]
+        self.assertEqual([e["count"] for e in got], [1, 2])
+        self.assertIn("90 s", got[1]["examples"][0]["text"])
+
     def test_log(self):
         w = self.sound()
         cap = w.done()
@@ -1486,12 +1504,71 @@ class ReportTest(Base):
                 f.write("INFO earthd.dem: offline elevation input 16/14890/25065\n")
             self.assertEqual(report.missing_elevation(tmp), {"5/12/3": 2, "16/14890/25065": 1})
 
+    def test_separate_archive_misses_from_provisional_road_plans(self):
+        cap = self.sound("coverage").done()
+        folder = Path(cap.path)
+        message = "earthd.cip: cip {0}: Unavailable: {0}: outside the build's coverage: from the sources\n"
+        (folder / "server.log").write_text(message.format("14/4830/6155") * 2 +
+                                           message.format("14/16384/0") + message.format("13/2/4"))
+        trace = folder / "jobtrace"
+        trace.mkdir(exist_ok=True)
+        rows = [dict(ev="plan", whole=whole, cell=cell) for cell, whole in
+                [("14_4825_6160", False), ("14/4825/6160", False), ("14_4823_6159", True),
+                 ("14_16384_1", False), ("invalid", False)]]
+        (trace / "jt-test.jsonl").write_text("\n".join(map(json.dumps, rows)))
+        result = report.build(cap)
+        server = result["server"]
+        self.assertEqual(server["outside_cip"], {"14/4830/6155": 2})
+        self.assertNotIn("missing_elevation", server)
+        self.assertEqual(server["plans"]["provisional_cells"], ["14/4825/6160"])
+        self.assertIn("Provisional road cells  14/4825/6160", report.text(result))
+        self.assertIn("Cells outside CIP coverage (1)", report.text(result))
+
     def test_ground_materials_use_names_and_skip_holes(self):
         a = SimpleNamespace(ground=np.array([[0, 1, 255, 0]], np.uint8), materials=["grass", "dirt"])
         b = SimpleNamespace(ground=np.array([[1, 0, 0, 0]], np.uint8), materials=["dirt", "grass"])
         self.assertEqual(report.material_delta(a, b), {"changed": 1, "compared": 3})
         b.ground = None
         self.assertIsNone(report.material_delta(a, b))
+
+    def test_compare_drive_counters_and_builder_work(self):
+        a, b = [self.sound(name).done() for name in ("a", "b")]
+        for cap in (a, b):
+            cap.meta.update(seconds=12, drive=dict(started_s=3, seconds=5, heading=10, speed=11))
+            samples = []
+            for t, cpu in ((3, 10), (8, 16), (12, 30)):
+                row = dict(t=t, cpu_s=cpu, procs=2, rss_mb=128)
+                if cap is a:
+                    row.update(write_bytes=1000000 if t < 12 else 4000000,
+                               cancelled_write_bytes=0, syscw=2, wchar=10)
+                samples.append(json.dumps(row))
+            (Path(cap.path) / "usage.jsonl").write_text("\n".join(samples))
+        jt = Path(a.path) / "jobtrace"
+        jt.mkdir(exist_ok=True)
+        rows = [dict(ev="plan", mine=mine, whole=mine, wall=8, cpu=7) for mine in (True, False)]
+        (jt / "jt-sample.jsonl").write_text("\n".join(map(json.dumps, rows)))
+        d = json.loads(json.dumps(report.compare(a, b)))
+        first, second = d["performance"]
+        self.assertEqual(d["server_cpu_s"], [30, 30])
+        self.assertEqual(first["plans"]["builder_cpu_s"], 7)
+        self.assertEqual(first["writes"]["drive"]["write_bytes"], 0)
+        self.assertNotIn("writes", second)
+        self.assertEqual(second["motion"], dict(from_s=3, to_s=8, cpu_s=6))
+        self.assertEqual(first["tiles"]["road surfaces"], 9)
+        text = report.compare_text(d)
+        self.assertIn("writes while driving  0.00 -> n/a MB", text)
+        self.assertIn("gross server writes  4.00 -> n/a MB", text)
+        self.assertNotIn("drive heading", text)
+        b.meta["drive"]["speed"] = 24
+        self.assertIn("drive heading", report.compare_text(report.compare(a, b)))
+        self.assertIn("server CPU while driving", report.text(report.build(b)))
+
+    def test_cpu_only_motion_rejects_missing_or_reversed_samples(self):
+        drive = dict(started_s=2, seconds=4)
+        samples = [dict(t=2, cpu_s=11), dict(t=6, cpu_s=10)]
+        self.assertIsNone(report._motion_cpu(samples, drive))
+        self.assertIsNone(report._motion_cpu(samples[1:], drive))
+        self.assertIsNone(report._motion_cpu(samples, {}))
 
     def test_sent_again_unchanged(self):
         w = self.sound()
@@ -1921,6 +1998,38 @@ def worldlab_main():
 
 
 class CaptureTest(Base):
+    def test_repeat_profile_reuses_only_the_path_and_refuses_an_existing_folder(self):
+        cache = os.path.join(self.tmp, "cache")
+        with mock.patch.object(tempfile, "gettempdir", return_value=self.tmp):
+            with capture.capture_user(cache, True) as first:
+                Path(first, "game.txt").write_text("live")
+                with self.assertRaisesRegex(SystemExit, "already exists"):
+                    with capture.capture_user(cache, True):
+                        self.fail("concurrent captures shared game files")
+                with capture.capture_user(cache + "-other", True) as other:
+                    self.assertNotEqual(other, first)
+                self.assertEqual(Path(first, "game.txt").read_text(), "live")
+            self.assertFalse(os.path.exists(first))
+            with self.assertRaisesRegex(RuntimeError, "stopped"):
+                with capture.capture_user(os.path.join(cache, "."), True) as second:
+                    self.assertEqual(second, first)
+                    self.assertEqual(os.listdir(second), [])
+                    raise RuntimeError("stopped")
+            self.assertFalse(os.path.exists(first))
+            os.mkdir(first)
+            Path(first, "keep").touch()
+            with self.assertRaisesRegex(SystemExit, "already exists"):
+                with capture.capture_user(cache, True):
+                    self.fail("reused a pre-existing directory")
+            self.assertTrue(Path(first, "keep").exists())
+
+    def test_repeat_profile_is_opt_in_and_needs_a_persistent_cache(self):
+        cli = worldlab_main()
+        args = ["capture", "--pack", "test.zip", "--out", self.tmp]
+        self.assertFalse(cli.parser().parse_args(args).repeat_profile)
+        with self.assertRaisesRegex(SystemExit, "repeat-profile"):
+            cli.do_capture(cli.parser().parse_args(args + ["--repeat-profile"]))
+
     def test_folders_it_will_not_touch(self):
         out = os.path.join(self.tmp, "out")
         with self.assertRaises(SystemExit):
@@ -1952,6 +2061,32 @@ class CaptureTest(Base):
     def player(self, sent, **kw):
         return capture.Player(SimpleNamespace(send=sent.append), SimpleNamespace(add=lambda *a: None, start=lambda: None),
                               SimpleNamespace(**kw), capture.Settings(capture.SERVER))
+
+    def test_post_drive_wait_respects_global_timeout_and_can_extend_past_two_minutes(self):
+        cli = worldlab_main()
+        args = ["capture", "1", "2", "--out", self.tmp, "--drive", "1"]
+        self.assertEqual(cli.parser().parse_args(args).settle_after_drive, 120)
+        for invalid in ("-1", "inf", "nan"):
+            with self.assertRaisesRegex(SystemExit, "settle-after-drive"):
+                cli.do_capture(cli.parser().parse_args(args + ["--settle-after-drive", invalid]))
+        for wait, timeout, speed, expected in [(3, 10, 0, 4), (300, 200, 1, 200), (300, 500, 1, 301)]:
+            t = [0.]
+            player = self.player([], drive_at=0, drive_s=1, speed=speed, heading=0, stop_after=None,
+                                 timeout=timeout, settle_after_drive=wait)
+            player.now = lambda: t[0]
+            player.rec.last_file = 0
+            player.pose = player.follow = lambda *args: None
+
+            def tick(timeout):
+                t[0] += 1
+                raise TimeoutError
+
+            player.recv = tick
+            with (mock.patch.object(capture, "session_tool", return_value=SimpleNamespace(
+                    loaded=lambda progress: False, QUIET_S=1)),
+                  mock.patch.object(capture.time, "monotonic", side_effect=lambda: t[0])):
+                self.assertFalse(player.run())
+            self.assertEqual(t[0], expected)
 
     def test_skin_receipts_only_after_the_files_were_recorded(self):
         w = self.world()
@@ -2199,8 +2334,24 @@ class CaptureTest(Base):
                 capture.check_extra(["--off", bad])
         capture.check_extra(["--trees", "off", "--season", "fall"])
 
+    def test_shutdown_skips_exited_workers_and_vanished_threads(self):
+        import netclient
+
+        def children(path):
+            if path.endswith("/17/children"):
+                return io.StringIO("23 24 ")
+            raise FileNotFoundError(path)
+
+        with mock.patch.object(os, "listdir", return_value=["15", "16", "17"]), \
+                mock.patch("builtins.open", children):
+            self.assertEqual(netclient._children(15), [23, 24])
+        for state, live in (("R", True), ("S", True), ("Z", False), ("X", False)):
+            with mock.patch("builtins.open", mock.mock_open(read_data=f"23 (worker) pool) {state} 1")):
+                self.assertEqual(netclient._running(23), live)
+
     @unittest.skipUnless(os.path.isdir("/proc/self/task"), "Linux only")
     def test_usage_counts_workers_of_any_thread_and_ended_ones(self):
+        import netclient
         code = ("import subprocess, sys, threading\n"
                 "def go():\n"
                 "    subprocess.run([sys.executable, '-c', 'import time\\nt = time.process_time() + 0.6\\n"
@@ -2214,10 +2365,15 @@ class CaptureTest(Base):
             u = capture.Usage(p.pid, os.devnull, time.monotonic)
             self.assertEqual(p.stdout.readline(), "1\n")
             busy = u.sample()
+            if os.path.exists(f"/proc/{p.pid}/task/{p.pid}/children"):
+                # WorldLab must wait for the same worker before deleting the session.
+                worker, = netclient._children(p.pid)
+                self.assertTrue(netclient._running(worker))
             p.stdin.write("\n")
             p.stdin.flush()
             self.assertEqual(p.stdout.readline(), "2\n")
             after = u.sample()
+            self.assertEqual(netclient._children(p.pid), [])
         finally:
             p.kill()
             p.stdin.close()
@@ -3191,7 +3347,8 @@ class CommandTest(Base):
         code, out = self.run_cli("render", cap, "--camera", "top:50", "--mode", "look,kind", "--size", "64x64", "--json")
         made = json.loads(out)
         self.assertEqual((code, [m["mode"] for m in made]), (0, ["look", "kind"]))
-        self.assertEqual(Image.open(made[0]["path"]).size, (64, 64))
+        with Image.open(made[0]["path"]) as rendered:
+            self.assertEqual(rendered.size, (64, 64))
         code, out = self.run_cli("pick", cap, "32", "32", "--camera", "top:50", "--size", "64x64", "--json")
         self.assertEqual(json.loads(out)["kind"], "road")
         self.assertEqual(self.run_cli("check", cap), (0, "nothing found\n"))
@@ -3200,6 +3357,19 @@ class CommandTest(Base):
         with self.assertRaisesRegex(SystemExit, "no AI road graph"):
             self.run_cli("drive", cap, "--vehicle", "car", "--near", f"{LAT},{LON}")
         self.assertEqual({p: hashlib.sha256(Path(cap, p).read_bytes()).hexdigest() for p in before}, before)
+
+    def test_render_empty_view_warns_or_fails_before_writing(self):
+        cap = self.sound().done().path
+        args = ("render", cap, "--camera", f"top:50@{LAT + 0.2},{LON}", "--size", "64x64", "--json")
+        with self.assertRaisesRegex(SystemExit, "sees no geometry"):
+            self.run_cli(*args, "--require-visible")
+        self.assertFalse(list(Path(cap, "renders").glob("*.png")))
+        with contextlib.redirect_stderr(io.StringIO()) as warn:
+            code, out = self.run_cli(*args)
+        self.assertIn("sees no geometry", warn.getvalue())
+        self.assertEqual((code, json.loads(out)[0]["empty_pixels"]), (0, 4096))
+        code, _ = self.run_cli("render", cap, "--camera", "top:50", "--size", "64x64", "--require-visible")
+        self.assertEqual(code, 0)
 
     def test_check_fails_on_an_error(self):
         w = self.sound()

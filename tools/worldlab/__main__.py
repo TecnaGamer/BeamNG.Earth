@@ -18,6 +18,7 @@ Only `capture`, `pack` and `pr` start a server; the others read the recording. E
 import argparse
 import contextlib
 import json
+import math
 import os
 import sys
 
@@ -75,7 +76,11 @@ def _view(a, sc, camera):
 def do_capture(a):
     if a.drive_at is not None and not a.drive_s:
         raise SystemExit("--drive-at needs --drive SECONDS")
+    if not math.isfinite(a.settle_after_drive) or a.settle_after_drive < 0:
+        raise SystemExit("--settle-after-drive needs a finite, nonnegative number of seconds")
     if a.pack:
+        if a.repeat_profile:
+            raise SystemExit("--repeat-profile needs a persistent cache. A --pack capture uses a temporary cache.")
         import pack
         m = pack.capture(a)
     elif a.lat is None or a.lon is None:
@@ -117,6 +122,12 @@ def do_render(a):
     made = []
     for camera in a.camera or ["orbit"]:
         view = _view(a, sc, camera)
+        empty = int((view.owner < 0).sum())
+        if empty == view.owner.size:
+            reason = f"camera {camera} at {sc.t:.1f} s sees no geometry. Check the position, time and selected layers."
+            if a.require_visible:
+                raise SystemExit(reason)
+            print(f"warning: {reason}", file=sys.stderr)
         for mode in _words(a.mode):
             if mode not in raster.MODES:
                 raise SystemExit(f"--mode {mode!r}: one of {', '.join(raster.MODES)}")
@@ -127,7 +138,7 @@ def do_render(a):
             path = os.path.join(a.out or os.path.join(a.capture, "renders"), name + ".png")
             raster.save(path, img, legend, f"{camera}  {mode}  at {sc.t:.1f} s")
             made.append({"path": path, "camera": camera, "mode": mode, "at_s": round(sc.t, 2),
-                         "triangles": sum(len(i.tris) for i in view.items), "empty_pixels": int((view.owner < 0).sum())})
+                         "triangles": sum(len(i.tris) for i in view.items), "empty_pixels": empty})
     if a.json:
         print(json.dumps(made, indent=1))
     else:
@@ -308,6 +319,8 @@ def parser():
     p.add_argument("--out", required=True, help="the capture's folder (new, or empty)")
     p.add_argument("--force", action="store_true", help="replace the capture that is there")
     p.add_argument("--cache", default=capturemod.DEFAULT_CACHE, help="the server's cache (default %(default)s; never the player's)")
+    p.add_argument("--repeat-profile", action="store_true",
+                   help="reuse the same temporary profile path for this cache on each visit, with fresh files each time")
     p.add_argument("--rebuild", action="store_true", help="build road tiles again instead of taking the cache's (BNE_REVISIT=off)")
     p.add_argument("--offline", action="store_true", help="no downloads: only what the cache has")
     p.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE",
@@ -321,6 +334,8 @@ def parser():
     p.add_argument("--timeout", type=float, default=900.0, help="give up settling after this many s (default %(default)s)")
     p.add_argument("--stop-after", type=float, metavar="S", help="end (or start driving) this many s after the teleport, settled or not")
     p.add_argument("--drive", dest="drive_s", type=float, default=0.0, metavar="S", help="then drive straight for S seconds")
+    p.add_argument("--settle-after-drive", type=float, default=capturemod.SETTLE_AFTER_DRIVE, metavar="S",
+                   help="wait up to S seconds for the world to settle after driving, within --timeout (default %(default)s)")
     p.add_argument("--drive-at", type=float, metavar="S", help="start driving at this time, not when the world has settled")
     p.add_argument("--heading", type=float, default=0.0, help="degrees from north, clockwise")
     p.add_argument("--speed", type=float, default=20.0, help="m/s (default %(default)s)")
@@ -341,6 +356,7 @@ def parser():
     p.add_argument("capture")
     p.add_argument("--camera", action="append", metavar="SPEC", help="repeatable (default: orbit)")
     p.add_argument("--mode", default="look", metavar="A,B", help="how to colour it (default %(default)s)")
+    p.add_argument("--require-visible", action="store_true", help="fail if a camera sees no geometry")
     p.add_argument("--wire", action="store_true", help="draw the triangles' edges")
     p.add_argument("--out", help="folder for the pictures (default: CAPTURE/renders)")
     looks(p)

@@ -16,12 +16,32 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
 
 `build/` is git-ignored. A capture holds coordinates and map data: do not commit one, or attach a player's.
 
+## Testing repeat visits
+
+Use `--repeat-profile` on **every** visit in a series, including the first. Use the same `--cache` and separate
+output folders. The server includes its user directory in terrain block keys. The usual random directory can
+make a return visit rebuild those blocks even when the road and texture caches hit.
+
+```sh
+for visit in 1 2; do
+  .venv/bin/python tools/worldlab capture 38.85 -98.2 --small --steady --setting viewDistanceKm=3 \
+    --cache build/lab/ks-cache --repeat-profile --out build/lab/ks-$visit \
+    --drive-at 30 --drive 55 --speed 32 --heading 0
+done
+```
+
+WorldLab creates an empty private directory in the system temporary folder at a path derived from the cache
+location. It removes the directory after each capture. This models a restart with the same profile path and
+the server cache intact. Game files, preferences and player data never carry over. Run one capture per cache
+at a time. If that path already exists, WorldLab refuses to open or clean it. A pack capture has a disposable
+cache and cannot use this option. Check `repeat_profile` in `meta.json` and compare runs with the same mode.
+
 ## Finding a bug with it
 
 1. `capture` the place. It ends when the server's own progress says everything has come and no file came for 20 s, or at
    `--timeout`. The progress does not count far buildings: one or two may still be on their way.
 2. `check` lists findings, the worst first. Each names a place and a ready `--camera`.
-3. `render --camera <that>` to look. `--mode kind` tells road from sidewalk from terrain; `--wire` shows triangles.
+3. `render --camera <that>` to look. Add `--require-visible` for comparisons so a camera with no visible geometry fails the command. Without it, the renderer warns on stderr and saves the empty image. `--mode kind` tells road from sidewalk from terrain; `--wire` shows triangles.
 4. `pick X Y` with the same camera and `--size` says what a pixel is: object id, material, triangle, height, latitude
    and longitude, when it came, and the number of its message in `messages.jsonl` (counted from 0).
 5. Change the code, `capture` again to another folder, `compare` the two. `--server-dir` runs another checkout's server;
@@ -64,7 +84,7 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 
 | Command | What it does |
 |---|---|
-| `capture LAT LON --out DIR` | Starts `earthd.py` as a new player's launcher does, plays the mod's side (hello, teleport, commits, poses, terrain follow, rebases) and records. `--drive S --heading --speed` then drives straight. `--stop-after` and `--drive-at` do not wait for the world to settle. `--rebuild` builds road tiles again, `--offline` downloads nothing. |
+| `capture LAT LON --out DIR` | Starts `earthd.py` as a new player's launcher does, plays the mod's side (hello, teleport, commits, poses, terrain follow, rebases) and records. `--drive S --heading --speed` then drives straight. `--settle-after-drive S` allows up to S seconds after driving for the remaining tiles to arrive (default 120, still subject to `--timeout`). `--stop-after` and `--drive-at` do not wait for the world to settle. `--rebuild` builds road tiles again, `--offline` downloads nothing. |
 | `render DIR` | Pictures: `--camera` (repeatable) `drive`, `chase`, `orbit`, `top`, `eye`; `--mode` `look kind object level load material height normal`. `--collision` draws the collision shapes, `--wet` the puddles (the game shows them on wet roads only). |
 | `pick DIR X Y` | What that pixel shows. |
 | `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
@@ -351,6 +371,12 @@ and its workers each second, Linux only; `pss_mb` counts shared memory once), `j
 `capture` never uses the player's cache (`~/.cache/beamng-earth`): it has its own, `~/.cache/beamng-earth-worldlab`,
 which grows with each new place and can be deleted. `--extra` may not name another. It writes only to a new or empty
 folder, or over an earlier capture with `--force`.
+
+### Comparing drive costs
+
+Run `python tools/worldlab compare A B` with two capture directories. Alongside the terrain and object differences, check the capture length, distinct tile counts, gross server writes, writes during motion and CPU seconds during motion. The comparison warns about different drive headings, speeds or durations. Check that both captures settled and covered the same area before interpreting a lower total as a saving.
+
+With `--json`, the two entries of `performance` correspond to A and B in order. Each includes the available drive, tile, motion, write and road plan measurements. `motion.cpu_s` uses the nearest CPU readings independently of Linux write counters. Its sample times can differ from `writes.drive` when I/O counters were intermittent. The comparison shows `n/a` for a missing measurement opposite a recorded value, including zero. `plans.builder_cpu_s` sums thread CPU for completed plan events where the process owned the work. These events can overlap other job timers and exclude work still running at cutoff.
 
 ### Measuring writes on Linux
 

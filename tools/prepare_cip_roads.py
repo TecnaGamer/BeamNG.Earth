@@ -94,6 +94,10 @@ def local_photos(source, stage):
         if (extra is not None or not isinstance(photo, revisit.Side) or not isinstance(dds, revisit.Side)
                 or len(blobs.get("classes.v1", b"")) not in (1024 * 1024 // 4, 2048 * 2048 // 4)):
             continue
+        if "photo.sha256" in blobs:
+            with open(photo.path, "rb") as f:
+                if hashlib.file_digest(f, "sha256").digest() != blobs["photo.sha256"]:
+                    raise ValueError("changed base JPEG")
         with Image.open(photo.path, formats=("JPEG",)) as im:
             px = im.width
             if px not in (1024, 2048) or px != im.height:
@@ -116,9 +120,87 @@ def local_photos(source, stage):
     return count
 
 
-def prepare(source, stage, local, *, photos=False):
+def skin_signature(tile, doc, meshes):
+    """Compare placement and named mesh bytes independently of the session and its slots."""
+    if doc.get("key") != tile:
+        raise ValueError(f"wrong skin manifest for {tile}")
+    for part in doc.values():
+        if isinstance(part, dict) and "shape" in part:
+            path = part["shape"]
+            if not path.startswith("@V@/") or path[4:] not in meshes:
+                raise ValueError(f"missing skin mesh for {tile}")
+    doc = dict(doc, anchorId=0)
+    encoded = json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).digest(), tuple(sorted(meshes.items()))
+
+
+def drive_roads(captures):
+    """Read only WorldLab messages. Never open paths supplied by a capture."""
+    content, skins = {}, set()
+    for capture in captures:
+        tiles, surfaced = set(), set()
+        with (capture / "messages.jsonl").open(encoding="utf-8") as f:
+            for line in f:
+                record = json.loads(line)
+                msg = record["m"]
+                if record["d"] != "in" or msg["type"] not in ("roads_tile", "roads_skin"):
+                    continue
+                tile = msg["key"]
+                if not tile.startswith("g"):  # signs and other non-geotile messages
+                    continue
+                parsed = geotiles.parse(tile)
+                if not parsed or parsed[0] != geotiles.Z or tile != geotiles.key(*parsed[1:]):
+                    raise ValueError("bad captured road tile")
+                if msg["type"] == "roads_tile":
+                    h = msg.get("h")
+                    if not h or content.setdefault(tile, h) != h:
+                        raise ValueError(f"missing or mixed captured content for {tile}")
+                    tiles.add(tile)
+                    continue
+                prefix = f"rs_{msg['anchorId']}_"
+                folder, _, name = msg["path"].rpartition("/")
+                if not folder or name != f"{prefix}{tile}.json":
+                    raise ValueError(f"invalid captured skin for {tile}")
+                tokens = [(folder + "/", "@V@/"), (prefix, "rs_@A@_")]
+                doc = json.loads(revisit.swap(json.dumps(msg["data"]), tokens))
+                meshes = {}
+                for path, blob in record["f"].items():
+                    if path.startswith(f"{folder}/{prefix}{tile}_") and path.endswith(".cdae"):
+                        if not blob or not re.fullmatch(r"[a-f0-9]{64}\.cdae", blob):
+                            raise ValueError(f"missing captured mesh for {tile}")
+                        meshes[revisit.swap(path.rsplit("/", 1)[1], tokens)] = blob[:-5]
+                skins.add((tile, skin_signature(tile, doc, meshes)))
+                surfaced.add(tile)
+        if not tiles:
+            raise ValueError("no captured road geotiles")
+        if tiles != surfaced:
+            raise ValueError(f"unpaired captured road tile {min(tiles ^ surfaced)}")
+    return content, skins
+
+
+def captured_skins(source, required, skins):
+    """Select every matching key. Two anchors can have identical surfaces."""
+    found = set()
+    for tile, key, blobs, extra in records(source, "rskin"):
+        if tile not in required:
+            continue
+        meshes = {n: hashlib.sha256(b).hexdigest() for n, b in blobs.items() if n.endswith(".cdae")}
+        doc = json.loads(blobs[f"rs_@A@_{tile}.json"])
+        signature = tile, skin_signature(tile, doc, meshes)
+        if signature in skins:
+            found.add(signature)
+            yield key
+    absent = skins - found
+    if absent:
+        raise ValueError(f"missing {len(absent)} matching road skins including {min(absent)[0]}")
+
+
+def prepare(source, stage, local, *, photos=False, drives=()):
     if photos and not local:
         raise ValueError("local photos require local reuse")
+    if drives and not local:
+        raise ValueError("local drives require local reuse")
+    required, skins = drive_roads(drives)
     rows = {}
     for path in sorted((source / "revisit" / "where").glob("*.tsv")):
         with path.open(encoding="utf-8") as f:
@@ -128,6 +210,7 @@ def prepare(source, stage, local, *, photos=False):
                     rows[row[3]] = row
     data = {}
     selected = set()
+    pending = []
     counts = Counter()
     for tile, key, blobs, extra in records(source, "roadsg"):
         if key not in rows:
@@ -140,16 +223,35 @@ def prepare(source, stage, local, *, photos=False):
         if pads:
             data[tile] = (key, pads)
             counts["forecourts"] += len(pads)
-        if local:
+        if tile in required:
+            if extra["info"]["h"] != required[tile]:
+                raise ValueError(f"changed road content for {tile}")
+            pending.append(("roadsg", key))
+        elif local and not drives:
             local_copy(stage, "roadsg", key, blobs, extra, rows[key])
         counts["content"] += 1
+    missing = required.keys() - selected
+    if missing:
+        raise ValueError(f"missing {len(missing)} complete road tiles including {min(missing)}")
     if not selected:
         raise ValueError("no complete road content")
-    if local:
+    if drives:
+        # Fail before writing anything if a drive is only partially covered.
+        # Retain keys rather than all mesh bytes while checking the stopped prebuild.
+        pending.extend(("rskin", k) for k in captured_skins(source, required, skins))
+        counts["local_content"] = len(required)
+        counts["skins"] = len(pending) - len(required)
+        for kind, key in pending:
+            item = revisit.load(source, kind, key)
+            if not item:
+                raise ValueError("prebuild changed during export")
+            local_copy(stage, kind, key, *item, rows[key] if kind == "roadsg" else None)
+    elif local:
         for tile, key, blobs, extra in records(source, "rskin"):
             if tile in selected:
                 local_copy(stage, "rskin", key, blobs, extra)
                 counts["skins"] += 1
+    if local:
         if photos:
             counts["photos"] = local_photos(source, stage)
         counts["local_bytes"] = sum(f.stat().st_size for f in (stage / "revisit").rglob("*") if f.is_file())
@@ -167,7 +269,16 @@ def prepare(source, stage, local, *, photos=False):
     for tile, (key, pads) in data.items():
         if cippads.read(pack, size, tile, key) != pads:
             raise ValueError("forecourt verification failed")
-    return dict(counts, tiles=len(data), bytes=size, sha256=hashlib.sha256(dest.read_bytes()).hexdigest())
+    digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+    if data:
+        # The machine running the exporter need not be the road prebuilder.
+        # Bind the pack to its actual contributing records, never this process.
+        codes = {rows[key][0] for key, _ in data.values()}
+        if len(codes) != 1 or not re.fullmatch("[0-9a-f]{16}", next(iter(codes))):
+            raise ValueError("mixed or invalid forecourt road builds")
+        stamp = dict(code=codes.pop(), sha256=digest)
+        (stage / "forecourts.json").write_text(json.dumps(stamp, sort_keys=True), encoding="utf-8")
+    return dict(counts, tiles=len(data), bytes=size, sha256=digest)
 
 
 def water(source, stage):
@@ -206,17 +317,21 @@ def main():
     p.add_argument("output", type=Path, help="new directory")
     p.add_argument("--local-reuse", action="store_true", help="also seed local road files, never for distribution")
     p.add_argument("--local-photos", action="store_true", help="also seed finished adaptive textures locally")
+    p.add_argument("--local-drive", type=Path, action="append", default=[], metavar="CAPTURE",
+                   help="require and select local roads from a WorldLab capture directory (repeatable)")
     p.add_argument("--water", action="store_true", help="also pack complete compact sea and lake cells")
     args = p.parse_args()
     if args.local_photos and not args.local_reuse:
         p.error("--local-photos requires --local-reuse")
+    if args.local_drive and not args.local_reuse:
+        p.error("--local-drive requires --local-reuse")
     if args.output.exists() or args.source.resolve() in args.output.resolve().parents:
         p.error("choose a new directory outside the source")
     with tempfile.TemporaryDirectory(dir=args.output.parent) as d:
         stage = Path(d) / "region"
         stage.mkdir()
         try:
-            report = prepare(args.source, stage, args.local_reuse, photos=args.local_photos)
+            report = prepare(args.source, stage, args.local_reuse, photos=args.local_photos, drives=args.local_drive)
             if args.water:
                 report["water"] = water(args.source, stage)
         finally:
