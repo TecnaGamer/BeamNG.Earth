@@ -919,6 +919,19 @@ Start with a dedicated, clean pre-generation cache on this machine. Run an offli
 * Before drawing a new block, its terrain worker checks nearby forecourts against the same complete content key the road worker uses. The digest covers the tile ID, key and compressed data. Input size, ring counts, coordinates and location are bounded. Disabled gas stations, stale anchors, incompatible sources and corrupt records leave normal delivery in charge. A first build containing the paint does not mark itself for a second build. Other affected blocks still receive refreshes.
 * The local export saves repeated work for an area prepared in advance. A completely new location still pays to solve bridge chains, grade terrain and generate meshes. Include pre-generation and installation costs separately when deciding which regions to prepare. Nothing uploads or downloads these files automatically.
 
+### Check a route before installing local roads
+
+Record the first drive and the return in WorldLab with the same build, map snapshot and settings. Stop the prebuild server. Select the union of the roads delivered on both drives with this command.
+
+```sh
+.venv/bin/python tools/prepare_cip_roads.py "$PREBUILD" "$NEW_REGION" \
+  --local-reuse --local-photos --local-drive "$FIRST" --local-drive "$RETURN"
+```
+
+Each `--local-drive` points to a capture directory. The tool reads `messages.jsonl` and checks the geotile content IDs, the placement of each surface and its named mesh digests. Session names, anchor numbers and temporary slot paths can vary. Conflicting versions, unpaired deliveries and missing completed records stop the export before it writes local meshes. Repeat the offline preparation for missing tiles with the original inputs. Export to a new directory once the route is covered. The check covers deliveries in the captures. It cannot detect roads that never arrived or guarantee a cache hit after settings change.
+
+`local_content` counts the selected geotiles. `content` counts all complete geotiles available for the regional forecourt pack. The drive filter only limits private road files. All eligible local photos remain included with `--local-photos`. Use the output directly as a fresh cache root on the same volume to preserve shared files. Keep captures, private photo files and the entire `revisit/` directory off the CDN.
+
 ### Reproducing the pilot
 
 Used the earlier 715 m Lower Manhattan route, four-core quota, 6 GB server setting, 3 km view distance, 16 local LiDAR cells and the same 808-grid pilot. Set the same eight experimental switches as for the shared-mesh drive, disable external models and pinning, and use the identical local CIP archive. Run `tools/worldlab capture 40.7111 -74.0044` with `--quick --steady --offline --setting maxRamGb=6 --setting viewDistanceKm=3 --drive-at 100 --drive 65 --speed 11 --heading 28 --timeout 360`, a separate output folder per visit and the intended cache folder. Start with the local fixture and pilot. Export the completed road records, then use a fresh copy of the original fixture with just the pilot and these additional files. Restart with that cache for the return visit. Run WorldLab check, compare and render on the captures. Compare shared final heights and materials separately from arrival times and the full streamed scene.
