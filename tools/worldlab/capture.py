@@ -519,6 +519,9 @@ def check_extra(extra):
             raise SystemExit(f"--extra {t}: {', '.join(OWN_OPTIONS)} are worldlab's own (--cache names the cache)")
 
 
+SETTLE_AFTER_DRIVE = 120.0
+
+
 class Player:
     """The mod's side of one session."""
 
@@ -716,6 +719,7 @@ class Player:
         loaded, quiet_s = session_tool().loaded, session_tool().QUIET_S
         a, end, last = self.a, time.monotonic() + self.a.timeout, 0.0
         drive0, vx, vy = None, 0.0, 0.0
+        stopped = False
         while time.monotonic() < end:
             now = time.monotonic()
             quiet = now - self.rec.last_file >= quiet_s
@@ -731,9 +735,10 @@ class Player:
                     h = math.radians(a.heading)
                     vx, vy = a.speed * math.sin(h), a.speed * math.cos(h)
             elif now - drive0 >= a.drive_s:
-                if vx or vy:
+                if not stopped:
+                    stopped = True
                     vx = vy = 0.0
-                    end = min(end, now + 120)
+                    end = min(end, now + getattr(a, "settle_after_drive", SETTLE_AFTER_DRIVE))
                 if quiet and loaded(self.progress):
                     return True
             if now - last >= POSE_S:
@@ -824,6 +829,8 @@ def capture(a):
             "extra": options_without_secrets(a.extra), "drive": {"heading": a.heading, "speed": a.speed, "seconds": a.drive_s},
             "server": git_state(a.server_dir), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "cpus": os.cpu_count(), "offline": a.offline, "settled": False}
+    if a.drive_s:
+        meta["settle_after_drive_s"] = getattr(a, "settle_after_drive", SETTLE_AFTER_DRIVE)
     write_meta(a.out, meta)
     for p in (os.path.join(a.server_dir, "tests"), a.server_dir):
         if p not in sys.path:

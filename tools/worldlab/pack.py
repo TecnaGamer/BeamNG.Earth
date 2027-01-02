@@ -453,7 +453,7 @@ def _args(a, out, cache, lat, lon, radius_km, **kw):
            "small": False, "steady": True, "quick": False, "timeout": 900.0, "stop_after": None, "drive_s": 0.0, "drive_at": None,
            "heading": 0.0, "speed": 20.0, "server_dir": capturemod.SERVER, "own_env": {},
            **{k: v for k, v in vars(a).items() if k in ("timeout", "server_dir", "force", "stop_after", "drive_s", "drive_at", "heading",
-                                                        "speed", "small", "revamped_roads", "rebuild")}, **kw}
+                                                        "speed", "small", "revamped_roads", "rebuild", "settle_after_drive")}, **kw}
     mode = next((s.partition("=")[2] for s in reversed(given["setting"]) if s.startswith("viewDistanceMode=")), "fixed")
     km = {"viewDistanceKm": radius_km} if mode == "fixed" else {}
     out["setting"] = [f"{k}={json.dumps(v).strip(chr(34))}" for k, v in {**SETTINGS, **km}.items()] + given["setting"]

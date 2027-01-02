@@ -64,7 +64,7 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 
 | Command | What it does |
 |---|---|
-| `capture LAT LON --out DIR` | Starts `earthd.py` as a new player's launcher does, plays the mod's side (hello, teleport, commits, poses, terrain follow, rebases) and records. `--drive S --heading --speed` then drives straight. `--stop-after` and `--drive-at` do not wait for the world to settle. `--rebuild` builds road tiles again, `--offline` downloads nothing. |
+| `capture LAT LON --out DIR` | Starts `earthd.py` as a new player's launcher does, plays the mod's side (hello, teleport, commits, poses, terrain follow, rebases) and records. `--drive S --heading --speed` then drives straight. `--settle-after-drive S` allows up to S seconds after driving for the remaining tiles to arrive (default 120, still subject to `--timeout`). `--stop-after` and `--drive-at` do not wait for the world to settle. `--rebuild` builds road tiles again, `--offline` downloads nothing. |
 | `render DIR` | Pictures: `--camera` (repeatable) `drive`, `chase`, `orbit`, `top`, `eye`; `--mode` `look kind object level load material height normal`. `--collision` draws the collision shapes, `--wet` the puddles (the game shows them on wet roads only). |
 | `pick DIR X Y` | What that pixel shows. |
 | `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |

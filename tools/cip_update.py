@@ -376,7 +376,9 @@ def apply(old, update, output, sha256, *, compact=False):
                     if prior and prior["sha256"] == info["sha256"]:
                         if prior.get("overlay"):
                             if compact and _link(view.backing(src), view.backing(dst)):
-                                if not _link(src, dst):
+                                if _link(src, dst):
+                                    linked.append(kind)
+                                else:
                                     shutil.copyfile(src, dst)
                             else:
                                 _materialize(src, prior, dst)

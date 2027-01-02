@@ -18,6 +18,7 @@ Only `capture`, `pack` and `pr` start a server; the others read the recording. E
 import argparse
 import contextlib
 import json
+import math
 import os
 import sys
 
@@ -75,6 +76,8 @@ def _view(a, sc, camera):
 def do_capture(a):
     if a.drive_at is not None and not a.drive_s:
         raise SystemExit("--drive-at needs --drive SECONDS")
+    if not math.isfinite(a.settle_after_drive) or a.settle_after_drive < 0:
+        raise SystemExit("--settle-after-drive needs a finite, nonnegative number of seconds")
     if a.pack:
         import pack
         m = pack.capture(a)
@@ -327,6 +330,8 @@ def parser():
     p.add_argument("--timeout", type=float, default=900.0, help="give up settling after this many s (default %(default)s)")
     p.add_argument("--stop-after", type=float, metavar="S", help="end (or start driving) this many s after the teleport, settled or not")
     p.add_argument("--drive", dest="drive_s", type=float, default=0.0, metavar="S", help="then drive straight for S seconds")
+    p.add_argument("--settle-after-drive", type=float, default=capturemod.SETTLE_AFTER_DRIVE, metavar="S",
+                   help="wait up to S seconds for the world to settle after driving, within --timeout (default %(default)s)")
     p.add_argument("--drive-at", type=float, metavar="S", help="start driving at this time, not when the world has settled")
     p.add_argument("--heading", type=float, default=0.0, help="degrees from north, clockwise")
     p.add_argument("--speed", type=float, default=20.0, help="m/s (default %(default)s)")

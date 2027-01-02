@@ -270,6 +270,15 @@ def add_extras(result, stage, extras):
                 raise ValueError(f"unindexed {kind} payload")
         result[kind] = dict(file=module.FILE, index_bytes=pack.base, packed_bytes=dst.stat().st_size,
                             sha256=_sha(dst), ranges=ranges, records=len(ranges))
+    # The reader ignores paint with stale road content keys. Catch a stale
+    # companion here, before the first block needs an extra texture refresh.
+    if result["forecourts"]["records"] and result.get("profile"):
+        stamp = extras / "forecourts.json"
+        if stamp.is_symlink() or not stamp.is_file() or stamp.stat().st_size > 1024:
+            raise ValueError("missing forecourt build stamp, rerun prepare_cip_roads.py")
+        expected = dict(code=result["profile"]["code"], sha256=result["forecourts"]["sha256"])
+        if json.loads(stamp.read_text(encoding="utf-8")) != expected:
+            raise ValueError("forecourt pack or road build mismatch, rebuild with the regional profile")
     # Older updaters must fail closed instead of skipping an unchanged companion.
     result["format"] = 2
 

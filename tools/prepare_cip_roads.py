@@ -269,7 +269,16 @@ def prepare(source, stage, local, *, photos=False, drives=()):
     for tile, (key, pads) in data.items():
         if cippads.read(pack, size, tile, key) != pads:
             raise ValueError("forecourt verification failed")
-    return dict(counts, tiles=len(data), bytes=size, sha256=hashlib.sha256(dest.read_bytes()).hexdigest())
+    digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+    if data:
+        # The machine running the exporter need not be the road prebuilder.
+        # Bind the pack to its actual contributing records, never this process.
+        codes = {rows[key][0] for key, _ in data.values()}
+        if len(codes) != 1 or not re.fullmatch("[0-9a-f]{16}", next(iter(codes))):
+            raise ValueError("mixed or invalid forecourt road builds")
+        stamp = dict(code=codes.pop(), sha256=digest)
+        (stage / "forecourts.json").write_text(json.dumps(stamp, sort_keys=True), encoding="utf-8")
+    return dict(counts, tiles=len(data), bytes=size, sha256=digest)
 
 
 def water(source, stage):

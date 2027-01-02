@@ -408,6 +408,32 @@ class InstructionsTest(unittest.TestCase):
             build_cip_region.build([self.run], root / "bad", source.cdn_release, extras=extras)
         self.assertFalse((root / "bad").exists())
 
+    def test_profiled_region_verifies_the_forecourt_build_and_pack_together(self):
+        import cippads
+        source, _, _ = self.mirror()
+        root = self.source.parent
+        extras = root / "extras"
+        (extras / "bake").mkdir(parents=True)
+        pack = extras / "bake" / cippads.FILE
+        writer = bakepack.Writer(str(pack))
+        writer.add("a", b"a"*81)
+        writer.close(cippads.META)
+        profile = dict(build="cip", map_release="map", elevation_release=source.cdn_release,
+                       plans="marker", code="a"*16)
+        (self.run / "cip-profile.json").write_text(json.dumps(profile))
+        stamp = extras / "forecourts.json"
+        digest = hashlib.sha256(pack.read_bytes()).hexdigest()
+        for code, sha in [(None, None), ("b"*16, digest), ("a"*16, "0"*64)]:
+            if code:
+                stamp.write_text(json.dumps(dict(code=code, sha256=sha)))
+            with self.assertRaisesRegex(ValueError, "forecourt"):
+                build_cip_region.build([self.run], root / "bad", source.cdn_release, extras=extras)
+            self.assertFalse((root / "bad").exists())
+        stamp.write_text(json.dumps(dict(code=profile["code"], sha256=digest)))
+        result = build_cip_region.build([self.run], root / "good", source.cdn_release, extras=extras)
+        self.assertEqual(result["forecourts"]["sha256"], digest)
+        self.assertFalse((root / "good" / stamp.name).exists())
+
     def test_compact_elevation_probe_uses_the_replacement_timestamp(self):
         import cip_update
         source, path, heights = self.mirror()

@@ -54,6 +54,8 @@ class ForecourtTest(unittest.TestCase):
         self.store()
         report = prepare_cip_roads.prepare(self.src, self.out, False)
         self.assertEqual(report["forecourts"], 1)
+        stamp = json.loads((self.out / "forecourts.json").read_text())
+        self.assertEqual(stamp, dict(code=revisit.code_key(), sha256=report["sha256"]))
         self.assertFalse((self.out / "revisit").exists())
         self.assertEqual(self.nearby(self.key), self.pads)
         self.assertEqual(self.nearby("4" * 40), [])

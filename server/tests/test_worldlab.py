@@ -2030,6 +2030,32 @@ class CaptureTest(Base):
         return capture.Player(SimpleNamespace(send=sent.append), SimpleNamespace(add=lambda *a: None, start=lambda: None),
                               SimpleNamespace(**kw), capture.Settings(capture.SERVER))
 
+    def test_post_drive_wait_respects_global_timeout_and_can_extend_past_two_minutes(self):
+        cli = worldlab_main()
+        args = ["capture", "1", "2", "--out", self.tmp, "--drive", "1"]
+        self.assertEqual(cli.parser().parse_args(args).settle_after_drive, 120)
+        for invalid in ("-1", "inf", "nan"):
+            with self.assertRaisesRegex(SystemExit, "settle-after-drive"):
+                cli.do_capture(cli.parser().parse_args(args + ["--settle-after-drive", invalid]))
+        for wait, timeout, speed, expected in [(3, 10, 0, 4), (300, 200, 1, 200), (300, 500, 1, 301)]:
+            t = [0.]
+            player = self.player([], drive_at=0, drive_s=1, speed=speed, heading=0, stop_after=None,
+                                 timeout=timeout, settle_after_drive=wait)
+            player.now = lambda: t[0]
+            player.rec.last_file = 0
+            player.pose = player.follow = lambda *args: None
+
+            def tick(timeout):
+                t[0] += 1
+                raise TimeoutError
+
+            player.recv = tick
+            with (mock.patch.object(capture, "session_tool", return_value=SimpleNamespace(
+                    loaded=lambda progress: False, QUIET_S=1)),
+                  mock.patch.object(capture.time, "monotonic", side_effect=lambda: t[0])):
+                self.assertFalse(player.run())
+            self.assertEqual(t[0], expected)
+
     def test_skin_receipts_only_after_the_files_were_recorded(self):
         w = self.world()
         token = "c0ffeedecaf12345"

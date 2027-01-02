@@ -1061,6 +1061,8 @@ python tools/prepare_cip_roads.py "$ROAD_PREBUILD" "$EXTRAS" --water
 python tools/build_cip_region.py "$RUN" "$RANGES" --output "$NEW_REGION" --release "$RELEASE" --extras "$EXTRAS"
 ```
 
+For a profiled region, keep the generated `forecourts.json` beside the extras directory’s `bake` subdirectory. This preparation file binds the forecourt pack digest to the road build recorded on its contributing tiles. The region builder rejects a nonempty forecourt pack with a missing or mismatched stamp before publishing the local bundle. Re-export older extras from a matching prebuild. The stamp stays on the preparation machine. The player still checks each tile’s full content key.
+
 Omit `--water` if the prebuild lacks finished sea cells. The region builder includes only `bake/cip-forecourts.cipf` and, when present, `bake/cip-water.cipw` from the extras directory. It checks pack type, physical ranges and file bounds. The prebuild exporter checks individual records and consumers still require matching source keys. Never distribute a local reuse folder or use a player cache as an export source.
 
 A region built with extras uses manifest format 2. Update both publisher and installer before using these manifests. An older installer rejects the format. Use the same update commands for format 1, format 2 or a transition between them. Records in changed companion files can reuse unchanged bodies over the wire. Their readers require ordinary files, so compact installs also materialize changed companions and hard-link unchanged ones where possible. A target with no extras deliberately omits both files. Keep a full release available.

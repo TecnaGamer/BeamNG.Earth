@@ -218,6 +218,15 @@ class UpdateTest(unittest.TestCase):
         update.apply(current, delta, self.out, stats["sha256"])
         self.check(target)
 
+    def test_unchanged_compact_pair_is_reported_as_linked(self):
+        update.apply(self.a, self.delta, self.out, self.info["sha256"], compact=True)
+        delta, next_dir = self.root / "same", self.root / "next"
+        info = update.build(self.b, self.b, delta, delta_metadata=True)
+        got = update.apply(self.out, delta, next_dir, info["sha256"], compact=True)
+        self.assertEqual(set(got["linked"]), {"plans", "elevation", "facts"})
+        for path in (self.out / "bake").iterdir():
+            self.assertTrue(path.samefile(next_dir / "bake" / path.name))
+
     def test_publish_from_compact_and_to_compact(self):
         update.apply(self.a, self.delta, self.out, self.info["sha256"], compact=True)
         self.assertTrue((self.out / "bake" / "cip-elevation.cipe.base").exists())
