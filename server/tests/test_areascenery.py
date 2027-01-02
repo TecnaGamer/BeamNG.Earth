@@ -104,12 +104,13 @@ class JobTest(unittest.TestCase):
         self.builds = []
         T = [(i, 7, 15, "us") for i in range(3)]
         with mock.patch("blockworker.far_geo", self.far_geo):
-            want = ["bldsky0_7_15_us", "bldsky1_7_15_us", None]
+            want = (["bldsky0_7_15_us", "bldsky1_7_15_us", None], None)
             self.assertEqual(areascenery.far_job("bldsky", T, self.dir + "/s"), want)
             self.assertEqual(areascenery.far_job("bldsky", T, self.dir + "/s"), want)
             self.assertEqual(self.builds, [(0, 7), (1, 7), (2, 7), (2, 7)], "what is kept is not built again")
-            with self.assertRaisesRegex(OSError, "no heights"):
-                areascenery.far_job("bldsky", [(3, 7, 15, "us"), (4, 7, 15, "us")], self.dir + "/s")
+            keys, err = areascenery.far_job("bldsky", [(3, 7, 15, "us"), (4, 7, 15, "us")], self.dir + "/s")
+            self.assertEqual(keys, [None, "bldsky4_7_15_us"], "the other tile of the step: its key too")
+            self.assertRegex(str(err), "no heights")
             self.assertIn("bldsky4_7_15_us", self.kept, "the other tiles of the step still")
         self.assertIs(revisit.load, self.load)
         self.assertEqual(os.listdir(self.dir + "/s"), [])
@@ -123,6 +124,7 @@ class JobTest(unittest.TestCase):
 class Server(StubServer):
     def __init__(self):
         super().__init__()
+        self.bad = None                 # a far kind with a tile that fails in every step
         self.veg, self.scenery, self.refuse, self.moving = object(), [], set(), False
 
     def far_geo_ok(self):
@@ -133,11 +135,12 @@ class Server(StubServer):
 
     def prebuild_trees(self, x, y):
         self.scenery.append(("trees", x, y))
-        return [f"t{x}_{y}", None if (x, y) in self.refuse else f"u{x}_{y}"]
+        return [f"t{x}_{y}", None if (x, y) in self.refuse else f"u{x}_{y}"], None
 
     def prebuild_far(self, kind, z, x, y):
         self.scenery.append((kind, x, y))
-        return [f"{kind}{x}_{y}"]
+        bad = kind == self.bad
+        return [f"{kind}{x}_{y}", *([None] if bad else [])], OSError("no heights at 14/4711/6262") if bad else None
 
 
 class AreaTest(unittest.TestCase):
@@ -200,6 +203,88 @@ class AreaTest(unittest.TestCase):
         self.assertEqual(a.areas[0]["unavailable"], 1)
         self.assertIn("trees not complete", a.areas[0]["msg"])
         self.assertIn("t%d_%d" % tuple(cell), areas.pinned_world(self.dir))
+
+    def test_a_failing_tile_keeps_the_others_pinned(self):
+        for fast in (False, True):
+            with self.subTest(fast=fast), tempfile.TemporaryDirectory() as self.dir:
+                s = Server()
+                s.bad = "bldsky"
+                a = self.go(s, fast=fast)
+                self.done(a)
+                built = {f"bldsky{x}_{y}" for k, x, y in s.scenery if k == "bldsky"}
+                self.assertTrue(built and built <= areas.pinned_world(self.dir))
+                self.assertEqual(a.areas[0]["unavailable"], len(built))
+                self.assertIn("far buildings not complete", a.areas[0]["msg"])
+                self.assertNotIn("4711", a.areas[0]["msg"], "no tile numbers: the reason is logged")
+                a.close()
+
+    def test_heights_round_the_area_come_ahead(self):
+        """Every height tile the far tiles read is a download of the area's own (Dem.predownload: its lane and share of a
+        day), in the estimate, and had before the first far tile is built."""
+        import dem as demmod
+        s = Server()
+        a = self.go(s)
+        early = []
+        real = s.prebuild_far
+        s.prebuild_far = lambda *k: (early.append(set(s.dem.got)), real(*k))[1]
+        self.done(a)
+        hm = a._hm_zooms(BOX)
+        n = 0
+        for st in a.phase_steps("scenery", BOX):
+            if st[0] != "far":
+                continue
+            z = demmod.GLOBAL_ZOOM if st[4] == "bldhz" else hm(st[2] >> (st[1] - 6), st[3] >> (st[1] - 6))
+            want = ({(z, *t) for t in areascenery.under(*st[1:4], z)} if z >= st[1] else
+                    {(z, st[2] >> (st[1] - z), st[3] >> (st[1] - z))})
+            self.assertLessEqual(want, early[0], st)
+            n += 1
+        self.assertTrue(n)
+        b = areas.Areas(self.dir, Server())
+        steps = [st for st in b.steps(BOX, "world") if st[0] in ("dem", "fardem")]
+        self.assertEqual(len(steps), len({st[1:] for st in steps}), "each tile once")
+        self.assertEqual(dict((h, r) for h, r, _ in b.plan(*BOX, mode="world")["hosts"])["tiles.mapterhorn.com"],
+                         len(steps))
+
+    def test_where_there_are_no_fine_heights(self):
+        """A tile Mapterhorn has not: the coarser one the builders read instead, ahead too."""
+        d = StubServer().dem
+        d._path = lambda src, z, x, y: __file__ if z <= 14 else "/nowhere"
+        a = areas.Areas(self.dir, types.SimpleNamespace(dem=d))
+        st = ("fardem", 16, 18800, 24900)
+        self.assertFalse(a._present(st))
+        a._fetch({}, st)
+        self.assertEqual(d.got, [(16, 18800, 24900), (15, 9400, 12450), (14, 4700, 6225)])
+        self.assertTrue(a._present(st))
+
+    def test_too_large_with_its_skyline(self):
+        """A long narrow route: its roads and trees are made, its skyline is not, and the list says so."""
+        lats, lons = [39.0 + i * 0.1 for i in range(37)], [-77.0] * 37          # 400 km
+        s = Server()
+        a = areas.Areas(self.dir, s)
+        route = {"lat": lats, "lon": lons, "half": 490.0}
+        box = areas.route_bounds(route)
+        kinds = {st[0] for st in a.phase_steps("scenery", box, route)}
+        self.assertEqual(kinds, {"trees"}, "no far tile, no map cell and no heights for one")
+        self.assertTrue(a.plan_route(lats, lons, 490.0, "world")["ok"])
+        ok, aid = a.add_route(lats, lons, 490.0, mode="world")
+        a.areas[0].update(state="running")
+        self.assertEqual(a.message()["areas"][0]["msg"], areas.NO_SKYLINE)
+        a.areas[0].update(state="done", complete=True)
+        self.assertEqual(a.progress()[0]["msg"], areas.NO_SKYLINE)
+        short = dict(route, lat=lats[:5], lon=lons[:5])
+        self.assertIn("far", {st[0] for st in a.phase_steps("scenery", areas.route_bounds(short), short)})
+        ok, aid = a.add_route(short["lat"], short["lon"], 490.0, mode="world")
+        a.areas[1].update(state="done", complete=True)
+        self.assertEqual(a.progress()[1]["msg"], "")
+
+    def test_what_the_skyline_reads_is_pinned(self):
+        a = areas.Areas(self.dir, Server())
+        out = next(st for st in a.phase_steps("scenery", BOX) if st[0] == "cell")
+        z, x, y = out[1:4]
+        keys = [f"mapdata/v1/roads/{z}/{x}/{y}.bin", f"imagery/esri/{z}/{x}/{y}.jpg"]
+        self.assertEqual(a.pinned(keys), [False, False])
+        self.assertTrue(a.add(*BOX, mode="world")[0])
+        self.assertEqual(a.pinned(keys), [True, False])
 
     def test_not_started_while_driving(self):
         s = Server()

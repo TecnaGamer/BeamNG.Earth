@@ -30,6 +30,9 @@ class StubDem:
     def has(self, z, x, y):
         return (z, x, y) in self.have
 
+    def _path(self, src, z, x, y):
+        return __file__                 # (every tile is there once had)
+
     def predownload(self, z, x, y):
         if self.fail is not None:
             e, self.fail = self.fail, None

@@ -1945,7 +1945,8 @@ class RunFlagTest(unittest.TestCase):
 
     def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
                      alive=True, fail=False, mode=None, start=None, options="%command% -console", beammp=None,
-                     flags=1, session=None, closed=True, cache_areas=None, held=None):
+                     flags=1, session=None, closed=True, cache_areas=None, held=None, areas_done=True,
+                     busy=False):
         """session: what the game does until it has ended well (its process then gives code 0); then the launcher sees
         its end. flags: how many copies of the flag the game's argv has (0: a proven start's, ours left out)."""
         popens, rows, ended = [], [], []
@@ -1984,6 +1985,7 @@ class RunFlagTest(unittest.TestCase):
             for name in ("title", "support_notice", "memory_notice", "say", "watch_game_log", "problem",
                          "watch_patch_status"):
                 p(name)
+            self.problem = launcher.problem
             p("row", side_effect=lambda label, value: rows.append((label, value)))
             p("overture_pick", return_value=None)
             p("telemetry_on", return_value=False)
@@ -2009,11 +2011,11 @@ class RunFlagTest(unittest.TestCase):
             st.enter_context(mock.patch.object(launcher.shutil, "which",
                                                side_effect=lambda n, *a, **k: STEAM262 if n == "steam" else None))
             p("cache_dir_arg", return_value=None)
-            p("server_port_busy", return_value=False)
+            p("server_port_busy", return_value=busy)
             p("data_dir", return_value=self._d.name)
             p("start_server", side_effect=lambda *a, **k: self.modes.append(os.environ.get("BNGEARTH_CACHE_AREAS")) or server)
             p("wait_server_ready", return_value=True)
-            p("follow_areas", side_effect=lambda s: self.order.append("areas") or True)
+            p("follow_areas", side_effect=lambda s: self.order.append("areas") or areas_done)
             p("held_areas", return_value=["Harbour"] if held else [])
             p("offer_held", return_value=held)
             p("beammp_up", return_value=beammp)
@@ -2182,6 +2184,19 @@ class RunFlagTest(unittest.TestCase):
             self.assertEqual((self.modes, self.order), ([mode], ["areas", "server"]))
         self.run_launcher()
         self.assertEqual((self.modes, self.order[0]), ([None], "server"), "the next start: a server as ever")
+
+    def test_cache_areas_not_done(self):
+        self.run_launcher(cache_areas="full", areas_done=False)
+        self.assertEqual((getattr(self.raised, "code", None), self.order), (1, ["areas", "server"]))
+        self.run_launcher(cache_areas="full")
+        self.assertIsNone(self.raised)
+
+    def test_started_while_the_areas_are_made(self):
+        for running, want in ((True, "saved areas"), (False, "another BeamNG.Earth world server")):
+            with mock.patch("areasonly.running", return_value=running):
+                self.run_launcher(busy=True)
+            self.assertEqual((self.raised.code, self.modes), (1, []))
+            self.assertIn(want, self.problem.call_args[0][0])
 
     def test_held_areas_after_the_game(self):
         self.run_launcher(held="half")

@@ -64,6 +64,41 @@ def steps(box, route, tiles_of, scale, trees, far):
     return list(cells), build
 
 
+def height_steps(build, hm_zooms):
+    """The height tiles the far tiles of build read, [("fardem", z, x, y)]: at the near terrain's zoom (hm_zooms(x6, y6),
+    areas.Areas._hm_zooms) with one round each map cell (an outline over its edge), and z12 with one round it (the ground
+    filter's; the horizon ring reads z12 alone). heights() goes on to the coarser tiles where there is none."""
+    import dem
+    low, out = dem.GLOBAL_ZOOM, {}
+
+    def add(z, x0, x1, y0, y1):
+        n = 1 << z
+        for y in range(max(0, y0), min(n, y1)):
+            for x in range(x0, x1):
+                out[("fardem", z, x % n, y)] = True
+    for z, x, y, hz in dict.fromkeys((*st[1:4], st[4] == "bldhz") for st in build if st[0] == "far"):
+        for tz in (low,) if hz else (max(low, hm_zooms(x >> (z - 6), y >> (z - 6))), low):
+            if tz >= z:
+                k = tz - z
+                add(tz, (x << k) - 1, (x + 1 << k) + 1, (y << k) - 1, (y + 1 << k) + 1)
+            else:
+                k = z - tz
+                add(tz, (x >> k) - 1, (x >> k) + 2, (y >> k) - 1, (y >> k) + 2)
+    return list(out)
+
+
+def heights(dem, z, x, y):
+    """The tiles still to download for the heights at (z, x, y): it, then, each time there is none, the one above it that
+    dem.Dem reads instead (down to z12). The next one is looked for after the caller has asked for the last."""
+    import dem as demmod
+    while True:
+        if not dem.has(z, x, y):
+            yield z, x, y
+        if z <= demmod.GLOBAL_ZOOM or os.path.exists(dem._path(demmod.MAPTERHORN, z, x, y)):
+            return
+        z, x, y = z - 1, x >> 1, y >> 1
+
+
 def zoom(kind):
     import blockworker
     return blockworker.far_geo_zoom(kind)
@@ -101,7 +136,8 @@ _swept = set()
 
 
 def _job(kind, tiles, scratch, build):
-    """build(tile, folder) of each tile not kept yet, its files thrown away: [its key once it is kept, else None]."""
+    """build(tile, folder) of each tile not kept yet, its files thrown away: ([its key once it is kept, else None], the
+    last error of a tile not kept, or None)."""
     import blockworker as bw
     import revisit
     import scratchdir
@@ -115,13 +151,11 @@ def _job(kind, tiles, scratch, build):
             with _Asked(kind) as asked:
                 try:
                     build(t, d)
-                except Exception as e:      # (the other tiles still; the last error is the step's)
+                except Exception as e:      # (the other tiles still, their keys with it: the area pins them)
                     error = e
             k = asked.key
             out.append(k if k is not None and revisit.has(bw._s.cache_dir, kind, k) else None)
-    if error is not None and None in out:
-        raise error
-    return out
+    return out, error if None in out else None
 
 
 def under(z, x, y, tz):
@@ -131,7 +165,7 @@ def under(z, x, y, tz):
 
 
 def trees_job(aid, lat, lon, zoom, x, y, scratch, flat=True):
-    """The trees geotiles of map cell (x, y) built into the revisit cache: [key or None]. aid: an
+    """The trees geotiles of map cell (x, y) built into the revisit cache: _job's answer. aid: an
     anchor no session has, this cell's own (a process keeps an anchor's frame under its id)."""
     import blockworker as bw
     import geotiles
@@ -140,6 +174,6 @@ def trees_job(aid, lat, lon, zoom, x, y, scratch, flat=True):
 
 
 def far_job(kind, tiles, scratch):
-    """Far geotiles (gx, gy, DEM zoom, lamp region) of kind built into the revisit cache: [key or None]."""
+    """Far geotiles (gx, gy, DEM zoom, lamp region) of kind built into the revisit cache: _job's answer."""
     import blockworker as bw
     return _job(kind, tiles, scratch, lambda t, d: bw.far_geo(kind, *t[:3], d, VFS, t[3]))

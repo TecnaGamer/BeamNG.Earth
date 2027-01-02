@@ -3962,7 +3962,7 @@ class Server:
 
     def prebuild_trees(self, x, y):
         """Saved areas' scenery phase: the trees geotiles of map cell (x, y) (z14) built into the revisit cache, in the
-        form and at the DEM zoom build_veg_geo has them. -> [revisit key or None (not complete)]."""
+        form and at the DEM zoom build_veg_geo has them. -> ([revisit key or None (not complete)], error or None)."""
         import areascenery
         import geotiles
         lat, lon = geotiles.centre(x, y, areascenery.CELL_Z)
@@ -3973,7 +3973,7 @@ class Server:
 
     def prebuild_far(self, kind, z, x, y):
         """Saved areas' scenery phase: the far geotiles of kind under tile (z, x, y) built into the revisit cache, with
-        build_far_geo's rules. -> [revisit key or None (not complete)]."""
+        build_far_geo's rules. -> ([revisit key or None (not complete)], error or None)."""
         import areascenery
         tz = blockworker.far_geo_zoom(kind)
         tiles = []

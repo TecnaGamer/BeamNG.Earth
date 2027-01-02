@@ -147,6 +147,50 @@ class OnlyTest(unittest.TestCase):
         time.sleep(0.5)
         self.assertFalse(a.only.done, "the server stays for the game")
 
+    def test_fast_on_a_held_area_with_a_game(self):
+        """A game is connected to a run without one: Fast ends the hold, so the area is made and the pause ends."""
+        self.saved_areas(BOX)
+        a, s = self.run_areas(start=False)
+        s.connections = [object()]
+        self.assertTrue(a.command("a1", "hold"))
+        self.assertIsNone(a._next())
+        self.assertTrue(a.command("a1", "fast"))
+        self.assertEqual((a.message()["fast"], a.waits(a.areas[0])), ("a1", False))
+        a.only.start()
+        a.start()
+        self.assertTrue(wait_for(lambda: a.areas[0]["complete"], 30))
+        self.assertEqual(a.message()["fast"], "")
+        s.connections = []
+        a.areas[0].update(complete=False)
+        a.command("a1", "hold")
+        a.command("a1", "fast")
+        self.assertTrue(a.areas[0]["held"], "without a game it stays held, for the next close")
+
+    def test_the_log_names_no_area(self):
+        """The server's log goes into the player's reports: an area's id, never its name."""
+        areas.Areas(self.dir, StubServer()).add(*BOX, name="Grandma's house")
+        s = Server()
+
+        def refuse(key, layer):
+            raise OSError("no such cell")
+        s.mapdata.predownload = refuse
+        with mock.patch.object(areas, "MAX_FAILED_PASSES", 1), self.assertLogs("earthd", "INFO") as logs:
+            a, _ = self.run_areas(s)
+            said, _ = self.watch(a)
+        self.assertTrue(any("Grandma's house" in t and "unavailable" in t for t in said), said)
+        text = "\n".join(logs.output)
+        self.assertIn("areas: a1 ends with a note", text)
+        self.assertNotIn("Grandma", text)
+        self.assertNotIn("39.2", text)
+
+    def test_running(self):
+        self.assertFalse(areasonly.running(self.status))
+        for doc, want in (({"done": False, "at": time.time()}, True), ({"done": True, "at": time.time()}, False),
+                          ({"done": False, "at": time.time() - 3600}, False), ([], False)):
+            with open(self.status, "w") as f:
+                json.dump(doc, f)
+            self.assertIs(areasonly.running(self.status), want, doc)
+
     def test_the_window(self):
         """One line for the area that runs, one for how many wait; nothing repeated while it stands."""
         self.saved_areas(BOX, BOX2, (39.35, -76.62, 39.36, -76.61))

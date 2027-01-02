@@ -42,7 +42,9 @@ street furniture: built the same from any anchor since the geotiles) built into 
 (earthd.Server.prebuild_geo), so arriving there loads it instead of building it, then its scenery (areascenery.py: the
 trees, and the far buildings, skyline and far bridges seen from inside it). Their keys are listed in
 <cache>/areas/<id>.world (rewritten each pass: the cache's code key changes with every update, the old ones fall
-out) and kept out of the revisit cache's trim (pinned_world).
+out) and kept out of the revisit cache's trim (pinned_world). The map cells and heights round the area that its far
+buildings read are downloaded ahead like the area's own ("fardem"); where that ground and the area together are past
+MAX_KM2 (a long narrow route) the area is made without its skyline, and its note says so.
 """
 import json
 import logging
@@ -125,7 +127,9 @@ SIZES = {"dem": 110e3, "img": 25e3, "cell": 120e3}      # bytes on disk (a cell:
 PHASE_OF = {"geo": "world", "lidar": "world", "trees": "trees", "far": "far"}     # a step's kind -> what the list says
 
 BUILT = ("geo", "trees", "far")     # the steps that build from what the others download
-ASKS = ("cell", "dem", "img")       # the steps that are done only with a server's answer
+ASKS = ("cell", "dem", "fardem", "img")       # the steps that are done only with a server's answer
+
+NO_SKYLINE = "without the skyline: with the ground round it the area would be too large"
 
 NO_PHOTO = ""               # (prebuild_geo's answer for a tile short of its rock's photo alone: blockworker.NO_PHOTO)
 
@@ -732,12 +736,16 @@ class Areas:
         if phase == "scenery":
             import areascenery
             trees, far = self._scenery()
+            far = far and self._skyline_fits(box, route)
             cells, build = areascenery.steps(
                 box, route, lambda b, r: route_tiles(r) if r is not None else box_tiles(b), self.far_scale, trees, far)
             if self.s.mapdata is None or not cells:
                 return build
             have = set(tiles(CELL_Z, CELL_RING))        # (the data phase has them)
-            return [st for st in cells if (st[2], st[3]) not in have] + build
+            hm = self._hm_zooms(box)
+            dem = {st[1:] for st in plan_steps(tiles, hm, 0, ()) if st[0] == "dem"}
+            return [st for st in cells if (st[2], st[3]) not in have] \
+                + [st for st in areascenery.height_steps(build, hm) if st[1:] not in dem] + build
         raise ValueError(f"unknown area phase {phase!r}")
 
     def _scenery(self):
@@ -748,6 +756,39 @@ class Areas:
         far_ok = getattr(s, "far_geo_ok", None)
         return (hasattr(s, "prebuild_trees") and getattr(s, "veg", None) is not None,
                 hasattr(s, "prebuild_far") and far_ok is not None and bool(far_ok()))
+
+    def _far_ground(self, box, route):
+        """(box, route) with the ground round it whose map cells and heights its far buildings read (the horizon ring,
+        a few coarse tiles, left out)."""
+        import areascenery
+        return areascenery.grown(box, route, max(
+            [m for k, m in areascenery.reach(self.far_scale).items() if k != "bldhz"], default=0.0))
+
+    def _skyline_fits(self, box, route):
+        """Is an area with the ground its skyline reads (_far_ground) within the size an area may have (MAX_KM2)? A
+        route of 400 km, 1 km wide, would download 4,240 km2."""
+        box, route = self._far_ground(box, route)
+        return (fast._ef.area_km2(*box) if route is None else
+                fast._ef.corridor_size(route["lat"], route["lon"], route["half"])[1]) <= MAX_KM2
+
+    def _far_cells(self, a):
+        """Area a's _far_ground as map data cells (CELL_Z), [] when it is made without its skyline (kept per building
+        distance)."""
+        if not a.get("scenery"):
+            return []
+        if a.get("_far", (None,))[0] != self.far_scale:
+            box = (a["s"], a["w"], a["n"], a["e"])
+            b, r = self._far_ground(box, a["route"])
+            tiles = route_tiles(r) if r is not None else box_tiles(b)
+            a["_far"] = self.far_scale, ([(CELL_Z, x, y) for x, y in tiles(CELL_Z, 1)]
+                                         if self._skyline_fits(box, a["route"]) else [])
+        return a["_far"][1]
+
+    def _note_of(self, a):
+        """Area a's note, with the skyline it is made without."""
+        no_sky = ((a["complete"] or a["state"] == "running") and a.get("scenery") and self._scenery()[1]
+                  and not self._far_cells(a))
+        return "; ".join(t for t in (a["msg"], NO_SKYLINE if no_sky else "") if t)
 
     def set_far_scale(self, scale):
         """The game's building distance (earthd.Connection.set_graphics): how far round an area its far buildings are
@@ -806,6 +847,9 @@ class Areas:
             return self.s.mapdata.has(mapcells.CellKey(step[1], step[2], step[3]), step[4])
         if kind == "dem":
             return self.s.dem.has(step[1], step[2], step[3])
+        if kind == "fardem":
+            import areascenery
+            return next(areascenery.heights(self.s.dem, *step[1:4]), None) is None
         if kind == "geo":
             return self.s.geo_prebuilt(step[2], step[3]) is not None
         if kind in ("trees", "far"):
@@ -873,7 +917,7 @@ class Areas:
                 if not self._present(st):
                     missing["cell"].add(st[1:4])
                     missing["layer"] += 1
-            elif st[0] == "dem":
+            elif st[0] in ("dem", "fardem"):
                 if not self._present(st):
                     missing["dem"] += 1
                     req["tiles.mapterhorn.com"] = req.get("tiles.mapterhorn.com", 0) + 1
@@ -1090,7 +1134,7 @@ class Areas:
                 if a["complete"]:
                     return False
                 self.fast_id = aid
-                if self.only is None:
+                if self.only is None or not self.only.alone():      # (a game is there: held, it would only be paused)
                     a.pop("held", None)
                 a["paused"], a["retry_at"], a["state"], a["msg"] = False, 0.0, "queued", ""
             elif op == "slow":
@@ -1166,7 +1210,7 @@ class Areas:
                     return ""
                 if a["state"] == "queued" and not a["msg"] and cur is not None and cur is not a:
                     return f"waiting for {cur['name']} (one at a time)"
-                return a["msg"]
+                return self._note_of(a)
             out = {"areas": [dict(shown(a),
                                   **({"route": self._preview(a), "half": a["route"]["half"]} if a["route"] else {}))
                              for a in self.areas]}
@@ -1176,10 +1220,11 @@ class Areas:
         return out
 
     def progress(self):
-        """[{name, state, msg, done, total, paused, complete, checked}] of the areas (areasonly.Runner)."""
+        """[{id, name, state, msg, done, total, paused, complete, checked}] of the areas (areasonly.Runner)."""
         with self.lock:
-            return [dict({k: a[k] for k in ("name", "state", "msg", "done", "total", "paused", "complete")},
-                         checked=bool(a.get("_checked")), phase=a.get("_phase"), later=bool(a.get("_later")))
+            return [dict({k: a[k] for k in ("id", "name", "state", "done", "total", "paused", "complete")},
+                         msg=self._note_of(a), checked=bool(a.get("_checked")), phase=a.get("_phase"),
+                         later=bool(a.get("_later")))
                     for a in self.areas]
 
     @staticmethod
@@ -1224,6 +1269,11 @@ class Areas:
         mask = fast._ef.keys_in_boxes(keys, boxes) if boxes else [False] * len(keys)
         if cover:
             mask = [a or b for a, b in zip(mask, fast._ef.keys_in_cover(keys, cover))]
+        with self.lock:                 # (what the far buildings round an area read: no photos there)
+            far = sorted({t for a in self.areas for t in self._far_cells(a)})
+        if far:
+            mask = [a or (b and k.startswith(("mapdata/", "dem/")))
+                    for k, a, b in zip(keys, mask, fast._ef.keys_in_cover(keys, far))]
         # Saved areas use the active release. Superseded and unversioned raw tiles may age out.
         import dem as demmod
         prefix = demmod.mapterhorn_cache_prefix()
@@ -1512,7 +1562,7 @@ class Areas:
                 except PermissionError:         # (somebody reads it at that moment)
                     time.sleep(PIN_WAIT_S)
                 except OSError as e:            # (the step says so)
-                    log.debug("areas: pin %d_%d: %s", x, y, e)
+                    log.debug("areas: pin: %s", type(e).__name__)
                     break
 
     def _run_fast(self, a, todo):
@@ -1652,11 +1702,14 @@ class Areas:
         if kind in ("trees", "far"):
             if not self._parked(a):
                 raise netfetch.Deferred("area paused")
-            keys = self.s.prebuild_trees(st[2], st[3]) if kind == "trees" else self.s.prebuild_far(st[4], *st[1:4])
-            with self.world_lock:
+            keys, err = (self.s.prebuild_trees(st[2], st[3]) if kind == "trees" else
+                         self.s.prebuild_far(st[4], *st[1:4]))
+            with self.world_lock:       # (the tiles that were built, whatever became of the others: pinned)
                 a.setdefault("_world", []).extend(k for k in keys if k is not None)
-            if None in keys:            # (a map cell or the heights not had: the next pass)
-                raise RuntimeError("trees not complete" if kind == "trees" else "far buildings not complete")
+            if isinstance(err, netfetch.FetchError):
+                raise err
+            if err is not None or None in keys:     # (a map cell or the heights not had: the next pass)
+                raise RuntimeError("trees not complete" if kind == "trees" else "far buildings not complete") from err
             return
         if kind == "lidar":
             if roadz.PROVIDER is not None and any(roadz.PROVIDER.lines(src, st[1:4]) is None
@@ -1699,6 +1752,10 @@ class Areas:
                 self.s.cache.wrote(self.s.mapdata.path(key, st[4]))     # (counted against the cap from now on)
         elif kind == "dem":
             self.s.dem.predownload(st[1], st[2], st[3])
+        elif kind == "fardem":
+            import areascenery
+            for t in areascenery.heights(self.s.dem, *st[1:4]):
+                self.s.dem.predownload(*t)
         else:
             im = self.s.imagery
             if im is not None:

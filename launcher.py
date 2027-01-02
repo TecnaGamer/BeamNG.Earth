@@ -3491,6 +3491,11 @@ def run(args):
             cache_given = cache
             row(t("launcher.label.downloadCache"), cache)
     if server_port_busy(port):
+        import areasonly
+        if areasonly.running():
+            problem("BeamNG.Earth is making your saved areas in another window.",
+                    "Wait until it is done, or close that window (it goes on the next time), then start again.")
+            sys.exit(1)
         problem(f"another BeamNG.Earth world server is already running (port {port} is in use), maybe "
                 "left over from an earlier start.",
                 "Close its window (or end 'BeamNG.Earth' in the task manager), then start again.")
@@ -3546,8 +3551,9 @@ def run(args):
                                "%LOCALAPPDATA% (BeamNG.Earth downloads it again)")
             beammp = None
         if making:
-            follow_areas(server)
             made = True
+            if not follow_areas(server):
+                sys.exit(1)             # (not done: a script can tell)
             return
         if args.no_game:
             say()

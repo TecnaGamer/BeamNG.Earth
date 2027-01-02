@@ -28,6 +28,7 @@ RECHECK_S = 900.0       # the done areas' stamps (Areas.recheck) are waited for 
 IDLE_S = 7200.0         # nothing made for this long (offline, a host's day used up): the run ends
 SAY_S = 60.0            # watch: the progress at most this often
 SILENT_S = 600.0        # watch: no word from the server for this long is said
+RUNNING_S = 60.0        # running: a status older than this is an earlier run's
 ENV = "BNGEARTH_CACHE_AREAS"
 MODES = ("full", "half")        # half: half the processes (a cooler, quieter PC; about twice as long)
 # the settings of the road tiles' keys: (setting, Server method, its values)
@@ -64,6 +65,16 @@ def forget(status=None):
         os.remove(status or status_path())
     except OSError:
         pass
+
+
+def running(status=None):
+    """Is a run without the game going on now (its status file, written every TICK_S)?"""
+    try:
+        with open(status or status_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return not d["done"] and abs(time.time() - float(d["at"])) < RUNNING_S
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def take_settings(server, d):
@@ -104,8 +115,10 @@ class Runner:
     def alone(self):
         return not list(getattr(self.s, "connections", ()) or ())
 
-    def note(self, text):
-        log.info("%s", text)
+    def note(self, text, logged=None):
+        """A line for the window; logged: the server.log's where text names an area (its end goes into the player's
+        reports, which hold no area names)."""
+        log.info("%s", logged or text)
         self.notes.append(text)
 
     # --- the areas' thread ------------------------------------------------------------------------
@@ -176,7 +189,7 @@ class Runner:
         elif time.monotonic() - self.calm >= CALM_S:
             for a in self.areas.progress():
                 if (a["complete"] or a["later"]) and a["msg"] and not a["paused"]:
-                    self.note(f"{a['name']}: {a['msg']}")
+                    self.note(f"{a['name']}: {a['msg']}", f"areas: {a['id']} ends with a note")
                     self.left = self.left or a["later"]
             self.done = True
 
