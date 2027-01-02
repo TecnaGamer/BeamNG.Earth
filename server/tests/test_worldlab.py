@@ -747,6 +747,24 @@ class ChecksTest(Base):
         self.assertIn("'roads': [3, 9]", got[("session", "warning")]["title"])
         self.assertIn(("ground", "warning"), got)       # (a hole is no error while tiles are still coming)
 
+    def test_cache_pressure_and_road_waits(self):
+        cap = self.sound().done()
+        with open(os.path.join(cap.path, "server.log"), "a") as f:
+            def warning(msg):
+                f.write("2026-12-27 01:00:00,000 WARNING earthd." + msg + "\n")
+
+            warning("cache: cache: evicted 3 least recently used files")
+            warning("stackdump: road geotile (1, 2) of anchor 1 not ready after 90 s (process 1)")
+            f.flush()
+            got = self.found(cap)
+            self.assertNotIn(("log", "warning"), got)
+            warning("cache: cache: the disk has 1.89 GB free, under its reserve: the cache is cut back to 0.00 GB")
+            warning("roads: road geotile (1, 2) of anchor 1: not ready after 90 s (4 in flight, 34 sent)")
+            warning("roads: roads tile (3, 4) of anchor 1: not ready after 60 s (2 tiles in flight, 3 sent)")
+        got = [e for e in checks.run(cap, only=["log"]) if e["severity"] == "warning"]
+        self.assertEqual([e["count"] for e in got], [1, 2])
+        self.assertIn("90 s", got[1]["examples"][0]["text"])
+
     def test_log(self):
         w = self.sound()
         cap = w.done()

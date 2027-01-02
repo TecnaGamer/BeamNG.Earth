@@ -573,6 +573,7 @@ def check_log(cap, sc):
     def shape(s):
         return plain(re.sub(r"^[\d\-:, ]+", "", s), paths=True)[:160]
     out, errs, off, warns = [], collections.OrderedDict(), collections.OrderedDict(), collections.Counter()
+    reserve, stalled = [], []
     i = 0
     while i < len(lines):
         first, i = i, i + 1
@@ -591,6 +592,18 @@ def check_log(cap, sc):
             e["times"] += 1
         elif " WARNING " in entry[0]:
             warns[shape(entry[0])] += 1
+            # A single cache cutback can invalidate a whole offline comparison.
+            # Count the road tracker's warning once, excluding its stack dumps.
+            if " WARNING earthd.cache: cache: the disk has " in entry[0] and "under its reserve" in entry[0]:
+                reserve.append({"line": first + 1, "text": entry[0][:200]})
+            elif " WARNING earthd.roads: " in entry[0] and ": not ready after " in entry[0]:
+                stalled.append({"line": first + 1, "text": entry[0][:160]})
+    if reserve:
+        out.append(finding("log", "warning", "low disk space triggered a cache cutback", len(reserve), reserve,
+                           "restore the original inputs with enough free space before comparing repeat drives"))
+    if stalled:
+        out.append(finding("log", "warning", "road tiles exceeded the server's wait threshold", len(stalled),
+                           stalled, "check the corresponding worker traces and map availability in server.log"))
     if errs:
         out.append(finding("log", "error", "errors in server.log", sum(e["times"] for e in errs.values()), errs.values()))
     if off:

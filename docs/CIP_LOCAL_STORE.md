@@ -1141,3 +1141,11 @@ For a repeat test, compare the `anchor_ready` terrain, masks and ground photo by
 When a distant bridge or building tile fails because no elevation source could provide its data, the small machine's road worker can spend most of the next minute rebuilding the same tile. With `BNGE_CIP_ADAPTIVE=1`, the server waits 1, 2, 4 and 8 seconds, then up to 10 seconds between attempts after repeated `DemUnavailable` errors. The tracker keeps the tile pending. The key includes the anchor, scenery type, coordinates and elevation zoom. Success clears the delay. A new failure more than 30 seconds after the previous deadline starts at one second again. The table holds at most 256 entries.
 
 The delay applies only to distant scenery. It leaves ordinary missing cells, near roads, collisions and terrain requests alone. A missing source can still leave a gap in the background until it recovers. The next retry may lag that recovery by up to 10 seconds, plus any queue time. No placeholder elevation enters the cache.
+
+### Checking repeat drives in WorldLab
+
+Use `python tools/worldlab check CAPTURE --only log` on each visit. WorldLab reports disk reserve cutbacks and long road waits separately from the common warnings. It counts the road tracker's warning once even when the server also prints several stack dumps. Ordinary cache eviction at the size cap can occur without a reserve warning.
+
+If the disk crosses the reserve, the cache can evict source files that an offline replay cannot download again. Keep that run as a low-space test. For the usual comparison, free space elsewhere, restore the same input set and restart the series from the first visit. Include room for WorldLab's own capture files on the same drive.
+
+For render comparisons, use `render --require-visible` with a camera at the actual route endpoint. Check the terrain alone as well as the whole scene. A pass verifies that the camera saw geometry. Compare the shared terrain samples, material indices and road surfaces separately.
