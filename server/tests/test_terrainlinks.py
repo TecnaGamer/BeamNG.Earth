@@ -166,6 +166,29 @@ class BanksTest(unittest.TestCase):
             self.assertTrue(np.all(z - ground(x, y) >= -.10))
         np.testing.assert_array_equal(visual[0], lean[0])
 
+    def test_long_collision_face_crossing_a_bank(self):
+        # The simplified slab can bridge a rise between level endpoints.
+        # Keep the adjacent triangle conforming and preserve its material.
+        from types import SimpleNamespace
+
+        def mesh():
+            p = np.array([[0., 0., .15], [4., 0., .15], [0., 1., .15], [4., 1., .15]])
+            return p, np.array([[0, 1, 2], [1, 3, 2]]), p[:, :2].copy(), np.array([1, 3])
+
+        builder = SimpleNamespace(arrays=mesh, col=SimpleNamespace(arrays=mesh))
+        with patch.object(staging, "ADAPTIVE", True):
+            _, flat = blockworker._walk_meshes(builder, (0., 0., 0.), lambda x, y: x * 0.)
+            _, lean = blockworker._walk_meshes(builder, (0., 0., 0.),
+                                                lambda x, y: np.minimum(x, 4 - x) * .3)
+        np.testing.assert_array_equal(flat[1], mesh()[1])
+        p, t, uv, m = lean
+        self.assertEqual(set(m), {1, 3})
+        self.assertGreater(len(t), 2)
+        np.testing.assert_array_equal(uv, p[:, :2])
+        np.testing.assert_allclose(p[p[:, 0] == 2., 2], .75)
+        shared = set(t[m == 1].ravel()) & set(t[m == 3].ravel())
+        self.assertTrue(any(p[i, 0] == 2. and p[i, 1] == .5 for i in shared))
+
     def test_steep_brick_next_to_concrete(self):
         # Distinct slab materials within a single tile. The middle of each
         # slab follows a break in the bank even when both endpoints fit.

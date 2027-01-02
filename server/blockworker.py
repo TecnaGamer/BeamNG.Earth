@@ -3360,7 +3360,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
     import heightmap as heightmapmod
     import snowroad
     return revisit.key("rskin", ckey, *revisit.frame_parts(lat, lon), int(zoom), bool(sidewalks),
-                       *(("banks4",) if sidewalks and staging.ADAPTIVE else ()),
+                       *(("banks5",) if sidewalks and staging.ADAPTIVE else ()),
                        float(lift), None if q is None else float(q), ("rules", _ground_rules()),
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
@@ -3890,16 +3890,16 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
                                (x0 - m, y0 - m, x1 + m, y1 + m), bridges, whole=not ground_only or bridges)
 
 
-def _fit_walk_banks(visual, collision, origin, ground):
+def _fit_walk_banks(visual, collision, origin, ground, centers=()):
     """Sample both sweeps together before the geotile cut, in the same frame as the road.
 
     Leave the usual curb, ramp and crossfall intact. Compress excessive
     offsets smoothly towards a 6 cm sink or 26 cm reveal. A hard clamp
     would collapse vertical faces on a steep bank.
     """
-    xy = np.concatenate((visual[:, :2], collision[:, :2])) + origin[:2]
+    xy = np.concatenate((visual[:, :2], collision[:, :2], np.asarray(centers).reshape(-1, 2))) + origin[:2]
     z = ground(xy[:, 0], xy[:, 1]) - origin[2]
-    for points, base in ((visual, z[:len(visual)]), (collision, z[len(visual):])):
+    for points, base in ((visual, z[:len(visual)]), (collision, z[len(visual):len(visual) + len(collision)])):
         offset = points[:, 2] - base
         excess = offset - np.clip(offset, -.04, .24)
         valid = np.isfinite(excess) & (excess != 0.)
@@ -3907,7 +3907,7 @@ def _fit_walk_banks(visual, collision, origin, ground):
     return z
 
 
-def _refine_walk_banks(mesh, base):
+def _refine_walk_banks(mesh, base, centers=None):
     """Use the native conforming split on each steep material including brick.
 
     A slab rising 0.9 m can still cut across a bank between vertices.
@@ -3917,31 +3917,52 @@ def _refine_walk_banks(mesh, base):
     """
     import fast
     p, t, uv, m = mesh
-    step = .8
-    if not len(t) or np.ptp(p[:, 2]) <= step:
+    if not len(t):
         return mesh, np.empty(0)
-    families = np.unique(m[np.ptp(p[t, 2], axis=1) > step])
-    if not len(families):
+    step = .8
+    steep = np.ptp(p[:, 2]) > step
+    families = np.unique(m[np.ptp(p[t, 2], axis=1) > step]) if steep else ()
+    # The lean mesh can bridge a hump with nearly level endpoints. Select
+    # these long faces for the same native split along each horizontal axis.
+    buried = None
+    if centers is not None:
+        below = p[t, 2].mean(axis=1) < centers - .08
+        if np.any(below) and np.any(np.ptp(p[t[below], :2], axis=1) > 2.):
+            buried = below
+    if not len(families) and buried is None:
         return mesh, np.empty(0)
     pts = np.array(p, dtype=np.float64, copy=True)
-    pts[:, 2] *= 2. / step
     tris = np.ascontiguousarray(t, np.int64)
     mats = np.ascontiguousarray(m, np.int32)
     attrs = np.column_stack((uv, p[:, 2] - base)).astype(np.float64, copy=False)
-    for family in families:
-        pts, tris, attrs, mats = fast._ef.cliff_detail_subdivide(pts, tris, attrs, mats, int(family))
-    pts[:, 2] *= step / 2.
-    pts[:len(p), 2] = p[:, 2]
+    if buried is not None:
+        # Subdivision copies the face tag to its children, including on
+        # neighbouring triangles split for conformity. Keep the material.
+        tags = mats * 2 + buried
+        selected = np.unique(tags[buried])
+        for axis in (0, 1):
+            pts[:, [axis, 2]] = pts[:, [2, axis]]
+            for tag in selected:
+                pts, tris, attrs, tags = fast._ef.cliff_detail_subdivide(pts, tris, attrs, tags, int(tag))
+            pts[:, [axis, 2]] = pts[:, [2, axis]]
+        mats = tags // 2
+    if len(families):
+        pts[:, 2] *= 2. / step
+        for family in families:
+            pts, tris, attrs, mats = fast._ef.cliff_detail_subdivide(pts, tris, attrs, mats, int(family))
+        pts[:, 2] *= step / 2.
+        pts[:len(p), 2] = p[:, 2]
     return (pts, tris, attrs[:, :2], mats.astype(m.dtype, copy=False)), attrs[len(p):, 2]
 
 
 def _walk_meshes(builder, origin, ground):
     visual, lean = builder.arrays(), builder.col.arrays()
     if staging.ADAPTIVE:
-        z = _fit_walk_banks(visual[0], lean[0], origin, ground)
+        centers = lean[0][lean[1], :2].mean(axis=1)
+        z = _fit_walk_banks(visual[0], lean[0], origin, ground, centers)
         a, b = len(visual[0]), len(lean[0])
         visual, rise = _refine_walk_banks(visual, z[:a])
-        lean, contact = _refine_walk_banks(lean, z[a:])
+        lean, contact = _refine_walk_banks(lean, z[a:a + b], z[a + b:])
         if len(rise) or len(contact):
             # Sample just the new vertices, in one call for both meshes.
             v, c = visual[0][a:], lean[0][b:]
