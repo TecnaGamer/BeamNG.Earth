@@ -239,7 +239,13 @@ mod tests {
         let keys: Vec<jobs::Key> = (0..6).map(|y| (11, 4, y)).collect();
         let sea = jobs.order(SEA, &keys);
         until(|| s.packs.0.board().queue.len() == 4);
-        assert_eq!(s.asked().matches("terrarium").count(), 2);
+        // (Out of the queue is not yet at the web: a slow machine needs a moment.)
+        let mut asked = String::new();
+        until(|| {
+            asked += &s.asked();
+            asked.matches("terrarium").count() >= 2
+        });
+        assert_eq!(asked.matches("terrarium").count(), 2);
         assert_eq!(end(&mut jobs.order(TILES, &[west()])), Reply::Ready);
         // Those that nobody waits for any more are not asked for.
         drop(sea);

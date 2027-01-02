@@ -669,7 +669,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(super) fn until(what: impl Fn() -> bool) {
+    pub(super) fn until(mut what: impl FnMut() -> bool) {
         let start = Instant::now();
         while !what() {
             assert!(start.elapsed() < Duration::from_secs(20));
