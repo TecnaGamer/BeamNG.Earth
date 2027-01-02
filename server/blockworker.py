@@ -3359,7 +3359,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
     import heightmap as heightmapmod
     import snowroad
     return revisit.key("rskin", ckey, *revisit.frame_parts(lat, lon), int(zoom), bool(sidewalks),
-                       *(("banks2",) if sidewalks and staging.ADAPTIVE else ()),
+                       *(("banks3",) if sidewalks and staging.ADAPTIVE else ()),
                        float(lift), None if q is None else float(q), ("rules", _ground_rules()),
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
@@ -3903,40 +3903,48 @@ def _fit_walk_banks(visual, collision, origin, ground):
         excess = offset - np.clip(offset, -.04, .24)
         valid = np.isfinite(excess) & (excess != 0.)
         points[valid, 2] += excess[valid] / (1. + 50. * np.abs(excess[valid])) - excess[valid]
+    return z
 
 
-def _refine_walk_banks(mesh, collision):
-    """Split steep slab edges, carrying UV and material through the native conforming split.
+def _refine_walk_banks(mesh, base):
+    """Use the native conforming split on each steep material including brick.
 
-    Its 2 m vertical step becomes 1 m here. No split for the normal kerb
-    profile. Return the input unchanged for a flat or empty tile.
+    A twofold vertical scale gives the 2 m kernel a 1 m step here. Carry
+    clearance as a vertex channel alongside UVs so new points can follow
+    terrain without losing their position in the kerb profile.
     """
     import fast
     p, t, uv, m = mesh
     if not len(t) or np.ptp(p[:, 2]) <= 1.:
-        return mesh
-    scaled = np.array(p, dtype=np.float64, copy=True)
-    scaled[:, 2] *= 2.
-    pts, tris, tex, mats = fast._ef.cliff_detail_subdivide(
-        scaled, np.ascontiguousarray(t, np.int64), np.ascontiguousarray(uv, np.float64),
-        np.ascontiguousarray(m, np.int32), 0 if collision else 1)
-    if len(pts) == len(p):
-        return mesh
+        return mesh, np.empty(0)
+    families = np.unique(m[np.ptp(p[t, 2], axis=1) > 1.])
+    if not len(families):
+        return mesh, np.empty(0)
+    pts = np.array(p, dtype=np.float64, copy=True)
+    pts[:, 2] *= 2.
+    tris = np.ascontiguousarray(t, np.int64)
+    mats = np.ascontiguousarray(m, np.int32)
+    attrs = np.column_stack((uv, p[:, 2] - base)).astype(np.float64, copy=False)
+    for family in families:
+        pts, tris, attrs, mats = fast._ef.cliff_detail_subdivide(pts, tris, attrs, mats, int(family))
     pts[:, 2] *= .5
-    return pts, tris, tex, mats.astype(m.dtype, copy=False)
+    return (pts, tris, attrs[:, :2], mats.astype(m.dtype, copy=False)), attrs[len(p):, 2]
 
 
 def _walk_meshes(builder, origin, ground):
     visual, lean = builder.arrays(), builder.col.arrays()
     if staging.ADAPTIVE:
-        _fit_walk_banks(visual[0], lean[0], origin, ground)
+        z = _fit_walk_banks(visual[0], lean[0], origin, ground)
         a, b = len(visual[0]), len(lean[0])
-        visual = _refine_walk_banks(visual, False)
-        lean = _refine_walk_banks(lean, True)
-        # A slab's endpoints can be right while its middle runs through a
-        # bank. Sample just the new vertices, in one call for both meshes.
-        if len(visual[0]) != a or len(lean[0]) != b:
-            _fit_walk_banks(visual[0][a:], lean[0][b:], origin, ground)
+        visual, rise = _refine_walk_banks(visual, z[:a])
+        lean, contact = _refine_walk_banks(lean, z[a:])
+        if len(rise) or len(contact):
+            # Sample just the new vertices, in one call for both meshes.
+            v, c = visual[0][a:], lean[0][b:]
+            xy = np.concatenate((v[:, :2], c[:, :2])) + origin[:2]
+            updated = ground(xy[:, 0], xy[:, 1]) - origin[2] + np.concatenate((rise, contact))
+            for points, h in ((v, updated[:len(v)]), (c, updated[len(v):])):
+                np.copyto(points[:, 2], h, where=np.isfinite(h))
     return visual, lean
 
 

@@ -137,10 +137,28 @@ class BanksTest(unittest.TestCase):
             np.testing.assert_array_equal(pts[:len(p)], p)
             middle = pts[pts[:, 0] == 1.]
             self.assertTrue(len(middle))
-            self.assertTrue((middle[:, 2] > 1.64).all())
+            np.testing.assert_allclose(middle[:, 2], 1.82)
         with patch.object(staging, "ADAPTIVE", False):
             old, _ = blockworker._walk_meshes(builder, (0., 0., 0.), ground)
         np.testing.assert_array_equal(old[0], p)
+
+    def test_steep_brick_next_to_concrete(self):
+        # Distinct slab materials within a single tile. The middle of each
+        # slab follows a break in the bank even when both endpoints fit.
+        from types import SimpleNamespace
+        def mesh():
+            p = np.array([[x, y, x + .12] for y in (0., 1., 2.) for x in (0., 2.)])
+            return (p, np.array([[0, 1, 2], [1, 3, 2], [2, 3, 4], [3, 5, 4]]), p[:, :2].copy(),
+                    np.array([1, 1, 3, 3]))
+        builder = SimpleNamespace(arrays=mesh, col=SimpleNamespace(arrays=mesh))
+        with patch.object(staging, "ADAPTIVE", True):
+            visual, _ = blockworker._walk_meshes(builder, (0., 0., 0.), lambda x, y: x + .5 * (x == 1))
+        p, t, uv, m = visual
+        for kind in (1, 3):
+            self.assertGreater(np.count_nonzero(m == kind), 2)
+            self.assertLessEqual(np.max(np.ptp(p[t[m == kind], 2], axis=1)), 1.51)
+        np.testing.assert_allclose(p[p[:, 0] == 1., 2], 1.62)
+        np.testing.assert_array_equal(p[:, :2], uv)
 
     def test_revisit_key(self):
         def key(adaptive, walks):
