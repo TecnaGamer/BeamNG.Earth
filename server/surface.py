@@ -1617,6 +1617,11 @@ def message_materials(layers):
     return MATERIALS[:len(layers)] if layers else MATERIALS
 
 
+def _write_mask_bytes(tmp, data):
+    with open(tmp, "wb") as f:
+        f.write(data)
+
+
 def write_masks(idx, out_dir, stem, south_first=False):
     """One 0/255 greyscale PNG per material (rows as the heightmap's: row 0 = north), written
     atomically. Returns the file names (in out_dir), in MATERIALS order: the first 20 always, then up to the last layer
@@ -1645,6 +1650,13 @@ def write_masks(idx, out_dir, stem, south_first=False):
                 empty = data
         else:
             data = empty
+        if not blank and staging.ADAPTIVE and staging.REUSE:
+            import hashlib
+            import terrainlinks
+            if terrainlinks.enabled(path):
+                terrainlinks.publish("mask", path, hashlib.sha256(data).hexdigest(),
+                                     lambda tmp: _write_mask_bytes(tmp, data))
+                continue
         with staging.staged_write(path) as tmp:
             # Blank masks within this one block are identical. Later edits
             # replace a mask atomically, never modifying the shared inode.

@@ -137,7 +137,7 @@ class ServerTest(unittest.TestCase):
         for faults, alone in (((0, 0, None), True), ((1, 0, None), False)):
             built = types.SimpleNamespace(grid=np.ones((65, 65), np.float32), size=9.0, revisit_faults=faults)
             s = self.server([(built, None), (None if alone else built, done)])
-            b, d = s.coarse_texture(types.SimpleNamespace(id=1), self.tile(), (0, "m"), 9, 10, 256)
+            b, d = s.coarse_texture(types.SimpleNamespace(id=1), self.tile(), (0, "m"), 9, 10, 256, None)
             self.assertIs(b, built)
             self.assertEqual(d[1], 77)
             self.assertEqual(isinstance(s.far_pool.submit.call_args.args[-1], tuple), alone)

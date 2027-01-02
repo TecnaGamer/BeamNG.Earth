@@ -10,6 +10,7 @@ busy, 2026-12-15 run12. A fake server; time from an injected clock (no sleeps)."
 import asyncio
 import concurrent.futures
 import itertools
+import logging
 import os
 import sys
 import unittest
@@ -286,6 +287,60 @@ class BaseRefreshBackoff(unittest.TestCase):
         self.run_for(30.0, dt=1.0)
         self.assertEqual(self.times(), [0.0, 5.0, 15.0, 20.0, 25.0], self.times())
         self.assertIn(KEY, self.s.base_stale)
+
+    def owed(self, fails):
+        """KEY's shown photo is owed another for its snow (Server.photo_shown), and its renders fail: before they mark the
+        block (fails "early": the render, "snow": its snow's spec) or after they took it off the list ("late")."""
+        rec = earthd.Shown("hm_base_r0.jpg", None)
+        rec.owed = True
+        self.s.photo_shown = {KEY: rec}
+        self.s.note_base = lambda key, name: earthd.Server._base_rec(self.s, key, name)
+        self.tried = []
+
+        def boom(*a, **k):
+            self.tried.append(round(self.clock.t - 1000.0, 3))
+            if fails == "late":
+                self.s.base_stale.discard(KEY)
+            raise RuntimeError("no render")
+        if fails == "snow":
+            p = mock.patch.object(earthd.Server, "base_snow", boom)
+            p.start()
+            self.addCleanup(p.stop)
+        else:
+            self.s._base_elsewhere, self.works = boom, self.s._base_elsewhere
+        logging.disable(logging.ERROR)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        return rec
+
+    def test_an_owed_photo_that_fails_waits_longer_each_time(self):
+        """A refresh that raises, its photo owed: never given up, tried again after 5, 10, 20, ... s, at most 60 s."""
+        for fails in ("early", "late", "snow"):
+            with self.subTest(fails):
+                self.setUp()
+                rec = self.owed(fails)
+                self.run_for(280, dt=1.0)
+                self.assertEqual(self.tried, [0.0, 5.0, 15.0, 35.0, 75.0, 135.0, 195.0, 255.0])
+                self.assertTrue(rec.owed and KEY in self.s.base_stale)
+
+    def test_an_owed_photo_that_failed_is_drawn_on_news(self):
+        """The snow changed while it waits: tried within a second. Drawn and sent: owed no more, no wait left."""
+        self.owed("early")
+        self.run_for(40, dt=1.0)
+        self.assertEqual(self.tried, [0.0, 5.0, 15.0, 35.0])
+        self.s._base_elsewhere, self.s.snow_gen = self.works, 1
+        self.pending[KEY] = [frozenset()]
+        self.run_for(1.5)
+        self.assertEqual(len(self.renders), 1)
+        self.assertEqual([m["base"] for m in self.sent], ["v/" + self.renders[0][2]])
+        self.assertEqual(self.s.photo_shown[KEY].name, self.renders[0][2])
+        self.assertFalse(self.s.photo_shown[KEY].owed or KEY in self.s.base_stale or self.s.base_backoff)
+
+    def test_a_photo_not_owed_that_fails_is_given_up(self):
+        """As before: a block listed for its imagery alone goes off the list when its refresh raises."""
+        self.owed("early").owed = False
+        self.run_for(20, dt=1.0)
+        self.assertEqual(self.tried, [0.0])
+        self.assertNotIn(KEY, self.s.base_stale)
 
     def test_another_block_never_waits(self):
         """A block waiting never delays another one: the next block handed out renders at the next pose."""

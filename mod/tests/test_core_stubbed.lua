@@ -1352,8 +1352,35 @@ core.reconnect()
 T.check(core.cacheState() == nil and not core.cacheClear(), 'disconnected: numbers gone, no request sent')
 do
   local n = #received('hello')
+  local sea = require('beamngEarth/sea')
+  local realForget, realOnIce, forgot, iced = sea.forgetIce, sea.onIce, 0, nil
+  sea.forgetIce = function() forgot = forgot + 1; return realForget() end
+  sea.onIce = function(msg) iced = msg end
   T.check(pumpUntil(function() return #received('hello') > n end, 10), 'reconnect sends a new hello')
   local h = received('hello')[#received('hello')]
+  T.check(forgot == 1, 'a new connection drops the last server\'s lake ice: ' .. forgot)
+  T.check(h.seaIce == 1, 'hello says it can draw lake ice near the car')
+  core._netHandle({ type = 'sea_ice', anchorId = 1, v = 1, tiles = {} })
+  T.check(iced and iced.v == 1, 'a sea_ice message reaches sea.lua')
+  do    -- queued on a connection that is no longer the current one (it waited in the menu): neither water nor ice of it
+    local net = require('beamngEarth/net')
+    local realCurrent, realOnMessage, seas = net.isCurrent, sea.onMessage, 0
+    sea.onMessage = function() seas = seas + 1 end
+    iced = nil
+    local old = {}
+    net.isCurrent = function(msg) return not old[msg] end
+    for _, t in ipairs({ 'sea', 'sea_ice' }) do
+      local msg = { type = t, anchorId = 1, v = 1, tiles = {} }
+      old[msg] = true
+      core._netHandle(msg)
+    end
+    T.check(seas == 0 and iced == nil, 'sea and sea_ice of a replaced connection are dropped')
+    net.isCurrent = realCurrent
+    core._netHandle({ type = 'sea', anchorId = 1, tiles = {} })
+    T.check(seas == 1, 'a current sea is taken')
+    sea.onMessage = realOnMessage
+  end
+  sea.forgetIce, sea.onIce = realForget, realOnIce
   T.check(h.streamLease == 1 and h.leaseId == 'game-owner' and h.leaseSession == 'traffic-reload',
     'reconnect names the same game resource owner')
   T.check(h.slotSession == 'traffic-reload' and type(h.slotsHeld) == 'table' and type(h.held) == 'table',

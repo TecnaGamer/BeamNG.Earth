@@ -481,6 +481,8 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     few cores (2026-10-19: at 180 mph the next block waited 6 s behind the road tiles ahead and a ball fell off the
     block's edge)."""
     global _s
+    import terrainlinks
+    terrainlinks.configure(cache_dir)
     # A helper may serve clients with different choices. Never use its own launcher
     # preference for a client's job, or mix painted and mesh roads within one world.
     if roads_in_ground is not None:
@@ -3358,6 +3360,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
     import heightmap as heightmapmod
     import snowroad
     return revisit.key("rskin", ckey, *revisit.frame_parts(lat, lon), int(zoom), bool(sidewalks),
+                       *(("banks3",) if sidewalks and staging.ADAPTIVE else ()),
                        float(lift), None if q is None else float(q), ("rules", _ground_rules()),
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
@@ -3887,6 +3890,65 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
                                (x0 - m, y0 - m, x1 + m, y1 + m), bridges, whole=not ground_only or bridges)
 
 
+def _fit_walk_banks(visual, collision, origin, ground):
+    """Sample both sweeps together before the geotile cut, in the same frame as the road.
+
+    Leave the usual curb, ramp and crossfall intact. Compress excessive
+    offsets smoothly towards a 6 cm sink or 26 cm reveal. A hard clamp
+    would collapse vertical faces on a steep bank.
+    """
+    xy = np.concatenate((visual[:, :2], collision[:, :2])) + origin[:2]
+    z = ground(xy[:, 0], xy[:, 1]) - origin[2]
+    for points, base in ((visual, z[:len(visual)]), (collision, z[len(visual):])):
+        offset = points[:, 2] - base
+        excess = offset - np.clip(offset, -.04, .24)
+        valid = np.isfinite(excess) & (excess != 0.)
+        points[valid, 2] += excess[valid] / (1. + 50. * np.abs(excess[valid])) - excess[valid]
+    return z
+
+
+def _refine_walk_banks(mesh, base):
+    """Use the native conforming split on each steep material including brick.
+
+    A twofold vertical scale gives the 2 m kernel a 1 m step here. Carry
+    clearance as a vertex channel alongside UVs so new points can follow
+    terrain without losing their position in the kerb profile.
+    """
+    import fast
+    p, t, uv, m = mesh
+    if not len(t) or np.ptp(p[:, 2]) <= 1.:
+        return mesh, np.empty(0)
+    families = np.unique(m[np.ptp(p[t, 2], axis=1) > 1.])
+    if not len(families):
+        return mesh, np.empty(0)
+    pts = np.array(p, dtype=np.float64, copy=True)
+    pts[:, 2] *= 2.
+    tris = np.ascontiguousarray(t, np.int64)
+    mats = np.ascontiguousarray(m, np.int32)
+    attrs = np.column_stack((uv, p[:, 2] - base)).astype(np.float64, copy=False)
+    for family in families:
+        pts, tris, attrs, mats = fast._ef.cliff_detail_subdivide(pts, tris, attrs, mats, int(family))
+    pts[:, 2] *= .5
+    return (pts, tris, attrs[:, :2], mats.astype(m.dtype, copy=False)), attrs[len(p):, 2]
+
+
+def _walk_meshes(builder, origin, ground):
+    visual, lean = builder.arrays(), builder.col.arrays()
+    if staging.ADAPTIVE:
+        z = _fit_walk_banks(visual[0], lean[0], origin, ground)
+        a, b = len(visual[0]), len(lean[0])
+        visual, rise = _refine_walk_banks(visual, z[:a])
+        lean, contact = _refine_walk_banks(lean, z[a:])
+        if len(rise) or len(contact):
+            # Sample just the new vertices, in one call for both meshes.
+            v, c = visual[0][a:], lean[0][b:]
+            xy = np.concatenate((v[:, :2], c[:, :2])) + origin[:2]
+            updated = ground(xy[:, 0], xy[:, 1]) - origin[2] + np.concatenate((rise, contact))
+            for points, h in ((v, updated[:len(v)]), (c, updated[len(v):])):
+                np.copyto(points[:, 2], h, where=np.isfinite(h))
+    return visual, lean
+
+
 def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None, seat=None, input_dir=None):
     """Anchor aid's skin of geotile (gx, gy): the draped road surfaces (the road mesh and plazas: roadmesh.build on the
     anchor's lattice and height quantum q, follow) and the sidewalks (curbs on the drawn ground, their lean collision
@@ -3987,14 +4049,14 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
         def walk_ground(x, y):
             return roadmeshmod.drawn_ground(frame, drawn, np.c_[x, y], q)
 
-        roadsmod.drape_walks(frame, elev, walks, walk_ground)
+        roadsmod.drape_walks(frame, elev, walks, walk_ground, banks=staging.ADAPTIVE)
         mark("drape")
         b = sidewalksmod.Builder(origin, collision=True, ground=walk_ground)
         for wk in walks:
             b.add_walk(wk, roadsmod.SIDEWALK["w"])
         mark("walks")
         if not b.empty():
-            P_, T_, UV_, M_ = b.arrays()
+            (P_, T_, UV_, M_), lean = _walk_meshes(b, origin, walk_ground)
             wm = _clip_mesh((P_, T_, UV_, list(b.materials), M_), origin, quad)
             if wm is not None and snow is not None:
                 wm = snowroad.remap_walks(wm, snow_lines, origin, snow)
@@ -4004,7 +4066,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
                 data["walk"] = {"shape": f"{vfs_dir}/{names['walk']}", "pos": list(origin)}
                 if sidewalksmod.V2 and np.any(wm[4] == sidewalksmod.BRICK):
                     data["walk"]["townBrick"] = True
-                P_, T_, UV_, M_ = b.col.arrays()
+                P_, T_, UV_, M_ = lean
                 cm = _clip_mesh((P_, T_, UV_, [sidewalksmod.MATERIALS[0]], M_), origin, quad)
                 if cm is not None:
                     sidewalksmod.write_mesh(os.path.join(out_dir, names["walkcol"]), *cm[:3],
@@ -5289,7 +5351,12 @@ def _far_geo_build(kind, tile, gzoom, out_dir, vfs_dir, lamp_region):
             data["parts"] = pieces
         return data, shapes, len(parts) if pieces else 0
     if mesh is not None:
-        buildingsmod.write(os.path.join(out_dir, names["shape"]), mesh)
+        import terrainlinks
+        path = os.path.join(out_dir, names["shape"])
+        if terrainlinks.enabled(path):
+            terrainlinks.building(path, buildingsmod.write(None, mesh))
+        else:
+            buildingsmod.write(path, mesh)
         data["shape"] = f"{vfs_dir}/{names['shape']}"
         data["pos"] = [x0, y0, 0.0]
         data.update(_shape_info(os.path.join(out_dir, names["shape"]), data["pos"], kind))
@@ -5352,6 +5419,12 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
         for name, data in blobs.items():
             if name.endswith(".json"):
                 data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
+            elif name == names["shape"] and staging.ADAPTIVE and staging.REUSE:
+                import terrainlinks
+                path = os.path.join(out_dir, name)
+                if terrainlinks.enabled(path):
+                    terrainlinks.building(path, data)
+                    continue
             _write_bytes(os.path.join(out_dir, name), data)
         _far_geo_stats["hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), frame_ll, float(extra.get("pivot", 0.0)),
@@ -5577,7 +5650,8 @@ def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b, shape=None):
         photo = imagerymod.FarPhoto(np.asarray(photo, np.uint8), None)  # provider RGB already has its seasonal grade
     import snowcover
     n = photo.write(tex["path"], rock, imagerymod.FAR_SRGB,
-                    snow=snowcover.look_from_rock(tex.get("snow"), geotiles.frame(x, y, z), rock))
+                    snow=snowcover.look_from_rock(tex.get("snow"), geotiles.frame(x, y, z), rock,
+                                                  heights=snowcover.sampler(_s)))
     if b.complete and built is not None:    # (its shape tinted from this photo: kept only from a whole one, rule K)
         _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, tex.get("keep_fin"), tex["path"], b)
     return built, (n, used)
@@ -5740,7 +5814,8 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             road, water = snowcover.masks(frame, x0, y0, size, rgb.shape[0],
                                           getattr(_s, "surface", None) if roadsmod.ROADS_IN_GROUND else None,
                                           _s.widths, getattr(_s, "md", None))
-            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, xs[0], ys[0], step, road, water)
+            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, xs[0], ys[0], step, road, water,
+                                       snowcover.sampler(_s))
         return rgb
 
     fast.require(564, "terrain base rendering")
@@ -5929,7 +6004,8 @@ def far_restore_find(aid, lat, lon, specs):
     file}, texture px) or None. A spec: ("tile", tile, zoom, q, ref_zoom, with_sink, layout, tex, pxs) (far_tile's
     arguments; tex with keep_fin) or ("global", z, x, y, zoom, ref_zoom, layout, pxs, name_len, photo_identity); pxs: the texture
     sizes to look for, the first found, each by its own snow: tex["snow"] has the road shares (earthd.Server.far_snow),
-    a size that draws no roads is keyed without them. Nothing is read but the packs' indexes."""
+    a size that draws no roads is keyed without them, one without a water mask without_ice. Nothing is read but the
+    packs' indexes."""
     import farrestore
     import revisit
     import snowcover
@@ -5943,7 +6019,10 @@ def far_restore_find(aid, lat, lon, specs):
                 snow = tex.get("snow")
                 bare = snowcover.without_roads(snow)
                 for px in pxs:
-                    t = dict(tex, px=px, snow=snow if surfacemod.far_snow_roads(tile.size, px) else bare)
+                    s = snow if surfacemod.far_snow_roads(tile.size, px) else bare
+                    if not surfacemod.far_photo_roads(tile.size, px):
+                        s = snowcover.without_ice(s)
+                    t = dict(tex, px=px, snow=s)
                     k = _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, t)
                     got = farrestore.locate(_s.cache_dir, farrestore.key(k, px, tex["keep_fin"]))
                     if got is not None:
@@ -6052,7 +6131,8 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             road, water = snowcover.masks(frame, *sq, px, _paint_surface() if roadsmod.ROADS_IN_GROUND else None,
                                           _s.widths, getattr(_s, "md", None), pads=pads or ())
         n = rgb.write(tex["path"], rock, imagerymod.FAR_SRGB, paint=paint,
-                      snow=snowcover.look_from_rock(tex.get("snow"), frame, rock, road, water))
+                      snow=snowcover.look_from_rock(tex.get("snow"), frame, rock, road, water,
+                                                    snowcover.sampler(_s)))
         rgb = None
     elif built.grid is not None:          # (earthd.Server.rock_faces)
         try:
@@ -6093,7 +6173,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
                                               _s.widths, getattr(_s, "md", None), pads=pads or ())
             rgb = snowcover.apply_kept(tex["snow"], rgb, frame, *sq, g, x0, y0,
                                        tile.size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0, road,
-                                       water)
+                                       water, snowcover.sampler(_s))
         n = genground.write_far_dds(tex["path"], rgb, imagerymod.FAR_SRGB)
     return built, (n, used)
 

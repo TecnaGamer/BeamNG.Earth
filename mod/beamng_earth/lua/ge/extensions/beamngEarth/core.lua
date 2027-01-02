@@ -1636,6 +1636,7 @@ local function onMessage(msg)
   if t == '_connected' then
     if not net.isCurrent(msg) then return end -- a queued event of an already-replaced transport cannot start a snapshot
     M._forgetCheckedOffer()
+    sea.forgetIce()                   -- (this server has sent none yet, and says nothing where nothing is frozen)
     -- A restarted server keeps the session folders our terrain, roads and far tiles still use.
     -- slotsHeld: the pooled shape slots our objects hold, if the server is the one that sent them (a reconnect)
     local leaseSession, leaseId = net.lease()
@@ -1654,6 +1655,7 @@ local function onMessage(msg)
     release = M.releaseVersion(),
       cloudCtl = 1,
       waterguard = sea.GUARD_VERSION,
+      seaIce = 1,                      -- (ice sheets over the frozen lake tiles near the car: 'sea_ice', icesheet.lua)
       terrainFiles = 1, terrainHeld = M._terrainFiles.snapshot(st, M._netq, leaseSession, terrain),
       streamLease = 1, leaseSession = leaseSession, leaseId = leaseId,
       sessions = M._terrainFiles.sessions(roads.allHeldSessions()), slotSession = snapshotSession, slotsHeld = held, held = anchors, vegFlat = true,
@@ -2289,7 +2291,12 @@ local function onMessage(msg)
     navgraph.onMessage(msg, st.anchorId)
   elseif t == 'sea' then
     -- the sea's water tiles near the player (server seatiles.py, --sea on): sea.lua
-    sea.onMessage(msg)
+    -- (one queued from a replaced connection, e.g. across the menu, is dropped: its _disconnected took that water
+    -- away, and the new connection's server sends its own set; both servers can use the same anchor id)
+    if net.isCurrent(msg) then sea.onMessage(msg) end
+  elseif t == 'sea_ice' then
+    -- the lake tiles of the last 'sea' that are frozen whole (server seaice.py)
+    if net.isCurrent(msg) then sea.onIce(msg) end
   elseif t == 'addons' or t == 'addon_detail' or t == 'addon_status' or t == 'addon_apply' or t == 'addon_added' then
     M._addons.onMessage(msg)          -- the Add-ons page (addons.lua; server addons.py)
   elseif t == 'credits' then

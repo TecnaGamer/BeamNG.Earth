@@ -500,7 +500,7 @@ class SkinWorkers(unittest.TestCase):
             mock.patch.object(bw, "_s", types.SimpleNamespace(cache_dir=self.tmp.name)),
             mock.patch.object(bw, "_geo_content_key", return_value="content"),
             mock.patch.object(revisit, "load", side_effect=lambda cache, kind, key: self.saved.get(key)),
-            mock.patch.object(revisit, "store", side_effect=lambda cache, kind, key, blobs, extra, until=None, sources=None:
+            mock.patch.object(revisit, "store", side_effect=lambda cache, kind, key, blobs, extra, until=None, *, sources=None:
                               self.saved.update({key: (blobs, extra)})),
         ):
             patch.start()

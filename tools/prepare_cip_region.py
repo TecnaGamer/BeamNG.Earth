@@ -40,7 +40,7 @@ def configure(args):
 
 
 @contextmanager
-def record_facts(run, md, inputs):
+def record_facts(run, md, inputs, *, ranges=None):
     """Capture only the normal producers' completed products. Like bake_area,
     run in a dedicated process with no other clients of the patched stores."""
     import cipfacts
@@ -73,6 +73,8 @@ def record_facts(run, md, inputs):
     folder.mkdir(parents=True, exist_ok=True)
 
     def save(cell, kind, key, data):
+        if ranges is not None and (kind != "ranges" or str(cell) not in ranges):
+            return
         if key and 0 < len(data) <= cipfacts.MAX_FACT:
             # Keep conflicting duplicate identities visible to the exporter.
             name = str(cell).replace("/", "_")
@@ -149,6 +151,11 @@ def prepare(args):
     cells = mapcells.cells_for_bbox(*args.bbox, max_cells=4096)
     if not cells:
         raise ValueError("empty region")
+    ranges = None
+    if getattr(args, "ranges_only", False):
+        if args.road_inputs or args.elevation_zoom or getattr(args, "shield_bbox", None) is not None:
+            raise ValueError("use --ranges-only in a separate pass after full preparation")
+        ranges = {str(cell) for cell in cells}
     cache = str(args.cache.resolve())
     plancache.start_run(cache)
     run = Path(cache) / "plans" / os.environ[plancache.RUN_ENV]
@@ -158,14 +165,43 @@ def prepare(args):
     state = blockworker._s
     if state.dem.cdn_release != args.release:
         raise ValueError("worker and requested elevation releases differ")
-    with record_facts(run, state.md, args.road_inputs) as save:
-        result = generate(args, state, run, cells)
+    with record_facts(run, state.md, args.road_inputs, ranges=ranges) as save:
+        if ranges is None:
+            result = generate(args, state, run, cells)
+        else:
+            result = prepare_ranges(state.md, run, cells)
         if getattr(args, "shield_bbox", None) is not None:
             result["shields"] = prepare_shields(state.md, args.shield_bbox, save)
             result["facts"] = len(list((run / "cip-facts").glob("*.bin")))
     result["profile"] = profile(args)
     (run / "cip-profile.json").write_text(json.dumps(result["profile"], sort_keys=True), encoding="utf-8")
     return result
+
+
+def prepare_ranges(md, run, cells):
+    """Retry the preview's grade separations in a fresh worker with warm inputs.
+    Only the ordinary producer's clean, persistent results count. A completed
+    call can still have used a temporary LiDAR rule or a partial neighbour.
+    """
+    import plancache
+    import roads
+    # The multi-run exporter validates the frame directory of every run.
+    # This run deliberately contributes zero plans and only road facts.
+    Path(plancache.frames_dir(str(run))).mkdir(parents=True, exist_ok=True)
+    missing, errors = [], {}
+    for cell in cells:
+        try:
+            layer = md.cell(cell, layers=("roads",), kind="demand").layers.get("roads")
+            if layer is not None:
+                for i in range(len(layer)):
+                    roads.level_ranges(layer, i)
+        except Exception as exc:
+            errors[str(cell)] = type(exc).__name__
+        name = str(cell).replace("/", "_")
+        if not any((run / "cip-facts").glob(f"{name}.ranges.*.bin")):
+            missing.append(str(cell))
+    return dict(run=str(run), requested=len(cells), missing=missing, errors=errors,
+                facts=len(list((run / "cip-facts").glob("*.bin"))))
 
 
 def prepare_shields(md, bbox, save):
@@ -246,6 +282,8 @@ if __name__ == "__main__":
                         help="check the intended build and settings against this local manifest without preparing")
     parser.add_argument("--shield-bbox", type=lambda s: tuple(map(float, s.split(","))),
                         help="also prepare US route shield candidates over S,W,N,E with a pinned local index")
+    parser.add_argument("--ranges-only", action="store_true",
+                        help="retry road level ranges over the box in a fresh run after full preparation")
     parser.add_argument("--road-inputs", action="store_true",
                         help="also capture newly built joined roads and building walls (use a fresh seed)")
     parser.add_argument("--elevation-zoom", type=int, choices=range(6, 17), action="append", default=[],

@@ -210,5 +210,29 @@
     "translucentZWrite": false,
     "castShadows": false,
     "doubleSided": true
+  },
+  "bngEarthIce": {
+    "name": "bngEarthIce",
+    "mapTo": "bngEarthIce",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "instanceDiffuse": true,
+        "metallicFactor": 0,
+        "roughnessFactor": 0.85
+      },
+      {},
+      {},
+      {}
+    ],
+    "castShadows": false,
+    "doubleSided": true
   }
 }

@@ -899,3 +899,139 @@ Ran two offline visits on this build at 38.85, -98.2 using the local Kansas sour
 | Return | 2.83 | 6.17 | 5.60 | 34.18 | 70.02 | 120.13 | 150.01 | 213.05 |
 
 Both covered 1.76 km, reached 36/36 roads and had no event loop stalls, 90-second tile warnings or disk reserve warnings. The first still had files arriving at 110.7 s. The return settled by 106.7 s. All 93 shared road surface descriptions matched. All seven shared final grids matched for both height and material samples. WorldLab terrain-only appearance, height and normal images at 96 s (800 × 450, top:445 at 38.86585, -98.2) matched pixel for pixel. Both had eight of 504 edge steps over 0.75 m.
+
+## Preparing forecourts and local road tiles
+
+In the adaptive experiment the compact small tier gives the initial pair of normal jobs first use of its two local road workers. Trees or other background jobs arriving first wait up to 0.5 seconds for that first burst. Normal jobs can start immediately. After two normal starts or the deadline, ordinary queue selection resumes, including the vegetation turn and the existing aging of far jobs. The grace period never resets during that pool's lifetime. The other layouts, remote scheduler and worker counts are unchanged.
+
+### Offline preparation
+
+Start with a dedicated, clean pre-generation cache on this machine. Run an offline WorldLab drive or pre-cache the area with the intended sources, terrain settings and generation switches. Include the desired road meshes, gas stations and buildings. Stop the server before exporting. Use a single build and map snapshot and a new output directory. Never use a player's cache or files supplied by others.
+
+```sh
+.venv/bin/python tools/prepare_cip_roads.py "$PREBUILD" "$NEW_REGION" --local-reuse
+```
+
+* The default output is `bake/cip-forecourts.cipf`. Copy this file alongside the existing plans and elevation packs under the new cache's `bake/`. It contains indexed, losslessly compressed polygon coordinates and station IDs. Only ordinary fuel and charging site paint is included. No meshes, serialized Python objects, heights, bus yards or frontage are in this file. Only use trusted offline builds. The integrity checks do not authenticate a publisher.
+* `--local-reuse` additionally produces a **machine-local** `revisit/` directory. Use that directory directly at a new cache root or copy it there before launch. Leave existing revisit folders alone. Never distribute this directory on the CDN. It contains generated game files and platform-specific working data, including the engine's existing private draping inputs. The tool never interprets those inputs. On one volume the verified, immutable meshes can share files with the prebuild. A copy to another disk needs the full space. The tool reloads each exported record and compares every byte. Ordinary local cache eviction still applies.
+* Add `--local-photos` with `--local-reuse` to include completed local ground photos and their game textures. This optional step costs extra space. The exporter keeps the original key including paint, season and forecourts, both material bit planes from before JPEG encoding, and any canopy data. It skips expiring records and older photos without the material planes or a separate DDS. It checks the JPEG, DDS length, header and stored DDS digest, then compares every copied blob. The finished texture and the cache's private photo can share storage with the trusted prebuild. The displayed photo is still a private copy so its timestamp cannot trigger a game repack. Nothing from this step belongs in the regional data pack.
+* Use the same server version and inputs. Enable `BNGE_CIP_ADAPTIVE=1`, `BNGE_CIP_PLANS=1` and `BNGE_CIP_REUSE=1` with the existing local CIP pilot. Local content records retain their full original keys. A skin additionally requires the matching anchor, grade, seat and rendering inputs. The tool skips incomplete or expiring content, rejects mixed content variants per tile and does not copy stale-generation indexes. A missing tile or skin takes the usual build path.
+* Before drawing a new block, its terrain worker checks nearby forecourts against the same complete content key the road worker uses. The digest covers the tile ID, key and compressed data. Input size, ring counts, coordinates and location are bounded. Disabled gas stations, stale anchors, incompatible sources and corrupt records leave normal delivery in charge. A first build containing the paint does not mark itself for a second build. Other affected blocks still receive refreshes.
+* The local export saves repeated work for an area prepared in advance. A completely new location still pays to solve bridge chains, grade terrain and generate meshes. Include pre-generation and installation costs separately when deciding which regions to prepare. Nothing uploads or downloads these files automatically.
+
+### Reproducing the pilot
+
+Used the earlier 715 m Lower Manhattan route, four-core quota, 6 GB server setting, 3 km view distance, 16 local LiDAR cells and the same 808-grid pilot. Set the same eight experimental switches as for the shared-mesh drive, disable external models and pinning, and use the identical local CIP archive. Run `tools/worldlab capture 40.7111 -74.0044` with `--quick --steady --offline --setting maxRamGb=6 --setting viewDistanceKm=3 --drive-at 100 --drive 65 --speed 11 --heading 28 --timeout 360`, a separate output folder per visit and the intended cache folder. Start with the local fixture and pilot. Export the completed road records, then use a fresh copy of the original fixture with just the pilot and these additional files. Restart with that cache for the return visit. Run WorldLab check, compare and render on the captures. Compare shared final heights and materials separately from arrival times and the full streamed scene.
+
+The scheduling-only preparation pass took 285.1 s of capture time and did not settle. It delivered a first road at 79.69 s, down from 89.15 s on revision `69b43d4`. The first two road jobs each logged 1.0 s of queue time. The third and fourth waited 64.7 and 72.8 s. The previous first four included waits of 72.9 and 92.3 s. The first two item stages still took 34.0 and 37.9 wall seconds. Worker stack samples from a separate profiling run showed bridge and tunnel profiles being solved before placing buildings. The profiling run hit the disk reserve and is excluded from benchmark timings.
+
+The tool extracted 32 complete content records and 32 skins occupying 47,421,048 logical bytes, plus two forecourt outlines in 364 bytes. Extraction and verification took 1.25 s. For the measurement the files were copied to an independent cache in 0.26 s with 48,189,440 gross write bytes. Using that prepared cache, the first four road tiles arrived between 21.27 and 21.54 s. This is a cold start of the prepared region. The export represents part of one drive with the same anchor and settings. Extrapolating its hit rate to every road, release or platform would overstate its coverage.
+
+### Matched routes before adding water instructions
+
+In two 285 s captures on `fd8946e` with the prepared files above, the first visit delivered 48 distinct road tiles and the return 60. The first and return controls on `69b43d4` delivered 29 and 48. None settled. Median road queue time fell from 19.09 to 4.90 s on the first drive and from 9.74 to 2.47 s on return. These estimates subtract worker wall time from elapsed time between submission and completion. Only unambiguous completed jobs with one submission and one result count. They include process launch and exclude unfinished work. The longest measured waits were still 42.96 and 39.73 s.
+
+| First then return | Previous | With prepared roads |
+| --- | ---: | ---: |
+| Preview s | 16.89 / 9.42 | 19.48 / 9.68 |
+| First road s | 89.15 / 11.76 | 21.27 / 12.54 |
+| Graded s | 48.90 / 20.55 | 40.70 / 22.34 |
+| Terrain ready s | 153.66 / 117.76 | 121.68 / 132.32 |
+| Motion CPU s | 249.78 / 216.76 | 240.77 / 216.84 |
+| Motion writes MB | 150.33 / 87.38 | 135.09 / 108.75 |
+| Full capture CPU s | 1026.13 / 876.37 | 982.52 / 854.76 |
+| Full capture writes MB | 724.73 / 258.04 | 731.12 / 273.25 |
+
+At the last common road delivery, first-visit CPU dropped from 1012.50 to 615.07 s and writes from 724.07 to 636.13 MB. Return CPU dropped from 723.79 to 543.28 s and writes rose from 216.60 to 217.91 MB. The complete capture did more work and wrote more on both visits. A plan outside the pilot, 14/4825/6158, still took over a minute on return. It lacked complete inputs during preparation.
+
+The two prepared visits matched on all 4,194,304 shared final height and material samples, all four final photos and all 48 shared road surface descriptions. The previously corrected return visit matched both. The old first drive had 47 differences on the starting block. Comparing revisions that carried the same JPEG also matched on all four shared revisions between the new visits. Full scenes still depend on object arrival order.
+
+## Compact water grids
+
+With adaptive mode and reuse enabled, newly completed wet cells can be kept as `.cips` in the ordinary versioned sea cache. The existing native block codec stores the depth and level bits and outline masks. A bounded Zstandard frame preserves those slots. Each record includes a size and digest bound to the raster format, map release, sea or lake provenance and cell coordinates. Normal cache pruning covers the folder. No-water cells use the existing marker. Incomplete bathymetry and short elevation reads remain ineligible. Older mapped cells still work. The experiment can also read existing NPZ files without generating a second, expanded copy.
+
+For an offline region, add `--water` to the road preparation command after a fresh dedicated run with compact cells. Install `bake/cip-water.cipw` alongside the forecourt file. This optional indexed file contains only verified complete water cells from the current raster version. It leaves out temporary endpoint namespaces. The reader bounds each range and decompression size, checks its digest and validates the native slot index and grid dimensions before use. It reads from the pack directly. Missing, misplaced or damaged data falls back to ordinary local sources. The pack requires a trusted build and matching map and elevation sources. It carries no executable objects. Never distribute the optional local revisit folder with it.
+
+### Storage and decode tradeoff
+
+Isolated one pass over the 37 repeatedly used Manhattan water grids from the first prepared pair. All three planes in every compact record had the same slot index, shape and payload bytes as the mapped grids and their original NPZ files. Expanded copies occupied 179,823,352 bytes in addition to 15,102,339 bytes of NPZ data. Compact records alone occupied 23,182,439 bytes. Encoding the existing slot buffers took 1.34 CPU s. Reading and preparing the grids took 0.76 CPU s from compact records, 2.04 s from NPZ and 0.045 s to open the already resident mappings. Checks of slot bytes were outside timing. Mapped access defers page reads, and compact records need private decoded memory per worker. These are single-pass host measurements. The compact format trades some warm-load CPU and shared memory for lower write volume and avoids extra files.
+
+### Manhattan road and water prebuild
+
+Repeated the Lower Manhattan setup above on `dc39f47`, using the same control captures. Rebuilt compatible road plans and facts with the same map release, archive and settings. The seed drive used `--drive-at 200 --drive 65 --speed 11 --heading 28 --timeout 450`. It ran 385.1 s and wrote 591.55 MB before export. It supplied 52 road records and 52 skins (78.38 MB), two forecourt outlines (364 bytes) and 39 water grids (23.41 MB). Extraction with `--local-reuse --water` took 3.60 s. All 39 packed ranges returned the source bytes. Across 37 grids also in the older fixture, regeneration produced 14 depth samples differing only in the sign of zero. There were no numerical differences in those grids. This run did not use prebuilt ground photos.
+
+| First then return | Previous | Prepared roads and water |
+| --- | ---: | ---: |
+| First road s | 89.15 / 11.76 | 24.18 / 15.09 |
+| Median estimated road queue s | 19.09 / 9.74 | 1.75 / 0.34 |
+| Preview s | 16.89 / 9.42 | 21.87 / 11.98 |
+| Graded s | 48.90 / 20.55 | 55.61 / 24.67 |
+| Terrain ready s | 153.66 / 117.76 | 119.78 / 125.66 |
+| Motion CPU s | 249.78 / 216.76 | 241.73 / 213.76 |
+| Motion writes MB | 150.33 / 87.38 | 157.03 / 108.25 |
+| Full capture CPU s | 1026.13 / 876.37 | 958.18 / 787.07 |
+| Full capture writes MB | 724.73 / 258.04 | 514.00 / 263.73 |
+| Distinct road tiles | 29 / 48 | 58 / 61 |
+
+Installation of local roads wrote another 80.23 MB. Regional files were already on disk. At delivery of the last shared road, the candidate had written 386.57 and 206.32 MB against 724.07 and 216.60 MB. The return drive settled at 274.4 s and recorded one 2.1 s event loop delay during distant cover preparation. Other drives ran for about 285 s without settling. The candidate visits matched on all four final height and material grids, all four full photos and 58 common road surfaces. Offline source warnings, 45 of 504 ground edge samples over 0.75 m and some road clearance warnings remained on both candidate visits. Agreement measures repeatability, not survey accuracy.
+
+## Reusing finished terrain on a return drive
+
+With both `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_REUSE=1`, the server can publish the same terrain file again through a hard link. The existing block cache retains a reference when the game drops a slot. This works across server restarts on the same filesystem. It costs directory entries, reads for verification and space to retain recently used outputs. The block cache budget and pruning still apply. Turning off the block cache disables these links.
+
+* Height PNGs use the exact quantized samples, dimensions and encoder version. Native terrain also keys on the server version, material indices, palette and source IDs. Identical data at a different world height can share file bytes. Each message still carries its own height range and position.
+* There are 32 buckets each for terrain and height and 128 each for nonblank masks and distant building meshes. Each normally retains one output. Hash collisions evict entries and races can temporarily leave more. Files above 4 MiB for terrain, 3 MiB for heights or 128 KiB for masks bypass retention. Only grids up to 1024 per side qualify for height and terrain reuse. Building files from 32 KiB through 1 MiB must match in full after generation or retrieval from the revisit cache. This also lets a provisional tile avoid a repeat write without treating incomplete data as current.
+* Publication checks the linked file's SHA-256 before replacing the game path. A cache miss, damaged file, race or unavailable hard link falls back to the encoder. Keep linked files immutable. An external edit through a hard link also changes other live names of that inode.
+
+With adaptive mode, draped sidewalk runs take the bank behind the curb into account when simplifying their profile. The worker samples the drawn terrain for the visible and collision vertices together before clipping to the tile. For steep slabs the existing native subdivision kernel splits edges with more than one metre of height change. The worker handles every affected material, including brick. For added vertices it interpolates the endpoints’ clearance above the ground, samples the terrain again and keeps matching UVs and materials. Level slabs keep their topology. A different skin key prevents an older sweep from answering this request. This does not change the road plan or elevation data. Check steep slopes, curb collision and ramp transitions in game before wider use.
+
+WorldLab compares block edges at the footprint used for far-tile coverage. The south and west have boundary samples. The north and east require projecting one grid interval. The former six-metre slope estimate could flag continuous curved terrain. The 0.75 m threshold and 1% share remain in place. A passing join check cannot rule out a gap between samples.
+
+## Incremental regional updates
+
+Use two complete, immutable [region builds](../tools/build_cip_region.py) and a new output name. The publisher can provide a single data file per supported base and target pair through the existing distribution channel.
+
+```sh
+python tools/cip_update.py build regions/previous regions/current updates/previous-current.cipd
+python tools/cip_update.py apply regions/previous updates/previous-current.cipd regions/installed --sha256 "$TRUSTED_UPDATE_SHA256"
+```
+
+1. Keep the publisher's JSON output. Authorize its base manifest digest, target manifest digest and update SHA-256 through authenticated release metadata. Offer the full region if the base differs or the delta is larger. Authenticate the expected digest independently of the downloaded file.
+2. The update contains the new manifest, changed pack indexes and instructions for complete records in physical order. A record can be literal, a copy by base record number, or a copy with a replacement stamp and digest. Omitted records disappear. Only the fixed plan, elevation and optional road fact packs participate. Never distribute private revisit files.
+3. Apply into a new sibling directory with room for the changed packs. The installer checks the transfer, exact old manifest, every old pack, bounds, and every new pack's length and SHA-256. It publishes by directory rename only after success. Unchanged packs share immutable files where possible. By default, changed packs are assembled in full, even for a header-only change. Keep the old directory for rollback. Select the new region between sessions, with the same profile and freshness checks as a full install.
+4. This is offline tooling. It does not fetch updates, switch the running game or change the production CDN. The update format supports manifests and indexes up to 32 MiB, records up to 64 MiB and packs up to 4 GiB. Client-specific reader limits and data licences still apply.
+
+An offline Manhattan build grew the elevation region from 808 to 845 grids. The update transferred 4,372,225 bytes for a 184,339,390-byte bundle, reusing 808 elevation and 362 fact payloads plus the complete plan pack. A rebuild from the previous 845-grid region transferred 255,108 bytes. Both reconstructed every file byte for byte. Applying them took 1.78 and 1.43 CPU seconds respectively and wrote about 181 MB each on Linux, excluding the transfer itself. These measurements cover the same map release. They do not predict how much of a future map release will change.
+
+```sh
+python tools/run_tests.py test_cip_update test_terrainlinks test_worldlab test_staging test_terrain_files test_blockcache test_sidewalk_collision
+```
+
+### Compact installs for repeat updates
+
+On a server with regional overlay support, append `--compact` to the apply command. The same authenticated delta works with both installation modes. Use full region builds on the publishing side.
+
+```sh
+python tools/cip_update.py apply regions/previous updates/previous-current.cipd regions/installed \
+  --sha256 "$TRUSTED_UPDATE_SHA256" --compact
+```
+
+Keep the installed `bake` directory together. A changed pack may contain the target index, a lookup table, replacement headers and new records. Its adjacent `.base` file is a hard link to the immutable full pack. Never edit either file in place. The manifest describes the **logical** pack. The installer reconstructs and checks its complete digest before publication. Individual reads still check their normal source, version and record digests. An older server needs a full installation.
+
+A later update can use this installation directly. Each new pack references at most one full base. Any earlier literals still needed move into the new file. Removing an obsolete installation leaves the active hard links intact. Hard links save writes while retaining the old base's disk space, including obsolete records. The installer chooses a full pack if links fail, the table would exceed 200,000 entries, or it cannot establish savings of half the base after table costs within its lookahead (8 MiB of literals plus one record). Reserve space for a full install. To consolidate on the next update, omit `--compact`.
+
+### Filling gaps in preview road ranges
+
+A complete road plan does not guarantee that the initial terrain preview can reuse every grade separation. The planner can consult a neighbour while its inputs are still being prepared. After the first preparation, use the same populated seed and settings in a fresh process. Pass both run directories to the exporter.
+
+```sh
+.venv/bin/python tools/prepare_cip_region.py --cache "$SEED" --archive "$ARCHIVE" \
+  --build 201352aeb0de6437 --map-release 2026-12-16.0 --release 0.0.13 \
+  --bbox "$BOX" --ranges-only >ranges.json
+RANGES=$(.venv/bin/python -c 'import json; print(json.load(open("ranges.json"))["run"])')
+.venv/bin/python tools/build_cip_region.py "$RUN" "$RANGES" --output "$NEW_REGION" \
+  --release 0.0.13 --bbox "$BOX" --ground-filter 1 \
+  --elevation-zoom 14 --elevation-zoom 15 --elevation-zoom 16 --require-complete
+```
+
+Inspect `missing` and `errors` in ranges.json separately from grid and plan coverage. Only ordinary persistent results from the requested cells can enter the second run. An empty cell can have no ranges. A cell relying on temporary data must still take the normal retry path. The exporter rejects conflicting results under the same key.
