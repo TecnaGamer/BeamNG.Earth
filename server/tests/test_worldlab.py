@@ -2258,8 +2258,24 @@ class CaptureTest(Base):
                 capture.check_extra(["--off", bad])
         capture.check_extra(["--trees", "off", "--season", "fall"])
 
+    def test_shutdown_skips_exited_workers_and_vanished_threads(self):
+        import netclient
+
+        def children(path):
+            if path.endswith("/17/children"):
+                return io.StringIO("23 24 ")
+            raise FileNotFoundError(path)
+
+        with mock.patch.object(os, "listdir", return_value=["15", "16", "17"]), \
+                mock.patch("builtins.open", children):
+            self.assertEqual(netclient._children(15), [23, 24])
+        for state, live in (("R", True), ("S", True), ("Z", False), ("X", False)):
+            with mock.patch("builtins.open", mock.mock_open(read_data=f"23 (worker) pool) {state} 1")):
+                self.assertEqual(netclient._running(23), live)
+
     @unittest.skipUnless(os.path.isdir("/proc/self/task"), "Linux only")
     def test_usage_counts_workers_of_any_thread_and_ended_ones(self):
+        import netclient
         code = ("import subprocess, sys, threading\n"
                 "def go():\n"
                 "    subprocess.run([sys.executable, '-c', 'import time\\nt = time.process_time() + 0.6\\n"
@@ -2273,10 +2289,15 @@ class CaptureTest(Base):
             u = capture.Usage(p.pid, os.devnull, time.monotonic)
             self.assertEqual(p.stdout.readline(), "1\n")
             busy = u.sample()
+            if os.path.exists(f"/proc/{p.pid}/task/{p.pid}/children"):
+                # WorldLab must wait for the same worker before deleting the session.
+                worker, = netclient._children(p.pid)
+                self.assertTrue(netclient._running(worker))
             p.stdin.write("\n")
             p.stdin.flush()
             self.assertEqual(p.stdout.readline(), "2\n")
             after = u.sample()
+            self.assertEqual(netclient._children(p.pid), [])
         finally:
             p.kill()
             p.stdin.close()
