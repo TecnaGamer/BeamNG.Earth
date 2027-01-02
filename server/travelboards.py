@@ -86,17 +86,23 @@ def version():
     h.update(repr((WELCOME_ON,RECREATION_ON,OSM_API_ON,OSM_PARKS_ON)).encode())
     return 'travelboards-10-'+h.hexdigest()[:16]
 
-def at(path,distance):
-    path=np.asarray(path,float);scale=np.array([111320.*dnp.cos(np.radians(path[:,1].mean())),111320.])
+def _arc_scale(path):
+    scale=np.array([111320.*dnp.cos(np.radians(path[:,1].mean())),111320.])
     arc=np.r_[0.,np.cumsum(dnp.norm(np.diff(path,axis=0)*scale,axis=1))]
+    return arc,scale
+
+def at(path,distance):
+    path=np.asarray(path,float)
+    arc,scale=_arc_scale(path)
     distance=float(np.clip(distance,0,arc[-1]));i=min(len(path)-2,max(0,int(np.searchsorted(arc,distance,side='right')-1)))
     t=(distance-arc[i])/max(arc[i+1]-arc[i],1e-9)
     return path[i]*(1-t)+path[i+1]*t,i,arc,scale
 
-def transitions(path,classify):
+def transitions(path,classify,arc=None):
     """[(distance along path, label before, label after)] where classify's label (of points (n, 2) at once) changes:
     found between 50 m samples (and the vertices), then located to ~3 mm in two rounds of 129 samples."""
-    arc=at(path,0)[2];samples=np.unique(np.r_[arc,np.arange(0,arc[-1],50.),arc[-1]])
+    if arc is None:arc=_arc_scale(np.asarray(path,float))[0]
+    samples=np.unique(np.r_[arc,np.arange(0,arc[-1],50.),arc[-1]])
     # (whole source ways can be many kilometres long: their cumulative distances once, not per sample)
     sample=lambda distances:np.column_stack([dnp.interp(distances,arc,path[:,j]) for j in (0,1)])
     labels=list(classify(sample(samples)))
@@ -196,6 +202,31 @@ def boundary_near(path,place=None):
         if np.any(np.all(el<=hi,axis=1)&np.all(eh>=lo,axis=1)):return True
     return False
 
+
+def _border_hits(edges, boxes):
+    """Test both directions against the same state edge boxes in bounded batches."""
+    if not edges:
+        return []
+    lower, upper = (np.asarray(a) for a in zip(*boxes))
+    place = (*lower.min(0).tolist(), *upper.max(0).tolist())
+    if len(edges) < 64:
+        return [boundary_near(path, place) for _, path in edges]
+    lo, hi, outlines = _outlines_near(place)
+    hits = np.zeros(len(edges), bool)
+    for i, (a, b) in enumerate(outlines):
+        if not len(a):
+            continue
+        near = np.flatnonzero(~hits & (lower <= hi[i]).all(1) & (upper >= lo[i]).all(1))
+        for j in range(0, len(near), 256):
+            ids = near[j:j+256]
+            low, high = lower[ids], upper[ids]
+            for k in range(0, len(a), 512):
+                left, right = a[k:k+512], b[k:k+512]
+                overlap = ((left[:, 0] <= high[:, 0, None]) & (right[:, 0] >= low[:, 0, None]) &
+                           (left[:, 1] <= high[:, 1, None]) & (right[:, 1] >= low[:, 1, None]))
+                hits[ids] |= overlap.any(1)
+    return hits
+
 def record(kind,row,path,distance,key,**extra):
     point,i,arc,scale=at(path,distance);axis=(path[i+1]-path[i])*scale
     if dnp.norm(axis)<1e-8:return None
@@ -206,9 +237,13 @@ def record(kind,row,path,distance,key,**extra):
 
 def candidates(rows,areas=(),welcomes=True):
     indexed=[(area,AreaIndex(area['parts'])) for area in areas]
+    entrances=any(area.get('entrance') for area,_ in indexed)
     paths=[]
     for row in rows:
         sp=row['spec']
+        # Connected paths always have the same road class. Exclude classes
+        # that cannot place either kind of sign before building their joins.
+        if not welcomes and (sp.cls=='motorway' or (sp.cls not in ACCESS and not entrances)):continue
         for direction in ((sp.dir or 1,) if sp.oneway else (1,-1)):
             paths.append((row,row['path'] if direction>0 else row['path'][::-1]))
     starts=defaultdict(list)
@@ -224,8 +259,8 @@ def candidates(rows,areas=(),welcomes=True):
     result=[];classify=lambda p:signstates.states(p[:,1],p[:,0])
     for row,path in joined if welcomes else []:
         if row['spec'].cls not in ('motorway','trunk','primary','secondary') or not boundary_near(path):continue
-        arc=at(path,0)[2]
-        for distance,before,state in transitions(path,classify):
+        arc=_arc_scale(np.asarray(path,float))[0]
+        for distance,before,state in transitions(path,classify,arc):
             if not before or not state or state==before or not current(str(state)):continue
             if distance<80 or distance+170>arc[-1]:continue
             if list(classify(np.array([at(path,distance-80)[0],at(path,distance+170)[0]])))!=[before,state]:continue
@@ -242,12 +277,12 @@ def candidates(rows,areas=(),welcomes=True):
                 entries.append((a,np.vstack([pa,pb[1:]])))
     crossings={}            # (a two-way road's other direction: its transitions reversed, not searched again)
 
-    def area_transitions(area,index,path,length):
+    def area_transitions(area,index,path,arc):
         a,b=tuple(path[0]),tuple(path[-1])
         got=crossings.get((area['id'],b,a,len(path)))
         if got is not None:
-            return [(length-d,after,before) for d,before,after in reversed(got)]
-        got=crossings[(area['id'],a,b,len(path))]=transitions(path,index.contains_many)
+            return [(float(arc[-1])-d,after,before) for d,before,after in reversed(got)]
+        got=crossings[(area['id'],a,b,len(path))]=transitions(path,index.contains_many,arc)
         return got
 
     alo=np.array([a['lo'] for a,_ in indexed],np.float64).reshape(-1,2)
@@ -257,13 +292,14 @@ def candidates(rows,areas=(),welcomes=True):
         lo,hi=path.min(0),path.max(0)
         near=np.flatnonzero(~((hi<alo).any(1)|(lo>ahi).any(1)))     # (the areas whose boxes meet the road's)
         if not len(near):continue
-        arc=at(path,0)[2]
+        arc=None
         for area,index in (indexed[n] for n in near.tolist()):
             if row['spec'].cls not in ACCESS and not area.get('entrance'):continue
             # Roads wholly inside a huge forest cannot mark a new entrance.
             # This tests actual edges, never clipped tile or polygon bounds.
             if not index.crosses_box(lo,hi):continue
-            for distance,before,after in area_transitions(area,index,path,float(arc[-1])):
+            if arc is None:arc=_arc_scale(np.asarray(path,float))[0]
+            for distance,before,after in area_transitions(area,index,path,arc):
                 if before or not after or distance<100 or distance+30>arc[-1]:continue
                 if not index.contains(at(path,distance+30)[0]):continue
                 style=area.get('entrance')
@@ -373,12 +409,13 @@ def border_welcomes(rows):
     Whole road geometry detects borders on bridges; only ground sections can
     receive the board. No OSM information node is required.
     """
-    edges=[];starts=defaultdict(list);seen=set();junctions=[]
+    edges=[];starts=defaultdict(list);seen=set();junctions=[];boxes=[]
     for row in rows:
         sp=row['spec']
         line=np.asarray(row['path'])
-        if not sp.link and len(line)>1:
-            junctions.append((row['fid'],line,line.min(0),line.max(0)))
+        if sp.link or len(line)<2:continue
+        bounds=line.min(0),line.max(0)
+        junctions.append((row['fid'],line,*bounds))
         if not border_road(row):continue
         for direction in ((sp.dir or 1,) if sp.oneway else (1,-1)):
             path=np.asarray(row['path'] if direction>0 else row['path'][::-1])
@@ -387,12 +424,12 @@ def border_welcomes(rows):
             if signature in seen:continue
             seen.add(signature)
             edge=(row,path);edges.append(edge);starts[tuple(np.round(path[0],6))].append(edge)
+            boxes.append(bounds)
     found=[]
-    place=(*np.min([p.min(0) for _,p in edges],axis=0).tolist(),
-           *np.max([p.max(0) for _,p in edges],axis=0).tolist()) if edges else None
-    for row,initial in edges:
-        if not boundary_near(initial,place):continue
+    for (row,initial),near in zip(edges,_border_hits(edges,boxes)):
+        if not near:continue
         path=initial.copy();owners=[row]*(len(path)-1);used={row['fid']};added=0.
+        eligible=welcome_highway(row)
         for _ in range(32):
             if added>=1800:break
             tangent=path[-1]-path[-2];tangent/=max(dnp.norm(tangent),1e-12)
@@ -404,11 +441,15 @@ def border_welcomes(rows):
             if not options:break
             options.sort(key=lambda x:(-x[0],x[1]))
             if len(options)>1 and options[0][0]-options[1][0]<.05:break
-            _,_,other,line=options[0];used.add(other['fid']);added+=at(line,0)[2][-1]
+            _,_,other,line=options[0];used.add(other['fid']);added+=_arc_scale(np.asarray(line,float))[0][-1]
+            eligible=eligible or welcome_highway(other)
             path=np.vstack([path,line[1:]]);owners.extend([other]*(len(line)-1))
-        arc=at(path,0)[2]
+        # A continuation across a bridge can carry a route that the initial
+        # segment lacks. Check the whole chain before skipping state sampling.
+        if not eligible:continue
+        arc=_arc_scale(np.asarray(path,float))[0]
         classify=lambda p:signstates.states(p[:,1],p[:,0])
-        for distance,before,state in transitions(path,classify):
+        for distance,before,state in transitions(path,classify,arc):
             if not before or not state or before==state or str(state) not in registry()['states'] or distance<60:continue
             crossing=at(path,distance)[0]
             # Move beyond a river bridge/tunnel rather than putting a board on

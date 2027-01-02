@@ -143,11 +143,22 @@ def elevation(sources, dest, release, level=5, *, bounds=None, replay=None):
     return report
 
 
-def facts(runs, dest, level, *, bounds=None):
+def facts(runs, dest, level, *, bounds=None, sign_runs=()):
     """Combine complete facts without admitting conflicting duplicate identities."""
     included = _window(bounds)
-    todo = sorted(f for run in runs for f in (run / "cip-facts").glob("*.bin")
-                  if not included or included(mapcells.parse(f.name.split(".", 1)[0])))
+    todo = [f for run in runs for f in (run / "cip-facts").glob("*.bin")
+            if not included or included(mapcells.parse(f.name.split(".", 1)[0]))]
+    # A sign worker also reads the eight adjacent road cells. Keep this
+    # exception limited to the explicit supplemental runs and one ring.
+    for run in sign_runs:
+        for f in (run / "cip-facts").glob("*.bin"):
+            name, kind, _ = f.name.split(".", 2)
+            cell = mapcells.parse(name)
+            if kind not in ("ranges", "specs") or cell.z != mapcells.ZOOM:
+                raise ValueError("expected sign inputs only")
+            if not included or included(cell) or any(included(n) for n in cell.neighbours()):
+                todo.append(f)
+    todo.sort()
     if not todo:
         return None
     path = dest / bakepack.SUBDIR / cipfacts.FILE
@@ -264,7 +275,7 @@ def add_extras(result, stage, extras):
 
 
 def build(runs, output, release, *, level=5, bbox=None, require_complete=False, zooms=(), ground_filter=None,
-          elevation_bbox=None, road_input_bbox=None, elevation_replay=None, extras=None, road_cells=()):
+          elevation_bbox=None, road_input_bbox=None, elevation_replay=None, extras=None, road_cells=(), sign_runs=()):
     """Stage the whole bundle. A failed verification leaves no published bundle."""
     if output.exists():
         raise FileExistsError(output)
@@ -274,9 +285,14 @@ def build(runs, output, release, *, level=5, bbox=None, require_complete=False, 
         raise ValueError("--road-cell needs --bbox")
     if require_complete and not bbox:
         raise ValueError("--require-complete needs --bbox")
-    if not runs or any(r.parent.name != "plans" for r in runs):
+    sources = [*runs, *sign_runs]
+    if sign_runs and road_input_bbox is None:
+        raise ValueError("--sign-input-run requires --road-input-bbox")
+    if not runs or any(r.parent.name != "plans" for r in sources):
         raise ValueError("pass finished <cache>/plans/<run> directories")
-    profile = _profile(runs, release)
+    profile = _profile(sources, release)
+    if sign_runs and profile is None:
+        raise ValueError("sign inputs require preparation profiles")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "bundle"
@@ -308,7 +324,9 @@ def build(runs, output, release, *, level=5, bbox=None, require_complete=False, 
                 raise ValueError("elevation coverage incomplete")
         if elevation_bbox is not None or road_input_bbox is not None:
             result["input_bounds"] = dict(elevation=elevation_bbox, facts=road_input_bbox)
-        info = facts(runs, stage, level, bounds=road_input_bbox)
+        if sign_runs:
+            result["input_bounds"]["sign_neighbour_rings"] = 1
+        info = facts(runs, stage, level, bounds=road_input_bbox, sign_runs=sign_runs)
         if info is not None:
             result["facts"] = info
         if extras is not None:
@@ -333,6 +351,8 @@ if __name__ == "__main__":
                     help="also include prepared grids requested by a clean, dedicated WorldLab cache")
     ap.add_argument("--road-input-bbox", type=lambda s: tuple(map(float, s.split(","))),
                     help="export only road facts intersecting S,W,N,E, retaining all complete plans")
+    ap.add_argument("--sign-input-run", action="append", type=Path, default=[],
+                    help="add specs and ranges from a sign-only run within one cell of --road-input-bbox (repeatable)")
     ap.add_argument("--elevation-zoom", action="append", type=int, choices=range(6, 17), default=[],
                     help="also check XYZ coverage at this zoom (repeatable)")
     ap.add_argument("--ground-filter", type=int, choices=(0, 1), help="filter to check with --elevation-zoom")
@@ -343,7 +363,8 @@ if __name__ == "__main__":
                    bbox=args.bbox, require_complete=args.require_complete,
                    zooms=args.elevation_zoom, ground_filter=args.ground_filter,
                    elevation_bbox=args.elevation_bbox, road_input_bbox=args.road_input_bbox,
-                   elevation_replay=args.elevation_replay, extras=args.extras, road_cells=args.road_cell)
+                   elevation_replay=args.elevation_replay, extras=args.extras, road_cells=args.road_cell,
+                   sign_runs=args.sign_input_run)
     for part in ("plans", "elevation"):
         result[part].pop("ranges")
     for part in ("facts", "forecourts", "water"):

@@ -1094,6 +1094,26 @@ RANGES=$(.venv/bin/python -c 'import json; print(json.load(open("ranges.json"))[
 
 Inspect `missing` and `errors` in ranges.json separately from grid and plan coverage. Only ordinary persistent results from the requested cells can enter the second run. An empty cell can have no ranges. A cell relying on temporary data must still take the normal retry path. The exporter rejects conflicting results under the same key.
 
+### Keeping travel sign inputs in a clipped download
+
+The travel board worker reads a road cell and its eight neighbours. Its ordinary road specifications and grade separations can be prepared ahead of time. Placement still uses the live route memberships, boundaries and terrain. The regional pack adds no rendered signs or separate client cache. This pass is optional. First check how much the full run already contains.
+
+Use the populated preparation cache and the same releases as the full run. The separate process asks for plain road specifications and level ranges over the box plus one ring. The limit of 4,096 cells includes neighbours. Check both `missing_specs` and `missing` (ranges), along with `errors`. A missing input still takes the normal runtime path. Only clean results admitted by the existing road producers can be exported.
+
+```sh
+.venv/bin/python tools/prepare_cip_region.py --cache "$SEED" --archive "$ARCHIVE" \
+  --build 201352aeb0de6437 --map-release 2026-12-16.0 --release 0.0.13 \
+  --bbox "$BOX" --sign-inputs-only >signs.json
+SIGNS=$(.venv/bin/python -c 'import json; print(json.load(open("signs.json"))["run"])')
+.venv/bin/python tools/build_cip_region.py "$RUN" --output "$NEW_REGION" \
+  --release 0.0.13 --bbox "$BOX" --road-input-bbox "$BOX" --sign-input-run "$SIGNS" \
+  --ground-filter 1 --elevation-zoom 14 --elevation-zoom 15 --elevation-zoom 16 --require-complete
+```
+
+Use `--sign-input-run` only for a clipped export. The limit for this run is one cell beyond `--road-input-bbox`, including corners. Choose that box to include the road cells served along the drive. Other facts retain their original bounds. The option accepts only specifications and ranges at the road zoom from a matching preparation profile. It contributes no plans or elevation tiles. The manifest records `input_bounds.sign_neighbour_rings`. Plan and grid coverage checks remain independent of sign input coverage.
+
+For an unclipped export, supply the sign run as an ordinary additional run if needed. The exporter keeps one copy of identical records and rejects conflicts. In a four-cell Lower Manhattan pilot, the full run already included all 32 sign inputs. Clipping road facts to the four cells retained eight. Restoring the other 24 increased the fact pack from 233,776 to 364,594 bytes. The incremental update with `--delta-metadata` was 134,888 bytes. The compact installer linked both unchanged packs and wrote a 135,444-byte facts overlay plus the manifest. These sizes depend on the preparation profile and input coverage.
+
 ### Preparing provisional lane counts
 
 In a separate offline pass, compute both the ordinary and ramp lane counts used by the provisional terrain worker. Use the same pinned releases, road coverage and populated preparation cache as the other passes. Add the resulting directory to the regional export. Include any extra `--road-cell` arguments on all passes.
