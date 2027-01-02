@@ -35,6 +35,7 @@ import pacer
 import revisit
 import cache as cachemod
 import staging
+import cipwater
 
 log = logging.getLogger("earthd.seacarve")
 
@@ -250,8 +251,67 @@ def _npz_raster(f):
     return r
 
 
+def _compact_path(path):
+    if path and staging.ADAPTIVE and staging.REUSE:
+        return path[:-4] + ".cips"
+
+
+def _water_digest(path, payload):
+    import hashlib
+    # Bind to the same version, release, lake provenance and cell as _path.
+    key = cipwater.identity(path)
+    h = hashlib.sha256(b"sea-blocks-v1\0" + os.fsencode(key) + b"\0")
+    h.update(payload)
+    return h.digest()
+
+
+def _write_compact(path, buf):
+    """Store the native codec's exact sparse slots once, including NaN payloads."""
+    data = _codec().zstd_pack(memoryview(buf).tobytes(), 1)
+    body = len(buf).to_bytes(4, "little") + data
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(_water_digest(path, body))
+            f.write(body)
+        staging.replace_cached(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _open_compact(path, record=None):
+    # At most one slot per block plus the land slot. Check the expanded
+    # length before the native decoder is asked to allocate anything.
+    n = CELL_PX + 2  # sea_finish retains one border pixel on each side
+    count = ((n + RAW_BLOCK_PX - 1) // RAW_BLOCK_PX) ** 2
+    limit = 4 * (RAW_HEAD + count) + (count + 1) * RAW_BLOCK_PX ** 2 * RAW_DTYPE.itemsize
+    if record is None:
+        with open(path, "rb") as f:
+            record = f.read(32 + limit + 65537)
+    expected, body = record[:32], memoryview(record)[32:]
+    size = int.from_bytes(body[:4], "little")
+    if (len(body) > limit + 65536 or not 4 * RAW_HEAD <= size <= limit
+            or expected != _water_digest(path, body)):
+        raise ValueError("invalid compressed sea cell")
+    buf = np.frombuffer(_codec().zstd_unpack(body[4:].tobytes(), size), np.uint8)
+    if len(buf) != size:
+        raise ValueError("wrong sea cell length")
+    planes = _slot_planes(buf)
+    if planes[0].shape != (n, n):
+        raise ValueError("wrong sea cell dimensions")
+    return planes
+
+
 def _open_raw(raw):
     buf = np.asarray(np.load(raw, mmap_mode="r", allow_pickle=False))   # (a plain view: np.memmap's per-slice hooks)
+    return _slot_planes(buf)
+
+
+def _slot_planes(buf):
     if buf.dtype != np.uint8 or buf.ndim != 1 or len(buf) < 4 * RAW_HEAD:
         raise ValueError(f"not a raster: {buf.dtype} {buf.shape}")
     idx, off, n = _codec().sea_header(buf, RAW_MAGIC, RAW_BLOCK_PX)
@@ -418,6 +478,7 @@ class SeaCarver:
     def __init__(self, md, cache_dir=None, dem=None):
         self.md = md
         self.dem = dem                  # dem.Dem for the lakes' levels (None: no lakes)
+        self._water_root = cache_dir
         self.dir = os.path.join(cache_dir, "seacarve", f"v{VERSION}") if cache_dir else None
         self.bathy_dir = os.path.join(cache_dir, "seacarve", BATHY_DIR) if cache_dir else None
         self._bathy_locks = {}
@@ -533,8 +594,12 @@ class SeaCarver:
             # cell at once, each the whole of it; the second takes the first's)
             lock = self._cell_locks.setdefault(k, threading.Lock())
         p = self._path(x, y)
-        if p and (os.path.exists(p) or os.path.exists(_raw_path(p) or "")):
-            return self.raster(x, y), True      # (on disk: whole)
+        compact = _compact_path(p)
+        if p and (os.path.exists(p) or os.path.exists(_raw_path(p)) or self._compact_ready(compact)):
+            result = self.raster(x, y)
+            with self._lock:
+                hit = self._mem.get(k)
+                return result, bool(hit and hit[0] is result and hit[1])
         with lock:
             with self._lock:
                 hit = self._mem.get(k)
@@ -612,6 +677,26 @@ class SeaCarver:
 
     def _load(self, x, y, with_bathy=True):
         p = self._path(x, y)
+        compact = _compact_path(p)
+        if compact:
+            try:
+                stamp = os.stat(compact).st_mtime
+                got = _open_compact(compact)
+                # The storage manager orders eviction by mtime. Avoid even
+                # metadata writes on freshly generated and recently used cells.
+                if time.time() - stamp > 3600:
+                    cachemod.touch_once(compact)
+                return got, True, False
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, RuntimeError, OverflowError) as e:
+                log.debug("sea: %s: %s", compact, e)
+            record = cipwater.find(getattr(self, "_water_root", None), compact)
+            if record:
+                try:
+                    return _open_compact(compact, record), True, False
+                except (OSError, ValueError, RuntimeError, OverflowError) as e:
+                    log.debug("sea: packed %s: %s", compact, e)
         raw = _raw_path(p)
         if raw and os.path.exists(raw):
             try:
@@ -626,7 +711,8 @@ class SeaCarver:
             if got is not None:
                 r = got[0]
                 # Outside the read: its raw copy failing to write is no damaged cell file.
-                encoded = self._second_use(x, y, raw, r) if r is not None else None
+                # Keep an existing NPZ usable without writing a second, expanded file.
+                encoded = self._second_use(x, y, raw, r) if r is not None and not compact else None
                 return _in_blocks(r, encoded), True, False
         r, short = self._build(x, y, with_bathy)
         complete = (r is None or r[3]) and not short     # (heights read short: used, not kept, tq187 review #2)
@@ -635,6 +721,13 @@ class SeaCarver:
         encoded = None
         if p and complete:              # an incomplete raster (no bathymetry yet) is built again later
             os.makedirs(os.path.dirname(p), exist_ok=True)
+            if compact and r is not None:
+                encoded = _encode(r)
+                try:
+                    _write_compact(compact, encoded[0])
+                except (OSError, ValueError, RuntimeError) as e:
+                    log.debug("sea: %s: %s", compact, e)
+                return _in_blocks(r, encoded), True, False
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:
                 if r is None:
@@ -1168,7 +1261,11 @@ class SeaCarver:
             if (x, y) in self._mem:
                 return True
         p = self._path(x, y)
-        return bool(p and os.path.exists(p))
+        compact = _compact_path(p)
+        return bool(p and (os.path.exists(p) or self._compact_ready(compact)))
+
+    def _compact_ready(self, path):
+        return path and (os.path.exists(path) or cipwater.find(getattr(self, "_water_root", None), path, probe=True))
 
     def _warm_loop(self):
         while True:

@@ -1,6 +1,6 @@
 """Extract early forecourt instructions from a dedicated offline road prebuild.
 
-Only bake/cip-forecourts.cipf contains transferable map instructions. Optional
+Only the data packs under bake/ are candidates for regional delivery. Optional
 local reuse creates an ordinary revisit folder for a NEW cache on this same
 machine. It contains game meshes and private, platform-specific working files.
 Never distribute that folder, use an untrusted source or point at player data.
@@ -124,11 +124,42 @@ def prepare(source, stage, local):
     return dict(counts, tiles=len(data), bytes=size, sha256=hashlib.sha256(dest.read_bytes()).hexdigest())
 
 
+def water(source, stage):
+    """Only checked complete rasters of the current format, never endpoint sessions."""
+    import cipwater
+    import seacarve
+    root = source / "seacarve" / f"v{seacarve.VERSION}"
+    dest = stage / bakepack.SUBDIR / cipwater.FILE
+    writer = bakepack.Writer(str(dest))
+    try:
+        for p in sorted(root.glob("*/*/*/*.cips")):
+            k = cipwater.identity(str(p))
+            if "-ep" in k or p.stat().st_size > cipwater.MAX_RECORD:
+                continue
+            record = p.read_bytes()
+            seacarve._open_compact(str(p), record)
+            writer.add(k, record)
+        if not writer.items:
+            raise ValueError("no complete compact water cells")
+        count = writer.close(cipwater.META)
+    finally:
+        writer.body.close()
+    pack = bakepack.Pack(str(dest), max_index=cipwater.MAX_INDEX)
+    for k in pack.items:
+        record = cipwater.find(stage, k)
+        if not record:
+            raise ValueError("water verification failed")
+        seacarve._open_compact(k, record)
+    with dest.open("rb") as f:
+        return dict(cells=count, bytes=dest.stat().st_size, sha256=hashlib.file_digest(f, "sha256").hexdigest())
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path, help="completed, trusted prebuild cache")
     p.add_argument("output", type=Path, help="new directory")
     p.add_argument("--local-reuse", action="store_true", help="also seed local road files, never for distribution")
+    p.add_argument("--water", action="store_true", help="also pack complete compact sea and lake cells")
     args = p.parse_args()
     if args.output.exists() or args.source.resolve() in args.output.resolve().parents:
         p.error("choose a new directory outside the source")
@@ -137,6 +168,8 @@ def main():
         stage.mkdir()
         try:
             report = prepare(args.source, stage, args.local_reuse)
+            if args.water:
+                report["water"] = water(args.source, stage)
         finally:
             revisitpack.reset()
         stage.rename(args.output)

@@ -925,3 +925,32 @@ Used the earlier 715 m Lower Manhattan route, four-core quota, 6 GB server setti
 The scheduling-only preparation pass took 285.1 s of capture time and did not settle. It delivered a first road at 79.69 s, down from 89.15 s on revision `69b43d4`. The first two road jobs each logged 1.0 s of queue time. The third and fourth waited 64.7 and 72.8 s. The previous first four included waits of 72.9 and 92.3 s. The first two item stages still took 34.0 and 37.9 wall seconds. Worker stack samples from a separate profiling run showed bridge and tunnel profiles being solved before placing buildings. The profiling run hit the disk reserve and is excluded from benchmark timings.
 
 The tool extracted 32 complete content records and 32 skins occupying 47,421,048 logical bytes, plus two forecourt outlines in 364 bytes. Extraction and verification took 1.25 s. For the measurement the files were copied to an independent cache in 0.26 s with 48,189,440 gross write bytes. Using that prepared cache, the first four road tiles arrived between 21.27 and 21.54 s. This is a cold start of the prepared region. The export represents part of one drive with the same anchor and settings. Extrapolating its hit rate to every road, release or platform would overstate its coverage.
+
+### Matched routes before adding water instructions
+
+In two 285 s captures on `fd8946e` with the prepared files above, the first visit delivered 48 distinct road tiles and the return 60. The first and return controls on `69b43d4` delivered 29 and 48. None settled. Median road queue time fell from 19.09 to 4.90 s on the first drive and from 9.74 to 2.47 s on return. These estimates subtract worker wall time from elapsed time between submission and completion. Only unambiguous completed jobs with one submission and one result count. They include process launch and exclude unfinished work. The longest measured waits were still 42.96 and 39.73 s.
+
+| First then return | Previous | With prepared roads |
+| --- | ---: | ---: |
+| Preview s | 16.89 / 9.42 | 19.48 / 9.68 |
+| First road s | 89.15 / 11.76 | 21.27 / 12.54 |
+| Graded s | 48.90 / 20.55 | 40.70 / 22.34 |
+| Terrain ready s | 153.66 / 117.76 | 121.68 / 132.32 |
+| Motion CPU s | 249.78 / 216.76 | 240.77 / 216.84 |
+| Motion writes MB | 150.33 / 87.38 | 135.09 / 108.75 |
+| Full capture CPU s | 1026.13 / 876.37 | 982.52 / 854.76 |
+| Full capture writes MB | 724.73 / 258.04 | 731.12 / 273.25 |
+
+At the last common road delivery, first-visit CPU dropped from 1012.50 to 615.07 s and writes from 724.07 to 636.13 MB. Return CPU dropped from 723.79 to 543.28 s and writes rose from 216.60 to 217.91 MB. The complete capture did more work and wrote more on both visits. A plan outside the pilot, 14/4825/6158, still took over a minute on return. It lacked complete inputs during preparation.
+
+The two prepared visits matched on all 4,194,304 shared final height and material samples, all four final photos and all 48 shared road surface descriptions. The previously corrected return visit matched both. The old first drive had 47 differences on the starting block. Comparing revisions that carried the same JPEG also matched on all four shared revisions between the new visits. Full scenes still depend on object arrival order.
+
+## Compact water grids
+
+With adaptive mode and reuse enabled, newly completed wet cells can be kept as `.cips` in the ordinary versioned sea cache. The existing native block codec stores the depth and level bits and outline masks. A bounded Zstandard frame preserves those slots. Each record includes a size and digest bound to the raster format, map release, sea or lake provenance and cell coordinates. Normal cache pruning covers the folder. No-water cells use the existing marker. Incomplete bathymetry and short elevation reads remain ineligible. Older mapped cells still work. The experiment can also read existing NPZ files without generating a second, expanded copy.
+
+For an offline region, add `--water` to the road preparation command after a fresh dedicated run with compact cells. Install `bake/cip-water.cipw` alongside the forecourt file. This optional indexed file contains only verified complete water cells from the current raster version. It leaves out temporary endpoint namespaces. The reader bounds each range and decompression size, checks its digest and validates the native slot index and grid dimensions before use. It reads from the pack directly. Missing, misplaced or damaged data falls back to ordinary local sources. The pack requires a trusted build and matching map and elevation sources. It carries no executable objects. Never distribute the optional local revisit folder with it.
+
+### Storage and decode tradeoff
+
+Isolated one pass over the 37 repeatedly used Manhattan water grids from the first prepared pair. All three planes in every compact record had the same slot index, shape and payload bytes as the mapped grids and their original NPZ files. Expanded copies occupied 179,823,352 bytes in addition to 15,102,339 bytes of NPZ data. Compact records alone occupied 23,182,439 bytes. Encoding the existing slot buffers took 1.34 CPU s. Reading and preparing the grids took 0.76 CPU s from compact records, 2.04 s from NPZ and 0.045 s to open the already resident mappings. Checks of slot bytes were outside timing. Mapped access defers page reads, and compact records need private decoded memory per worker. These are single-pass host measurements. The compact format trades some warm-load CPU and shared memory for lower write volume and avoids extra files.
