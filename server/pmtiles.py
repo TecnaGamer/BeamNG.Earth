@@ -224,7 +224,7 @@ class Archive:
     def _get(self, start, end, kind, etag=None, short_ok=False):
         """Bytes [start, end) through the mirrors in turn: (body, etag). short_ok: fewer when the file ends sooner
         (the head read of an archive smaller than HEAD_BYTES)."""
-        err = None
+        err = gone = None
         for i in self.r.mirrors.order(self.r.release, kind):
             url = MIRRORS[i].format(release=self.r.release, theme=self.theme)
             try:
@@ -239,12 +239,15 @@ class Archive:
                 return res.body, tag
             except Changed:
                 raise
-            except netfetch.NotFound as e:
-                raise PmtilesError(f"{url}: not found (release {self.r.release} gone?)") from e
+            except netfetch.NotFound as e:      # (one host may drop a release that the others keep: the tile CDN
+                self.r.mirrors.failed(i)        # answered 410 for every release from 2027-01-01 22:01 UTC on)
+                if gone is None:
+                    gone = PmtilesError(f"{url}: not found (release {self.r.release} gone?)")
+                    gone.__cause__ = e
             except _FAILOVER as e:
                 self.r.mirrors.failed(i)
                 err = e
-        raise err if err is not None else PmtilesError("no mirror")
+        raise err or gone or PmtilesError("no mirror")
 
     def _reset(self):
         with self._lock:
