@@ -3812,7 +3812,8 @@ class Server:
             "/temp/beamngEarth/stale_scratch", self.sidewalks, DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
             self.buildings, lh, mph, self.anchor_q(anchor), self.gas_stations, buried, lamps, country,
             Server.pole_profile(self), designsmod.enabled(self.dej_on), Server.towns_enabled(self),
-            Server.wear_arg(self, (gx, gy), local_skin=local_skin)), ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, anchor.id))
+            Server.wear_arg(self, (gx, gy), local_skin=local_skin)), ROAD_TILE_TIMEOUT_S,
+            abandon=lambda: Server.is_abandoned(self, anchor.id), pool=self.road_pool)
         return bool(got and got.get("content") and got.get("skin"))
 
     @firstgroundmod.held(firstgroundmod.NEAR, lambda self, aid, *a, **k: aid)
@@ -3982,7 +3983,8 @@ class Server:
             blockworker.prebuild_geo, gx, gy, gzoom, scratch, self.buildings, lh, mph, self.gas_stations, buried,
             lamps, country, "/temp/beamngEarth/areas_scratch", pole_profile=Server.pole_profile(self),
             wait_gaps=fast is not None, de_junctions=designsmod.enabled(self.dej_on),
-            towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self)), timeout)
+            towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self)), timeout,
+            pool=fast if fast is not None else self.road_pool)
 
     SCENERY_TIMEOUT_S = 900.0       # s a map cell's trees or far tiles built ahead may take
 

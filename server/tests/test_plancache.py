@@ -377,6 +377,38 @@ class ShortStatusRaceTest(unittest.TestCase):
                 self.assertFalse(got[2], f"the old short plans read as known complete: {seen}")
         self.assertEqual(self.read(plancache.PlanCache(self.dir, "s")), (10.0, False, True), "then: the new plans")
 
+    def test_a_planner_taken_over_never_puts_its_short_plans_over_the_new_ones_complete_plans(self):
+        """Another process took its claim over and stores complete plans, before this one's short store or in the
+        middle of it (its marker written, its replace not yet done)."""
+        lock = self.w._path(KEY) + ".lock"
+
+        def new():
+            with xproc._guard(xproc.where(lock), 30.0) as g:
+                self.assertTrue(g.ok)
+                with open(xproc.where(lock), "w") as f:
+                    f.write("1 0 1 another")
+            plancache.PlanCache(self.dir, "s").store(KEY, self.plans(10.0), [], [], [], persist=True)
+        for when in ("before", "in the middle"):
+            with self.subTest(when):
+                shutil.rmtree(self.w.dir, True)
+                self.assertEqual(self.w.claim(KEY), (None, True))
+                t = threading.Thread(target=new)
+                if when == "before":
+                    t.start()
+                    t.join()
+                    self.store(50.0, persist=False)
+                else:
+                    def middle():
+                        if t.ident is None:
+                            t.start()
+                            t.join(1.0)     # (ends here unless the store holds the claim's guard)
+                    with self.around_replace(before=middle):
+                        self.store(50.0, persist=False)
+                    t.join()
+                self.w.release(KEY)
+                self.assertEqual(self.read(plancache.PlanCache(self.dir, "s")), (10.0, False, True))
+                self.assertEqual([n for n in os.listdir(self.w.dir) if n.endswith(".tmp")], [])
+
     def test_is_short_answers_for_the_plans_load_read(self):
         """T2: is_short / known_complete answer for the plans this thread's load read, by the ".short" marker as it was
         BEFORE the file was opened: a complete store after the load, or between the marker's check and the file's
@@ -2656,7 +2688,7 @@ class LockTest(unittest.TestCase):
 
     def test_waiter_reads_the_holders_urgency_once(self):
         self.assertTrue(xproc.take(self.lock, "demand"))
-        with mock.patch.object(xproc, "_holder_at", wraps=xproc._holder_at) as lu:    # (once's: the lock mapped once)
+        with mock.patch.object(xproc, "_look_at", wraps=xproc._look_at) as lu:    # (once's: the lock mapped once)
             got, mine = xproc.once(self.lock, lambda: None, 0.3, "demand")
         self.assertEqual((got, mine), (None, False), "waited out wait_s")
         self.assertEqual(lu.call_count, 1)
