@@ -1476,6 +1476,26 @@ class OverTunnels(unittest.TestCase):
         grading.Grader._clear_opens(g, keep, e, n, np.full(6, 10.0), grading.PlanPack([cut, street]))
         np.testing.assert_array_equal(keep, [False, False, True, True, True, True])
 
+    def test_a_street_with_room_under_it_for_the_tunnel_keeps_its_own_level(self):
+        """A dense city centre: a street over a tunnel, 2 m lower than the measured ground there. That ground stood in its lanes
+        as a ledge. Only where the tunnel (its floor at 0) has room under it, and the street's own ground is not dug away."""
+        import threading
+        import types
+        roofed = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]])
+        e, n = np.full(5, 50.0), np.array([-7.5, -5.0, 0.0, 5.0, 7.5])     # (the tube's walls at 5 m)
+        def kept(z, out):
+            g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": [(roofed, 8.0)]})
+            street = grading.Plan(np.array([[50.0, -50.0], [50.0, 50.0]]), np.array([z, z]), 4.0, road_half=3.0)
+            keep = grading.Grader._over_tunnels(g, e, n)
+            grading.Grader._clear_opens(g, keep, e, n, np.full(5, z + 1.9), grading.PlanPack([street]), None,
+                                        None if out is None else np.full(5, out))
+            return keep.tolist()
+        self.assertEqual(kept(8.0, 8.0), [False] * 5)
+        self.assertEqual(kept(6.0, 6.0), [False, True, True, True, False])
+        self.assertEqual(kept(4.0, 4.0), [True] * 5)
+        self.assertEqual(kept(12.0, 8.0), [True] * 5)
+        self.assertEqual(kept(8.0, None), [True] * 5)
+
     def test_only_the_tunnels_near_and_the_points_kept_are_read(self):
         """A map cell's tunnels past the block, and those another cell holds as well, change nothing, nor do the points
         no tunnel keeps: the masks are those of every tunnel laid over every point (the Fort McHenry Tunnel's 54 of 56
@@ -1513,7 +1533,7 @@ class OverTunnels(unittest.TestCase):
         plain &= some
         was = plain.copy()
         lines = [(xyz, hw - grading.TUNNEL_KEEP_M + grading.OPEN_CLEAR_M) for xyz, hw in zones]
-        fast._ef.tunnel_clear_lanes(plain, e, n, base, roof, floor, -under, foot, foot_, roads.a, roads.b, roads.za, roads.zb,
+        fast._ef.tunnel_clear_lanes(plain, e, n, base, np.full(len(e), np.nan), roof, roof, floor, -under, foot, foot_, roads.a, roads.b, roads.za, roads.zb,
                                     roads.rh, lines, grading.TUNNEL_KEEP_IN_M, grading.OPEN_CLEAR_M, grading.OPEN_DROP_M)
         grading.Grader._clear_opens(g, keep, e, n, base, roads)
         np.testing.assert_array_equal(keep, plain)

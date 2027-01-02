@@ -4,7 +4,7 @@
 //! that the roof, and the ground laid over it, stood 4 to 5.6 m high across the ramp's lanes (a dense city centre). So
 //! the roof is as low before that as fits under the ramp, and the tunnel ends where the lowest does not: not under a
 //! street that crosses it there (the lowest roof up to its far edge), nor beside a road at the tunnel's own level all
-//! along (the approach of a twin bore). IEEE products, sums and comparisons and dm's sqrt.
+//! along (the approach of a twin bore). And a low roof starts where it fits under a street beside it (opened_beside). IEEE products, sums and comparisons and dm's sqrt.
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
@@ -22,10 +22,12 @@ const LOW_MIN_M: f64 = 12.0;
 const FALL: f64 = 0.5;
 /// ... and nowhere further than this below the tunnel's floor (another tunnel's own ramp).
 const BELOW_M: f64 = 2.0;
+/// m a road beside a low tunnel's mouth stands over its floor at the least, to be a street over the cutting (opened_beside).
+const STREET_UP_M: f64 = 2.0;
 
 /// (sample of the tunnel's line a, road, the road's point beside it) where a road runs beside the tunnel in its lanes.
-/// Roads: points p[st[r]..st[r + 1]], half widths hw; half: the tunnel's.
-fn feet(a: &[[f64; 2]], half: f64, p: &[[f64; 2]], st: &[usize], hw: &[f64]) -> Vec<(usize, usize, [f64; 2])> {
+/// Roads: points p[st[r]..st[r + 1]], half widths hw; half: the tunnel's; over: how far the two reach into each other at least.
+fn feet(a: &[[f64; 2]], half: f64, over: f64, p: &[[f64; 2]], st: &[usize], hw: &[f64]) -> Vec<(usize, usize, [f64; 2])> {
     let mut out = Vec::new();
     let n = a.len();
     if n < 2 {
@@ -38,7 +40,7 @@ fn feet(a: &[[f64; 2]], half: f64, p: &[[f64; 2]], st: &[usize], hw: &[f64]) -> 
     let ba = bounds(a);
     for (r, &w) in hw.iter().enumerate() {
         let line = &p[st[r].min(p.len())..st[r + 1].min(p.len())];
-        let reach = half + w - OVER_M;
+        let reach = half + w - over;
         if line.len() < 2 || reach <= OFF * half {
             continue;
         }
@@ -135,21 +137,69 @@ fn opened(kinds: &[i64], s: &[f64], floor: &[f64], street: &[bool], at: &[(usize
     (out, fit)
 }
 
+/// kinds with the first metres behind each mouth open where a low roof (1) does not fit under a street that runs beside it
+/// (at, as opened's) yet, full m for the lowest roof and the soil on it, and does within MOUTH_M. The ground raised over the
+/// roof from the mouth on stood up to 1.7 m high in such a street's lanes, a wall across them over the mouth. Not where a street
+/// crosses there, nor where less than min_m would stay covered.
+#[allow(clippy::too_many_arguments)]
+fn opened_beside(kinds: &[i64], s: &[f64], street: &[bool], at: &[(usize, usize, f64)], full: f64, ends: [bool; 2], min_m: f64) -> Vec<i64> {
+    let mut out = kinds.to_vec();
+    let n = kinds.len();
+    for (e, _) in ends.iter().enumerate().filter(|q| *q.1) {
+        let ix = |j: usize| if e == 0 { j } else { n - 1 - j };
+        let Some(first) = (0..n).find(|&j| out[ix(j)] != 0) else { continue };
+        let last = (first..n).take_while(|&j| out[ix(j)] != 0).last().unwrap_or(first);
+        let m = |a: usize, b: usize| (s[ix(a)] - s[ix(b)]).abs();
+        // (the lowest of the roads beside each sample)
+        let mut room = vec![f64::NAN; n];
+        for q in at {
+            let j = if e == 0 { q.0 } else { n - 1 - q.0 };
+            room[j] = q.2.min(room[j]);
+        }
+        let low = (first..=last).take_while(|&j| room[j] < full && room[j] >= STREET_UP_M && out[ix(j)] == 1).count();
+        let to = first + low;
+        if low == 0 || to > last || !(room[to] >= full) || m(first, to) > MOUTH_M || m(to, last) < min_m
+            || (first..to).any(|j| street[ix(j)]) {
+            continue;
+        }
+        (first..to).for_each(|j| out[ix(j)] = 0);
+    }
+    out
+}
+
+/// opened_beside, at as three arrays.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_open_beside_streets<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, s: PyReadonlyArray1<'py, f64>,
+                                       street: PyReadonlyArray1<'py, bool>, sample: PyReadonlyArray1<'py, i64>,
+                                       road: PyReadonlyArray1<'py, i64>, room: PyReadonlyArray1<'py, f64>, full: f64,
+                                       ends: (bool, bool), min_m: f64) -> PyResult<Bound<'py, PyArray1<i64>>> {
+    let (k, s, st) = (kinds.as_array().to_vec(), s.as_array().to_vec(), street.as_array().to_vec());
+    let (q, r, z) = (sample.as_array(), road.as_array(), room.as_array());
+    if s.len() != k.len() || st.len() != k.len() || q.len() != r.len() || q.len() != z.len()
+        || q.iter().any(|&i| i < 0 || i as usize >= k.len()) {
+        return Err(sizes());
+    }
+    let at: Vec<(usize, usize, f64)> = q.iter().zip(r).zip(z).map(|((&i, &r), &z)| (i as usize, r as usize, z)).collect();
+    Ok(opened_beside(&k, &s, &st, &at, full, [ends.0, ends.1], min_m).into_pyarray(py))
+}
+
 fn sizes() -> PyErr {
     pyo3::exceptions::PyValueError::new_err("tunnel_open_at_ramps: array sizes differ")
 }
 
-/// feet: [(sample, road, x, y)], for the caller to read the ground at.
+/// feet: [(sample, road, x, y)], for the caller to read the ground at (over: feet's, OVER_M if not given).
 #[pyfunction]
+#[pyo3(signature = (xy, half, pts, starts, halves, over = None))]
 pub fn tunnel_ramp_feet(xy: PyReadonlyArray2<'_, f64>, half: f64, pts: PyReadonlyArray2<'_, f64>, starts: PyReadonlyArray1<'_, i64>,
-                        halves: PyReadonlyArray1<'_, f64>) -> PyResult<Vec<(usize, usize, f64, f64)>> {
+                        halves: PyReadonlyArray1<'_, f64>, over: Option<f64>) -> PyResult<Vec<(usize, usize, f64, f64)>> {
     let two = |v: &PyReadonlyArray2<'_, f64>| -> Vec<[f64; 2]> { v.as_array().outer_iter().map(|r| [r[0], r[1]]).collect() };
     let st: Vec<usize> = starts.as_array().iter().map(|&v| v.max(0) as usize).collect();
     let hw = halves.as_array().to_vec();
     if xy.as_array().ncols() < 2 || pts.as_array().ncols() != 2 || st.len() != hw.len() + 1 || st.windows(2).any(|w| w[0] > w[1]) {
         return Err(sizes());
     }
-    Ok(feet(&two(&xy), half, &two(&pts), &st, &hw).into_iter().map(|(i, r, f)| (i, r, f[0], f[1])).collect())
+    Ok(feet(&two(&xy), half, over.unwrap_or(OVER_M), &two(&pts), &st, &hw).into_iter().map(|(i, r, f)| (i, r, f[0], f[1])).collect())
 }
 
 /// opened, at as three arrays (feet's samples and roads, and the room read there).
@@ -191,6 +241,29 @@ mod tests {
         let q = out.iter().position(|&k| k == 0);
         assert!(q.is_none_or(|q| out[q..].iter().all(|&k| k == 0)));
         q
+    }
+
+    #[test]
+    fn a_low_roof_starts_where_it_fits_under_the_street_beside_it() {
+        // (arcs 4 m apart; the street 3.8 m over the floor at the mouth, 1 m more every 4 m)
+        let run = |k: i64, up: f64, street: &[usize], ends: [bool; 2]| {
+            let at: Vec<_> = (0..=20).map(|i| (i, 0, up + i as f64)).collect();
+            let mut st = vec![false; 21];
+            street.iter().for_each(|&i| st[i] = true);
+            opened_beside(&[k; 21], &arcs(), &st, &at, 5.6, ends, 8.0).iter().take_while(|&&k| k == 0).count()
+        };
+        assert_eq!(run(1, 3.8, &[], [true, false]), 2);
+        // (it fits, the road is at the tunnel's own level, a full tube, a street across it there, no mouth, too far in)
+        assert_eq!(run(1, 5.7, &[], [true, false]), 0);
+        assert_eq!(run(1, 0.5, &[], [true, false]), 0);
+        assert_eq!(run(2, 3.8, &[], [true, false]), 0);
+        assert_eq!(run(1, 3.8, &[1], [true, false]), 0);
+        assert_eq!(run(1, 3.8, &[], [false, true]), 0);
+        assert_eq!(opened_beside(&[1; 21], &arcs(), &[false; 21], &[(0, 0, 4.0), (1, 0, 4.0)], 5.6, [true, false], 8.0), [1; 21]);
+        // (and from the other end, the lower of two streets)
+        let at: Vec<_> = (0..=20).flat_map(|i| [(i, 0, 9.0), (i, 1, 3.8 + (20 - i) as f64)]).collect();
+        let got = opened_beside(&[1; 21], &arcs(), &[false; 21], &at, 5.6, [false, true], 8.0);
+        assert!(got[..19].iter().all(|&k| k == 1) && got[19..] == [0, 0]);
     }
 
     #[test]
@@ -250,7 +323,7 @@ mod tests {
     #[test]
     fn a_ramp_beside_the_tunnel_is_found_and_no_street_across_or_on_top() {
         let a: Vec<[f64; 2]> = arcs().iter().map(|&s| [s, 0.0]).collect();
-        let run = |l: &[[f64; 2]]| feet(&a, 6.5, l, &[0, l.len()], &[6.5]).iter().map(|q| q.0).collect::<Vec<_>>();
+        let run = |l: &[[f64; 2]]| feet(&a, 6.5, OVER_M, l, &[0, l.len()], &[6.5]).iter().map(|q| q.0).collect::<Vec<_>>();
         // (not the point at its start, 20 m: the ramp's nearest there is its end)
         assert_eq!(run(&[[20.0, 5.0], [100.0, 11.0]]), (6..=20).collect::<Vec<_>>());
         assert!(run(&[[40.0, -50.0], [40.0, 50.0]]).is_empty());

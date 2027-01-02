@@ -312,6 +312,7 @@ PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 OPEN_CLEAR_M = 0.5          # m past the carriageway of a road in a cut where no neighbour's cover stands (_clear_opens) ...
 OPEN_DROP_M = 2.0           # ... a road this far under the ground there; one higher is a street over the tunnel
+TUBE_SIDE_M = 2.0           # m a tube's wall reaches past its road's edge at most (roadmesh.TUNNEL_SHOULDER and the wall)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 OWN_CELLS_IN_M = 1.0        # m a point's own cells reach less far than its call's (_own_cells; of the 40 m to spare past T_MAX)
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
@@ -9355,7 +9356,7 @@ class _Planner:
             # a street's smoothed profile 1 m over a dip in the ground over Vienna's A23 tunnel fell back to that dip
             # in the strip over the tube, a ledge at each edge of it, 2026-11-12)
             keep &= base.ravel() - out >= OVER_TUNNEL_SMALL_M
-            self._clear_opens(keep, e, n, base.ravel(), pack, keys)
+            self._clear_opens(keep, e, n, base.ravel(), pack, keys, out)
             if race is not None and racedig.ON:
                 keep &= ~race       # (a racetrack over the tunnel: its surface, the tube dug under it, racedig)
             out[keep] = base.ravel()[keep]
@@ -9649,13 +9650,14 @@ class _Planner:
             return None
         return _over_lines(e, n, zones, float(TUNNEL_KEEP_IN_M))
 
-    def _clear_opens(self, keep, e, n, base, pack, keys=None):
+    def _clear_opens(self, keep, e, n, base, pack, keys=None, out=None):
         """keep (_over_tunnels' mask, in place) without the lanes of a road in a cut (pack's plans) beside a roofed bore:
         the strip of ground kept past that bore's road (TUNNEL_KEEP_M) stood in them as a wall before their own mouth
         (Freiburg's Schuetzenalleetunnel, 4-6 m high; GitHub #1744, #534). The streets over a tunnel and the ground
         over the roofed road itself keep theirs (earthfast openclear.rs), told by the tunnel's floor where the cover has it,
         and where the road's segment reaches over a roofed road, told by the lines alone, whatever other points are asked:
-        the tunnels a segment that reaches a point can reach. A road DEEP_M over the tunnels keeps its whole grading."""
+        the tunnels a segment that reaches a point can reach. A road with room under it for the tubes (ROOFED_M) keeps its whole
+        grading, out (None: not known, no such road)."""
         if not pack.n or not keep.any():
             return
         with self.lock:
@@ -9664,12 +9666,14 @@ class _Planner:
         # (the points kept alone: tunnel_clear_lanes reads no other, and a block has a million)
         at = np.flatnonzero(keep)
         ee, nn = np.asarray(e, np.float64)[at], np.asarray(n, np.float64)[at]
-        kept, roof = np.ones(len(at), bool), np.zeros(len(at), bool)
+        kept, roof, tubes = np.ones(len(at), bool), np.zeros(len(at), bool), np.zeros(len(at), bool)
         floor, foot = np.full(len(at), -np.inf), np.zeros((len(at), 2))
         under, foot_ = floor.copy(), foot.copy()        # (minus the highest floor: the lowest of them turned over)
         for xy, hw in _zones_near(covers, ee, nn):
             fast._ef.over_tunnel(roof, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64),
                                  float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M), float(TUNNEL_KEEP_IN_M))
+            fast._ef.over_tunnel(tubes, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64),
+                                 float(hw - TUNNEL_KEEP_M + TUBE_SIDE_M), 0.0)
             if xy.shape[1] > 2:
                 xyz = np.array(xy, np.float64, order="C")
                 fast._ef.tunnel_floor_under(floor, foot, ee, nn, xyz, float(hw))
@@ -9678,7 +9682,8 @@ class _Planner:
         reach = 2.0 * (float(np.max(pack.rh)) + OPEN_CLEAR_M) + 1.0 + float(np.max(dnp.hypot(*(pack.b - pack.a).T)))
         lines = [(np.ascontiguousarray(xy if xy.shape[1] > 2 else np.c_[xy, np.full(len(xy), np.nan)], np.float64),
                   float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M)) for xy, hw in _zones_near(covers, ee, nn, reach)]
-        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, -under, foot, foot_, pack.a,
+        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at],
+                                    np.full(len(at), np.nan) if out is None else np.asarray(out, np.float64)[at], roof, tubes, floor, -under, foot, foot_, pack.a,
                                     pack.b, pack.za, pack.zb, pack.rh, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
         keep[at] = kept
 

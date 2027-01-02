@@ -6547,6 +6547,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelramp::tunnel_ramp_feet, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelramp::tunnel_open_at_ramps, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelramp::tunnel_open_beside_streets, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_askew, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_open_in_lanes, m)?)?;

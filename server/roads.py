@@ -6941,6 +6941,7 @@ ASKEW_FIT_M = 0.5 if os.environ.get("BNE_TUNNEL_ASKEW_FIT", "on") != "off" else 
 RAMP_CUTS = os.environ.get("BNE_TUNNEL_RAMP_CUTS", "on") != "off"      # a tunnel ends where a ramp in its lanes goes below its roof
 LID_STREET_MAX_M = 40.0  # m: a covered piece between two open ones up to this long is a street's, one with the lid of a road
                          # along the tunnel's mouth round it
+STREET_IN_SOIL_M = 0.5    # m a street's lanes reach into the soil over a low tube beside them (_open_beside_streets)
 LID_STREET_MIN_SIN = 0.4  # a street across it: about 24 degrees or more (the road along the mouth leaves it at less)
 BORE_FIT_MAX_M = 250.0  # m: covered sections up to this long are fitted under the roads over them
 TUNNEL_FULL_H = 6.8     # m: roadmesh.TUNNEL_H (a full tube's height: the shorter ones are kept in heights)
@@ -12627,6 +12628,11 @@ class TunnelProfiles(BridgeProfiles):
                         lows[a:b] = lows[a:b].min()
                     if bare_kinds is not None:
                         bare_kinds = np.where(got == 0, 0, bare_kinds)
+                got = self._open_beside_streets(k, pool[k][0], xy, s, floor, kinds, ground, (not pinned[0], not pinned[1]))
+                if got is not None:
+                    kinds, lows[got == 0] = got, np.nan
+                    if bare_kinds is not None:
+                        bare_kinds = np.where(got == 0, 0, bare_kinds)
             cut = np.isfinite(lows)
             if bare_ is not None and cut.any() and not cut.all():
                 # (a lid's piece at an end shorter than a mouth's own flat band is no section of its own: the tube behind it had
@@ -13413,12 +13419,9 @@ class TunnelProfiles(BridgeProfiles):
             float(TUNNEL_ROAD_MIN_SIN if min_sin is None else min_sin), float(TUNNEL_PORTAL_END_M),
             min_sin is not None, float(own)), np.float64)
 
-    def _open_at_ramps(self, k, spec, xy, s, floor, kinds, ground, ends):
-        """(kinds with the last stretch before a mouth, ends: which ends are, open where a ramp mapped into part k's lanes has
-        come down below its lowest roof beside it, the room under that ramp at the samples before, NaN: enough or none)
-        (earthfast tunnelramp.rs), or (None, None): no such ramp."""
-        if spec is None or not any(ends) or not np.any(np.asarray(kinds) != 0):
-            return None, None
+    def _roads_along(self, k, spec, xy, floor, ground, over=None):
+        """(samples, roads, room) where a road on the ground runs beside part k in its lanes (over: earthfast tunnelramp.rs feet's),
+        room: how high the ground there stands over the part's floor; None: nowhere."""
         lines, halves = [], []
         for gk, lns in sorted((ground or {}).items(), key=lambda q: str(q[0])):
             hw = self._hw.get(gk)
@@ -13430,16 +13433,49 @@ class TunnelProfiles(BridgeProfiles):
                     lines.append(ln)
                     halves.append(hw)
         if not lines:
-            return None, None
+            return None
         import fast
         fast.require(0, "tunnel_ramp_feet")
         at = fast._ef.tunnel_ramp_feet(
             np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), float(spec.width) / 2, np.concatenate(lines),
-            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), np.asarray(halves, np.float64))
+            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), np.asarray(halves, np.float64), over)
         if not at:
-            return None, None
+            return None
         q, road = (np.array([v[n] for v in at], np.int64) for n in (0, 1))
         room = np.asarray(self._ground(np.array([v[2:] for v in at], np.float64)), np.float64) - np.asarray(floor, np.float64)[q]
+        return q, road, np.ascontiguousarray(room)
+
+    def _open_beside_streets(self, k, spec, xy, s, floor, kinds, ground, ends):
+        """kinds with a low tube's first metres behind a mouth (ends: which ends are) open where its roof and the soil on it
+        (arch_raise) would stand in the lanes of a street beside it (earthfast tunnelramp.rs opened_beside), or None: as
+        they are."""
+        kinds = np.ascontiguousarray(kinds, np.int64)
+        if spec is None or not any(ends) or not (kinds == 1).any():
+            return None
+        import roadmesh
+        at = self._roads_along(k, spec, xy, floor, ground, STREET_IN_SOIL_M - roadmesh.TUNNEL_SHOULDER - ARCH_SIDE_M)
+        if at is None:
+            return None
+        import fast
+        fast.require(0, "tunnel_open_beside_streets")
+        marks = self._streets(k, xy, s, ground, (), LID_STREET_MIN_SIN, float(spec.width) / 2)
+        got = np.asarray(fast._ef.tunnel_open_beside_streets(
+            kinds, np.ascontiguousarray(s, np.float64), np.zeros(len(s), bool) if marks is None else marks > 0, *at,
+            (MAJOR_LOW_H if spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + ARCH_SOIL_MIN,
+            tuple(bool(e) for e in ends), float(SECTION_MIN_M)))
+        return got if (got != kinds).any() else None
+
+    def _open_at_ramps(self, k, spec, xy, s, floor, kinds, ground, ends):
+        """(kinds with the last stretch before a mouth, ends: which ends are, open where a ramp mapped into part k's lanes has
+        come down below its lowest roof beside it, the room under that ramp at the samples before, NaN: enough or none)
+        (earthfast tunnelramp.rs), or (None, None): no such ramp."""
+        if spec is None or not any(ends) or not np.any(np.asarray(kinds) != 0):
+            return None, None
+        at = self._roads_along(k, spec, xy, floor, ground)
+        if at is None:
+            return None, None
+        import fast
+        q, road, room = at
         marks = self._streets(k, xy, s, ground, (), LID_STREET_MIN_SIN, float(spec.width) / 2)
         got, fit = fast._ef.tunnel_open_at_ramps(
             np.ascontiguousarray(kinds, np.int64), np.ascontiguousarray(s, np.float64), np.ascontiguousarray(floor, np.float64),
