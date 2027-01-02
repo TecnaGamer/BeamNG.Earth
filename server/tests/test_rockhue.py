@@ -254,15 +254,15 @@ class RockHueTest(unittest.TestCase):
                     path.write_bytes(b'x')
         frame, source = geodesy.EnuFrame(LAT, LON), cliffcolors.rock_source()
         with patch.object(im, '_download', download), patch.object(im, 'route_keys', return_value=[]):
-            def settle():
-                for _ in range(100):
+            def settle(least=0):    # (`least` requests, however late a busy machine starts the thread, then quiet)
+                end, n, still = time.monotonic() + 10., -1, 0
+                while time.monotonic() < end and (len(asked) < least or still < 5):
+                    still = still + 1 if len(asked) == n else 0
                     n = len(asked)
                     time.sleep(.03)
-                    if len(asked) == n:
-                        return
-            im.warm(frame, [(0., 0.)], 300., 1., rock=source)
-            settle()
             keys = im.rock_keys(LAT, LON, source)
+            im.warm(frame, [(0., 0.)], 300., 1., rock=source)
+            settle(len(keys))
             self.assertEqual(sorted(asked), sorted(k[1:] for k in keys), "each tile once while the host is down")
             for step in range(20):              # (poses: the same list, then a new one)
                 im.warm(frame, [(step * 400., 0.)], 300., 1., rock=source)
@@ -274,8 +274,9 @@ class RockHueTest(unittest.TestCase):
             im._rock_again = 0.
             im._warm_want = []
             im.warm(frame, [(0., 0.)], 300., 1., rock=source)
-            settle()
-            self.assertEqual(len(asked), len({(x >> 3, y >> 3) for _, _, x, y in keys}), "a request a pack")
+            packs = len({(x >> 3, y >> 3) for _, _, x, y in keys})
+            settle(packs)
+            self.assertEqual(len(asked), packs, "a request a pack")
             self.assertEqual({k[1] for k in keys}, {zoom})
 
 
