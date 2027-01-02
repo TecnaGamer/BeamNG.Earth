@@ -78,6 +78,29 @@ class TerrainLinksTest(unittest.TestCase):
         self.assertEqual(a.read_bytes(), data)
         self.assertEqual(b.read_bytes()[-1:], b"x")
 
+    def test_bucket_shares_bytes_and_evicts_oldest_without_touching_live_links(self):
+        def save(i, size):
+            key = f"{i:064x}"  # same bucket
+            dst = self.path / f"mask-{i}"
+            data = bytes([i]) * size
+            terrainlinks.publish("mask", str(dst), key, lambda tmp: Path(tmp).write_bytes(data))
+            self.assertEqual(dst.read_bytes(), data)
+            return dst
+
+        first = save(1, 65536)
+        os.utime(first, (10, 10))
+        second = save(2, 65536)
+        save(3, 32768)
+        self.assertEqual(first.stat().st_nlink, 1)
+        self.assertEqual(first.read_bytes(), bytes([1]) * 65536)
+        other = self.path / "repeat"
+        terrainlinks.publish("mask", str(other), f"{2:064x}", lambda _: self.fail("evicted newer entry"))
+        self.assertTrue(second.samefile(other))
+        self.assertEqual(sum(p.stat().st_size for p in Path(self.cache).rglob("*.b")), 98304)
+        for i in range(4, 17):
+            save(i, 16)
+        self.assertEqual(len(list(Path(self.cache).rglob("*.b"))), 8)
+
     def test_encoder_inputs(self):
         z = np.arange(64 * 64, dtype=float).reshape(64, 64)
         a, b = self.path / "a.png", self.path / "b.png"
