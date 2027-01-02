@@ -79,14 +79,23 @@ fn genus_slot(genus: &str, epithet: &str) -> u8 {
         // Known broadleaves without a dedicated stock mesh. Unknown names are not botanical evidence.
         "acer" | "tilia" | "fraxinus" | "salix" | "ulmus" | "aesculus" | "robinia" | "platanus"
         | "prunus" | "malus" | "pyrus" | "sorbus" | "juglans" | "castanea" | "corylus"
-        | "crataegus" | "ginkgo" | "ailanthus" | "morus" | "catalpa" => S_DECIDUOUS,
+        | "crataegus" | "ginkgo" | "ailanthus" | "morus" | "catalpa"
+        | "liquidambar" | "liriodendron" | "gleditsia" | "celtis" | "zelkova" | "carya" | "pterocarya"
+        | "paulownia" | "cercis" | "cornus" | "amelanchier" | "nyssa" | "jacaranda" | "tipuana" | "styphnolobium"
+        | "sophora" | "koelreuteria" | "albizia" | "parrotia" | "lagerstroemia" | "laburnum" | "sambucus"
+        | "cercidiphyllum" | "gymnocladus" | "maclura" | "broussonetia" => S_DECIDUOUS,
+        "magnolia" => match epithet {
+            "grandiflora" => S_HOLM_OAK,        // (evergreen)
+            _ => S_DECIDUOUS,
+        },
         "eucalyptus" | "corymbia" | "angophora" => S_EUCALYPTUS,
         "phoenix" | "washingtonia" | "trachycarpus" | "cocos" | "syagrus" | "roystonea" | "chamaerops" | "butia"
         | "livistona" | "sabal" | "archontophoenix" | "dypsis" | "brahea" | "jubaea" | "elaeis" | "areca"
         | "veitchia" | "wodyetia" | "ptychosperma" | "pritchardia" | "bismarckia" | "howea" | "rhapis" => S_PALM,
         // (evergreen broadleaves: the holm oaks stand in)
         "laurus" | "ceratonia" | "arbutus" | "cinnamomum" | "ligustrum" | "ilex" | "photinia" | "pittosporum"
-        | "schinus" | "nerium" => S_HOLM_OAK,
+        | "schinus" | "nerium" | "citrus" | "acacia" | "grevillea" | "melaleuca" | "callistemon" | "lophostemon"
+        | "metrosideros" => S_HOLM_OAK,
         _ => UNKNOWN,
     }
 }
@@ -1123,6 +1132,9 @@ mod tests {
         assert_eq!(genus_slot("populus", "tremula"), S_BIRCH);
         assert_eq!(genus_slot("populus", "nigra"), S_POPLAR);
         assert_eq!(genus_slot("platanus", "hispanica"), S_DECIDUOUS);
+        assert_eq!(genus_slot("liquidambar", "styraciflua"), S_DECIDUOUS);
+        assert_eq!(genus_slot("magnolia", "grandiflora"), S_HOLM_OAK);
+        assert_eq!(genus_slot("magnolia", "kobus"), S_DECIDUOUS);
         assert_eq!(words_lower("Platanus × hispanica"), ("platanus".into(), "hispanica".into()));
         assert_eq!(words_lower("Tilia 'Greenspire'"), ("tilia".into(), "".into()));
     }
