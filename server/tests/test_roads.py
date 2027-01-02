@@ -2715,6 +2715,7 @@ class TunnelReachTest(unittest.TestCase):
         # (past three, one after the other: farther than SKEW_MAX_M)
         self.assertAlmostEqual(ends(1.0, 2.0, 14.0, 26.0), 26.0 + past, places=1)
         self.assertGreater(25.0 + past, roads.SKEW_MAX_M)
+        self.assertAlmostEqual(ends(1.0, 2.0, 14.0, 26.0, split=1.0), 26.0 + past, places=1)     # (all of it on the next road)
         # (a service road's, one car wide: as mapped. One that went on took the street behind it up 1.7 m, a ledge)
         self.assertAlmostEqual(ends(1.0, 2.0, cls="service"), 1.0, places=1)
 
@@ -2744,6 +2745,9 @@ class TunnelReachTest(unittest.TestCase):
         # (the same where the map parts the road at the bend, or before it)
         for at in (3.0, 8.0):
             self.assertAlmostEqual(past(8.0, 45.0, at)[0], far, places=1)
+        # (a sharper turn: on while the corner is over the lanes themselves)
+        for turn in (65.0, 70.0):
+            self.assertGreater(past(6.0, turn)[1], 0.0)
         # (a road that runs along the tunnel from there never gets its bridge clear of it: no 20 m more for nothing)
         for bend in (6.0, 9.0, 13.0):
             self.assertAlmostEqual(past(bend, 90.0)[0], straight, places=1)

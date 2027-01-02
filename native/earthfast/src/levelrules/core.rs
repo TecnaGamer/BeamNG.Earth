@@ -46,7 +46,7 @@ const PORTAL_NEAR_M: f64 = 20.0;
 /// Prm.skew_max, 30 m, one corner hung over the lanes)
 const PAST_MAX_M: f64 = 40.0;
 /// Sine of the least angle (30 degrees) at which the road leaves a tunnel passed for the bridge to go on until its corners are
-/// clear of it
+/// clear of it; half of it while a corner is over that tunnel's lanes
 const AWAY_SIN: f64 = 0.5;
 /// m: a bridge narrower than this, one car wide (a service road's), ends where the map ends it (Layer::past_tunnels). (One at
 /// Porte Maillot gained nothing by going on, and took the street behind it up 1.7 m, a ledge at the next bridge's end)
@@ -756,8 +756,12 @@ impl<'a> Layer<'a> {
                 let u = up_w / 2.0 / pmax(d[0].dhypot(d[1]), 1e-9);
                 let corners = [[q[0] - d[1] * u, q[1] + d[0] * u], [q[0] + d[1] * u, q[1] - d[0] * u]];
                 let next = interp2(back + far + 0.5, &sl, &lx, &ly);
-                if !passed.iter().any(|(half, tube)| seg_dist_min(&corners, tube) < half + clear
-                    && seg_dist_min(&[next], tube) - seg_dist_min(&[q], tube) >= 0.5 * AWAY_SIN) {
+                // (a corner still over the lanes themselves: on at half that angle too)
+                if !passed.iter().any(|(half, tube)| {
+                    let near = seg_dist_min(&corners, tube);
+                    near < half + clear && seg_dist_min(&[next], tube) - seg_dist_min(&[q], tube)
+                        >= 0.5 * if near < *half { AWAY_SIN / 2.0 } else { AWAY_SIN }
+                }) {
                     break;
                 }
                 far += 0.5;
@@ -1159,7 +1163,7 @@ impl<'a> Layer<'a> {
                 if len <= 0.0 {
                     break;
                 }
-                let f = pmin(best, self.prm.skew_max) / len;
+                let f = pmin(best, pmax(self.prm.skew_max, PAST_MAX_M)) / len;       // (each part of it capped already: make_reach)
                 add.push(if end == 0 { (0.0, pmin(f, 1.0), BRIDGE) } else { (pmax(1.0 - f, 0.0), 1.0, BRIDGE) });
             }
         }
