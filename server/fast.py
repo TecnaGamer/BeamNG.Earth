@@ -259,8 +259,9 @@ def model_yaw_api(host=None):
 ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1, "UNDERPASS_ABI": 2, "WIDTH_REJECTED_ABI": 2,
              "AUTOBAHN_LANE_M": 3.7,
              # an older module has tunnel_sections_buried and tunnel_chain_nodes too, with other floors (2: and
-             # LevelLayer.rules with other tunnel ends)
-             "TUNNEL_SHAPE_ABI": 2,
+             # LevelLayer.rules with other tunnel ends; 3: with other bridge ranges over an underpass, tunnel_clear_lanes with
+             # other arguments, gradebins with other ground at tunnel mouths)
+             "TUNNEL_SHAPE_ABI": 3,
              # an older module has gradebins, railprofile, railseam and roadsys too, with other bridge ends and tracks
              "BRIDGE_ENDS_ABI": 3, "RAIL_DECKS_ABI": 1,
              "ROADEND_CIRCLES_ABI": 1}
