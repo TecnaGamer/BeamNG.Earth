@@ -75,8 +75,14 @@ class Overlay:
         st = os.lstat(backing(path))
         return stat.S_ISREG(st.st_mode) and self.backing_id == (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
-    def get(self, path, position, length):
+    def get(self, path, position, length, *, prefix=None):
         offset, _, cut, head = self.locate(position, length)
+        if prefix is not None:
+            if not 0 <= prefix <= length:
+                raise ValueError("invalid regional prefix")
+            if prefix <= len(head):
+                return head[:prefix]
+            length = prefix
         with open(path if cut == LITERAL else backing(path), "rb") as f:
             f.seek(offset + len(head))
             return head + _read(f, length - len(head))

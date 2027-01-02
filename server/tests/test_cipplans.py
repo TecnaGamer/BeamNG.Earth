@@ -286,6 +286,29 @@ class InstructionsTest(unittest.TestCase):
         check = result["coverage"]["elevation"]["zooms"]["14"]
         self.assertEqual(check, dict(requested=1, missing=[]))
 
+    def test_compact_elevation_probe_uses_the_replacement_timestamp(self):
+        import cip_update
+        source, path, heights = self.mirror()
+        root = self.source.parent
+        old, new, installed = (root / k for k in ("before", "after", "installed"))
+        now = path.stat().st_mtime_ns
+        os.utime(path, ns=(now, now - 3600 * 1000000000))
+        build_cip_region.build([self.run], old, source.cdn_release)
+        os.utime(path, ns=(now, now))
+        build_cip_region.build([self.run], new, source.cdn_release)
+        delta = root / "delta"
+        publication = cip_update.build(old, new, delta)
+        self.assertEqual(publication["packs"]["elevation"]["fresh_headers"], 1)
+        result = cip_update.apply(old, delta, installed, publication["sha256"], compact=True)
+        self.assertIn("elevation", result["overlay_bytes"])
+        source.cache_dir = str(installed / "dem")
+        with patch.object(dem, "MIRROR_MAX_AGE_S", 300):
+            self.assertTrue(source._packed_elevation(KEY, probe=True))
+            self.assertEqual(source._packed_elevation(KEY).tobytes(), heights.tobytes())
+        with patch.object(dem, "MIRROR_MAX_AGE_S", -1):
+            self.assertIsNone(source._packed_elevation(KEY, probe=True))
+            self.assertIsNone(source._packed_elevation(KEY))
+
     def test_region_serves_exact_heights_without_creating_a_mirror(self):
         source, path, heights = self.mirror()
         folder = self.source.parent / "region"
