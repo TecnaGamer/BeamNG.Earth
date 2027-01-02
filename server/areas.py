@@ -382,6 +382,7 @@ class Areas:
         self.s = server
         self.notify = notify or (lambda: None)
         self.lock = threading.RLock()
+        self.done_lock = threading.Lock()         # one line at a time in an area's .done list (_mark_done)
         self.world_lock = threading.RLock()     # (the .world lists' writes)
         self.areas = []                 # dicts (the store's fields + the runtime's)
         self.next_id = 1
@@ -500,13 +501,15 @@ class Areas:
             return set()
 
     def _mark_done(self, aid, key):
+        # (one at a time: on Windows two appends at once go to the same place, and one of the lines is lost)
         try:
-            fd = os.open(self._done_path(aid), os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0),
-                         0o644)
-            try:
-                os.write(fd, (key + "\n").encode())
-            finally:
-                os.close(fd)
+            with self.done_lock:
+                fd = os.open(self._done_path(aid), os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0),
+                             0o644)
+                try:
+                    os.write(fd, (key + "\n").encode())
+                finally:
+                    os.close(fd)
         except OSError:
             pass
 
