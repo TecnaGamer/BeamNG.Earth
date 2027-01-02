@@ -156,7 +156,7 @@ class GlobalTest(Base):
                 self.assertIs(f, geotiles.frame(x, y, z))
 
     def test_the_edge_is_the_geometrys_everywhere(self):
-        """global_edge asks the kernel itself, on a small flat mesh: bit for bit build_global's size on the tile's real
+        """global_edge asks the kernel the mesh takes its size from: bit for bit build_global's size on the tile's real
         heights and its own cells, at every zoom of the global levels and past them, at the poles and the date line."""
         class Rough:
             def sample(self, lat, lon, zoom):

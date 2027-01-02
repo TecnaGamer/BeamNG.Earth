@@ -443,7 +443,6 @@ class _SeatPatches:
                                   (earthd.Server, "left_behind", lambda srv, *a: False),
                                   (earthd.Server, "block_unwanted", lambda srv, *a: False),
                                   (earthd.Server, "stale_of", lambda srv, anchor, *a: ()),
-                                  (earthd.Server, "_base_snow_recheck", lambda srv, key, info: None),
                                   (earthd.poolsmod, "QUEUED_POLL_S", 0.01),
                                   (earthd, "ROAD_TILE_TIMEOUT_S", timeout)):
             p = mock.patch.object(target, attr, val)

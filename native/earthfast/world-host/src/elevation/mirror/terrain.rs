@@ -2,7 +2,7 @@
 //! Each grid is projected once. A miss invalidates the entire job.
 #[cfg(feature = "map-tiles")]
 mod roads;
-use super::{download, local, local::Body};
+use super::{download, local, local::Body, Key};
 use crate::world::revision::Paint;
 use earth_world::terrain::{
     anchor::Anchor,
@@ -127,6 +127,54 @@ pub struct Cache<'a> {
     pub root: &'a dyn super::Roots,
     pub now: f64,
     pub budget_mib: u16,
+}
+
+fn lost(result: Result<(), Key>, cancel: &impl Fn() -> bool) -> Result<(), Error> {
+    match result {
+        Err(_) if cancel() => Err(Error::Cancelled),
+        result => result.map_err(|(zoom, x, y)| Error::Missing { zoom, x, y }),
+    }
+}
+
+/// The tiles of one zoom that these columns and rows of points read.
+fn touched(
+    anchor: &Anchor,
+    zoom: u32,
+    [xs, ys]: [&[f64]; 2],
+    cancel: &impl Fn() -> bool,
+) -> Result<BTreeSet<Key>, Error> {
+    let frame = anchor.frame();
+    let row = |&north| xs.iter().map(move |&east| frame.coordinates(east, north));
+    let (lat, lon): (Vec<_>, Vec<_>) = ys.iter().flat_map(row).unzip();
+    let plan = Tiles::new(zoom)?.plan_points(&lat, &lon, cancel)?;
+    Ok(plan.cells().map(|(x, y)| (zoom, x, y)).collect())
+}
+
+/// All of a block. Every sample of its edge, and inside of it points 256 m apart,
+/// as a tile of zoom 16 is wider where a block uses it.
+fn finest(
+    anchor: &Anchor,
+    center: (f64, f64),
+    square: f64,
+    size: usize,
+    cancel: &impl Fn() -> bool,
+) -> Result<BTreeSet<Key>, Error> {
+    if !(2..=2048).contains(&size) {
+        return Err(Error::InvalidGrid);
+    }
+    let axis = |center: f64| -> Vec<f64> {
+        let at = |i| center + (i as f64 - size as f64 / 2.) * square;
+        (0..size).map(at).collect()
+    };
+    let step = if square == 1. { 256 } else { 128 };
+    let some = |all: &[f64]| -> Vec<f64> { all.iter().copied().step_by(step).collect() };
+    let (x, y) = (axis(center.0), axis(center.1));
+    let ends = |all: &[f64]| [all[0], all[size - 1]];
+    let (zoom, mut keys) = (anchor.zooms().levels[0], BTreeSet::new());
+    for axes in [[&some(&x)[..], &some(&y)], [&x, &ends(&y)], [&ends(&x), &y]] {
+        keys.append(&mut touched(anchor, zoom, axes, cancel)?);
+    }
+    Ok(keys)
 }
 
 enum Projection<'a> {
@@ -284,9 +332,8 @@ impl Cache<'_> {
     }
 
     /// Bring the finest tiles of the whole block before its first sample: one by
-    /// one they are many requests. Points 256 m apart touch all tiles, as one of
-    /// zoom 16 is wider where a block uses it. The sampler still asks for a tile
-    /// that they miss.
+    /// one they are many requests. The sampler still asks for a tile that is not
+    /// among them.
     fn ahead(
         &self,
         anchor: &Anchor,
@@ -295,23 +342,55 @@ impl Cache<'_> {
         size: usize,
         cancel: &(impl Fn() -> bool + Sync),
     ) -> Result<(), Error> {
-        let zoom = anchor.zooms().levels[0];
-        if zoom < 13 || self.root.supply().is_none() {
+        if anchor.zooms().levels[0] < 13 || self.root.supply().is_none() {
             return Ok(());
         }
-        let step = if square == 1. { 256 } else { 128 };
-        let axis = |center: f64| {
-            let steps = (0..size).step_by(step).chain([size - 1]);
-            steps.map(move |i| center + (i as f64 - size as f64 / 2.) * square)
-        };
-        let row = |north| axis(center.0).map(move |east| anchor.frame().coordinates(east, north));
-        let (lat, lon): (Vec<_>, Vec<_>) = axis(center.1).flat_map(row).unzip();
-        let plan = Tiles::new(zoom)?.plan_points(&lat, &lon, cancel)?;
-        let keys: BTreeSet<_> = plan.cells().map(|(x, y)| (zoom, x, y)).collect();
-        match download::deeper(self.root, keys.into_iter(), cancel) {
-            Err(_) if cancel() => Err(Error::Cancelled),
-            result => result.map_err(|(zoom, x, y)| Error::Missing { zoom, x, y }),
+        let keys = finest(anchor, center, square, size, cancel)?;
+        let result = download::deeper(self.root, keys.into_iter(), cancel);
+        lost(result, cancel)
+    }
+
+    /// All tiles that a block, its survey and the ground under a car read. Nothing
+    /// without a supply. The points are some of those that will be sampled or lie
+    /// between two of them, so none of these tiles is one too many.
+    pub(crate) fn needs(
+        &self,
+        anchor: &Anchor,
+        center: (f64, f64),
+        square: f64,
+        size: usize,
+        car: Option<(f64, f64)>,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<BTreeSet<Key>, Error> {
+        if self.root.supply().is_none() {
+            return Ok(BTreeSet::new());
         }
+        let mut keys = finest(anchor, center, square, size, cancel)?;
+        if !anchor.surveyed() {
+            // Some of its 241 points on 30 km, where the narrowest tile has 3.5 km.
+            // They can miss the corner of a tile, which then costs a new survey.
+            let axis: Vec<_> = (-8..=8).map(|i| f64::from(i) * 1875.).collect();
+            keys.append(&mut touched(anchor, 10, [&axis, &axis], cancel)?);
+        }
+        if let Some((x, y)) = car {
+            let zoom = anchor.zooms().levels[0];
+            keys.append(&mut touched(anchor, zoom, [&[x], &[y]], cancel)?);
+        }
+        Ok(keys)
+    }
+
+    /// Bring these and wait for them, the survey's first. Meanwhile it holds at most
+    /// the bytes of one tile as they are on disk.
+    pub(crate) fn bring(
+        &self,
+        keys: &BTreeSet<Key>,
+        cancel: &impl Fn() -> bool,
+    ) -> Result<(), Error> {
+        let zooms: BTreeSet<u32> = keys.iter().map(|key| key.0).collect();
+        zooms.into_iter().try_for_each(|zoom| {
+            let own = keys.iter().copied().filter(|key| key.0 == zoom);
+            lost(download::bring(self.root, own, self.now, cancel), cancel)
+        })
     }
 
     fn generate(
@@ -419,6 +498,13 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn a_block_knows_the_tile_whose_corner_its_edge_cuts_off() {
+        let anchor = Anchor::new(68.22, 20.01, 64, 15, 1024.);
+        let keys = finest(&anchor, (20992., 20992.), 1., 1024, &|| false).unwrap();
+        assert!(keys.contains(&(15, 18253, 7741)) && keys.len() == 14);
+    }
 
     #[test]
     fn a_block_may_need_more_tiles_than_its_budget_holds() {

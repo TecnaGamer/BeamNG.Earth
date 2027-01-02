@@ -39,6 +39,19 @@ class QuickOnceTest(unittest.TestCase):
         self.assertEqual(earthd.Server._quick_once(s, anchor, 1.0, 2.0, make), "q.png")
         self.assertEqual(len(made), 2)
 
+    def test_its_snow_is_noted_before_it_is_handed_out(self):
+        """The generation from before it is made (the snow changes meanwhile), there when a waiter gets the name; what ice it
+        shows is not known."""
+        s, anchor, seen = self.server(), types.SimpleNamespace(id=3), []
+        s.snow_gen = 4
+
+        def make():
+            s.quick_running[3, 1.0, 2.0].add_done_callback(lambda _f: seen.append(dict(s.base_snow_gens)))
+            s.snow_gen = 5
+            return "q.png"
+        self.assertEqual(earthd.Server._quick_once(s, anchor, 1.0, 2.0, make), "q.png")
+        self.assertEqual(seen, [{"q.png": (4, None)}])
+
     def test_none_and_errors_not_kept(self):
         s, anchor = self.server(), types.SimpleNamespace(id=3)
         self.assertIsNone(earthd.Server._quick_once(s, anchor, 0.0, 0.0, lambda: None))
@@ -46,6 +59,7 @@ class QuickOnceTest(unittest.TestCase):
             earthd.Server._quick_once(s, anchor, 0.0, 0.0, lambda: (_ for _ in ()).throw(ValueError("x")))
         self.assertEqual(s.quick_made, {})
         self.assertEqual(s.quick_running, {})
+        self.assertFalse(hasattr(s, "base_snow_gens"))
 
     def test_a_failure_reaches_those_waiting_as_none(self):
         """The first caller gets its own error, the two waiting for it nothing; the next call makes the photo."""

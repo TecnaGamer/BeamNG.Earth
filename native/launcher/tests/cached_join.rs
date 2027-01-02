@@ -23,6 +23,10 @@ use std::{
 #[cfg(feature = "elevation-http")]
 #[path = "cached_join/fetch.rs"]
 mod fetch;
+#[path = "cached_join/messages.rs"]
+mod messages;
+#[path = "cached_join/raw.rs"]
+mod raw;
 #[path = "cached_join/worker.rs"]
 mod worker;
 
@@ -204,10 +208,16 @@ fn send(s: &mut TcpStream, msg: Value) {
         .unwrap();
 }
 
+/// The next message that is not about progress alone. Those have their own tests (messages.rs).
 fn receive(s: &mut TcpStream, kind: &str) -> Value {
-    let msg: Value = serde_json::from_slice(&frame::read_frame(s).unwrap().unwrap()).unwrap();
-    assert_eq!(msg["type"], kind, "{msg}");
-    msg
+    loop {
+        let bytes = frame::read_frame(s).unwrap().unwrap();
+        let msg: Value = serde_json::from_slice(&bytes).unwrap();
+        if msg["type"] != "load_progress" && msg["stage"] != "terrain" {
+            assert_eq!(msg["type"], kind, "{msg}");
+            return msg;
+        }
+    }
 }
 
 fn hello(s: &mut TcpStream, sid: &str) -> String {

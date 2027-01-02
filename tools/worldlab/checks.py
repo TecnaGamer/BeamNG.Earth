@@ -353,17 +353,28 @@ def _block_edge(sc):
     b = sc.block
     if b is None or b.z is None or b.src != sc.origin or sc.near_visual == "mesh":
         return []
-    w, off = (b.n - 1) * b.s, 3.0
-    a = np.arange(8.0, w - 8.0, 8.0)
-    x0, y0, x1, y1 = b.x0, b.y0, b.x0 + w, b.y0 + w
-    ix = np.r_[x0 + a, x0 + a, np.full(len(a), x0 + off), np.full(len(a), x1 - off)]
-    iy = np.r_[np.full(len(a), y0 + off), np.full(len(a), y1 - off), y0 + a, y0 + a]
-    ox = np.r_[x0 + a, x0 + a, np.full(len(a), x0 - off), np.full(len(a), x1 + off)]
-    oy = np.r_[np.full(len(a), y0 - off), np.full(len(a), y1 + off), y0 + a, y0 + a]
-    inside, outside = b.height(ix, iy), sc.ground(ox, oy)
-    # (the ground's own slope over the 2 x off m between the two points taken out)
-    back = b.height(ix + (ix - ox), iy + (iy - oy))
-    step = outside - inside - (inside - back)
+    # Match Scene._cover's full footprint. Comparing ground three metres
+    # away to a slope from six metres inland measured curvature on hills,
+    # including inside a single continuous surface. South and west share
+    # samples. North and east need just one final lattice interval.
+    if b.n < 3:
+        return []
+    stride = max(1, round(8.0 / b.s))
+    i = np.arange(stride, b.n - 1 - stride, stride)
+    a = i * b.s
+    x0, y0 = b.x0, b.y0
+    x1, y1 = x0 + b.n * b.s, y0 + b.n * b.s
+    off = min(.002, b.s * .01)
+    ix = np.r_[x0 + a, x0 + a, np.full(len(a), x0 - off), np.full(len(a), x1 + off)]
+    iy = np.r_[np.full(len(a), y0 - off), np.full(len(a), y1 + off), y0 + a, y0 + a]
+    z = b.z
+    edge = np.r_[z[0, i], 2 * z[-1, i] - z[-2, i], z[i, 0], 2 * z[i, -1] - z[i, -2]]
+    step = sc.ground(ix, iy) - edge
+    valid = np.isfinite(step)
+    if b.holes is not None:
+        h = b.holes
+        valid &= ~np.r_[h[1, i], h[-2, i], h[i, 1], h[i, -2]]
+    step, ix, iy = step[valid], ix[valid], iy[valid]
     bad = np.nonzero(np.abs(step) > SEAM_M)[0]
     if len(bad) <= 0.01 * len(step):
         return []
