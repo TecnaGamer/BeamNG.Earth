@@ -331,6 +331,51 @@ class ArchRaise(unittest.TestCase):
         self.assertEqual(out[4], 12.0, "past its portal as it was")
         self.assertTrue(np.array_equal(roads.arch_raise([part], {}, px, py, z), z), "a full tunnel: nothing")
 
+    def test_the_ground_on_the_outer_side_of_a_bend_is_raised_too(self):
+        # a slip road's tunnel curving under a motorway: single samples past one segment's end and before the next one's
+        # start stayed at the ground below, and the squares round them were holes in the motorway's lanes
+        a = np.radians(np.arange(0.0, 61.0, 6.0))
+        line = np.cumsum(np.r_[[[0.0, 0.0]], 4.0 * np.c_[np.cos(a), np.sin(a)]], axis=0)
+        sp = Spec(13.0, "paved", False, "trunk")
+        grid = np.arange(-64.0, 64.0)
+        x, y = np.meshgrid(grid, grid)
+        # (and one sharp bend beside each portal, its flat mouth reaching over the bend)
+        ends = np.array([[-20.0, 1.0], [-18.0, 0.0], [20.0, 0.0], [22.0, 1.0]])
+        for xy in (line, line[::-1].copy(), line * [1.0, -1.0], ends, ends[::-1].copy()):
+            part = ("a", sp, xy, np.full(len(xy), 10.0), 0.0)
+            z = roads.arch_raise([part], {"a": 5.0}, x.ravel(), y.ravel(), np.full(x.size, 13.0))
+            d, s = np.full(x.size, np.inf), np.zeros(x.size)
+            arc = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+            for j, (p, q) in enumerate(zip(xy[:-1], xy[1:])):
+                t = np.clip((np.c_[x.ravel(), y.ravel()] - p) @ (q - p) / ((q - p) @ (q - p)), 0.0, 1.0)
+                e = np.hypot(*(p + t[:, None] * (q - p) - np.c_[x.ravel(), y.ravel()]).T)
+                near = e < d
+                d[near], s[near] = e[near], (arc[j] + t * (arc[j + 1] - arc[j]))[near]
+            over = (d < sp.width / 2 + 1.0) & (s > roads.LOW_HOLE_M + 0.01) & (s < arc[-1] - roads.LOW_HOLE_M - 0.01)
+            self.assertGreater(int(over.sum()), 300)
+            np.testing.assert_allclose(z[over], 15.0 + roads.ARCH_SOIL_MIN)
+            # (so no square further in than a mouth's own is a hole)
+            mask = roads.tunnel_hole_mask([part], z.reshape(x.shape), 0.0, 0.0, 1.0, {"a": 5.0})
+            self.assertTrue(mask.any(), "the mouths are cut")
+            inside = (s > roads.LOW_HOLE_M + 3.0) & (s < arc[-1] - roads.LOW_HOLE_M - 3.0)
+            self.assertFalse((mask.ravel() & inside).any())
+
+    def test_a_ramp_that_turns_back_near_itself_keeps_the_ground_over_its_higher_leg(self):
+        a = np.radians(np.arange(-90.0, 91.0, 10.0))
+        xy = np.r_[[[-30.0, -6.0]], 6.0 * np.c_[np.cos(a), np.sin(a)], [[-30.0, 6.0]]]
+        arc = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        zf, hw = 10.0 + 0.08 * arc, 9.0 / 2 + 1.0
+        x, y = (v.ravel() for v in np.meshgrid(np.arange(-20.0, 14.0), np.arange(-13.0, 14.0)))
+        z = roads.arch_raise([("a", Spec(9.0, "paved", False, "trunk"), xy, zf, 0.0)], {"a": 5.0}, x, y, np.full(x.size, 12.0))
+        n = 0
+        for j, (p, q) in enumerate(zip(xy[:-1], xy[1:])):
+            t = (np.c_[x, y] - p) @ (q - p) / ((q - p) @ (q - p))
+            on = (t >= 0) & (t <= 1) & (np.hypot(*(p + t[:, None] * (q - p) - np.c_[x, y]).T) <= hw)
+            roof = (zf[j] + t * (zf[j + 1] - zf[j]) + 5.0 + roads.ARCH_SOIL_MIN)[on]
+            n += len(roof)
+            self.assertTrue((z[on] >= roof - 1e-6).all())
+        self.assertGreater(n, 300)
+
     def test_adjacent_box_fill_keeps_the_graded_lane_at_a_box_mouth(self):
         sp = Spec(7., "paved", False, "motorway")
         road = ("a", sp, np.array([[0., 0.], [30., 0.]]), np.zeros(2), 0.)
