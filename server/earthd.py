@@ -5027,6 +5027,29 @@ class Server:
                     if jobtrace.ON:     # (BNGE_JOBTRACE: tiles built again, and why)
                         jobtrace.emit("invalidate", cause="fuel", n=len(again), geo=bool(geo))
 
+    def _prepared_forecourts(self, anchor, cx, cy):
+        """Terrain worker, before either the full photo or the masks start.
+        Never guess a road's version or use current paint on stale ground.
+        """
+        if (not staging.ADAPTIVE or not plancachemod.CIP_PLANS or not getattr(self, "gas_stations", False)
+                or not getattr(self, "geo_tiles", False) or not getattr(self, "surface", None)
+                or not revisitmod.ON or "roadsg" in revisitmod.SKIP
+                or getattr(anchor, "stale", ()) or getattr(anchor, "swap_gate", None) is not None
+                or getattr(self, "late_switching", None) is not None):
+            return
+        try:
+            import cippads
+            half = self.layout.block * heightmap.SQUARE / 2
+            pads = cippads.nearby(self.cache_dir, anchor.frame, cx, cy, half, self.geo_content_key)
+        except Exception as exc:
+            log.debug("prepared forecourts unavailable: %s", exc)
+            return
+        if pads and self.gas_stations:
+            new = self.surface.add_fuel_pads(pads)
+            if new:
+                log.info("prepared %d forecourts before block %s", len(new), (anchor.id, cx, cy))
+                self.pads_stale(new, preparing=(anchor.id, cx, cy))
+
     def keep_fuel_pads(self, pads):
         """Keep the road tile's pads and refresh the material layers of the affected blocks."""
         if pads and self.surface is not None and hasattr(self.surface, "add_fuel_pads"):
@@ -5044,7 +5067,7 @@ class Server:
             except Exception as e:      # (the finder's bookkeeping never costs a tile)
                 log.debug("station index: %s: %s", type(e).__name__, e)
 
-    def pads_stale(self, items=None):
+    def pads_stale(self, items=None, *, preparing=None):
         """The built blocks whose photo was painted without these pads [(id, rings)] (every built block: None)
         marked stale, so base_refresh renders it again and sends it (block_base): the ground under the car is built
         before its road tiles bring their stations' pads (a teleport to a station showed its forecourt bare: the
@@ -5057,6 +5080,8 @@ class Server:
         why = self.__dict__.setdefault("pads_why", {})      # block key -> what came (its rebuild's log line)
         h = self.layout.block * heightmap.SQUARE / 2
         for key in list(self.hm) + list(self.hm_stage):
+            if key == preparing and key not in self.hm:
+                continue  # this first build already has the pads
             anchor = self.anchors.get(key[0])
             if anchor is None:
                 continue
@@ -5742,6 +5767,7 @@ class Server:
                                                             or Server.block_unwanted(self, anchor.id, cx, cy)))
         if gone():
             raise poolsmod.Abandoned()
+        Server._prepared_forecourts(self, anchor, cx, cy)
         q = self.anchor_q(anchor)
         fb, base, kept = anchor.first_base, None, False
         if fb is not None and fb[0] == (cx, cy):        # the provisional first block's photo (make_provisional)
@@ -6011,6 +6037,7 @@ class Server:
         t0 = time.perf_counter()
         with urgent():
             q = self.anchor_q(anchor)
+        Server._prepared_forecourts(self, anchor, cx, cy)
         x, y = float(cx), float(cy)
         base = None
         detail = self.near_visual == "detail"
@@ -15735,6 +15762,8 @@ async def main_async(args, restart=None):
     await asyncio.get_running_loop().run_in_executor(None, spainhouses.start_run)    # (off: nothing asked)
     log.info("startup: opening the download cache")
     disk = cachemod.Cache(args.cache_dir, args.cache_cap)
+    import terrainlinks
+    terrainlinks.configure(args.cache_dir)
     blockcachemod.configure(disk.cap)       # (the block cache's share of the cap, for the workers too: before they start)
     blockcachemod.warm()
     # (this run's generation in the revisit cache's list: a later version shows this one's places while it builds its own)
@@ -15889,6 +15918,7 @@ async def main_async(args, restart=None):
                      smallordermod.GRACE_S)
         road_pool = v2_pool(      # road tiles (blockworker.roads_tile)
             "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, classed=small_order, mp_context=ctx,
+            **({"lanes": smallordermod.StartupLanes()} if small_order == "small" and staging.ADAPTIVE else {}),
             initializer=blockworker.init,
             hung_s=ROAD_TILE_TIMEOUT_S + ROAD_HUNG_EXTRA_S,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",

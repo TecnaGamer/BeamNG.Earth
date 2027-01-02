@@ -82,23 +82,48 @@ class Writer:
 class Pack:
     """One pack file, read in place (its index in memory)."""
 
-    def __init__(self, path, *, max_index=None):
+    def __init__(self, path, *, max_index=None, regional=False):
         native = _bp_api or _bp_native()
         self.path = path
-        with open(path, "rb") as file:
-            native.bp_check_magic(file.read(len(MAGIC)), MAGIC, path)
+        self.overlay = None
+        with open(path, "rb") as stream:
+            file = stream
+            magic = file.read(len(MAGIC))
+            if regional and magic != MAGIC:
+                import cipoverlay
+                import io
+                if magic == cipoverlay.MAGIC:
+                    limit = cipoverlay.MAX_INDEX if max_index is None else max_index + len(MAGIC) + 8
+                    self.overlay = cipoverlay.Overlay(stream, path, limit)
+                    if len(self.overlay.index) < len(MAGIC) + native.BP_LENGTH_BYTES:
+                        raise ValueError("short regional index")
+                    file = io.BytesIO(self.overlay.index)
+                    magic = file.read(len(MAGIC))
+            native.bp_check_magic(magic, MAGIC, path)
             n = struct.unpack("<Q", file.read(native.BP_LENGTH_BYTES))[0]
+            if self.overlay and n + len(MAGIC) + 8 != len(self.overlay.index):
+                raise ValueError("incorrect regional index size")
             if max_index is not None and n > max_index:
                 raise ValueError("oversize bake pack index")
             index = json.loads(file.read(n).decode("utf-8"))
         self.base = native.bp_payload_start(len(MAGIC), n)
         self.meta, self.items = native.bp_fields(index)
 
+    def contains(self, off, length, file_size, *, probe=False):
+        """Bounds for an already type-checked regional entry, relative to the payload."""
+        if self.overlay:
+            if probe:
+                return self.overlay.available(self.path, self.base + off, length)
+            file_size = self.overlay.size
+        return self.base + off + length <= file_size
+
     def get(self, key):
         native = _bp_api or _bp_native()
         at = self.items.get(key)
         if at is None:
             return None
+        if self.overlay:
+            return self.overlay.get(self.path, native.bp_position(self.base, at), at[1])
         with open(self.path, "rb") as file:
             file.seek(native.bp_position(self.base, at))
             data = file.read(at[1])

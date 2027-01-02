@@ -69,7 +69,7 @@ def decode(key, record):
 
 @lru_cache(maxsize=4)
 def _index(path, inode, size, mtime):
-    pack = bakepack.Pack(path, max_index=MAX_INDEX)
+    pack = bakepack.Pack(path, max_index=MAX_INDEX, regional=True)
     if pack.meta != META or not isinstance(pack.items, dict):
         raise ValueError("invalid road facts pack")
     return pack
@@ -84,7 +84,7 @@ def read(cache_dir, k):
             return None
         off, n = pack.items[k]
         if (type(off) is not int or type(n) is not int or off < 0 or not 36 < n <= MAX_FACT + 36
-                or pack.base + off + n > st.st_size):
+                or not pack.contains(off, n, st.st_size)):
             return None
         return decode(k, pack.get(k))
     except (OSError, TypeError, ValueError, OverflowError, KeyError, IndexError, RuntimeError, RecursionError):

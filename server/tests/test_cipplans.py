@@ -113,6 +113,31 @@ class InstructionsTest(unittest.TestCase):
             self.assertIsNone(cipfacts.lookup(str(folder), f, key))
             self.assertFalse((folder / "revisit" / "packs").exists())
 
+    def test_ranges_only_counts_only_persisted_requested_cells(self):
+        import prepare_cip_region
+        import roads
+        cells = [mapcells.parse(f"14/{x}/6000") for x in range(4000, 4003)]
+        requested = {str(cell) for cell in cells}
+        md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": [key]}))
+
+        def level(layer, i):
+            if layer[i] == cells[0]:
+                save(layer[i], "ranges", "first", b"complete")
+                save(layer[i], "specs", "other", b"unrelated")
+                save("14/3999/6000", "ranges", "outside", b"halo")
+            elif layer[i] == cells[2]:
+                raise OSError("unavailable")
+            return []
+
+        extra = self.run.with_name("retry")
+        with prepare_cip_region.record_facts(extra, md, False, ranges=requested) as save:
+            with patch.object(roads, "level_ranges", side_effect=level):
+                result = prepare_cip_region.prepare_ranges(md, extra, cells)
+        self.assertEqual(build_cip_plans.build(self.run, self.dest, include=[extra])["cells"], 1)
+        self.assertEqual(result["facts"], 1)
+        self.assertEqual(result["missing"], [str(c) for c in cells[1:]])
+        self.assertEqual(result["errors"], {str(cells[2]): "OSError"})
+
     def test_shield_export_requires_snapshot_and_preserves_empty_result(self):
         import cipfacts
         import prepare_cip_region

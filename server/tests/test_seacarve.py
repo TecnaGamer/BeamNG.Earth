@@ -233,6 +233,7 @@ class SeaCarveTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as other:
             np.testing.assert_array_equal(a, seacarve.SeaCarver(BathyMapData(), other).depth(lat, lon))
 
+    @mock.patch.object(staging, "ADAPTIVE", False)  # exercise the legacy NPZ path
     def test_damaged_cell_files_built_again(self):
         """A cell file left empty, cut short or zeroed (a crash after its write) is built again, not an exception at
         every far tile and terrain block over the cell for good (telemetry 2026-11-08: far tiles' EOFError and
@@ -354,6 +355,7 @@ class SeaCarveTest(unittest.TestCase):
                                           kx, ky, (d, d.copy()), True))
         self.assertEqual(d.tolist(), [-1] * 4)
 
+    @mock.patch.object(staging, "ADAPTIVE", False)  # exercise the legacy NPZ path
     def test_raw_copy_and_older_cells(self):
         """Read back memory-mapped (the raw copy) and from a cell cached before the raw copies (converted): the
         same water as the build."""
@@ -384,6 +386,102 @@ class SeaCarveTest(unittest.TestCase):
         for x in (b, c):
             np.testing.assert_array_equal(a[0], x[0])
             np.testing.assert_array_equal(a[1], x[1])
+
+    @mock.patch.object(staging, "ADAPTIVE", True)
+    @mock.patch.object(staging, "REUSE", True)
+    def test_compact_cells_preserve_all_planes_without_a_second_copy(self):
+        root = Path(self.tmp.name)
+        lat, lon = np.array([south(100)]), np.array([LON0])
+        carver = seacarve.SeaCarver(BathyMapData(), self.tmp.name)
+        expected = carver.water(lat, lon)
+        cells = list(root.rglob("*.cips"))
+        self.assertTrue(cells)
+        self.assertFalse(list(root.rglob("*.rawb.npy")))
+        self.assertFalse(list(root.rglob("*.npz")))
+        before = {p: p.stat().st_mtime_ns for p in cells}
+        for _ in range(2):
+            reader = seacarve.SeaCarver(BathyMapData(), self.tmp.name)
+            for (x, y), (r, complete, _) in carver._mem.items():
+                self.assertTrue(complete and reader.ready(x, y))
+                result, full = reader.land_raster(x, y)
+                self.assertTrue(full)
+                for a, b in zip(r, result):
+                    self.assertEqual(np.asarray(a).tobytes(), np.asarray(b).tobytes())
+                    self.assertFalse(b.data.flags.writeable)
+            for a, b in zip(reader.water(lat, lon), expected):
+                np.testing.assert_array_equal(a, b)
+            self.assertEqual(reader.md.calls + reader.md.fetcher.calls, 0)
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in cells})
+        self.assertFalse(list(root.rglob("*.rawb.npy")))
+
+    @mock.patch.object(staging, "ADAPTIVE", True)
+    @mock.patch.object(staging, "REUSE", True)
+    def test_compact_damage_and_wrong_cell_are_misses(self):
+        root = Path(self.tmp.name)
+        lat, lon = np.array([south(100)]), np.array([LON0])
+        a = seacarve.SeaCarver(BathyMapData(), self.tmp.name)
+        good = a.depth(lat, lon)
+        p = next(root.rglob("*.cips"))
+        wrong = p.with_name("0.cips")
+        wrong.write_bytes(p.read_bytes())
+        with self.assertRaises(ValueError):
+            seacarve._open_compact(str(wrong))
+        for bad in (b"", p.read_bytes()[:-1], bytes(32) + b"\xff" * 4):
+            p.write_bytes(bad)
+            b = seacarve.SeaCarver(BathyMapData(), self.tmp.name)
+            np.testing.assert_array_equal(good, b.depth(lat, lon))
+            self.assertGreater(b.md.calls, 0)
+            seacarve._open_compact(str(p))
+
+    @mock.patch.object(staging, "ADAPTIVE", True)
+    @mock.patch.object(staging, "REUSE", True)
+    def test_compact_short_never_persists_and_failed_write_retains_raster(self):
+        root = Path(self.tmp.name)
+        carver = seacarve.SeaCarver(BathyMapData(), self.tmp.name)
+        a = np.ones((32, 32), np.float32)
+        data = (a, a, a.astype(bool), True)
+        with mock.patch.object(carver, "_build", return_value=(data, True)):
+            self.assertEqual(carver._load(1, 2)[1:], (False, True))
+        self.assertFalse(list(root.rglob("*.cips")))
+        with mock.patch.object(carver, "_build", return_value=(data, False)), \
+                mock.patch.object(staging, "replace_cached", side_effect=OSError("no space")):
+            r, complete, short = carver._load(1, 2)
+        self.assertTrue(complete and not short)
+        self.assertEqual(r[0][0, 0], 1.0)
+        self.assertFalse(list(root.rglob("*.tmp")))
+        self.assertFalse(list(root.rglob("*.cips")))
+
+    @mock.patch.object(staging, "ADAPTIVE", True)
+    @mock.patch.object(staging, "REUSE", True)
+    def test_regional_water_uses_exact_identity_without_extraction(self):
+        import bakepack
+        import cipwater
+        with mock.patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "tools"), *sys.path]):
+            import prepare_cip_roads
+        root = Path(self.tmp.name)
+        dest = root / "new"
+        (dest / bakepack.SUBDIR).mkdir(parents=True)
+        lat, lon = np.array([south(100)]), np.array([LON0])
+        carver = seacarve.SeaCarver(BathyMapData(), self.tmp.name)
+        a = carver.depth(lat, lon)
+        report = prepare_cip_roads.water(root, dest)
+        self.assertEqual(report["cells"], 1)
+        x, y = next(iter(carver._mem))
+        b = seacarve.SeaCarver(BathyMapData(), str(dest))
+        self.assertTrue(b.ready(x, y))
+        self.assertTrue(b.land_raster(x, y)[1])
+        np.testing.assert_array_equal(b.depth(lat, lon), a)
+        self.assertFalse(list(dest.rglob("*.cips")))
+        self.assertEqual(b.md.calls + b.md.fetcher.calls, 0)
+        b.md.release = "other"
+        self.assertFalse(seacarve.SeaCarver(b.md, str(dest)).ready(x, y))
+        pack = dest / bakepack.SUBDIR / cipwater.FILE
+        bad = bytearray(pack.read_bytes())
+        bad[-1] ^= 1
+        pack.write_bytes(bad)
+        c = seacarve.SeaCarver(BathyMapData(), str(dest))
+        np.testing.assert_array_equal(c.depth(lat, lon), a)
+        self.assertGreater(c.md.calls, 0)
 
     def test_without_bathymetry_not_cached(self):
         lat, lon = np.array([south(50)]), np.array([LON0])
@@ -575,7 +673,8 @@ class PrefetchTest(unittest.TestCase):
             t0 = time.monotonic()
             while not (sc.ready(*k) and sc._mem.get(k, (None, False))[1]) and time.monotonic() - t0 < 10:
                 time.sleep(0.05)
-            self.assertTrue(os.path.exists(sc._path(*k)), "whole, on disk")
+            path = sc._path(*k)
+            self.assertTrue(os.path.exists(seacarve._compact_path(path) or path), "whole, on disk")
             other = seacarve.SeaCarver(FakeMapData(fail=True), d)
             self.assertAlmostEqual(float(other.depth(np.array([south(100)]), np.array([LON0]))[0]), -FakeBathy.BATHY,
                                    places=1)
@@ -586,6 +685,7 @@ class BathyKeptTest(unittest.TestCase):
     later visit read them, not NOAA again (43 % of a coastal first visit's NOAA requests were repeats, 2026-11-12); a
     failed request keeps nothing; a raster without its bathymetry makes what reads it short (revisit.fault)."""
 
+    @mock.patch.object(staging, "ADAPTIVE", False)  # exercise the legacy NPZ path
     def test_one_request_per_cell_across_processes(self):
         import glob
         with tempfile.TemporaryDirectory() as d:
@@ -883,6 +983,7 @@ class OldRasterTest(unittest.TestCase):
     """A raster kept by the code before rule K (seacarve/v20) is never read: a neighbour's water read failing in the
     pool left no fault then, so a v20 raster can be one built short that looks complete (it is built again)."""
 
+    @mock.patch.object(staging, "ADAPTIVE", False)  # exercise the legacy NPZ path
     def test_a_v20_raster_is_not_loaded(self):
         import glob
         import shutil

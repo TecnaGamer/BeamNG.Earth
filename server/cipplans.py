@@ -37,7 +37,7 @@ def decode(key, data):
 
 @lru_cache(maxsize=4)
 def _index(path, inode, size, mtime):
-    pack = bakepack.Pack(path, max_index=MAX_INDEX)
+    pack = bakepack.Pack(path, max_index=MAX_INDEX, regional=True)
     if pack.meta != META or not isinstance(pack.items, dict):
         raise ValueError("not a local plan pack")
     pack.checked = {}       # identity -> was its digest right at the last read (the probes' answer)
@@ -63,7 +63,8 @@ def lookup(cache_dir, identity, key, *, probe=False):
             return None
         off, length = pack.items[identity]
         if (type(off) is not int or type(length) is not int or off < 0
-                or not 32 < length <= MAX_CELL + 32 or pack.base + off + length > st.st_size):
+                or not 32 < length <= MAX_CELL + 32
+                or not pack.contains(off, length, st.st_size, probe=probe)):
             return None
         if probe:
             ok = pack.checked.get(identity)
