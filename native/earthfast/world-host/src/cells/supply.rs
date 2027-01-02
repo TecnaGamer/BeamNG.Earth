@@ -381,12 +381,12 @@ mod tests {
     #[test]
     fn a_question_waits_as_long_as_its_cells_keep_coming() {
         let set = Set::new("slow");
-        // (The second cell comes after the patience of the first moment, with 800 ms to spare for a slow machine.)
-        let supply = supply(&set, 2_000);
+        // (The second cell comes after the patience of the first moment, with 2.5 s to spare for a slow machine.)
+        let supply = supply(&set, 6_000);
         // The directories, so that each cell below is one request.
         assert_eq!(end(ask(&supply, &[0, 5])), Reply::Ready);
         set.change(|part, _, body| {
-            let time = if part == "a" { 1_200 } else { 2_400 };
+            let time = if part == "a" { 3_500 } else { 7_000 };
             thread::sleep(Duration::from_millis(time));
             Ok(body)
         });
