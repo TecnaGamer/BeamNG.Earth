@@ -921,6 +921,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             de_ctx = _de_context(frame, feats_list, urban_fn, left_hand, de_routes, priority)
     yields, priorities = [], []
     mapped_yields = []
+    stop_points = []            # (the US stops' own nodes: _stop_nodes)
     us_crosswalks = None
     if str(country or "").upper() == "US" and us_roads:
         import furniture
@@ -930,7 +931,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                        priorities=priorities, mapped_yields=mapped_yields, road_marks=road_marks,
                        road_service=service_fids,
                        road_edges=[(fid, e[0], e[1], int(e[2])) for fid, e in zip(edge_fids, edges)],
-                       crosswalks=us_crosswalks)
+                       crosswalks=us_crosswalks, stop_points=stop_points)
     if yields:
         _give_way(edges, approaches, yields)
     if priorities:
@@ -958,6 +959,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 e.append(bool(rough))      # (false, not null: no hole before the rumble flag in the mod's array)
             if rumble:
                 e.append(True)
+    if stop_points:
+        uniq = _stop_nodes(nodes, uniq, stop_points)
     lines = [ln for ln in lines if max(abs(ln[0] - cx), abs(ln[1] - cy), abs(ln[2] - cx), abs(ln[3] - cy)) <= window]
     return {"nodes": nodes, "edges": uniq, "signals": signals, "lines": lines,
             "trafficProfile": _traffic_profile(frame, density_lines, cx, cy), "mph": bool(mph)}
@@ -1148,6 +1151,74 @@ STOP_BACK_M = 2.0           # the stop point: this far before the junction's wid
 # apart: Fells Point): no stop or signal on it. A car that had stopped at the first node met the next one's stop
 # line behind it and waited forever (in game 2026-10-14, a queue of four at an all-way stop).
 SHORT_APPROACH_M = 15.0
+# The stock AI can only stop at a point of its plan, and it plans from the graph's nodes: a US stop sign's approach gets
+# a node at the stop point (_stop_nodes). STOP_NODE_BACK_M: that node this far before the stop point, so that the game
+# always finds the stop on the piece past the node (on the node itself two pieces are equally near).
+# STOP_NODE_GAP_M: none this close to a node already there (navgraph.lua's compactShortEdges joins nodes 1 m apart).
+STOP_NODE_BACK_M = 0.5
+STOP_NODE_GAP_M = 1.1
+
+
+def _stop_nodes(nodes, edges, stops):
+    """In place: a node on the approach's edge at each US stop point, and the edges list with those edges split there.
+    stops: _signals' [(the road's nodes from the junction out, node name, approach row)]. A new node lies on its edge's
+    straight line and both parts keep the edge's lanes, speeds, widths and flags, so nothing else about the road
+    changes. Its name comes from the road and its end: the same one in every graph. On the approach's own edge the node
+    becomes the approach node (app[0]), which the game side never merges away."""
+    at = {(min(e[0], e[1]), max(e[0], e[1])): e for e in edges}
+    cuts = {}
+    for chain, name, row in stops:
+        q = (row[1], row[2])
+        best = None
+        for a, b in zip(chain[:-1], chain[1:]):         # (a the nearer the junction)
+            e = at.get((min(a, b), max(a, b)))
+            if e is None:
+                break
+            (ax, ay), (bx, by) = nodes[a][:2], nodes[b][:2]
+            dx, dy = bx - ax, by - ay
+            L = math.hypot(dx, dy)
+            if L < 1e-6:
+                continue
+            m = ((q[0] - ax) * dx + (q[1] - ay) * dy) / L
+            c = min(L, max(0.0, m))
+            d = math.hypot(q[0] - ax - dx / L * c, q[1] - ay - dy / L * c)
+            if best is None or d < best[0] - 1e-6:
+                best = (d, e, a, b, m + STOP_NODE_BACK_M, L)
+        if best is None:
+            continue
+        _, e, a, b, m, L = best
+        if m < STOP_NODE_GAP_M or m > L - STOP_NODE_GAP_M:
+            continue                                    # (a node is there already)
+        t = m / L if e[0] == a else 1.0 - m / L
+        here = cuts.setdefault(id(e), [])
+        if any(abs(t - t2) * L < STOP_NODE_GAP_M for t2, _ in here):
+            continue                                    # (the other end's stop on a short block has one here)
+        here.append((t, name))
+        if a == chain[0] or row[0] == b:
+            row[0] = name
+    if not cuts:
+        return edges
+    out = []
+    for e in edges:
+        here = cuts.get(id(e))
+        if not here:
+            out.append(e)
+            continue
+        A, B = nodes[e[0]], nodes[e[1]]
+        L = math.hypot(B[0] - A[0], B[1] - A[1])
+        r0, r1 = e[7], e[8] if len(e) > 8 and e[8] is not None else e[7]
+        ends = [(0.0, e[0])]
+        for t, name in sorted(here):
+            ends.append((t, name))
+            nodes[name] = [round(A[k] + (B[k] - A[k]) * t, 2) for k in range(3)] + [round(r0 + (r1 - r0) * t, 2)]
+        ends.append((1.0, e[1]))
+        for (t0, n0), (t1, n1) in zip(ends[:-1], ends[1:]):
+            part = list(e)
+            part[0], part[1] = n0, n1
+            if r1 != r0:
+                part[7], part[8] = round(r0 + (r1 - r0) * t0, 2), round(r0 + (r1 - r0) * t1, 2)
+            out.append(part)
+    return out
 
 
 def _de_context(frame, feats_list, urban_fn, left_hand, routes, priority):
@@ -1302,7 +1373,7 @@ def _mapped_give_way(edges, approaches, mapped_yields):
 
 def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), signals=None, country=None, priority=None,
              decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None, mapped_yields=None,
-             road_marks=None, road_edges=(), road_service=(), crosswalks=None):
+             road_marks=None, road_edges=(), road_service=(), crosswalks=None, stop_points=None):
     """[{"j": junction node, "kind": "signal" | "stop", "app": [[approach node, x, y, z, dir x, dir y, phase, prop x,
     prop y, prop z, prop yaw, left shape?]]}] of the urban junctions furniture.junction_controls controls, decided on the arms
     the road tiles' props see (arms) and built for the graph's approaches into them (approaches): per incoming
@@ -1569,6 +1640,10 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             if left_hand and what == furniture.G_SIGNAL:
                 approach.append(1)       # optional app[12]: the reflected left-kerb signal shape
             app.append(approach)
+            if stop_points is not None and what == furniture.G_STOP and road_marks.get(fid):
+                chain = [m[0] for m in road_marks[fid]][::1 if end == 0 else -1]
+                if chain[0] == name:
+                    stop_points.append((chain, f"s{fid}_stop{'ab'[end]}", approach))
         if app:
             sg = {"j": name, "kind": kind, "app": app}
             if kind == "stop" and str(country or "").upper() == "US":

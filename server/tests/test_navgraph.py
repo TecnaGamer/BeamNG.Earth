@@ -702,7 +702,9 @@ class SignalsTest(unittest.TestCase):
             g = _fixture_graph(roads, country="US")
         finally:
             furniture.junction_controls = orig
-        by_j = {sg["j"]: {a[0] for a in sg["app"]} for sg in g["signals"]}
+        # (each approach node is its stop's own, navgraph._stop_nodes: the road's far end is behind it)
+        far = {"id000": "K/J", "id001": "cW", "id002": "cE", "id003": "cS", "id004": "cKW", "id005": "cKE", "id006": "cKN"}
+        by_j = {sg["j"]: {far.get(a[0][1:6], a[0]) for a in sg["app"]} for sg in g["signals"]}
         self.assertEqual(by_j.get("cJ"), {"cW", "cE", "cS"}, "the 8 m link from the next connector gets no stop")
         self.assertEqual(by_j.get("cK"), {"cKW", "cKE", "cKN"}, "and its far arms still stop")
         self.assertNotIn("cK", by_j.get("cJ", set()))
