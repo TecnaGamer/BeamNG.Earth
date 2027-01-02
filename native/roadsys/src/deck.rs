@@ -278,7 +278,7 @@ fn deck_goes_on(net: &Net, lay: &part::Layout, cl: usize, si: usize, node: usize
 /// Does any bridge that ends at node go on there on another (deck_goes_on)? One answer for all of them: what one does
 /// alone is a step to the next. Only at a junction with nothing but bridges, all ending at this one node: a road on the
 /// ground that joins anywhere in it, or over a link inside it, would end at a wall under decks that stay up, so there they
-/// come down as at any end. Nor where one of the bridges has no ground to meet, or no room to come down to it (must_lie).
+/// come down as at any end. Nor where they are not level with each other or with the ground past them (may_stay).
 fn node_goes_on(net: &Net, lay: &part::Layout, cl: usize, node: usize, drawn: &dyn Fn(usize, f64) -> bool) -> bool {
     let arms = &lay.arms[cl];
     lay.clusters[cl].len() == 1 && !net.strokes.iter().any(|st| st.absorbed && (st.n0 == node || st.n1 == node))
@@ -294,37 +294,41 @@ fn node_goes_on(net: &Net, lay: &part::Layout, cl: usize, node: usize, drawn: &d
         })
 }
 
-/// The steepest a deck that stays up at such a node may come down to the ground at its other end (a street's own limit).
-const DOWN_GRADE: f64 = 0.10;
 /// m the ground past a bridge that ends inside the junction's mouth may lie off it.
 const FLUSH_M: f64 = 0.15;
+/// m the bridges' own heights may differ at the node: more, and they meet on the ground, as at any end.
+const LEVEL_M: f64 = 0.1;
+/// Cosines of 50 and 150 degrees: two bridges drawn to the node that far apart have a corner between them which a turning
+/// car crosses, and which is the ground's: it would be a hole under decks that stay up.
+const CORNER_COS: (f64, f64) = (0.6427876096865394, -0.8660254037844387);
 
-/// Where the ground must lie for the bridges of node to stay up at it: (point, height, m it may lie off that), just past
-/// each one's other end. One that ends inside the junction's mouth has no rows here: the server draws its own deck line
-/// (roadsys.py, a feature not covered), which nothing brings down, so the ground must meet it as it is. Any other comes
-/// down to the ground there over half its length at most: no steeper than a street may be.
-fn must_lie(net: &Net, lay: &part::Layout, pr: &crate::prof::Profiles, cl: usize, node: usize) -> Vec<(P2, f64, f64)> {
+/// May the bridges of node, which goes on (node_goes_on), stay up at it? Level with each other and with no such corner
+/// between them. And where one ends inside the junction's mouth it has no rows here: the server draws its own deck line
+/// (roadsys.py, a feature not covered), which nothing brings down, so the ground past it must meet it as it is: those
+/// points and heights. (Nothing of a longer one's other end: out of a tile's reach.)
+/// z_of: a stroke's own deck line at a station, the same read from any tile.
+fn may_stay(net: &Net, lay: &part::Layout, z_of: &dyn Fn(usize, f64, &net::Sup) -> Option<f64>, cl: usize, node: usize) -> Option<Vec<(P2, f64)>> {
     let mut out = Vec::new();
+    let mut ways: Vec<P2> = Vec::new();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for a in lay.arms[cl].iter() {
         let st = &net.strokes[a.stroke];
-        if (if a.start { st.n0 } else { st.n1 }) != node { continue; }
+        if (if a.start { st.n0 } else { st.n1 }) != node { return None; }
         let (e, dir, cut) = if a.start { (0.0, 1.0, st.cut0) } else { (st.len(), -1.0, st.len() - st.cut1) };
         let at = e + dir * END_PAST_M;
-        let Some(u) = st.sup.iter().find(|u| u.kind == SUP_STRUCT && at >= u.s0 && at <= u.s1) else { continue };
+        let u = st.sup.iter().find(|u| u.kind == SUP_STRUCT && at >= u.s0 && at <= u.s1)?;
+        let z = z_of(a.stroke, at, u)?;
+        lo = lo.min(z);
+        hi = hi.max(z);
+        if st.support_at(cut).kind == SUP_STRUCT { ways.push(scale(st.line.at(at).1, dir)); continue; }
         let far = if a.start { u.s1 } else { u.s0 };
-        let span = absf(far - e);
         let (p, t) = st.line.at(far);
         let past = add(p, scale(t, dir * END_PAST_M));
-        if st.support_at(cut).kind != SUP_STRUCT {
-            for o in [0.0, 1.5, -1.5] { out.push((add(past, [-t[1] * o, t[0] * o]), pr.at(a.stroke, far), FLUSH_M)); }
-        } else {
-            // (a quintic curve's steepest)
-            let most = DOWN_GRADE * 0.5 * span / 1.875;
-            if most >= BLEND_MAX_M { continue; }
-            out.push((past, pr.at(a.stroke, far), most));
-        }
+        let z = z_of(a.stroke, far, u)?;
+        for o in [0.0, 1.5, -1.5] { out.push((add(past, [-t[1] * o, t[0] * o]), z)); }
     }
-    out
+    let corner = (0..ways.len()).any(|i| (0..i).any(|k| { let c = dot(ways[i], ways[k]); c < CORNER_COS.0 && c > CORNER_COS.1 }));
+    if hi - lo <= LEVEL_M && !corner { Some(out) } else { None }
 }
 
 /// m between the rows of a bridge drawn on into a junction's mouth, and m its ground may lie under the deck there with
@@ -570,14 +574,22 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     // terrain blocks are made of) over a vertical curve of the comfort limit's length, so the hand-over meets the
     // terrain with no mismatch left to fade over its few metres
     let drawn = |o: usize, s: f64| !pr.z[o].is_empty() && fixed[o][((s / pr.h[o]).round() as usize).min(pr.z[o].len() - 1)];
+    let z_of = |o: usize, s: f64, u: &net::Sup| -> Option<f64> {
+        let p = net.strokes[o].line.at(s).0;
+        let mut best: Option<(f64, f64)> = None;
+        for l in by_feat.get(feature_at(&net, o, inner_s(s, u)).as_str())? {
+            if let Some((dd, z)) = line_z(l, p) { if dd <= MATCH_OFF_M && best.map(|b| dd < b.0).unwrap_or(true) { best = Some((dd, z)); } }
+        }
+        best.map(|b| b.1)
+    };
     let mut on_nodes: BTreeSet<usize> = BTreeSet::new();        // (where bridges go on on each other)
     for cl in 0..lay.clusters.len() {
         if lay.clusters[cl].len() != 1 || lay.arms[cl].is_empty() || zone_struct(&net, &lay, cl) { continue; }
         let node = lay.clusters[cl][0];
         if !node_goes_on(&net, &lay, cl, node, &drawn) { continue; }
-        let must = must_lie(&net, &lay, &pr, cl, node);
+        let Some(must) = may_stay(&net, &lay, &z_of, cl, node) else { continue };
         let g = if must.is_empty() { Vec::new() } else { g_of(&must.iter().map(|m| m.0).collect::<Vec<_>>()) };
-        if must.iter().enumerate().all(|(i, m)| g.get(i).map(|&g| absf(g - m.1) <= m.2).unwrap_or(false)) { on_nodes.insert(node); }
+        if must.iter().enumerate().all(|(i, m)| g.get(i).map(|&g| absf(g - m.1) <= FLUSH_M).unwrap_or(false)) { on_nodes.insert(node); }
     }
     // (stroke, end station, direction into the deck, other end, the node where bridges go on)
     let mut ends: Vec<(usize, f64, f64, f64, Option<usize>)> = Vec::new();
@@ -1514,31 +1526,34 @@ mod tests {
 
     /// Four roads meet at one node, all of them bridges there: two long ones from the west, two that are on the ground again
     /// after 8 and 5.5 m, inside the junction's mouth. So it counts as the ground's.
-    struct Meet { at: f64, past: f64, dz: f64, built: bool, short: f64, more: Vec<Seg>, q: [P2; 4], back: bool }
+    struct Meet { at: f64, past: f64, dz: f64, built: bool, short: f64, west: f64, apart: f64, far: f64, more: Vec<Seg>, q: [P2; 4], back: bool }
 
     fn meet(f: &dyn Fn(&mut Meet)) -> Vec<(String, [f64; 3])> {
-        // (at: the ground round the node , under the ends of all four; past: that at the other ends; dz: the eastern decks over the western; short: m the
+        // (west, apart: m of the first one, degrees between the two long ones; far: the ground past its other end;
+        // at: the ground round the node , under the ends of all four; past: that at the other ends; dz: the eastern decks over the western; short: m the
         // map ends the bridges short of the node)
-        let mut m = Meet { at: 15.5, past: 16.0, dz: 0.0, built: true, short: 0.0, more: Vec::new(), q: Q, back: false };
+        let mut m = Meet { at: 15.5, past: 16.0, dz: 0.0, built: true, short: 0.0, west: 60.0, apart: 45.0, far: 16.0, more: Vec::new(), q: Q, back: false };
         f(&mut m);
         let east = 16.0 + m.dz;
+        let turn = m.apart.to_radians();
+        let w = [-84.85 * turn.cos(), -84.85 * turn.sin()];
         let mut segs = vec![
-            seg("a", &[[-400.0, 0.0], [-60.0, 0.0]], &[("n1", 1)], None),
-            seg("b", &[[-60.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0 - m.short / 60.0))),
-            seg("w", &[[-60.0, -60.0], [0.0, 0.0]], &[("n2", 1)], Some((1.0 - 21.5 / 84.85, 1.0 - m.short / 84.85))),
+            seg("a", &[[-400.0, 0.0], [-m.west, 0.0]], &[("n1", 1)], None),
+            seg("b", &[[-m.west, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0 - m.short / m.west))),
+            seg("w", &[w, [0.0, 0.0]], &[("n2", 1)], Some((1.0 - 21.5 / 84.85, 1.0 - m.short / 84.85))),
             seg("c", &[[0.0, 0.0], [96.0, 28.0]], &[("n2", 0)], Some((m.short / 100.0, 0.08))),
             seg("d", &[[0.0, 0.0], [60.0, -80.0]], &[("n2", 0)], Some((m.short / 100.0, 0.055))),
         ];
         segs.append(&mut m.more);
-        let mut ls = vec![DeckLine { feat: "b".into(), p: vec![[-60.0, 0.0, 16.0], [0.0, 0.0, 16.0]] },
-                          DeckLine { feat: "w".into(), p: vec![[-60.0, -60.0, 16.0], [0.0, 0.0, 16.0]] },
+        let mut ls = vec![DeckLine { feat: "b".into(), p: vec![[-m.west, 0.0, 16.0], [0.0, 0.0, 16.0]] },
+                          DeckLine { feat: "w".into(), p: vec![[w[0], w[1], 16.0], [0.0, 0.0, 16.0]] },
                           DeckLine { feat: "c".into(), p: vec![[0.0, 0.0, east], [9.6, 2.8, east]] },
                           DeckLine { feat: "d".into(), p: vec![[0.0, 0.0, east], [6.0, -8.0, east]] },
                           DeckLine { feat: "t".into(), p: vec![[0.0, 0.0, 16.0], [0.0, 9.0, 16.0]] }];
         if !m.built { ls.retain(|l| l.feat != "c"); }
         if m.back { segs.reverse(); ls.reverse(); }
-        let (at, past) = (m.at, m.past);
-        let gr = move |q: &[P2]| -> Vec<f64> { q.iter().map(|&p| if norm(p) < 2.6 { at } else { past }).collect() };
+        let (at, past, far, x) = (m.at, m.past, m.far, 1.0 - m.west);
+        let gr = move |q: &[P2]| -> Vec<f64> { q.iter().map(|&p| if norm(p) < 2.6 { at } else if p[0] < x { far } else { past }).collect() };
         let o = build(&Place { segs, ..Default::default() }, m.q, &gr, &ls, Opts::default());
         o.t.iter().zip(&o.kind).zip(&o.feat).filter(|((_, &k), &f)| k < K_STRIP && f >= 0)
             .flat_map(|((t, _), &f)| t.map(|i| (o.feats[f as usize].clone(), o.v[i as usize]))).collect()
@@ -1592,6 +1607,8 @@ mod tests {
                 t(&[[0.0, 0.0], [0.0, 7.0]], &[("n2", 0), ("m", 1)], Some((0.0, 1.0)), "t"),
                 t(&[[0.0, 7.0], [-60.0, 90.0]], &[("m", 0)], None, "t1"), t(&[[0.0, 7.0], [60.0, 90.0]], &[("m", 0)], None, "t2")])),
             ("the next ones end over low ground", meet(&|m| m.past = 15.5)),
+            ("decks 0.2 m apart", meet(&|m| m.dz = 0.2)),
+            ("a corner between the long ones", meet(&|m| m.apart = 90.0)),
             ("the next one not built", meet(&|m| m.built = false)),
         ];
         for (what, v) in &cases { assert!(!stays(v), "{what}: {:?}", round(v, "w")); }
@@ -1600,15 +1617,16 @@ mod tests {
     /// The same at a tile's border at the node and beside it, from both sides of it.
     #[test]
     fn decks_that_go_on_are_the_same_from_both_sides_of_a_tiles_border() {
-        for x in [-4.0, 0.0, 1.0, 6.0] {
+        // (the far end of a bridge 50 m long out of the eastern tile's reach, the ground there level with it or not)
+        for (west, far) in [(60.0, 16.0), (50.0, 14.0), (50.0, 16.0), (38.0, 14.5)] { for x in [-30.0, -6.0, -4.0, 0.0, 1.0, 6.0] {
             for past in [16.0, 15.9, 15.5] {
-                let side = |q: [P2; 4]| meet(&|m| { m.q = q; m.dz = 0.06; m.past = past; }).iter().filter(|(_, p)| absf(p[0] - x) < 0.02 && absf(p[1]) < 4.0)
+                let side = |q: [P2; 4]| meet(&|m| { m.q = q; m.dz = 0.06; m.past = past; m.west = west; m.far = far; }).iter().filter(|(_, p)| absf(p[0] - x) < 0.02 && absf(p[1]) < 4.0)
                     .fold((f64::INFINITY, f64::NEG_INFINITY), |a, (_, p)| (a.0.min(p[2]), a.1.max(p[2])));
-                let west = side([[-200.0, -200.0], [x, -200.0], [x, 200.0], [-200.0, 200.0]]);
-                let east = side([[x, -200.0], [200.0, -200.0], [200.0, 200.0], [x, 200.0]]);
-                assert!(west == east || absf(west.0 - east.0) < 0.001 && absf(west.1 - east.1) < 0.001, "border {x} past {past}: {west:?} {east:?}");
+                let a = side([[-200.0, -200.0], [x, -200.0], [x, 200.0], [-200.0, 200.0]]);
+                let b = side([[x, -200.0], [200.0, -200.0], [200.0, 200.0], [x, 200.0]]);
+                assert!(a == b || absf(a.0 - b.0) < 0.001 && absf(a.1 - b.1) < 0.001, "{west} m, far {far}, border {x} past {past}: {a:?} {b:?}");
             }
-        }
+        } }
     }
 
     /// (627) A skewed end (the hand-over's decision at x = -40, its end line at 60 degrees): the deck's end edge runs
