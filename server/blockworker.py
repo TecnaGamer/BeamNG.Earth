@@ -3359,7 +3359,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
     import heightmap as heightmapmod
     import snowroad
     return revisit.key("rskin", ckey, *revisit.frame_parts(lat, lon), int(zoom), bool(sidewalks),
-                       *(("banks3",) if sidewalks and staging.ADAPTIVE else ()),
+                       *(("banks4",) if sidewalks and staging.ADAPTIVE else ()),
                        float(lift), None if q is None else float(q), ("rules", _ground_rules()),
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
@@ -3909,25 +3909,28 @@ def _fit_walk_banks(visual, collision, origin, ground):
 def _refine_walk_banks(mesh, base):
     """Use the native conforming split on each steep material including brick.
 
-    A twofold vertical scale gives the 2 m kernel a 1 m step here. Carry
+    A slab rising 0.9 m can still cut across a bank between vertices.
+    Scale the 2 m kernel to split edges above 0.8 m. Carry
     clearance as a vertex channel alongside UVs so new points can follow
     terrain without losing their position in the kerb profile.
     """
     import fast
     p, t, uv, m = mesh
-    if not len(t) or np.ptp(p[:, 2]) <= 1.:
+    step = .8
+    if not len(t) or np.ptp(p[:, 2]) <= step:
         return mesh, np.empty(0)
-    families = np.unique(m[np.ptp(p[t, 2], axis=1) > 1.])
+    families = np.unique(m[np.ptp(p[t, 2], axis=1) > step])
     if not len(families):
         return mesh, np.empty(0)
     pts = np.array(p, dtype=np.float64, copy=True)
-    pts[:, 2] *= 2.
+    pts[:, 2] *= 2. / step
     tris = np.ascontiguousarray(t, np.int64)
     mats = np.ascontiguousarray(m, np.int32)
     attrs = np.column_stack((uv, p[:, 2] - base)).astype(np.float64, copy=False)
     for family in families:
         pts, tris, attrs, mats = fast._ef.cliff_detail_subdivide(pts, tris, attrs, mats, int(family))
-    pts[:, 2] *= .5
+    pts[:, 2] *= step / 2.
+    pts[:len(p), 2] = p[:, 2]
     return (pts, tris, attrs[:, :2], mats.astype(m.dtype, copy=False)), attrs[len(p):, 2]
 
 

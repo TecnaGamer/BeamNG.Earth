@@ -142,6 +142,30 @@ class BanksTest(unittest.TestCase):
             old, _ = blockworker._walk_meshes(builder, (0., 0., 0.), ground)
         np.testing.assert_array_equal(old[0], p)
 
+    def test_walk_clears_a_bank_below_one_metre(self):
+        # A 0.9 m rise over a slab can hide its middle even when all the
+        # original vertices clear the ground. Check both meshes and the
+        # actual face centres, as in WorldLab.
+        from types import SimpleNamespace
+
+        def mesh():
+            p = np.array([[0., 0., .18], [2., 0., 1.08], [0., 1., .18]])
+            return p, np.array([[0, 1, 2]]), p[:, :2].copy(), np.array([1])
+
+        def ground(x, y):
+            return np.minimum(.96 * x, .9)
+
+        builder = SimpleNamespace(arrays=mesh, col=SimpleNamespace(arrays=mesh))
+        with patch.object(staging, "ADAPTIVE", True):
+            visual, lean = blockworker._walk_meshes(builder, (0., 0., 0.), ground)
+        for points, faces, uv, _ in (visual, lean):
+            self.assertGreater(len(faces), 1)
+            np.testing.assert_array_equal(points[:3], mesh()[0])
+            np.testing.assert_array_equal(points[:, :2], uv)
+            x, y, z = points[faces].mean(axis=1).T
+            self.assertTrue(np.all(z - ground(x, y) >= -.10))
+        np.testing.assert_array_equal(visual[0], lean[0])
+
     def test_steep_brick_next_to_concrete(self):
         # Distinct slab materials within a single tile. The middle of each
         # slab follows a break in the bank even when both endpoints fit.
