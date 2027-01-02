@@ -336,6 +336,51 @@ class LookTest(unittest.TestCase):
             self.assertIsNone(low.apply(grass), "below the preset's line: untouched")
             self.assertFalse(low.any(256))
 
+    def water_of(self, *rows):
+        """snowcover.water_classes over 400 m at 1 m texels (row 0 north) of rows (subtype, class, [ring or line in m])."""
+        import mapgeom
+        kinds, polys, rings, coords, pts = [], [0], [0], [0], []
+        for subtype, cls, shapes in rows:
+            closed = shapes[0][0] == shapes[0][-1]
+            kinds.append(mapgeom.POLYGON if closed else mapgeom.LINE)
+            for shape in shapes:
+                for x, y in shape:
+                    lat, lon = self.frame.enu_to_geodetic(float(x), float(y))[:2]
+                    pts.append((lon, lat))
+                coords.append(len(pts))
+            rings.append(len(coords) - 1)
+            polys.append(len(rings) - 1)
+        f = mapgeom.Features(layer="water", ids=np.array([str(i) for i in range(len(rows))]),
+                             kind=np.array(kinds, np.uint8), part_off=np.array(polys, np.int64),
+                             ring_off=np.array(rings, np.int64), coord_off=np.array(coords, np.int64),
+                             lonlat=np.array(pts, np.float64), own=np.ones(len(rows), bool),
+                             attrs={"subtype": np.array([r[0] for r in rows]), "class": np.array([r[1] for r in rows])})
+        md = mock.Mock()
+        md.cell.side_effect = lambda key, layers, kind: mock.Mock(layers={"water": f})
+        return snowcover.water_classes(self.frame, -200.0, -200.0, 400.0, 400, md)
+
+    def test_line_through_a_lake(self):
+        """A stream's or river's centre line mapped through a lake is no open channel across its ice (Gull Lake,
+        Minnesota: a 4 m dark line like a road); outside the lake, on its island, in a river's polygon and in plain
+        "water" (many a river is mapped so) it stays open."""
+        M, S = snowcover.WATER_MOVING, snowcover.WATER_STILL
+        box = lambda a, b, c, d: [(a, b), (c, b), (c, d), (a, d), (a, b)]
+        line = [(0, -190), (0, 190)]
+        for line_kind in ("stream", "river"):
+            for lake in (("lake", "lake"), ("pond", "pond"), ("water", "reservoir")):
+                m = self.water_of((*lake, [box(-100, -100, 100, 100), box(-20, 40, 20, 80)]),
+                                  (line_kind, line_kind, [line]))
+                self.assertTrue((m[110:290, 110:170] == S).all() and (m[170:290, 190:210] == S).all(), (line_kind, lake))
+                self.assertEqual((m[40, 200], m[360, 200]), (M, M), "open before and after the lake")
+                self.assertEqual(m[140, 200], M, "open on the island")
+                self.assertEqual(m[140, 185], 0, "the island")
+            m = self.water_of(("water", "water", [box(-100, -100, 100, 100)]), (line_kind, line_kind, [line]))
+            self.assertEqual((m[200, 200], m[200, 150]), (M, S), "plain water: its line stays")
+        m = self.water_of(("lake", "lake", [box(-100, -100, 100, 100)]), ("river", "river", [box(-30, -190, 30, 190)]),
+                          ("river", "river", [line]))
+        self.assertTrue((m[110:290, 175:225] == M).all(), "a river's polygon through a lake stays a river")
+        self.assertEqual(m[200, 120], S)
+
     def test_water(self):
         """The map's water (snowcover.water_classes): a river and the sea stay the photo's open water; a lake freezes
         and whitens by the tables' ice share (heavy: frozen; dusting: open); the ice share is in the spec's key."""
