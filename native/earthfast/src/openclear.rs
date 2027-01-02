@@ -136,6 +136,8 @@ const DEEP_M: f64 = 15.0;
 /// reaches no higher than the roof needs (ROOFED_M, BESIDE_ROOF_M). (Kept whole, it ended in a step across the lanes where the
 /// street had climbed those last centimetres.)
 const STREET_M: f64 = 3.6;
+/// ... in full from this much higher on.
+const STREET_FADE_M: f64 = 1.0;
 
 /// keep (per point: the ground over a tunnel stays there, base) without the points on the carriageway (+ clear) of a
 /// road more than drop under the ground. Kept all the same: a point on another road within drop of the ground or over
@@ -149,7 +151,7 @@ const STREET_M: f64 = 3.6;
 /// kept there may stand (STREET_M; infinite: as high as it is). Pure.
 #[allow(clippy::too_many_arguments)]
 pub fn clear_lanes(keep: &mut [bool], pts: &[[f64; 2]], base: &[f64], out: &[f64], roof: &[bool], tubes: &[bool], under_: &[Under], roofs: &[Roof], segs: &[Seg], clear: f64, drop: f64) -> Vec<f64> {
-    let mut lid = vec![f64::INFINITY; pts.len()];
+    let mut lid = vec![f64::NEG_INFINITY; pts.len()];     // (of several roads the highest)
     let mut idx: Vec<usize> = (0..pts.len()).filter(|&i| keep[i] && pts[i][0].is_finite() && pts[i][1].is_finite()).collect();
     idx.sort_by(|&p, &q| pts[p][0].total_cmp(&pts[q][0]).then(p.cmp(&q)));
     let east: Vec<f64> = idx.iter().map(|&i| pts[i][0]).collect();
@@ -194,8 +196,11 @@ pub fn clear_lanes(keep: &mut [bool], pts: &[[f64; 2]], base: &[f64], out: &[f64
                     free[i] = true;
                     continue;
                 }
-                if near && own >= tube.top + STREET_M {
-                    lid[i] = covered.max(out[i]);
+                // (where its lanes are dug away: as high as the road itself)
+                let (stands, to) = if near { (own, covered.max(out[i])) } else { (z, covered.max(z)) };
+                let over = (stands - tube.top - STREET_M) / STREET_FADE_M;
+                if over >= 0.0 && out[i].is_finite() {
+                    lid[i] = lid[i].max(to + (1.0 - over.min(1.0)) * (base[i] - to).max(0.0));
                 }
             }
             // (of two tunnels there either one, both about the road's level: where a lane leaves its own tunnel beside
@@ -223,6 +228,7 @@ pub fn clear_lanes(keep: &mut [bool], pts: &[[f64; 2]], base: &[f64], out: &[f64
             keep[i] = false;
         }
     }
+    lid.iter_mut().filter(|z| !z.is_finite()).for_each(|z| *z = f64::INFINITY);
     lid
 }
 
@@ -588,6 +594,19 @@ mod tests {
         assert!(keep[10] && !keep[90]);
         assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() < 0.05), "{z:?}");
         assert!(z.iter().zip(&base).all(|(z, b)| *z >= b.min(ROOFED_M) - 1e-9));
+        // (from a cutting up, under a hill; and where its lanes are dug away: its own height, not the hill's)
+        let run = |za: f64, zb: f64, land: f64, dug: f64| {
+            let g = [Seg { a: [0.0, 0.0], b: [100.0, 0.0], za, zb, half: 4.0 }];
+            let plan = |p: &[f64; 2]| za + (zb - za) * p[0] / 100.0;
+            let out: Vec<f64> = pts.iter().map(|p| plan(p) - dug * p[0] / 100.0).collect();
+            let mut keep = on.clone();
+            let lid = clear_lanes(&mut keep, &pts, &[land; 101], &out, &on, &on, &under, &roofs, &g, 0.5, 2.0);
+            (0..101).map(|i| if keep[i] { lid[i].min(land) } else { out[i] }).collect::<Vec<f64>>()
+        };
+        let up = run(2.0, 6.0, 12.0, 0.0);
+        assert!(up[0] == 12.0 && up[100] == ROOFED_M && up.windows(2).all(|w| (w[1] - w[0]).abs() < 0.25), "{up:?}");
+        let dug = run(9.0, 9.0, 12.0, 3.0);
+        assert!(dug[40] == 9.0 - 1.2 && dug[60] == 9.0, "{dug:?}");
     }
 
     /// Every point asked alone, and among others up to all of them, has the one answer.
