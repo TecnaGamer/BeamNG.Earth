@@ -258,7 +258,8 @@ MOUTH_NO_EASE = os.environ.get("BNE_MOUTH_NO_EASE", "on") != "off"          # (_
 TUNNEL_TAG = ":tun"          # in the fid of the tunnels' own plans (open sections, mouths): apply(roads_only) skips them
 TUNNEL_EDGE_M = 0.1         # m past a tunnel road's lanes to the edge of its carriageway (Plan.road_half), as an ordinary road's: with
                             # its shoulder in it, it took half the lanes of the streets beside a slip road that comes up
-                            # between them (GitHub #201)
+                            # between them (GitHub #201). (Not of a tunnel open all along: the streets crossing it are on decks the
+                            # map leaves out, and their ground kept its distance from the lanes under them)
 MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a grading plan too (Grader._mouth_plans)
 # (t1j, subsea.ONE_PROFILE) a free underwater portal's approach is solved with its floor as one profile and handed to
 # the road plans along it (_Planner._approach_profiles / _approach_plans, earthfast tunnel_approach_apply): a plan's
@@ -2851,6 +2852,19 @@ def _end_key(xy):
     return tuple(np.round(np.asarray(xy, np.float64), 3))
 
 
+def _open_ends(secs, portals):
+    """The ends of the open sections in secs (_tunnel_sections'), and of each covered one shorter than roads.SECTION_MIN_M with a
+    portal at one end: it is all mouth, and ground kept from the joint behind it stood in it as a ridge. Pure."""
+    out = []
+    for f, _s, xy, _z, k in secs:
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if k and (len(xy) < 2 or float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) >= roadsmod.SECTION_MIN_M
+                  or not any(portals.get((str(f), _end_key(xy[e])), True) for e in (0, -1))):
+            continue
+        out.extend(xy[e] for e in (0, -1) if len(xy))
+    return out
+
+
 def _covered_joints(fid, xy, portals, open_ends):
     """(first, last): is that end of covered section fid's line xy a joint (portals: _tunnel_sections') where no open section
     begins (open_ends: their ends)? Ground kept past such a joint stood across the open one's lanes. Pure."""
@@ -3264,7 +3278,9 @@ class _Planner:
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
-                    p = Plan(xy, z, spec.width / 2 + shoulder(spec), road_half=spec.width / 2 + TUNNEL_EDGE_M)
+                    whole = fid.rsplit("#", 1)[0] not in covered
+                    p = Plan(xy, z, spec.width / 2 + shoulder(spec),
+                             road_half=spec.width / 2 + (shoulder(spec) if whole else TUNNEL_EDGE_M))
                     p.rank = grade_rank(spec)
                     # (a tunnel part open all along, no cover anywhere over it: the map's underpass under a deck or lid
                     # the elevation leaves out. A road crossing it is that deck, mapped on the ground over the tunnel:
@@ -3272,12 +3288,12 @@ class _Planner:
                     # Vienna: a bus lane stepped 1.2 m down to it, GitHub #1169). An open stretch by a portal is a real
                     # trench, the roads beside it on the cover: they keep their ground)
                     p.tunnel_ramp = TUNNEL_RAMP_CLEAR
-                    p.open_tunnel = OPEN_TUNNEL_EASE and fid.rsplit("#", 1)[0] not in covered
+                    p.open_tunnel = OPEN_TUNNEL_EASE and whole
                     plans.append((fid + TUNNEL_TAG, p))
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            ends = [np.asarray(xy, np.float64)[e, :2] for _f, _s, xy, _z, k in secs if k == 0 and len(xy) for e in (0, -1)]
+            ends = _open_ends(secs, portals)
             covers = [(run, spec.width / 2 + TUNNEL_KEEP_M) for f, spec, xy, z, k in _twin_trimmed(secs, portals) if k
                       for run in self._shallow_runs(_past_joints(
                           np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)],

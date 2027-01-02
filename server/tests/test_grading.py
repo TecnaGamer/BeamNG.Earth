@@ -1590,6 +1590,14 @@ class PastJointsTest(unittest.TestCase):
         self.assertEqual(ends(), [True, True])
         self.assertEqual(ends((0.0, 0.01), (30.0, 0.0)), [True, False])
         self.assertEqual(grading._covered_joints("t#0", xy, {}, []), [False, False])
+        # (a covered piece of a few metres between that joint and a portal is all mouth; a longer one is not)
+        for length, open_ in ((6.0, True), (20.0, False)):
+            piece = np.array([[0.0, 0.0], [length, 0.0]])
+            secs = [("t#0", None, xy, None, 2), ("t#1", None, piece, None, 1)]
+            inside = {**portals, ("t#1", grading._end_key(piece[0])): False}
+            self.assertEqual(ends(*grading._open_ends(secs, inside)), [True, not open_])
+            joined = {**inside, ("t#1", grading._end_key(piece[1])): False}
+            self.assertEqual(grading._open_ends(secs, joined), [])
 
 
 class DeepTunnelTest(unittest.TestCase):
