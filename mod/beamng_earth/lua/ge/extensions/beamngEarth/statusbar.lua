@@ -9,6 +9,7 @@
 -- world fills in. Drawn like credits.lua (a background draw-list rectangle and one text, measured only when the text
 -- or the viewport changed); hidden in the pause menu and on the map (core passes credits.hiddenByUi()).
 local M = {}
+local i18n = require('beamngEarth/i18n')
 M.JUMP_M = 2000      -- a move this far between requests is a teleport: the old place is cleared
 
 M.enabled = true
@@ -52,9 +53,11 @@ end
 function M.loadingLine(status)
   if type(status) ~= 'string' then return nil end
   local done, total = status:match('loading:%s*(%d+)/(%d+)')
-  if done then return string.format('Loading %s/%s', done, total) end
+  if done then
+    return i18n.t('hud.status.loading', { done = done, total = total }, string.format('Loading %s/%s', done, total))
+  end
   if status:find('Preparing terrain') or status:find('Building terrain') or status:find('Elevation tiles') then
-    return 'Building terrain'
+    return i18n.t('hud.status.buildingTerrain', nil, 'Building terrain')
   end
   return nil
 end
