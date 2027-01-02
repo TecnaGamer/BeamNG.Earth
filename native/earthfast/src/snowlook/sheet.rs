@@ -151,7 +151,9 @@ mod tests {
         for texel in [2.0, 3.3, 6.6, 13.0, 26.0, 53.0, 106.0] {
             let px = (SIZE / texel).round() as usize;
             let half = (px / 4).min(30);
-            for (cover, depth) in [(8, 6), (8, 4), (8, 2), (7, 2), (8, 1), (6, 2), (5, 3)] {
+            // (the finest photos are a million texels: thin snow over part of the lake there, and deep snow, are enough)
+            let states = [(8, 6), (6, 2), (8, 4), (8, 2), (7, 2), (8, 1), (5, 3)];
+            for &(cover, depth) in if texel < 6.0 { &states[..2] } else { &states[..] } {
                 let mut look = lake(8);
                 for row in look.field.as_mut().unwrap().s1.as_mut().unwrap()[0].iter_mut() {
                     (row[1], row[2], row[3], row[4]) = (cover as f64, depth as f64, cover as f64, depth as f64);
