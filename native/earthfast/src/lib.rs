@@ -4943,11 +4943,13 @@ fn arch_raise_part(py: Python<'_>, mut z: numpy::PyReadwriteArray1<'_, f64>, px:
         for j in 0..k - 1 {
             let (ax, ay, abx, aby) = (xv[[j, 0]], xv[[j, 1]], xv[[j + 1, 0]] - xv[[j, 0]], xv[[j + 1, 1]] - xv[[j, 1]]);
             let l2 = (abx * abx + aby * aby).max(1e-12);
+            if abx * abx + aby * aby <= 1e-12 { continue; }      // (a point given twice: no way to be past its end)
             let len = abx.dhypot(aby);
             seg.push([ax, ay, abx, aby, l2, s0, fv[j], fv[j + 1]]);
             s0 += len;
         }
         let total = s0;
+        if seg.is_empty() { return; }
         let (mut lox, mut loy, mut hix, mut hiy) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         for j in 0..k { lox = lox.min(xv[[j, 0]]); loy = loy.min(xv[[j, 1]]); hix = hix.max(xv[[j, 0]]); hiy = hiy.max(xv[[j, 1]]); }
         let (lox, loy, hix, hiy) = (lox - hw, loy - hw, hix + hw, hiy + hw);
@@ -4957,17 +4959,37 @@ fn arch_raise_part(py: Python<'_>, mut z: numpy::PyReadwriteArray1<'_, f64>, px:
         for i in near {
             let (x, y) = (pxs[i], pys[i]);
             let zi = &mut zs[i];
+            // (the nearest point of the whole line, as tunnel_holes' class has it: asked segment by segment, a point on the outer
+            // side of a bend, past one segment's end and before the next one's start, was beside none. It stayed at the ground
+            // below the roof, and the squares round it were cut away: holes in the lanes of the road over the tunnel)
+            let (mut bd, mut at) = (f64::INFINITY, None);
             for (j, g) in seg.iter().enumerate() {
-                let (ax, ay, abx, aby, l2) = (g[0], g[1], g[2], g[3], g[4]);
-                let t = ((x - ax) * abx + (y - ay) * aby) / l2;
-                if !(0.0..=1.0).contains(&t) { continue; }
-                let d = ((x - ax) * aby - (y - ay) * abx).abs() / l2.sqrt();
-                if d > hw { continue; }
+                let t0 = ((x - g[0]) * g[2] + (y - g[1]) * g[3]) / g[4];
+                let t = t0.clamp(0.0, 1.0);
+                let d = (x - g[0] - t * g[2]).dhypot(y - g[1] - t * g[3]);
+                if d < bd {
+                    bd = d;
+                    at = if (j == 0 && t0 < 0.0) || (j + 1 == seg.len() && t0 > 1.0) { None } else { Some((j, t)) };
+                }
+            }
+            let Some((j, t)) = at else { continue };        // (past a portal)
+            if bd > hw { continue; }
+            // (floor beside segment j, and whether that lies in a mouth's flat band)
+            let beside = |j: usize, t: f64| {
+                let g = &seg[j];
                 let send = if j + 1 < seg.len() { seg[j + 1][5] } else { total };
                 let s = g[5] + t * (send - g[5]);
-                let floor = g[6] + t * (g[7] - g[6]);
-                let mouth = (s <= mouth_m && m0) || (s >= total - mouth_m && m1);
-                if mouth { *zi = zi.min(floor - mouth_gap); } else { *zi = zi.max(floor + th + soil); }
+                (g[6] + t * (g[7] - g[6]), (s <= mouth_m && m0) || (s >= total - mouth_m && m1))
+            };
+            let (floor, mouth) = beside(j, t);
+            if mouth { *zi = zi.min(floor - mouth_gap); continue; }
+            // (over the roof of every stretch squarely beside it, where the tunnel turns back near itself higher up)
+            *zi = zi.max(floor + th + soil);
+            for (j, g) in seg.iter().enumerate() {
+                let t = ((x - g[0]) * g[2] + (y - g[1]) * g[3]) / g[4];
+                if !(0.0..=1.0).contains(&t) || (x - g[0] - t * g[2]).dhypot(y - g[1] - t * g[3]) > hw { continue; }
+                let (floor, mouth) = beside(j, t);
+                if !mouth { *zi = zi.max(floor + th + soil); }
             }
         }
     });
