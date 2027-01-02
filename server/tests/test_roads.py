@@ -2682,12 +2682,12 @@ class TunnelReachTest(unittest.TestCase):
     def test_a_bridge_ending_over_a_tunnel_s_lanes_goes_on_past_them(self):
         """A dense city centre: a bridge mapped up to the middle of an underpass mapped as a tunnel, which the lidar shows open.
         The street behind the bridge stood on a mound 8 m high in the underpass's lanes."""
-        def ends(at, *tunnels, flags=None, split=None):
-            """Where the bridge from x = -60 to at ends (m), on a road to x = 200 (split: in two features, parted there)."""
+        def ends(at, *tunnels, flags=None, split=None, cls="secondary"):
+            """Where the bridge from x = -60 to at ends (m), on a road (cls) to x = 200 (split: in two features, parted there)."""
             lines = [[(-200.0, 0.0), (200.0, 0.0)]] if split is None else [[(-200.0, 0.0), (split, 0.0)], [(split, 0.0), (200.0, 0.0)]]
             n = len(lines)
             first = lines[0][1][0] + 200.0
-            f = features([*lines, *([(x, -100.0), (x, 100.0)] for x in tunnels)], ["secondary"] * n + ["secondary"] * len(tunnels),
+            f = features([*lines, *([(x, -100.0), (x, 100.0)] for x in tunnels)], [cls] * n + ["secondary"] * len(tunnels),
                          flags=[(0, "is_bridge", 140.0 / first, (at + 200.0) / first),
                                 *((n + i, "is_tunnel", *(flags or (0.42, 0.58))) for i in range(len(tunnels)))])
             out = -60.0
@@ -2712,6 +2712,22 @@ class TunnelReachTest(unittest.TestCase):
         self.assertAlmostEqual(ends(1.0, 0.5), 0.5 + past, places=1)
         self.assertAlmostEqual(ends(1.0, 0.5, 3.0), ends(1.0, 3.0, 0.5), places=3)
         self.assertGreaterEqual(ends(1.0, 0.5, 3.0), 3.0 + past - 0.05)
+        # (a service road's, one car wide: as mapped. One that went on took the street behind it up 1.7 m, a ledge)
+        self.assertAlmostEqual(ends(1.0, 2.0, cls="service"), 1.0, places=1)
+
+    def test_a_bridge_past_a_tunnel_ends_with_both_corners_clear(self):
+        """Its road turns along the tunnel just past it: the end of a straight road's reach left one corner over the cutting, a
+        hole between deck and road, 7 m over the lanes (a dense city centre)."""
+        line = np.array([(-200.0, 0.0), (8.0, 0.0), (108.0, 100.0)])
+        f = features([line.tolist(), [(2.0, -100.0), (2.0, 100.0)]], ["secondary"] * 2,
+                     flags=[(0, "is_bridge", 0.4, 201.0 / (208.0 + 100.0 * 2 ** 0.5)), (1, "is_tunnel", 0.42, 0.58)])
+        spec, tube = roads.road_specs(f)
+        b = [r for r in roads.level_ranges(f, 0) if r[2] == "bridge"][0][1] * (208.0 + 100.0 * 2 ** 0.5) - 208.0
+        self.assertGreater(b, 0.0)
+        corner = 8.0 + (b - spec.width / 2) * 0.5 ** 0.5        # (the near one's x)
+        clear = corner - 2.0 - tube.width / 2
+        self.assertGreater(clear, roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M / 2 - 0.1)
+        self.assertLess(clear, roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M / 2 + 0.6)
 
     def test_a_bridge_ending_over_a_joined_or_deep_tunnel_ends_as_mapped(self):
         """Tunnels mapped as features of their own: an underpass between its open approaches is passed as the same one in one

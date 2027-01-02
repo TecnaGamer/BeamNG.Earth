@@ -42,6 +42,12 @@ const RAMP_SHARE: f64 = 0.5;
 /// the hill carries it. (Up to 60 m in, a flyover at Porte Maillot went on over a tunnel 24 to 32 m inside and came out 4 m
 /// above the measured deck, and the roundabout behind it with it)
 const PORTAL_NEAR_M: f64 = 20.0;
+/// m a bridge goes on so at most: past two tunnels side by side, and its corners clear of the second (at Porte Maillot 34 m: at
+/// Prm.skew_max, 30 m, one corner hung over the lanes)
+const PAST_MAX_M: f64 = 40.0;
+/// m: a bridge narrower than this, one car wide (a service road's), ends where the map ends it (Layer::past_tunnels). (One at
+/// Porte Maillot gained nothing by going on, and took the street behind it up 1.7 m, a ledge at the next bridge's end)
+const ONE_CAR_M: f64 = 4.5;
 /// m past the two roads' half widths within which a tunnel that leaves the bridge's road is joined to it at the bridge's end
 const JOINED_M: f64 = 2.0;
 /// How many joined pieces of tunnel to_portal follows to a portal
@@ -630,26 +636,29 @@ impl<'a> Layer<'a> {
 
     /// How many m a bridge of road i (line m, m from o; its width up_w) goes on past its end (1: the last, 0: the first) at
     /// arc at, when it ends over the lanes of a tunnel within PORTAL_NEAR_M of one of the tunnel's portals: to the far side
-    /// of it, and of the next one it then ends over, Prm.skew_max at most; else 0. There is no wall for a bridge to end on
+    /// of it, and of the next one it then ends over, PAST_MAX_M at most; else 0. There is no wall for a bridge to end on
     /// in a tunnel's lanes: where such a tunnel lies open (the lidar has no roof over it) the street behind the bridge stood
     /// on a mound in it, 8 m high. The road goes on straight past its own end. Not over a tunnel that the road is joined to
     /// there (one map point: they are at one height), nor one that runs along it (under Prm.skew_min_sin).
     #[allow(clippy::too_many_arguments)]
     fn past_tunnels(&self, i: usize, m: &[P], end: usize, at: f64, o: P, kx: f64, ky: f64, up_w: f64) -> f64 {
+        if up_w < ONE_CAR_M {
+            return 0.0;
+        }
         let p = self.prm;
         // (the road from skew_max before the bridge's end outward, to skew_max and a lane's width past its own)
         let whole: Vec<P> = if end == 1 { m.to_vec() } else { m.iter().rev().copied().collect() };
         let s = arcs(&whole);
         let l = s[s.len() - 1];
         let from = if end == 1 { at } else { l - at };
-        let back = pmin(from, p.skew_max);
+        let back = pmin(from, PAST_MAX_M);
         let (xs, ys) = cols(&whole);
         let mut line = vec![interp2(from - back, &s, &xs, &ys)];
         line.extend((0..whole.len()).filter(|&v| s[v] > from - back + 1e-6).map(|v| whole[v]));
         let n = whole.len();
         let d = [whole[n - 1][0] - whole[n - 2][0], whole[n - 1][1] - whole[n - 2][1]];
         let dl = pmax(d[0].dhypot(d[1]), 1e-9);
-        let long = p.skew_max + up_w;
+        let long = PAST_MAX_M + up_w;
         line.push([whole[n - 1][0] + d[0] / dl * long, whole[n - 1][1] + d[1] / dl * long]);
         let start = interp2(from, &s, &xs, &ys);
         let pad = [(long + 1.0) / kx, (long + 1.0) / ky];
@@ -668,7 +677,7 @@ impl<'a> Layer<'a> {
             };
             // (too far off for the bridge to come over it at all: most of a dense city's)
             let rings_m: Vec<Vec<P>> = self.geo.rings(j).iter().map(|r| to_m(r, o, kx, ky)).collect();
-            if !rings_m.iter().any(|r| r.len() > 1 && seg_dist_min(&[start], r) < p.skew_max + half) {
+            if !rings_m.iter().any(|r| r.len() > 1 && seg_dist_min(&[start], r) < PAST_MAX_M + half) {
                 continue;
             }
             // (joined: within the two roads' widths of the bridge's end. The underpass's own road may meet this one farther on)
@@ -711,7 +720,7 @@ impl<'a> Layer<'a> {
         }
         let sl = arcs(&line);
         let (lx, ly) = cols(&line);
-        let mut far = 0.0f64;
+        let (mut far, mut passed) = (0.0f64, Vec::new());
         loop {
             // (all those that the bridge's end, as it is now, stands over: the farthest of their sides, whatever their order)
             let q = interp2(back + far, &sl, &lx, &ly);
@@ -730,7 +739,21 @@ impl<'a> Layer<'a> {
                     }
                 }
             }
-            far = pmin(p.skew_max, far);
+            // (that is for a straight road: where it turns past the tunnel, on until both corners of its end stand clear of
+            // the cutting too. One had a corner 7 m over the lanes, a hole between deck and road)
+            let clear = p.skew_margin + p.skew_slope / 2.0;
+            passed.extend(on);
+            while far > was && far < PAST_MAX_M {
+                let (q, r) = (interp2(back + far, &sl, &lx, &ly), interp2(back + far - 1.0, &sl, &lx, &ly));
+                let d = [q[0] - r[0], q[1] - r[1]];
+                let u = up_w / 2.0 / pmax(d[0].dhypot(d[1]), 1e-9);
+                let corners = [[q[0] - d[1] * u, q[1] + d[0] * u], [q[0] + d[1] * u, q[1] - d[0] * u]];
+                if !passed.iter().any(|(half, tube)| seg_dist_min(&corners, tube) < half + clear) {
+                    break;
+                }
+                far += 0.5;
+            }
+            far = pmin(PAST_MAX_M, far);
             tubes = rest;
         }
     }
