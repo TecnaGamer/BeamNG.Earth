@@ -1,5 +1,6 @@
 //! Connection-local lifetime of prepare requests. Several builds may run
 //! at once, but the game can commit only the newest completed reply.
+use super::progress::Waiting;
 use std::collections::BTreeMap;
 
 /// Pair with the connection ID on worker completions. The game's requestId
@@ -16,6 +17,8 @@ pub struct Preparations {
     // The sole finished request still awaiting commit. Starting the next
     // request drops this pin without scanning or disturbing running builds.
     pending: Option<u64>,
+    /// The newest request while it has no answer. An older one gets none.
+    pub(super) waiting: Option<Waiting>,
 }
 
 impl Preparations {
@@ -28,6 +31,7 @@ impl Preparations {
         if let Some(aid) = self.pending.take() {
             self.owners.remove(&aid);
         }
+        self.waiting = None;
         let seq = Sequence(self.last);
         self.running.insert(seq, None);
         Some(seq)
@@ -53,6 +57,9 @@ impl Preparations {
     /// Call on every exit. Only a successful anchor_ready accepted by
     /// the transport counts. Failure, cancellation and refusal all unpin.
     pub fn end(&mut self, seq: Sequence, ready_sent: bool) {
+        if self.is_latest(seq) {
+            self.waiting = None;
+        }
         let Some(Some(aid)) = self.running.remove(&seq) else {
             return;
         };
@@ -84,6 +91,7 @@ impl Preparations {
     /// Closing the socket invalidates every outstanding worker ticket.
     pub fn close(&mut self) {
         self.closed = true;
+        self.waiting = None;
         self.running.clear();
         self.owners.clear();
         self.pending = None;

@@ -1,6 +1,6 @@
 //! Opening the 3D map with an active car requires a frame, not another
 //! driveable block. Let the backend request terrain for the first anchor.
-use super::{prepare, Description, Request};
+use super::{prepare, progress, Description, Request};
 use crate::SendError;
 use earth_world::terrain::anchor::Anchor;
 use serde_json::{value::RawValue, Value};
@@ -8,11 +8,8 @@ use std::sync::Arc;
 
 impl Request<'_> {
     pub(super) fn progress(&self, request: &Value) -> Result<(), SendError> {
-        let progress = RawValue::from_string(format!(
-            r#"{{"type":"anchor_progress","requestId":{request},"stage":"preparing","elapsed":0.0}}"#
-        ))
-        .expect("validated request id");
-        self.reply.send(&progress)
+        self.reply
+            .send(&progress::message(request, "preparing", 0.))
     }
 
     /// Try the map fast path before scheduling a terrain worker. A false
