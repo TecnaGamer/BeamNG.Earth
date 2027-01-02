@@ -317,6 +317,10 @@ M.SCHEMA = {
   expLeafCycle = { kind = 'bool', default = true, label = 'Leaf cycle' },
   expLocalSnow = { kind = 'bool', default = true, label = 'Local snow' },
   expLocalRoadState = { kind = 'bool', default = true, label = 'Local road state' },
+  expNodeMarkings = { kind = 'bool', default = false, label = 'Mapped stop lines and crosswalks' },
+  expRoadEnds = { kind = 'bool', default = false, label = 'Mapped turning circles' },
+  expCalming = { kind = 'bool', default = false, label = 'Speed bumps' },
+  expModelLod = { kind = 'bool', default = false, label = '3D model detail levels' },
   -- in Germany: the German right-of-way signs and markings at junctions, 30-zone signs and traffic that gives way
   -- accordingly (server designs.py; the message german_junctions)
   germanJunctionSigns = { kind = 'bool', default = false, label = 'German junction signs' },
@@ -424,7 +428,8 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
   'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
-  'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
+  'expLeafCycle', 'expLocalSnow', 'expLocalRoadState',
+  'expNodeMarkings', 'expRoadEnds', 'expCalming', 'expModelLod' }
 
 -- Stored but not on the settings page
 M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, qualityDetected = true, telemetryChoice = true,
@@ -535,7 +540,8 @@ M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'seasonDate', 'serverCores', 's
   'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
   'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expAiTunnels', 'expRailCollide',
   'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight', 'expCanadaLidar',
-  'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
+  'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState',
+  'expNodeMarkings', 'expRoadEnds', 'expCalming', 'expModelLod' }
 M.SAVE_FAILED = 'the settings file could not be written: the change is not kept'
 M._persisted = {}       -- (the RESTART_KEYS values the file holds: as loaded, then as last saved; M.commit)
 local lampSaveIn, lampSaveError

@@ -159,7 +159,9 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
               "BNE_BATTER", "BNE_ROADSHAPE", "BNE_SIDEWALK_V2", "BNE_ROADSURF_V3",
               # (the road system rewrite in the Revamped roads setting, 2026-11-24: the plans' format suffix, the
               # areas fit's and cross-sections' lane widths)
-              "BNE_ROADSYS", "BNE_ROADSYS_AREAS", "BNE_ROADSYS_XSEC")
+              "BNE_ROADSYS", "BNE_ROADSYS_AREAS", "BNE_ROADSYS_XSEC",
+              # (the mapped driving features, drivefeat.py: profiles, bulbs, the drive data in the plans' versions)
+              "BNE_CALMING", "BNE_ROAD_ENDS", "BNE_NODE_MARKINGS")
 # Experimental switches the planning does not read that are still NOT on the list, and why (each keeps its keys)
 NOT_LISTED = {
     "BNE_FOOT_CLEAR": "railway tiles only (railways.FOOT_CLEAR: a footbridge that cannot clear drops its walls over the "
@@ -175,6 +177,8 @@ NOT_LISTED = {
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
                      "read; its gated code also stores into its callers' objects (buildings.tile_buildings)",
+    "BNE_3DMR_LOD": "no build switch at all (revisit.NOT_SWITCHES): the 3dmr models of the road tiles only, in those "
+                    "tiles' own keys (threedmr.lod_cache_parts)",
     "BNE_STALE_REVISIT": "no build switch at all (revisit.NOT_SWITCHES)",
     "BNE_WINTER": "no build switch at all (revisit.NOT_SWITCHES): a live snowstate message only (snow.py); the snow "
                   "on the ground photos is keyed by its specs in the items it changes (snowcover.key_parts: far "
