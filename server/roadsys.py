@@ -2912,6 +2912,12 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         more = [layers[k] for k in keys if layers.get(k) is not None and id(layers[k]) not in have]
         if more:
             got = profiles(list(cells) + more)
+            if not own <= {feature(g[0]) for g in got}:     # (a second read short of the first: no decks from half of it)
+                import revisit
+                revisit.fault()
+                with _memo_lock:
+                    DECK_STATS["short"] += 1
+                return None
     lines = [(feature(fid), np.ascontiguousarray(np.c_[xy[:, :2], z], np.float64)) for fid, _sp, xy, z in got]
     skew_inputs = [] if raw_out is not None else None
     skews = []         # (the skewed ends the build matched: the ground roads' ends are cut along them too)

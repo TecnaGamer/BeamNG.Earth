@@ -259,6 +259,17 @@ class DeckHideTest(unittest.TestCase):
         self.assertEqual(depths, {1.25}, "the next cell's deeper bridge does not stand in for a face of this tile")
         # (no bridge of its own: nothing read, as before)
         self.assertNotIn("lines", run(self.box, [empty]))
+        # (the second read, with the next cell, comes back without the tile's own bridge: today's decks, asked again later)
+        whole = parts
+
+        def parts(cells, pbox, **kw):
+            got = whole(cells, pbox, **kw)
+            return got if beyond not in cells else [g for g in got if g[0] != "m|0"]
+        with revisit.scope() as reads:
+            short = run(self.box, [own, empty, None])
+        self.assertIsNone(short["got"])
+        self.assertNotIn("lines", short)
+        self.assertFalse(reads.inputs_complete)
 
     def _skew_build(self, short):
         """build_tile with skews ENABLED (Preview's): the kernel's skew_query reads the cells round the tile through

@@ -284,19 +284,32 @@ fn node_goes_on(net: &Net, lay: &part::Layout, cl: usize, node: usize) -> bool {
 /// m the ground past a bridge that ends inside the junction's mouth may lie off it.
 const FLUSH_M: f64 = 0.15;
 /// The steepest a bridge that stays up may come down at its other end (a street's own limit), and how long a bridge is
-/// asked at most, m: a longer one has the length, and its end may be past the deck lines this tile is given.
+/// asked at most, m: a longer one has the length, and its end may be past the deck lines this tile is given. Not a length
+/// at which bridges are cut (roads.SKEW_MAX_M 30, levelrules PAST_MAX_M 40): many would be just that long give or take a
+/// rounding, which each tile's own frame does another way.
 const DOWN_GRADE: f64 = 0.10;
-const DOWN_SPAN_M: f64 = 40.0;
+const DOWN_SPAN_M: f64 = 42.0;
 /// m the bridges' own heights may differ at the node: more, and they meet on the ground, as at any end.
 const LEVEL_M: f64 = 0.1;
 /// Cosines of 50 and 150 degrees: two bridges drawn to the node that far apart have a corner between them which a turning
 /// car crosses, and which is the ground's: it would be a hole under decks that stay up.
 const CORNER_COS: (f64, f64) = (0.6427876096865394, -0.8660254037844387);
 
+/// m a map feature's bridges may be longer in all than the one at a node before it has another one
+const OTHER_M: f64 = 0.5;
+
+/// m of bridge on a map feature in all, its lane sections together
+fn feature_struct_m(net: &Net, f: &str) -> f64 {
+    net.segs.iter().filter(|s| !s.bridge.is_empty() && crate::square::feature_of(&s.fid) == f)
+        .map(|s| s.pts.windows(2).map(|w| norm(sub(w[1], w[0]))).sum::<f64>() * s.bridge.iter().map(|b| (b.1.min(1.0) - b.0.max(0.0)).max(0.0)).sum::<f64>()).sum()
+}
+
 /// May the bridges of node, which goes on (node_goes_on), stay up at it? Level with each other and with no such corner
 /// between them, and with the ground past their other ends where it must be: (point, height, m it may lie off that). One
 /// that ends inside the junction's mouth has no rows here: the server draws its own deck line (roadsys.py, a feature not
-/// covered), which nothing brings down, so the ground must meet it as it is. Any other comes down there over half its
+/// covered), which nothing brings down, so the ground must meet it as it is; and not where its feature has any other
+/// bridge: the server hides all of a feature's own deck once one of its bridges is drawn from here, and nobody would
+/// draw this one. Any other comes down there over half its
 /// length at most (a link of 7 m to streets on the ground).
 /// z_of: a stroke's own deck line at a station, the same read from any tile.
 fn may_stay(net: &Net, lay: &part::Layout, z_of: &dyn Fn(usize, f64, &net::Sup) -> Option<f64>, cl: usize, node: usize) -> Option<Vec<(P2, f64, f64)>> {
@@ -322,6 +335,7 @@ fn may_stay(net: &Net, lay: &part::Layout, z_of: &dyn Fn(usize, f64, &net::Sup) 
         let z = z_of(a.stroke, far, u)?;
         // (a quintic curve's steepest)
         if drawn { out.push((past, z, DOWN_GRADE * 0.5 * span / 1.875)); continue; }
+        if feature_struct_m(net, &feature_at(net, a.stroke, inner_s(at, u))) > span + OTHER_M { return None; }
         for o in [0.0, 1.5, -1.5] { out.push((add(past, [-t[1] * o, t[0] * o]), z, FLUSH_M)); }
     }
     let corner = (0..ways.len()).any(|i| (0..i).any(|k| { let c = dot(ways[i], ways[k]); c < CORNER_COS.0 && c > CORNER_COS.1 }));
@@ -1522,14 +1536,14 @@ mod tests {
 
     /// Four roads meet at one node, all of them bridges there: two long ones from the west, two that are on the ground again
     /// after 8 and 5.5 m, inside the junction's mouth. So it counts as the ground's.
-    struct Meet { at: f64, past: f64, dz: f64, built: bool, short: f64, west: f64, apart: f64, far: f64, link: f64, more: Vec<Seg>, q: [P2; 4], back: bool }
+    struct Meet { at: f64, past: f64, dz: f64, built: bool, short: f64, west: f64, apart: f64, far: f64, link: f64, more: Vec<Seg>, q: [P2; 4], back: bool, c: &'static str, again: Option<(f64, f64)> }
 
     fn meet(f: &dyn Fn(&mut Meet)) -> Vec<(String, [f64; 3])> {
         // (west, apart: m of the first one, degrees between the two long ones; far: the ground past its other end;
         // link: that past a link's other end;
         // at: the ground round the node , under the ends of all four; past: that at the other ends; dz: the eastern decks over the western; short: m the
-        // map ends the bridges short of the node)
-        let mut m = Meet { at: 15.5, past: 16.0, dz: 0.0, built: true, short: 0.0, west: 60.0, apart: 45.0, far: 16.0, link: 16.0, more: Vec::new(), q: Q, back: false };
+        // map ends the bridges short of the node; c: that road's id, again: where on it there is a second bridge)
+        let mut m = Meet { at: 15.5, past: 16.0, dz: 0.0, built: true, short: 0.0, west: 60.0, apart: 45.0, far: 16.0, link: 16.0, more: Vec::new(), q: Q, back: false, c: "c", again: None };
         f(&mut m);
         let east = 16.0 + m.dz;
         let turn = m.apart.to_radians();
@@ -1541,12 +1555,15 @@ mod tests {
             seg("c", &[[0.0, 0.0], [96.0, 28.0]], &[("n2", 0)], Some((m.short / 100.0, 0.08))),
             seg("d", &[[0.0, 0.0], [60.0, -80.0]], &[("n2", 0)], Some((m.short / 100.0, 0.055))),
         ];
+        segs[3].fid = m.c.into();
+        segs[3].bridge.extend(m.again);
         segs.append(&mut m.more);
         let mut ls = vec![DeckLine { feat: "b".into(), p: vec![[-m.west, 0.0, 16.0], [0.0, 0.0, 16.0]] },
                           DeckLine { feat: "w".into(), p: vec![[w[0], w[1], 16.0], [0.0, 0.0, 16.0]] },
                           DeckLine { feat: "c".into(), p: vec![[0.0, 0.0, east], [9.6, 2.8, east]] },
                           DeckLine { feat: "d".into(), p: vec![[0.0, 0.0, east], [6.0, -8.0, east]] },
                           DeckLine { feat: "t".into(), p: if m.link < 16.0 { vec![[0.0, 0.0, 16.0], [-5.0, 20.0, 16.0]] } else { vec![[0.0, 0.0, 16.0], [0.0, 9.0, 16.0]] } }];
+        if m.again.is_some() || m.c != "c" { ls.push(DeckLine { feat: "c".into(), p: vec![[48.0, 14.0, 16.0], [57.6, 16.8, 16.0]] }); }
         if !m.built { ls.retain(|l| l.feat != "c"); }
         if m.back { segs.reverse(); ls.reverse(); }
         let (at, past, far, x, link) = (m.at, m.past, m.far, 1.0 - m.west, m.link);
@@ -1594,6 +1611,7 @@ mod tests {
         // (w, the lowest over the ground past its end: up at the node, or brought down there, or given over to the ground before it)
         let stays = |v: &[(String, [f64; 3])]| { let (lo, _, n) = round(v, "w"); n > 0 && lo > 15.95 };
         assert!(stays(&meet(&|_| ())));
+        assert!(stays(&meet(&|m| m.c = "c~lanes0-960")));
         let cases: Vec<(&str, Vec<(String, [f64; 3])>)> = vec![
             ("a street on the ground", meet(&|m| m.more = vec![t(&[[0.0, 0.0], [0.0, 100.0]], &[("n2", 0)], None, "t")])),
             ("one that is a bridge for 2 m", meet(&|m| { m.past = 15.6; m.more = vec![t(&[[0.0, 0.0], [0.0, 100.0]], &[("n2", 0)], Some((0.0, 0.02)), "t")]; })),
@@ -1610,9 +1628,19 @@ mod tests {
                 t(&[[-5.0, 20.0], [-80.0, 90.0]], &[("m", 0)], None, "t1"), t(&[[-5.0, 20.0], [60.0, 90.0]], &[("m", 0)], None, "t2")]; })),
             ("decks 0.2 m apart", meet(&|m| m.dz = 0.2)),
             ("a corner between the long ones", meet(&|m| m.apart = 90.0)),
+            ("the next road has another bridge farther on", meet(&|m| m.again = Some((0.5, 0.6)))),
+            ("another lane section of the next road has one", meet(&|m| { m.c = "c~lanes0-960"; m.more = vec![
+                t(&[[96.0, 28.0], [192.0, 56.0]], &[], Some((0.5, 0.6)), "c~lanes960-1920")]; })),
             ("the next one not built", meet(&|m| m.built = false)),
         ];
         for (what, v) in &cases { assert!(!stays(v), "{what}: {:?}", round(v, "w")); }
+    }
+
+    /// A bridge cut at 40 m, as the map reader cuts many, is as long in every tile, whatever its frame makes of the last digit.
+    #[test]
+    fn a_bridge_just_as_long_as_they_are_cut_is_one_case() {
+        let low = |by: f64| round(&meet(&|m| { m.west = 40.0 + by; m.far = 14.5; }), "w").0.min(99.0);
+        assert!(absf(low(-1e-7) - low(1e-7)) < 0.001, "{} {}", low(-1e-7), low(1e-7));
     }
 
     /// The same at a tile's border at the node and beside it, from both sides of it.
