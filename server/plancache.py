@@ -11,7 +11,8 @@ writes it here; the others read it, or wait while one is planning it (a lock fil
 The files: <cache>/plans/<run>/<signature>/<z>_<x>_<y>.npz, the arrays as npz (no pickle) and the
 rest as JSON (Spec as its fields). One server run's own (RUN_ENV, set by earthd before its workers start): a plan made
 while some elevation was missing stays out of the next run. A stale lock (xproc.STALE_S: a process that died planning)
-is taken over; a wait longer than WAIT_S plans the cell here as before; a process waits only for a planner at least as
+is taken over; a planner at work is waited for longer than WAIT_S, one that hangs is replaced by one of its waiters
+(LIVE_WAIT_S, LIVE_BUSY_S; a thread holding a claim of its own plans the cell here past WAIT_S); a process waits only for a planner at least as
 favoured as itself (xproc.once). Old runs' folders go at server start (prune).
 """
 import logging
@@ -35,6 +36,10 @@ LIVE_WAIT_S = 240.0         # s: past WAIT_S a holder still at work is waited fo
                             # (xproc.once live_s): central London's cells took 2-4 minutes on a busy PC's four server
                             # threads, and each process that stopped waiting at WAIT_S planned them again beside their
                             # planner, slower still for all (a road tile past 300 s, its road processes restarted, 2026-11-13)
+LIVE_BUSY_S = 480.0         # s: past LIVE_WAIT_S a planner whose process uses CPU is waited for this long; then, or when it
+                            # uses none, ONE waiter takes its claim over and the others wait for that one (xproc._Long)
+LIVE_MAX_S = 720.0          # s all of a cell's waits take at most, whoever plans it: then planned here without the claim
+                            # (before the road pool gives up its job: pools.HUNG_CEILING_X times ROAD_TILE_TIMEOUT_S)
 LONG_WAIT_S = 20.0          # s: a wait for another process's plans this long is logged (claim)
 KEEP_S = 6 * 3600.0         # run folders untouched this long are removed (prune)
 VERSIONS_RECHECK_S = 2.0    # s between reads of the map data's versions for the revisit keys (PlanCache.persist)
@@ -770,7 +775,8 @@ class PlanCache:
             h = xproc._holder(self._path(key) + ".lock")
             holder.append(h[2] if h else None)
         got, mine = xproc.once(self._path(key) + ".lock", lambda: self.load(key), WAIT_S, on_wait=waiting,
-                               live_s=LIVE_WAIT_S, live_note=f"cell {key}'s plans", trace="plan")
+                               live_s=LIVE_WAIT_S, live_note=f"cell {key}'s plans", trace="plan",
+                               one_s=(LIVE_BUSY_S, LIVE_MAX_S))
         if got is None:                     # (planned here: with the versions now, store's check)
             self._note_planning(key)
         waited = time.monotonic() - t0
@@ -779,7 +785,7 @@ class PlanCache:
                 self.stats["wait_s"] += waited
         if waited > LONG_WAIT_S:            # (a road tile "may be stuck": whose plan it waited for)
             log.warning("cell %s's plans: waited %.0f s for process %s making them (%s)", key, waited,
-                        holder[0] if holder else "?", "they came" if got is not None else "made here after all")
+                        holder[0] if holder else "?", "they came" if got is not None else "taken over, made here" if mine else "made here after all")
         return got, mine
 
     def release(self, key):

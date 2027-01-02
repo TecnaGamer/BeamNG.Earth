@@ -1,0 +1,283 @@
+"""A cell's plans waited for by several processes at once (plancache.claim, xproc._Long): a planner at work is waited
+for, one that died, hangs or takes too long is replaced by exactly one of its waiters, and no wait is endless. With real
+processes and short limits."""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import plancache  # noqa: E402
+import xproc  # noqa: E402
+
+A, B = (14, 4000, 6000), (14, 4001, 6000)
+# (WAIT_S and the rest in the real ones' order; the fresh limit well over a loaded machine's hiccups)
+LIMITS = {"plancache": {"WAIT_S": 0.5, "LIVE_WAIT_S": 4.0, "LIVE_BUSY_S": 60.0, "LIVE_MAX_S": 90.0},
+          "xproc": {"HEARTBEAT_S": 0.1, "LIVE_FRESH_S": 3.0, "BUSY_WINDOW_S": 1.5, "BUSY_SAMPLE_S": 0.2,
+                    "ALIVE_RECHECK_S": 0.2}}
+
+# One server process: claims its cells (each on its own thread when there are two: the second while the first is held),
+# notes what came of it, and plans as told: "spin" (uses CPU) or "hang" (none) until the file finish-NAME
+# is there.
+CHILD = r"""
+import json, os, sys, threading, time
+a = json.loads(sys.argv[1])
+sys.path.insert(0, a["server"])
+import plancache, xproc
+for mod, vals in a["limits"].items():
+    for k, v in vals.items():
+        setattr(sys.modules[mod], k, v)
+at = lambda name: os.path.join(a["dir"], name)
+def note(*what):
+    with open(at("log"), "a", encoding="utf-8") as f:
+        f.write(json.dumps([os.getpid(), time.time(), *what]) + "\n")
+def until(name, spin=False):
+    end = time.monotonic() + 100
+    while not os.path.exists(at(name)) and time.monotonic() < end:
+        if not spin:
+            time.sleep(0.02)
+c = plancache.PlanCache(a["dir"], "s")
+def cell(key, how, inner=None):
+    got, mine = c.claim(key)
+    note("read" if got is not None else "mine" if mine else "beside", key)
+    if got is not None:
+        return
+    if inner is not None:                   # (its other thread waits for the other process's cell)
+        until("both")
+        t = threading.Thread(target=cell, args=(inner, "quick"))
+        t.start(); t.join()
+    if how != "quick":
+        until("finish-" + a["name"], how == "spin")
+    c.store(key, [], [], [], [])
+    if mine:
+        c.release(key)
+    note("stored", key)
+if a.get("burn"):
+    threading.Thread(target=until, args=("never", True), daemon=True).start()
+print(os.getpid(), flush=True)
+until("go-" + a["name"])
+cell(tuple(a["key"]), a["how"], tuple(a["inner"]) if a.get("inner") else None)
+note("end", a["key"])
+"""
+
+
+class TakeOverTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        run = mock.patch.dict(os.environ, {plancache.RUN_ENV: "t"})     # (the children's run folder, here too)
+        run.start()
+        self.addCleanup(run.stop)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.ps = []
+        self.addCleanup(self._end)
+
+    def _end(self):
+        for p in self.ps:
+            if p.poll() is None:
+                p.kill()
+            p.wait(30)
+            p.stdout.close()
+
+    def start(self, name, how="quick", key=A, limits=None, **kw):
+        lim = {m: dict(v, **(limits or {}).get(m, {})) for m, v in LIMITS.items()}
+        env = dict(os.environ, **{plancache.RUN_ENV: "t", xproc.WAIT_ENV: os.path.join(self.dir, "waits")})
+        arg = json.dumps(dict(kw, server=os.path.dirname(xproc.__file__), dir=self.dir, name=name, how=how, key=key,
+                              limits=lim))
+        p = subprocess.Popen([sys.executable, "-B", "-c", CHILD, arg], stdout=subprocess.PIPE, text=True, env=env)
+        self.ps.append(p)
+        p.told = int(p.stdout.readline())       # (ready; its own pid: a venv's python.exe on Windows is a launcher)
+        return p
+
+    def touch(self, name):
+        open(os.path.join(self.dir, name), "w").close()
+
+    def log(self, *what):
+        try:
+            with open(os.path.join(self.dir, "log"), encoding="utf-8") as f:
+                rows = [json.loads(ln) for ln in f.read().split("\n")[:-1]]
+        except FileNotFoundError:
+            return []
+        return [r for r in rows if not what or r[2] in what]
+
+    def until(self, ok, s=60.0):
+        end = time.monotonic() + s
+        while not ok():
+            self.assertLess(time.monotonic(), end, self.log())
+            time.sleep(0.02)
+
+    def crowd(self, how, n=4, limits=None, waiter="quick"):
+        """A maker of cell A (how) that has its claim, and n waiters started behind it."""
+        m = self.start("maker", how, limits=limits)
+        ws = [self.start(f"w{i}", waiter, limits=limits) for i in range(n)]
+        self.touch("go-maker")
+        self.until(lambda: self.log("mine"))
+        for i in range(n):
+            self.touch(f"go-w{i}")
+        return m, ws
+
+    def ended(self, ps, s=60.0):
+        for p in ps:
+            p.wait(s)
+        pids = {p.told for p in ps}
+        return [r for r in self.log("read", "mine", "beside") if r[0] in pids]
+
+    def lock(self):
+        return plancache.PlanCache(self.dir, "s")._path(A) + ".lock"
+
+    def test_a_slow_planner_at_work_is_waited_for(self):
+        m, ws = self.crowd("spin")
+        time.sleep(2 * LIMITS["plancache"]["LIVE_WAIT_S"])
+        self.assertEqual([r[0] for r in self.log("mine", "beside")], [m.told], "one maker, past LIVE_WAIT_S")
+        self.touch("finish-maker")
+        self.assertEqual([r[2] for r in self.ended(ws)], ["read"] * 4)
+
+    def test_a_killed_planner_is_replaced_by_one(self):
+        m, ws = self.crowd("spin")
+        time.sleep(1.0)
+        os.kill(m.told, signal.SIGTERM)         # (Windows: TerminateProcess)
+        m.wait(30)
+        self.assertEqual(sorted(r[2] for r in self.ended(ws)), ["mine"] + ["read"] * 3)
+
+    def test_a_hung_planner_is_replaced_by_one(self):
+        """Its heartbeat goes on (its own thread's), its process uses no CPU. The new planner is at work when the old
+        one comes back after all: the release of that one leaves the new one's claim."""
+        m, ws = self.crowd("hang", waiter="spin")
+        self.until(lambda: len(self.log("mine", "beside")) > 1)
+        time.sleep(1.0)
+        self.assertEqual(len(self.log("mine", "beside")), 2, "one waiter alone")
+        new = self.log("mine")[1][0]
+        self.assertEqual(xproc._holder(self.lock())[2], new)
+        self.touch("finish-maker")
+        m.wait(60)
+        self.assertEqual(xproc._holder(self.lock())[2], new, "not removed by the old one's release")
+        for i in range(4):
+            self.touch(f"finish-w{i}")
+        self.assertEqual(sorted(r[2] for r in self.ended(ws)), ["mine"] + ["read"] * 3)
+        self.assertFalse(os.path.exists(self.lock()))
+
+    @unittest.skipIf(os.name == "nt", "no SIGSTOP")
+    def test_a_stopped_planner_is_replaced_by_one(self):
+        """Its process alive, its lock no longer kept fresh: each waiter planned beside it."""
+        m, ws = self.crowd("spin")
+        os.kill(m.told, signal.SIGSTOP)
+        try:
+            self.assertEqual(sorted(r[2] for r in self.ended(ws)), ["mine"] + ["read"] * 3)
+        finally:
+            os.kill(m.told, signal.SIGKILL)
+
+    def test_a_planner_too_long_at_it_is_replaced_by_one(self):
+        """Busy without end (or hung in a process busy with other things): LIVE_BUSY_S."""
+        m, ws = self.crowd("spin", limits={"plancache": {"LIVE_BUSY_S": 7.0}})
+        self.assertEqual(sorted(r[2] for r in self.ended(ws)), ["mine"] + ["read"] * 3)
+
+    def test_no_wait_goes_past_the_last_limit(self):
+        """Every planner hangs, the new ones too: LIVE_MAX_S ends it."""
+        t0 = time.monotonic()
+        m, ws = self.crowd("hang", n=3, limits={"plancache": {"LIVE_MAX_S": 6.0}}, waiter="hang")
+        self.until(lambda: len(self.log("mine", "beside")) == 4)
+        self.assertLess(time.monotonic() - t0, 40.0)
+        self.assertEqual(sorted(r[2] for r in self.log("mine", "beside")), ["beside", "beside", "mine", "mine"])
+
+    def test_two_cells_waited_for_crosswise(self):
+        """Each process plans one cell while a thread of it waits for the other's: both busy with other work, so CPU
+        says nothing. Ended at LIVE_WAIT_S, long before LIVE_BUSY_S."""
+        ps = [self.start("p", key=A, inner=B, burn=True), self.start("q", key=B, inner=A, burn=True)]
+        self.touch("go-p")
+        self.touch("go-q")
+        self.until(lambda: len(self.log("mine")) == 2)
+        t0 = time.monotonic()
+        self.touch("both")
+        self.until(lambda: len(self.log("end")) == 2, 40.0)
+        self.assertLess(time.monotonic() - t0, 30.0)
+        self.assertNotIn("beside", [r[2] for r in self.log()])
+        self.assertEqual(len(ps), 2)
+
+
+class StepTest(unittest.TestCase):
+    """xproc._Long's decisions, without waiting."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.lock = os.path.join(d, "x.lock")
+        open(self.lock, "w").close()
+        getattr(xproc._MINE, "held", set()).clear()
+        self.long = xproc._Long(0.0, 240.0, 480.0, 720.0)
+        self.long.holder("t", (1, 0, 77))
+        self.cpu = 0.0
+        import pools
+        for p in (mock.patch.object(pools, "process_cpu_s", lambda pid: self.cpu),
+                  mock.patch.object(xproc, "_waits_for", lambda a, b: False)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_to(self, end, use=0.0, start=91.0):
+        """The first step that is not "wait" as (s, step), looked at every second; use: CPU s a second."""
+        t = start
+        while t <= end:
+            self.cpu += use
+            with mock.patch.object(xproc.time, "monotonic", lambda: t):
+                got = self.long.step(self.lock, 77)
+            if got != "wait":
+                return t, got
+            t += 1.0
+        return None
+
+    def test_limits(self):
+        self.assertEqual(self.run_to(900, 0.0), (241.0, "over"))
+
+    def test_busy(self):
+        self.assertEqual(self.run_to(900, 0.2), (481.0, "over"))
+
+    def test_hangs_later(self):
+        self.assertIsNone(self.run_to(300, 0.2))
+        t, got = self.run_to(900, 0.0, 301.0)
+        self.assertEqual(got, "over")
+        self.assertLess(t, 365.0)
+
+    def test_cpu_not_known(self):
+        import pools
+        with mock.patch.object(pools, "process_cpu_s", lambda pid: None):
+            self.assertEqual(self.run_to(900), (241.0, "over"))
+
+    def test_clock_set_back_or_forward(self):
+        """Back: the lock's time lies in the future, always fresh; a hung holder is seen by its CPU. Forward: every
+        lock looks old until its next touch: one waiter takes over (take does at once past STALE_S)."""
+        t = time.time() + 86400
+        os.utime(self.lock, (t, t))
+        self.assertEqual(self.run_to(900, 0.0), (241.0, "over"))
+        t = time.time() - 86400
+        os.utime(self.lock, (t, t))
+        self.assertEqual(self.run_to(900, 0.0), (91.0, "over"))
+
+    def test_a_new_holder_has_its_own_time_within_the_last_limit(self):
+        with mock.patch.object(xproc.time, "monotonic", lambda: 241.0):
+            self.long.holder("new", (1, 0, 77))
+        self.assertEqual(self.run_to(900, 0.2, 242.0), (721.0, "own"))
+
+    def test_a_suspended_pc(self):
+        """Windows' monotonic clock goes on meanwhile: that time is not the holder's."""
+        self.assertIsNone(self.run_to(100, 0.2))
+        self.long.slept(3600.0)
+        self.assertEqual(self.run_to(9999, 0.2, 3701.0), (4081.0, "over"))
+
+    def test_a_thread_with_a_claim_of_its_own_waits_no_longer(self):
+        with mock.patch.object(xproc, "holds_none", lambda: False):
+            self.assertEqual(self.run_to(900, 0.2), (91.0, "own"))
+
+    def test_the_last_limit_is_before_the_road_pools(self):
+        import earthd
+        import pools
+        self.assertLess(plancache.LIVE_WAIT_S, plancache.LIVE_BUSY_S)
+        self.assertLess(plancache.LIVE_BUSY_S, plancache.LIVE_MAX_S)
+        self.assertLess(plancache.LIVE_MAX_S, pools.HUNG_CEILING_X * earthd.ROAD_TILE_TIMEOUT_S)
+
+
+if __name__ == "__main__":
+    unittest.main()
