@@ -20,6 +20,7 @@ base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value) writes that cache file for
 mips, as the game's own: DXGI 99, bc7.py), after the photo itself exists. Returns its path.
 """
 from collections import OrderedDict
+from contextlib import contextmanager
 import hashlib
 import os
 import stat
@@ -129,8 +130,7 @@ def _bc7_bytes(px):
 
 
 def keep_side(blobs, path, px, cache_dir):
-    """Keep a reusable DDS on the same volume. Never link the source JPEG:
-    a later cache hit must not make a displayed photo newer than its DDS."""
+    """Keep a reusable DDS on the same volume."""
     import revisit
     if px not in (1024, 2048) or not staging.staging_dir(path):
         return False
@@ -151,7 +151,50 @@ def keep_side(blobs, path, px, cache_dir):
     return True
 
 
-def restore_side(side, digest, path, photo, px):
+def keep_photo(blobs, path):
+    """Only paired adaptive JPEGs can share a game inode. Revisit never touches .photo."""
+    import revisit
+    if staging.REUSE and staging.staging_dir(path):
+        blobs["photo.sha256"] = hashlib.sha256(blobs["photo"]).digest()
+        blobs["photo"] = revisit.Side(path)
+
+
+@contextmanager
+def restore_photo(blob, digest, path):
+    """Decode and verify the same inode we publish. Older records stay private."""
+    import revisit
+    tmp = None
+    try:
+        if (digest is not None and staging.ADAPTIVE and staging.REUSE
+                and isinstance(blob, revisit.Side) and staging.staging_dir(path)):
+            # Never leave a cache link at a reusable writer's path after a crash.
+            candidate = os.path.join(os.path.dirname(staging.tmp_for(path)), "photo_" + uuid.uuid4().hex + ".tmp")
+            try:
+                os.link(blob.path, candidate, follow_symlinks=False)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                tmp = candidate
+                if not stat.S_ISREG(os.lstat(tmp).st_mode):
+                    raise ValueError("invalid terrain photo")
+                blob = revisit.Side(tmp)
+        data = blob.read() if isinstance(blob, revisit.Side) else blob
+        if digest is not None and hashlib.sha256(data).digest() != digest:
+            raise ValueError("changed terrain photo")
+        yield data
+        if tmp is None:
+            revisit.place(data, path)
+        else:
+            staging.replace(tmp, path)
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+
+
+def restore_side(side, digest, path, photo, px, photo_data):
     """Check the staged inode, including on copy fallback. The engine may
     have replaced or modified a linked file since the previous visit."""
     import shutil
@@ -175,12 +218,14 @@ def restore_side(side, digest, path, photo, px):
             if (os.fstat(f.fileno()).st_size != _bc7_bytes(px)
                     or hashlib.file_digest(f, "sha256").digest() != digest):
                 raise ValueError("changed terrain DDS")
-        # The photo was just published. Only the pack's timestamp can move.
         os.utime(tmp, None)
-        if os.stat(tmp).st_mtime_ns <= os.stat(photo).st_mtime_ns:
-            # Coarse file times. Move only this session's private photo back.
-            st = os.stat(photo)
-            os.utime(photo, ns=(st.st_atime_ns, os.stat(tmp).st_mtime_ns - 2_000_000_000))
+        packed = os.stat(tmp).st_mtime_ns
+        if packed <= os.stat(photo).st_mtime_ns:
+            # Coarse clocks or a future source. Backdate a private copy only.
+            with staging.staged_write(photo) as private:
+                with open(private, "xb") as f:
+                    f.write(photo_data)
+                os.utime(private, ns=(packed, packed - 2_000_000_000))
 
 
 def keep_pack(blobs, data, px):

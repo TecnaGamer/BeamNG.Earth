@@ -6760,20 +6760,18 @@ class Server:
                 return None
             name = self.base_name((anchor.id, cx, cy), rev)
             path = os.path.join(self.out_dir, name)
-            ph = blobs["photo"]
-            data = ph.read() if isinstance(ph, revisitmod.Side) else ph
-            with Image.open(io.BytesIO(data)) as im:
-                rgb = np.asarray(im.convert("RGB"), np.uint8)
-            if rgb.shape[:2] != (self.base_px, self.base_px):
-                return None
-            revisitmod.place(data, path)            # (a copy: a link's time would move at the next load, _base_keep)
+            with terraincache.restore_photo(blobs["photo"], blobs.get("photo.sha256"), path) as data:
+                with Image.open(io.BytesIO(data)) as im:
+                    rgb = np.asarray(im if im.mode == "RGB" else im.convert("RGB"), np.uint8)
+                if rgb.shape[:2] != (self.base_px, self.base_px):
+                    raise ValueError("wrong terrain photo dimensions")
             canopy = CanopyLater.of(rgb, blobs)
             if "base.dds" in blobs:         # (after the photo: the cache entry must be the newer file; its own copy)
                 b = blobs["base.dds"]
                 os.makedirs(terraincache.cache_dir(self.user_dir), exist_ok=True)
                 Server._record_pack(self, name)
                 if "dds.sha256" in blobs and isinstance(b, revisitmod.Side):
-                    terraincache.restore_side(b, blobs["dds.sha256"], self._base_pack_path(name), path, self.base_px)
+                    terraincache.restore_side(b, blobs["dds.sha256"], self._base_pack_path(name), path, self.base_px, data)
                 else:
                     revisitmod.place(b.read() if isinstance(b, revisitmod.Side) else b, self._base_pack_path(name))
         except Exception as e:          # (painted again rather than no photo)
@@ -6817,7 +6815,7 @@ class Server:
             n = rgb.shape[0] * rgb.shape[1]
             diff = np.unpackbits(np.frombuffer(zlib.decompress(m), np.uint8))[:n]
             with Image.open(io.BytesIO(j)) as im:
-                c = np.asarray(im.convert("RGB"), np.uint8)
+                c = np.asarray(im if im.mode == "RGB" else im.convert("RGB"), np.uint8)
             if c.shape != rgb.shape or diff.size != n:
                 return None
             return np.where(diff.reshape(rgb.shape[:2])[..., None].astype(bool), c, rgb)
@@ -6834,17 +6832,18 @@ class Server:
         size = self.layout.block * heightmap.SQUARE
         if not self._photo_data_cached(anchor, cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M, size):
             return
-        # Keep the photo private. Cache hits touch side files, and a newer
+        # Only the packed texture can safely get a newer timestamp. A touched
         # source photo would trigger a main-thread repack (7.9 s, 2026-12-15).
-        # Only the already packed texture can safely get a newer timestamp.
         blobs = {}
         try:
             with open(os.path.join(self.out_dir, name), "rb") as f:
                 blobs["photo"] = f.read()
             if not terraincache.NO_PACK:
                 pack = self._base_pack_path(name)
-                if not (staging.ADAPTIVE and rgb is not None and terraincache.PHOTO_EXT == ".jpg"
+                if (staging.ADAPTIVE and rgb is not None and terraincache.PHOTO_EXT == ".jpg"
                         and terraincache.keep_side(blobs, pack, self.base_px, self.cache_dir)):
+                    terraincache.keep_photo(blobs, os.path.join(self.out_dir, name))
+                else:
                     with open(pack, "rb") as f:
                         terraincache.keep_pack(blobs, f.read(), self.base_px)
         except OSError:             # (gone with its block meanwhile, or held by another program: not kept)

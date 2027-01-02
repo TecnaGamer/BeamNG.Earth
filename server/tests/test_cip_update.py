@@ -141,6 +141,25 @@ class UpdateTest(unittest.TestCase):
         update.apply(current, delta, self.out, stats["sha256"])
         self.check(target)
 
+    def test_publish_from_compact_and_to_compact(self):
+        update.apply(self.a, self.delta, self.out, self.info["sha256"], compact=True)
+        self.assertTrue((self.out / "bake" / "cip-elevation.cipe.base").exists())
+        third = self.root / "third"
+        region(third, 2)
+        for i, (old, new) in enumerate(((self.b, third), (self.a, self.b))):
+            full = self.root / f"full{i}"
+            compact = self.root / f"compact{i}"
+            expected = update.build(old, new, full)
+            actual = update.build(self.out if old == self.b else old, self.out if new == self.b else new, compact)
+            self.assertEqual(actual, expected)
+            self.assertEqual(compact.read_bytes(), full.read_bytes())
+        base = self.out / "bake" / "cip-elevation.cipe.base"
+        data = base.read_bytes()
+        base.write_bytes(data.replace(b"a" * 297, b"x" * 297))
+        with self.assertRaisesRegex(ValueError, "wrong pack"):
+            update.build(self.out, third, self.root / "bad")
+        self.assertFalse((self.root / "bad").exists())
+
     def test_no_hard_links_or_low_reuse(self):
         with patch.object(update.os, "link", side_effect=OSError("cross-device")):
             update.apply(self.a, self.delta, self.out, self.info["sha256"], compact=True)

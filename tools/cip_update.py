@@ -113,9 +113,8 @@ def _base(root, raw, *, allow_overlay=False):
     manifest = _manifest(raw)
     for kind, name, _ in PACKS:
         if kind in manifest:
-            overlay = _verify(root / "bake" / name, manifest[kind], allow_overlay=allow_overlay)
-            if overlay:
-                manifest[kind]["overlay"] = overlay
+            # The physical layout comes from the verified file, never from a manifest field.
+            manifest[kind]["overlay"] = _verify(root / "bake" / name, manifest[kind], allow_overlay=allow_overlay)
     return manifest
 
 
@@ -124,36 +123,34 @@ def _encode(stream, src, prior, dst, info, prefix):
     # are record numbers in the authenticated base, never paths or byte ranges.
     lookup = {}
     if prior:
-        with src.open("rb") as f:
-            f.seek(prior["index_bytes"])
-            for number, entry in enumerate(prior["ranges"]):
-                data = _read(f, entry["length"])
-                lookup[hashlib.sha256(memoryview(data)[prefix:]).digest()] = number, data[:prefix]
+        records = _records(src, prior, prior.get("overlay"))
+        next(records)  # index
+        for number, data in enumerate(records):
+            lookup[hashlib.sha256(memoryview(data)[prefix:]).digest()] = number, data[:prefix]
     copied = count = changed_headers = 0
-    with dst.open("rb") as f:
-        stream.write(_read(f, info["index_bytes"]))
-        for entry in info["ranges"]:
-            data = _read(f, entry["length"])
-            match = lookup.get(hashlib.sha256(memoryview(data)[prefix:]).digest())
-            if match is None:
-                stream.write(b"L")
-                stream.write(data)
-                continue
-            number, head = match
-            fresh = head != data[:prefix]
-            stream.write((b"H" if fresh else b"C") + U32.pack(number))
-            if fresh:
-                stream.write(data[:prefix])
-                changed_headers += 1
-            copied += len(data) - (prefix if fresh else 0)
-            count += 1
+    records = _records(dst, info, info.get("overlay"))
+    stream.write(next(records))
+    for data in records:
+        match = lookup.get(hashlib.sha256(memoryview(data)[prefix:]).digest())
+        if match is None:
+            stream.write(b"L")
+            stream.write(data)
+            continue
+        number, head = match
+        fresh = head != data[:prefix]
+        stream.write((b"H" if fresh else b"C") + U32.pack(number))
+        if fresh:
+            stream.write(data[:prefix])
+            changed_headers += 1
+        copied += len(data) - (prefix if fresh else 0)
+        count += 1
     return dict(reused_records=count, fresh_headers=changed_headers, reused_bytes=copied)
 
 
 def build(old, new, update):
     """Create a version-pinned delta and return publication metadata."""
     before, after = _metadata(old), _metadata(new)
-    base, target = _base(old, before), _base(new, after)
+    base, target = _base(old, before, allow_overlay=True), _base(new, after, allow_overlay=True)
     if update.exists():
         raise FileExistsError(update)
     update.parent.mkdir(parents=True, exist_ok=True)

@@ -103,6 +103,15 @@ class ForecourtTest(unittest.TestCase):
         self.assertIsNone(revisit.load(self.out, "basephoto", "5" * 40))
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
+    def test_local_texture_rejects_changed_jpeg(self):
+        parts = self.photo()
+        parts["photo.sha256"] = hashlib.sha256(parts["photo"]).digest()
+        parts["photo"] += b"modified"
+        self.assertTrue(revisit.store(self.src, "basephoto", self.key, parts))
+        with self.assertRaisesRegex(ValueError, "changed base JPEG"):
+            prepare_cip_roads.local_photos(self.src, self.out)
+        self.assertFalse(revisit.has(self.out, "basephoto", self.key))
+
     def test_local_texture_rejects_changed_dds(self):
         parts = self.photo()
         parts["dds.sha256"] = bytes(32)

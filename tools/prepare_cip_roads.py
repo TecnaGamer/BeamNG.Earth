@@ -94,6 +94,10 @@ def local_photos(source, stage):
         if (extra is not None or not isinstance(photo, revisit.Side) or not isinstance(dds, revisit.Side)
                 or len(blobs.get("classes.v1", b"")) not in (1024 * 1024 // 4, 2048 * 2048 // 4)):
             continue
+        if "photo.sha256" in blobs:
+            with open(photo.path, "rb") as f:
+                if hashlib.file_digest(f, "sha256").digest() != blobs["photo.sha256"]:
+                    raise ValueError("changed base JPEG")
         with Image.open(photo.path, formats=("JPEG",)) as im:
             px = im.width
             if px not in (1024, 2048) or px != im.height:

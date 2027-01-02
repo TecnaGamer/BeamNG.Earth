@@ -2,10 +2,12 @@
 
 Use a private cache from a WorldLab control drive with normal revisit writes.
 Existing files are only read. The results cover the second, cached copy of
-the DDS and a separate synthetic block with a photo correction.
+the DDS, source photo publication or a synthetic block with a photo correction.
 """
 import argparse
 import contextlib
+import hashlib
+import io
 import json
 from pathlib import Path
 from statistics import median
@@ -93,7 +95,7 @@ def repeat_textures(root, sources, runs):
                     blobs = hit[0]
                     dst = str(folder / f"{i}.dds")
                     if adaptive:
-                        terraincache.restore_side(blobs["base.dds"], blobs["dds.sha256"], dst, photo, px)
+                        terraincache.restore_side(blobs["base.dds"], blobs["dds.sha256"], dst, str(photo), px, b"")
                     else:
                         revisit.place(terraincache.unpack_base(blobs["base.bc7x16"], px), dst)
 
@@ -109,15 +111,74 @@ def repeat_textures(root, sources, runs):
     return rows
 
 
+def repeat_photos(root, sources, runs):
+    """Replay publication and RGB decode on private copies of real cached JPEGs."""
+    from PIL import Image
+    origin = root / "cache"
+    origin.mkdir()
+    inputs = []
+    for i, data in enumerate(sources):
+        path = origin / f"{i}.photo"
+        path.write_bytes(data)
+        with Image.open(io.BytesIO(data), formats=("JPEG",)) as im:
+            if im.mode == "RGB":
+                np.testing.assert_array_equal(np.asarray(im), np.asarray(im.convert("RGB")))
+        inputs.append((revisit.Side(str(path)), hashlib.sha256(data).digest()))
+    rows = {"copy": [], "reuse": []}
+    for run in range(runs):
+        for kind in (list(rows) if run % 2 == 0 else list(reversed(rows))):
+            folder = session(root / f"{kind}-{run}")
+            folder.mkdir(parents=True)
+
+            def restore():
+                for i, (side, digest) in enumerate(inputs):
+                    dest = str(folder / f"{i}.jpg")
+                    with terraincache.restore_photo(side, digest if kind == "reuse" else None, dest) as data:
+                        with Image.open(io.BytesIO(data), formats=("JPEG",)) as im:
+                            direct = kind == "reuse" and im.mode == "RGB"
+                            np.asarray(im if direct else im.convert("RGB"), np.uint8)
+
+            stats = measure(restore)
+            stats["linked"] = 0
+            for i, expected in enumerate(sources):
+                path = folder / f"{i}.jpg"
+                if path.read_bytes() != expected:
+                    raise ValueError(f"restored photo {i} differs")
+                stats["linked"] += int(path.samefile(inputs[i][0].path))
+                path.unlink()
+            rows[kind].append(stats)
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cache", type=Path)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--limit", type=int, default=8)
-    parser.add_argument("--repeat", action="store_true", help="compare only compact and adaptive DDS restoration")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--photos", action="store_true", help="compare private and linked JPEG decode and publication")
+    mode.add_argument("--repeat", action="store_true", help="compare only compact and adaptive DDS restoration")
     args = parser.parse_args()
     if args.runs < 1 or args.limit < 1:
         parser.error("runs and limit must be positive")
+    if args.photos:
+        paths = sorted((args.cache / "revisit" / "basephoto").glob("*/*.photo"))
+        photos = []
+        for path in paths:
+            data = path.read_bytes()
+            if data.startswith(b"\xff\xd8"):
+                photos.append(data)
+            if len(photos) == args.limit:
+                break
+        if not photos:
+            parser.error("no source JPEGs under revisit/basephoto")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(terraincache.staging, "ADAPTIVE", True), \
+                mock.patch.object(terraincache.staging, "REUSE", True):
+            rows = repeat_photos(Path(tmp), photos, args.runs)
+        summary = {k: {n: round(median(row[n] for row in v), 3) for n in v[0]} for k, v in rows.items()}
+        print(json.dumps(dict(runs=args.runs, photos=len(photos), bytes=sum(map(len, photos)),
+                              verified=True, medians=summary), indent=2))
+        return
     sources = []
     sizes = {terraincache._bc7_bytes(px): px for px in (1024, 2048)}
     for p in sorted((args.cache / "revisit" / "basephoto").glob("*/*.base.dds")):

@@ -54,6 +54,23 @@ class SideTest(unittest.TestCase):
         with open(os.path.join(self.session, "x.bin"), "rb") as f:
             self.assertEqual(f.read(), b"plain bytes")
 
+    def test_repeated_link_and_interrupted_copy_preserve_source(self):
+        import threading
+        src = self.session_file("first.jpg", b"kept")
+        dst = self.session_file("second.jpg", b"new")
+        tmp = f"{dst}.{os.getpid()}.{threading.get_ident()}.tmp"
+        revisit._link_or_copy(src, dst)
+        revisit._link_or_copy(src, dst)
+        self.assertTrue(os.path.samefile(src, dst))
+        self.assertFalse(os.path.exists(tmp))
+        os.link(src, tmp)
+        other = self.session_file("other.jpg", b"replacement")
+        with self.assertRaises(FileExistsError):
+            revisit._link_or_copy(other, dst)
+        self.assertFalse(os.path.exists(tmp))
+        with open(src, "rb") as f:
+            self.assertEqual(f.read(), b"kept")
+
     def test_bytes_kept_as_a_file_too(self):
         self.assertTrue(revisit.store(self.cache, "fartex", "ab12", {"tex.dds": b"T", "mask.dds": b"M"}, {}))
         blobs, _ = revisit.load(self.cache, "fartex", "ab12")
