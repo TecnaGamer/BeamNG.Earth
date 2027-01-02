@@ -36,10 +36,11 @@ LIVE_WAIT_S = 240.0         # s: past WAIT_S a holder still at work is waited fo
                             # (xproc.once live_s): central London's cells took 2-4 minutes on a busy PC's four server
                             # threads, and each process that stopped waiting at WAIT_S planned them again beside their
                             # planner, slower still for all (a road tile past 300 s, its road processes restarted, 2026-11-13)
-LIVE_BUSY_S = 480.0         # s: past LIVE_WAIT_S a planner whose process uses CPU is waited for this long; then, or when it
+LIVE_BUSY_S = 360.0         # s: past LIVE_WAIT_S a planner whose process uses CPU is waited for this long; then, or when it
                             # uses none, ONE waiter takes its claim over and the others wait for that one (xproc._Long)
-LIVE_MAX_S = 720.0          # s all of a cell's waits take at most, whoever plans it: then planned here without the claim
-                            # (before the road pool gives up its job: pools.HUNG_CEILING_X times ROAD_TILE_TIMEOUT_S)
+LIVE_MAX_S = 480.0          # s all of a cell's waits take at most, whoever plans it: then planned here without the claim
+                            # (the road pool gives up a job at pools.HUNG_CEILING_X times ROAD_TILE_TIMEOUT_S, 900 s: one that
+                            # plans after its longest wait has 420 s left)
 LONG_WAIT_S = 20.0          # s: a wait for another process's plans this long is logged (claim)
 KEEP_S = 6 * 3600.0         # run folders untouched this long are removed (prune)
 VERSIONS_RECHECK_S = 2.0    # s between reads of the map data's versions for the revisit keys (PlanCache.persist)
@@ -688,30 +689,38 @@ class PlanCache:
                     if identity and v1 == self.persist[1][2]:
                         record["cip_plan"] = identity
                 provenance = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
-            # (made short of something, this run's other processes read it so: is_short. Short plans' marker comes
-            # before them, complete plans remove it only after their replace: a reader between the two, or a replace
-            # that failed, reads the old short plans short, never complete; tq431)
-            if not persist:
-                with open(p + ".short", "wb"):
-                    pass
-            os.replace(tmp, p)
-            if persist:
-                try:
-                    os.remove(p + ".short")
-                except FileNotFoundError:
-                    pass
-            # (known_complete: only plans whose complete inputs the grader saw; the digest binds the marker to this
-            # file, and an interrupted replacement leaves none)
-            marker = p + ".complete"
-            if provenance is not None:
-                with open(tmp, "wb") as fh:
-                    fh.write(provenance)
-                os.replace(tmp, marker)
-            else:
-                try:
-                    os.remove(marker)
-                except FileNotFoundError:
-                    pass
+            # (under the claim's guard: a planner whose claim was taken over goes on and stores too. Its short plans,
+            # put between the new planner's complete ones and their marker's removal, read as complete; they are not
+            # written once the claim is another's. Complete ones are: the same plans whoever made them)
+            lock = p + ".lock"
+            with xproc._guard(xproc.where(lock)) as guard:
+                if not persist and not guard.missing and (not guard.ok or xproc.lost(lock)):
+                    os.remove(tmp)
+                    return False
+                # (made short of something, this run's other processes read it so: is_short. Short plans' marker comes
+                # before them, complete plans remove it only after their replace: a reader between the two, or a replace
+                # that failed, reads the old short plans short, never complete; tq431)
+                if not persist:
+                    with open(p + ".short", "wb"):
+                        pass
+                os.replace(tmp, p)
+                if persist:
+                    try:
+                        os.remove(p + ".short")
+                    except FileNotFoundError:
+                        pass
+                # (known_complete: only plans whose complete inputs the grader saw; the digest binds the marker to this
+                # file, and an interrupted replacement leaves none)
+                marker = p + ".complete"
+                if provenance is not None:
+                    with open(tmp, "wb") as fh:
+                        fh.write(provenance)
+                    os.replace(tmp, marker)
+                else:
+                    try:
+                        os.remove(marker)
+                    except FileNotFoundError:
+                        pass
             if persist and self.persist is not None:
                 import revisit
                 revisit.store(self.persist[0], "plans", self._revisit_key(key), {"plans.npz": data},
@@ -785,7 +794,8 @@ class PlanCache:
                 self.stats["wait_s"] += waited
         if waited > LONG_WAIT_S:            # (a road tile "may be stuck": whose plan it waited for)
             log.warning("cell %s's plans: waited %.0f s for process %s making them (%s)", key, waited,
-                        holder[0] if holder else "?", "they came" if got is not None else "taken over, made here" if mine else "made here after all")
+                        holder[0] if holder else "?", "they came" if got is not None else "taken over, made here" if mine
+                        else "made here after all")
         return got, mine
 
     def release(self, key):

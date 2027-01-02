@@ -17,14 +17,14 @@ import plancache  # noqa: E402
 import xproc  # noqa: E402
 
 A, B = (14, 4000, 6000), (14, 4001, 6000)
-# (WAIT_S and the rest in the real ones' order; the fresh limit well over a loaded machine's hiccups)
+# (WAIT_S and the rest in the real ones' order; the fresh limit and the CPU window well over a loaded machine's hiccups)
 LIMITS = {"plancache": {"WAIT_S": 0.5, "LIVE_WAIT_S": 4.0, "LIVE_BUSY_S": 60.0, "LIVE_MAX_S": 90.0},
-          "xproc": {"HEARTBEAT_S": 0.1, "LIVE_FRESH_S": 3.0, "BUSY_WINDOW_S": 1.5, "BUSY_SAMPLE_S": 0.2,
+          "xproc": {"HEARTBEAT_S": 0.1, "LIVE_FRESH_S": 30.0, "BUSY_WINDOW_S": 3.0, "BUSY_SAMPLE_S": 0.2,
                     "ALIVE_RECHECK_S": 0.2}}
 
 # One server process: claims its cells (each on its own thread when there are two: the second while the first is held),
 # notes what came of it, and plans as told: "spin" (uses CPU) or "hang" (none) until the file finish-NAME
-# is there.
+# is there. Notes too each holder it waits for ("holder", its pid) and when it waits on past LIVE_WAIT_S ("past").
 CHILD = r"""
 import json, os, sys, threading, time
 a = json.loads(sys.argv[1])
@@ -43,6 +43,20 @@ def until(name, spin=False):
         if not spin:
             time.sleep(0.02)
 c = plancache.PlanCache(a["dir"], "s")
+class Long(xproc._Long):
+    past = False
+    def holder(self, token, h):
+        was = self.token
+        super().holder(token, h)
+        if self.token != was:
+            note("holder", h[2])
+    def step(self, lock, pid):
+        got = super().step(lock, pid)
+        if got == "wait" and not self.past and time.monotonic() - self.since > self.live_s:
+            self.past = True
+            note("past")
+        return got
+xproc._Long = Long
 def cell(key, how, inner=None):
     got, mine = c.claim(key)
     note("read" if got is not None else "mine" if mine else "beside", key)
@@ -132,7 +146,7 @@ class TakeOverTest(unittest.TestCase):
 
     def test_a_slow_planner_at_work_is_waited_for(self):
         m, ws = self.crowd("spin")
-        time.sleep(2 * LIMITS["plancache"]["LIVE_WAIT_S"])
+        self.until(lambda: len(self.log("past", "mine", "beside")) >= 5)
         self.assertEqual([r[0] for r in self.log("mine", "beside")], [m.told], "one maker, past LIVE_WAIT_S")
         self.touch("finish-maker")
         self.assertEqual([r[2] for r in self.ended(ws)], ["read"] * 4)
@@ -149,9 +163,9 @@ class TakeOverTest(unittest.TestCase):
         one comes back after all: the release of that one leaves the new one's claim."""
         m, ws = self.crowd("hang", waiter="spin")
         self.until(lambda: len(self.log("mine", "beside")) > 1)
-        time.sleep(1.0)
-        self.assertEqual(len(self.log("mine", "beside")), 2, "one waiter alone")
-        new = self.log("mine")[1][0]
+        new = self.log("mine", "beside")[1][0]
+        self.until(lambda: len([r for r in self.log("holder") if r[3] == new]) == 3)
+        self.assertEqual([r[2] for r in self.log("mine", "beside")], ["mine"] * 2, "one waiter alone")
         self.assertEqual(xproc._holder(self.lock())[2], new)
         self.touch("finish-maker")
         m.wait(60)
@@ -164,7 +178,7 @@ class TakeOverTest(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "no SIGSTOP")
     def test_a_stopped_planner_is_replaced_by_one(self):
         """Its process alive, its lock no longer kept fresh: each waiter planned beside it."""
-        m, ws = self.crowd("spin")
+        m, ws = self.crowd("spin", limits={"xproc": {"LIVE_FRESH_S": 3.0}})
         os.kill(m.told, signal.SIGSTOP)
         try:
             self.assertEqual(sorted(r[2] for r in self.ended(ws)), ["mine"] + ["read"] * 3)
@@ -177,12 +191,40 @@ class TakeOverTest(unittest.TestCase):
         self.assertEqual(sorted(r[2] for r in self.ended(ws)), ["mine"] + ["read"] * 3)
 
     def test_no_wait_goes_past_the_last_limit(self):
-        """Every planner hangs, the new ones too: LIVE_MAX_S ends it."""
-        t0 = time.monotonic()
-        m, ws = self.crowd("hang", n=3, limits={"plancache": {"LIVE_MAX_S": 6.0}}, waiter="hang")
+        """LIVE_MAX_S ends every wait, here before any taking over (its new holders: StepTest)."""
+        self.crowd("hang", n=3, limits={"plancache": {"LIVE_MAX_S": 3.0}}, waiter="hang")
         self.until(lambda: len(self.log("mine", "beside")) == 4)
-        self.assertLess(time.monotonic() - t0, 40.0)
-        self.assertEqual(sorted(r[2] for r in self.log("mine", "beside")), ["beside", "beside", "mine", "mine"])
+        self.assertEqual(sorted(r[2] for r in self.log("mine", "beside")), ["beside"] * 3 + ["mine"])
+
+    def test_a_less_urgent_new_planner_is_replaced_by_one(self):
+        """The holder waited for is followed by a less urgent one (a far worker took over): every more urgent waiter
+        planned beside that one at once."""
+        lock = xproc.where(self.lock())
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+
+        def held(niceness, token):
+            with open(lock + ".new", "w") as f:
+                f.write("1 %d %d %s" % (niceness, os.getpid(), token))
+
+            def put():
+                try:
+                    os.replace(lock + ".new", lock)
+                    return True
+                except PermissionError:         # (Windows: a waiter reads it now)
+                    return False
+            self.until(put)
+        held(0, "a")
+        ws = [self.start(f"w{i}", "spin") for i in range(3)]
+        for i in range(3):
+            self.touch(f"go-w{i}")
+        self.until(lambda: len(self.log("holder")) == 3)
+        held(10, "b")
+        self.until(lambda: self.log("mine", "beside"))
+        new = self.log("mine", "beside")[0][0]
+        self.until(lambda: len([r for r in self.log("holder") if r[3] == new]) == 2)
+        for i in range(3):
+            self.touch(f"finish-w{i}")
+        self.assertEqual(sorted(r[2] for r in self.ended(ws)), ["mine", "read", "read"])
 
     def test_two_cells_waited_for_crosswise(self):
         """Each process plans one cell while a thread of it waits for the other's: both busy with other work, so CPU
@@ -208,7 +250,7 @@ class StepTest(unittest.TestCase):
         self.lock = os.path.join(d, "x.lock")
         open(self.lock, "w").close()
         getattr(xproc._MINE, "held", set()).clear()
-        self.long = xproc._Long(0.0, 240.0, 480.0, 720.0)
+        self.long = xproc._Long(0.0, 240.0, 360.0, 480.0)
         self.long.holder("t", (1, 0, 77))
         self.cpu = 0.0
         import pools
@@ -233,13 +275,13 @@ class StepTest(unittest.TestCase):
         self.assertEqual(self.run_to(900, 0.0), (241.0, "over"))
 
     def test_busy(self):
-        self.assertEqual(self.run_to(900, 0.2), (481.0, "over"))
+        self.assertEqual(self.run_to(900, 0.2), (361.0, "over"))
 
     def test_hangs_later(self):
         self.assertIsNone(self.run_to(300, 0.2))
         t, got = self.run_to(900, 0.0, 301.0)
         self.assertEqual(got, "over")
-        self.assertLess(t, 365.0)
+        self.assertLess(t, 360.0)
 
     def test_cpu_not_known(self):
         import pools
@@ -259,13 +301,27 @@ class StepTest(unittest.TestCase):
     def test_a_new_holder_has_its_own_time_within_the_last_limit(self):
         with mock.patch.object(xproc.time, "monotonic", lambda: 241.0):
             self.long.holder("new", (1, 0, 77))
-        self.assertEqual(self.run_to(900, 0.2, 242.0), (721.0, "own"))
+        self.assertEqual(self.run_to(900, 0.2, 242.0), (481.0, "own"))
+
+    def test_a_less_urgent_waiter_takes_over_later(self):
+        with mock.patch.object(xproc, "PRIORITY", 10):
+            self.assertEqual(self.run_to(900, 0.0), (251.0, "over"))
+
+    def test_the_lock_taken_over_says_its_takers_own_rank(self):
+        """The old holder's, a nice-10 process's work looked as urgent as a terrain block's, whose process waited."""
+        with open(self.lock, "w") as f:
+            f.write("1 0 77 t")
+        self.addCleanup(xproc.release, self.lock)
+        with mock.patch.object(xproc, "PRIORITY", 10):
+            self.assertFalse(xproc._take(self.lock, "demand", over="another"))
+            self.assertTrue(xproc._take(self.lock, "demand", over="t"))
+        self.assertEqual(xproc._holder_at(self.lock), (1, 10, os.getpid()))
 
     def test_a_suspended_pc(self):
         """Windows' monotonic clock goes on meanwhile: that time is not the holder's."""
         self.assertIsNone(self.run_to(100, 0.2))
         self.long.slept(3600.0)
-        self.assertEqual(self.run_to(9999, 0.2, 3701.0), (4081.0, "over"))
+        self.assertEqual(self.run_to(9999, 0.2, 3701.0), (3961.0, "over"))
 
     def test_a_thread_with_a_claim_of_its_own_waits_no_longer(self):
         with mock.patch.object(xproc, "holds_none", lambda: False):
@@ -276,7 +332,23 @@ class StepTest(unittest.TestCase):
         import pools
         self.assertLess(plancache.LIVE_WAIT_S, plancache.LIVE_BUSY_S)
         self.assertLess(plancache.LIVE_BUSY_S, plancache.LIVE_MAX_S)
-        self.assertLess(plancache.LIVE_MAX_S, pools.HUNG_CEILING_X * earthd.ROAD_TILE_TIMEOUT_S)
+        # (a job that plans the cell itself after the longest wait has as long for it as a planner at work is given)
+        self.assertLessEqual(plancache.LIVE_MAX_S + plancache.LIVE_BUSY_S,
+                             pools.HUNG_CEILING_X * earthd.ROAD_TILE_TIMEOUT_S)
+
+    def test_the_road_pools_jobs_are_waited_for_while_it_is_at_work(self):
+        """Signs, older tiles' rebuilds and the saved areas' roads were given up on at 300 s, their workers waiting on."""
+        import earthd
+        s = mock.MagicMock(fast_pool=None)
+        s.geo_rules.return_value = (False, False, 0.0, None, None, 15)
+        s.root = "x"
+        with mock.patch.object(earthd.poolsmod, "result_running", return_value=None) as run, \
+                mock.patch.object(earthd.Server, "wear_arg", lambda *a, **k: None):
+            for call in (lambda: earthd.Server._signs_in_pool(s, 1, s.anchor, 0, 0),
+                         lambda: earthd.Server.stale_prebuild(s, s.anchor, 0, 0),
+                         lambda: earthd.Server.prebuild_geo(s, 0, 0)):
+                call()
+        self.assertEqual([c.kwargs.get("pool") for c in run.call_args_list], [s.sign_pool, s.road_pool, s.road_pool])
 
 
 if __name__ == "__main__":

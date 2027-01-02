@@ -1051,9 +1051,9 @@ def take(lock, kind="demand"):
 def _take(lock, kind, work=None, over=None):
     """take of a lock file already where() it is (once's polls: mapped once, Codex 1672 r1 P3 #6); work: the work's
     path when the lock is not beside it (its folder made as before: its callers write their result there). over:
-    (the holder's token, its rank): taken from that holder however fresh its lock (_Long: hung or too long at it),
-    with its rank, so whoever waited for it waits for the new holder; only while the token is still the one there:
-    one waiter alone takes it, for the others it is a new holder's."""
+    the holder's token: taken from that holder however fresh its lock (_Long: hung or too long at it), only while the
+    token is still the one there: one waiter alone takes it, for the others it is a new holder's. The lock says this
+    process's own rank, as every other (the old holder's made urgent waiters wait for a nice one's work)."""
     try:
         if over is None and time.time() - os.path.getmtime(lock) <= STALE_S:
             return False
@@ -1076,7 +1076,7 @@ def _take(lock, kind, work=None, over=None):
             except FileExistsError:
                 try:
                     if (time.time() - os.path.getmtime(lock) > STALE_S
-                            or over is not None and _token_at(lock) == over[0]):
+                            or over is not None and _token_at(lock) == over):
                         _remove(lock)       # its process died doing it (or left it: a failed release on Windows)
                         continue
                 except OSError:
@@ -1087,7 +1087,7 @@ def _take(lock, kind, work=None, over=None):
             token = uuid.uuid4().hex
             try:
                 try:
-                    os.write(fd, ("%d %d %d %s" % (*(_rank(kind) if over is None else over[1]), os.getpid(), token)).encode())
+                    os.write(fd, ("%d %d %d %s" % (*_rank(kind), os.getpid(), token)).encode())
                 finally:
                     os.close(fd)
             except OSError:         # (a full disk: an empty lock names no holder, every process waited for it)
@@ -1242,16 +1242,19 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, w
     holder = seen = None
     pid, recheck = None, 0.0
     last_warn = 0.0
-    long = _Long(t0, live_s, *one_s) if one_s is not None and live_s is not None else None
+    long = _Long(t0, live_s, *one_s, kind) if one_s is not None and live_s is not None else None
+
+    def taken():
+        _wait_clear()
+        got = ready()                           # (written by the process whose lock we just followed)
+        if got is not None:
+            release(lock)
+            return got, False
+        return None, True
     try:
         while True:
             if _take(lock, kind):
-                _wait_clear()
-                got = ready()                   # (written by the process whose lock we just followed)
-                if got is not None:
-                    release(lock)
-                    return got, False
-                return None, True
+                return taken()
             # the holder's urgency read once per holder (a lock file of another time or size: a new holder), not at every
             # poll: on Windows a lock open for reading cannot be removed, and its holder's release failed (below)
             try:
@@ -1277,7 +1280,13 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, w
                         continue
                     # (not broken now, its guard busy: the deadline and cancel checks below, then looked at again)
                 if not patient and h is not None and h[:2] > _rank(kind):
-                    return None, False          # do it here, not wait
+                    if long is None or not long.followed or seen is None or not holds_none():
+                        return None, False      # do it here, not wait
+                    # (a less urgent waiter took over from the holder waited for: every more urgent one worked beside
+                    # it at once; one of them takes it over instead, and the others wait for that one)
+                    if _take(lock, kind, over=seen):
+                        return taken()
+                    holder = None               # (another was first, or the guard busy: looked at again)
                 if pid is not None:
                     _wait_set(pid, lock)
                 else:
@@ -1299,16 +1308,11 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, w
             if time.monotonic() - t0 > wait_s:
                 if long is not None:
                     step = long.step(lock, pid)
-                    if step == "over" and _take(lock, kind, over=(long.token, long.rank)):
-                        _wait_clear()
+                    if step == "over" and _take(lock, kind, over=long.token):
                         log.warning("%s: waited %.0f s for process %s, %s: taken over here, the others wait for this "
                                     "process now", live_note or os.path.basename(work or lock),
                                     time.monotonic() - long.since, pid, long.why)
-                        got = ready()
-                        if got is not None:         # (written just before its lock was taken)
-                            release(lock)
-                            return got, False
-                        return None, True
+                        return taken()
                     wait = step != "own"            # ("over" not had: its guard busy or another was first, looked again)
                 else:
                     wait = (live_s is not None and time.monotonic() - t0 <= live_s and _works(lock, pid)
@@ -1349,6 +1353,7 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient, w
 BUSY_WINDOW_S = 60.0    # s over which a holder's process is looked at (_Long), as pools.CPU_WINDOW_S
 BUSY_SAMPLE_S = 5.0     # s between two looks
 BUSY_FRAC = 0.05        # of a core over that window: at work (pools.CPU_BUSY_FRAC; a hung process uses ~none)
+LOWER_LATER_S = 10.0    # s a waiter less urgent than the holder leaves the taking over to the others
 SLEPT_S = 30.0          # s: a POLL_S sleep longer than this was a suspended PC
 
 
@@ -1357,17 +1362,20 @@ class _Long:
     holder is waited for while its lock is kept fresh, as before. Past it only one whose process uses CPU is, up to
     busy_s: the heartbeat is its own thread's and says nothing of the work, a holder stuck in a download or a deadlock
     keeps its lock fresh. Then one waiter takes the lock over and the others wait for that one, each holder's time
-    counted from when it was first seen. Ends whatever happens: no holder is waited for past busy_s, and nothing past
+    counted from when it was first seen; one less urgent than the holder only LOWER_LATER_S later.
+    Ends whatever happens: no holder is waited for past busy_s, and nothing past
     max_s in all. A circle of waits (the holder's process waits, itself or through others, for this one, all along
     BUSY_WINDOW_S) is not waited out past live_s: the processes may use CPU for other work.
 
     Central Berlin's first visit, 2027-01-02: 12 waiters of one cell stopped at live_s within two minutes and made its
     plans again, on 4 logical CPUs, beside a planner still at work."""
 
-    def __init__(self, t0, live_s, busy_s, max_s):
+    def __init__(self, t0, live_s, busy_s, max_s, kind="demand"):
         self.t0 = self.since = t0
         self.live_s, self.busy_s, self.max_s = live_s, busy_s, max_s
-        self.token = self.rank = None
+        self.kind = kind
+        self.token = self.rank = self.due = None    # due: since when the holder is to be replaced
+        self.followed = False                       # a holder came after the first one seen
         self.cpu, self.circle, self.why = [], None, ""
 
     def holder(self, token, h):
@@ -1376,13 +1384,14 @@ class _Long:
             return
         if self.token is not None:
             self.since = time.monotonic()
+            self.followed = True
         self.token, self.rank = token, h[:2]
-        self.cpu, self.circle = [], None
+        self.cpu, self.circle, self.due = [], None, None
 
     def slept(self, gap):
         self.t0 += gap
         self.since += gap
-        self.cpu, self.circle = [], None
+        self.cpu, self.circle, self.due = [], None, None
 
     def step(self, lock, pid):
         """"wait", "over" (take the lock over) or "own" (do the work without the lock, as before one_s)."""
@@ -1400,9 +1409,10 @@ class _Long:
             return "wait" if fresh and waited <= self.live_s else "own"
         if not fresh:                   # (stopped, or its heartbeat is: as the waits without live_s, but by one)
             self.why = "its lock not kept fresh"
-            return "over"
+            return self._over(now)
         busy = self._busy(now, pid)
         if waited <= self.live_s:
+            self.due = None
             return "wait"
         self.why = "its process uses no CPU"
         if busy and waited > self.busy_s:
@@ -1410,8 +1420,14 @@ class _Long:
         elif busy and self.circle is not None and now - self.circle >= BUSY_WINDOW_S:
             self.why = "which waits for this process itself"
         elif busy:
+            self.due = None
             return "wait"
-        return "over"
+        return self._over(now)
+
+    def _over(self, now):
+        if self.due is None:
+            self.due = now
+        return "wait" if _rank(self.kind) > self.rank and now - self.due < LOWER_LATER_S else "over"
 
     def _busy(self, now, pid):
         """Does process pid use CPU (True until looked at for BUSY_WINDOW_S; False when it cannot be read)? Looked at
@@ -1480,6 +1496,15 @@ def release(lock):
     with _HELD_LOCK:                # (its guard busy, or the remove failed: tried again by the heartbeat thread)
         _PENDING[lock] = token
     _WAKE.set()
+
+
+def lost(lock):
+    """Was lock, taken by this process, taken over by another since (False for one never taken: no lock file could be
+    made)? The caller holds its guard (_guard of where(lock)), so the answer stands until it lets go."""
+    lock = where(lock)
+    with _HELD_LOCK:
+        token = _HELD.get(lock)
+    return token is not None and _token_at(lock) != token
 
 
 def break_dead(lock, seen=None):
