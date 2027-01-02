@@ -2390,6 +2390,24 @@ mod tests {
         assert!(absf(l - 24.0) < 0.25, "{l}");
     }
 
+    /// Towards a road's end under another deck there is one side to lead from: many small steps, each one allowed, are no
+    /// way up to the other deck, from either side.
+    #[test]
+    fn many_allowed_steps_do_not_lead_to_another_deck() {
+        let (h, grade, n) = (5.0, 0.06, 7usize);
+        let g = grade + CAP_GRADE_OVER;
+        let line = |rise: f64| -> Vec<f64> { (0..n).map(|k| 20.0 + rise * k as f64).collect() };
+        let clear = |all: &[f64]| -> Vec<f64> { (0..n).map(|k| if k == 0 { all[0] } else { f64::NAN }).collect() };
+        let back = |v: &[f64]| -> Vec<f64> { v.iter().rev().copied().collect() };
+        for (rise, own) in [(g * h, true), (g * h + 0.9 * OWN_STEP_M, false)] {
+            let all = line(rise);
+            let ob = clear(&all);
+            assert!(own_under(&ob, &all, 1, h, grade));
+            assert_eq!(own_under(&ob, &all, n - 1, h, grade), own, "{rise}");
+            assert_eq!(own_under(&back(&ob), &back(&all), 0, h, grade), own, "{rise} the other way");
+        }
+    }
+
     /// A bridge to the road's very end is asked for its height at the last station too, whatever the road's length.
     #[test]
     fn a_bridge_is_measured_to_the_roads_end() {
