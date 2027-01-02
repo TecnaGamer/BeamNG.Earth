@@ -2689,7 +2689,7 @@ class TunnelReachTest(unittest.TestCase):
             first = lines[0][1][0] + 200.0
             f = features([*lines, *([(x, -100.0), (x, 100.0)] for x in tunnels)], ["secondary"] * n + ["secondary"] * len(tunnels),
                          flags=[(0, "is_bridge", 140.0 / first, (at + 200.0) / first),
-                                *((n + i, "is_tunnel", *(flags or (0.4, 0.6))) for i in range(len(tunnels)))])
+                                *((n + i, "is_tunnel", *(flags or (0.42, 0.58))) for i in range(len(tunnels)))])
             out = -60.0
             for i in range(n):
                 for a, b, k in roads.level_ranges(f, i):
@@ -2703,8 +2703,10 @@ class TunnelReachTest(unittest.TestCase):
         # (the next tunnel, which it then ends over, too; and on into the road it is joined to)
         self.assertAlmostEqual(ends(1.0, 2.0, 2.0 + past), 2.0 + 2 * past, places=1)
         self.assertAlmostEqual(ends(1.0, 2.0, split=3.0), 2.0 + past, places=1)
-        # an end before the tunnel's lanes or past them, or over one far inside the hill: as mapped
-        for got in (ends(1.0, 1.0 + half + 1.0), ends(1.0, 1.0 - half - 1.0), ends(1.0, 2.0, flags=(0.02, 0.98))):
+        # an end before the tunnel's lanes or past them, or over one inside the hill, its mouths 30 or 96 m off: as mapped
+        # (carried over a tunnel 30 m in, a flyover came out 4 m too high and took the roundabout behind it up with it)
+        for got in (ends(1.0, 1.0 + half + 1.0), ends(1.0, 1.0 - half - 1.0), ends(1.0, 2.0, flags=(0.35, 0.65)),
+                    ends(1.0, 2.0, flags=(0.02, 0.98))):
             self.assertAlmostEqual(got, 1.0, places=1)
         # (just past the tunnel's middle line too; and of two tunnels one over the other the farther side, in any order)
         self.assertAlmostEqual(ends(1.0, 0.5), 0.5 + past, places=1)
@@ -2720,17 +2722,17 @@ class TunnelReachTest(unittest.TestCase):
             return [-200.0 + 400.0 * b for a, b, k in roads.level_ranges(f, 0) if k == "bridge"][0]
         half = roads.road_specs(features([[(0.0, -100.0), (0.0, 100.0)]], ["secondary"]))[0].width / 2
         past = half + roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M
-        own = [[(2.0, -100.0), (2.0, -40.0)], [(2.0, -40.0), (2.0, 40.0)], [(2.0, 40.0), (2.0, 100.0)]]
+        own = [[(2.0, -100.0), (2.0, -16.0)], [(2.0, -16.0), (2.0, 16.0)], [(2.0, 16.0), (2.0, 100.0)]]
         self.assertAlmostEqual(end(own, [1]), 2.0 + past, places=1)
         # (in two pieces, its portals as near; the joint alone near, the portals 300 m off)
-        halves = [[(2.0, -100.0), (2.0, -40.0)], [(2.0, -40.0), (2.0, 10.0)], [(2.0, 10.0), (2.0, 40.0)], [(2.0, 40.0), (2.0, 100.0)]]
+        halves = [[(2.0, -100.0), (2.0, -16.0)], [(2.0, -16.0), (2.0, 10.0)], [(2.0, 10.0), (2.0, 16.0)], [(2.0, 16.0), (2.0, 100.0)]]
         self.assertAlmostEqual(end(halves, [1, 2]), 2.0 + past, places=1)
         deep = [[(2.0, -400.0), (2.0, -300.0)], [(2.0, -300.0), (2.0, 10.0)], [(2.0, 10.0), (2.0, 310.0)], [(2.0, 310.0), (2.0, 400.0)]]
         self.assertAlmostEqual(end(deep, [1, 2]), 1.0, places=1)
         # (and one whose own road comes up to the bridge's road 25 m on is no less under it)
         up = [[(2.0, -100.0), (2.0, 40.0), (26.0, 60.0), (26.0, 0.0)]]
         f = features([[(-200.0, 0.0), (26.0, 0.0), (200.0, 0.0)], *up], ["secondary"] * 2,
-                     flags=[(0, "is_bridge", 0.35, 0.5025), (1, "is_tunnel", 0.3, 0.6)])
+                     flags=[(0, "is_bridge", 0.35, 0.5025), (1, "is_tunnel", 0.37, 0.5)])
         self.assertAlmostEqual([-200.0 + 400.0 * b for a, b, k in roads.level_ranges(f, 0) if k == "bridge"][0], 2.0 + past, places=1)
         # (a ramp down into a tunnel that leaves the road at the bridge's end: an ordinary street behind it)
         f = features([[(-200.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (200.0, 0.0)], [(0.0, 0.0), (150.0, 80.0)]], ["secondary"] * 3,

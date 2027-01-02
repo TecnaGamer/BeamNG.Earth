@@ -24,6 +24,8 @@ const FALL: f64 = 0.5;
 const BELOW_M: f64 = 2.0;
 /// m a road beside a low tunnel's mouth stands over its floor at the least, to be a street over the cutting (opened_beside).
 const STREET_UP_M: f64 = 2.0;
+/// ... and m that road lies lower than such a roof needs, at its lowest: less is a small ledge, no reason for a shorter tunnel.
+const STREET_LEDGE_M: f64 = 0.5;
 
 /// (sample of the tunnel's line a, road, the road's point beside it) where a road runs beside the tunnel in its lanes.
 /// Roads: points p[st[r]..st[r + 1]], half widths hw; half: the tunnel's; over: how far the two reach into each other at least.
@@ -159,7 +161,7 @@ fn opened_beside(kinds: &[i64], s: &[f64], street: &[bool], at: &[(usize, usize,
         }
         let low = (first..=last).take_while(|&j| room[j] < full && room[j] >= STREET_UP_M && out[ix(j)] == 1).count();
         let to = first + low;
-        if low == 0 || to > last || !(room[to] >= if out[ix(to)] == 1 { full } else { tall }) || m(first, to) > MOUTH_M || m(to, last) < min_m
+        if !(first..to).any(|j| room[j] < full - STREET_LEDGE_M) || to > last || !(room[to] >= if out[ix(to)] == 1 { full } else { tall }) || m(first, to) > MOUTH_M || m(to, last) < min_m
             || (first..to).any(|j| street[ix(j)]) {
             continue;
         }
@@ -256,6 +258,7 @@ mod tests {
         assert_eq!(run(1, 3.8, &[], [true, false]), 2);
         // (it fits, the road is at the tunnel's own level, a full tube, a street across it there, no mouth, too far in)
         assert_eq!(run(1, 5.7, &[], [true, false]), 0);
+        assert_eq!((run(1, 5.2, &[], [true, false]), run(1, 5.0, &[], [true, false])), (0, 1));     // (0.4 m short, 0.6 m short)
         assert_eq!(run(1, 0.5, &[], [true, false]), 0);
         assert_eq!(run(2, 3.8, &[], [true, false]), 0);
         assert_eq!(run(1, 3.8, &[1], [true, false]), 0);

@@ -351,12 +351,13 @@ class GradePointsTest(unittest.TestCase):
         self.assertGreater(float(across(False, 1.0).max()), 10.2)
 
     @staticmethod
-    def mouth_case(flag, up=7.0, off=(0.0, 3.0, 6.0, 7.5), deg=0.0):
+    def mouth_case(flag, up=7.0, off=(0.0, 3.0, 6.0, 7.5), deg=0.0, ramp=False):
         """A motorway's open cut along +y to a tunnel's mouth at (0, 0), the tunnel's floor from the mouth 4 m in as
         _mouth_plans makes it (flag: Plan.tunnel_mouth), and a primary street `up` m over the motorway along it, 16 m
         to its left (its painted edge 0.8 m clear of the tunnel's width): (the street's ground `off` m right of its
         middle line, every 2 m from 60 m before the mouth to 24 m past it; those stations; the plans). deg: the
-        street turned by so much to the right about the point 16 m left of the mouth, its stations along it."""
+        street turned by so much to the right about the point 16 m left of the mouth, its stations along it; ramp: the cut is
+        the tunnel's own open section (Plan.tunnel_ramp), not the road before it."""
         mway = grading.Plan(np.array([[0.0, -200.0], [0.0, 0.0]]), np.array([0.0, 0.0]), 7.6, road_half=6.6)
         mouth = grading.Plan(np.array([[0.0, 0.0], [0.0, 4.0]]), np.array([0.0, 0.0]), 7.6)
         mouth.rank, mouth.tunnel_mouth = grading.GRADE_RANK_NONE, flag
@@ -366,6 +367,7 @@ class GradePointsTest(unittest.TestCase):
                               10.6, road_half=7.6)
         mway.rank = grading.grade_rank(roads.Spec(13.2, "paved", True, "motorway"))
         street.rank = grading.grade_rank(roads.Spec(15.2, "paved", True, "primary"))
+        mway.tunnel_ramp = ramp
         mway.rid, mouth.rid, street.rid = 1, 2, 3
         y = np.arange(-60.0, 24.01, 2.0)
         xy = np.concatenate([[-16.0, 0.0] + y[:, None] * along + k * right for k in off])
@@ -408,22 +410,26 @@ class GradePointsTest(unittest.TestCase):
         self.assertTrue(grading.mapped_plan(plans[1], lambda xy: xy).tunnel_mouth)
 
     def test_a_street_along_a_cutting_keeps_its_lanes(self):
-        # A primary street beside a stretch of open motorway between two tunnels, 7 m over it: the side ease took its
-        # outer lanes up to 2 m down all along the cutting, and where the mouths' rule ended it there was a hollow 1.2 m
-        # deep and 14 m long. A road that runs along a cutting a level under it keeps its painted lanes.
+        # A primary street beside a tunnel's open ramp, 7 m over it: the side ease took its outer lanes up to 2 m down all
+        # along the ramp, and where the mouths' rule ended it there was a hollow 1.2 m deep and 14 m long. A road that runs
+        # along such a ramp a level up keeps its painted lanes.
+        def low(flag, *a, rows=slice(None), ramp=True, **kw):
+            return float(self.mouth_case(flag, *a, ramp=ramp, **kw)[0][rows].min())
         for flag in (True, False):
-            z = self.mouth_case(flag)[0]
-            self.assertGreater(float(z.min()), 6.95, np.round(z, 2))
-            self.assertGreater(float(self.mouth_case(flag, 4.6)[0].min()), 4.55)     # (room for a tube under it)
-            self.assertGreater(float(self.mouth_case(flag, deg=24.0, off=(0.0, 3.0))[0].min()), 6.95)
-        self.assertLess(float(self.mouth_case(False, 3.6)[0].min()), 3.0)               # (none: as it was)
-        # (past its painted edge the ground eases down as before, the cutting's own lanes stay clear, and one that lies
+            self.assertGreater(low(flag), 6.95)
+            self.assertGreater(low(flag, 4.6), 4.55)                                    # (room for a tube under it)
+            self.assertGreater(low(flag, deg=24.0, off=(0.0, 3.0)), 6.95)
+        self.assertLess(low(False, 2.3), 1.9)                                           # (none: as it was)
+        # (past its painted edge the ground eases down as before, the ramp's own lanes stay clear, and one that lies
         # under 2 m up is a slip road beside the lanes; one that crosses at 45 degrees and more is as it was)
-        z, y, _plans = self.mouth_case(False, off=(8.5, 9.4))
+        z, y, _plans = self.mouth_case(False, off=(8.5, 9.4), ramp=True)
         self.assertLess(float(z[:, y < -10.0].max()), 4.0)
         self.assertLess(float(z[1, y < -10.0].max()), 0.01)
-        self.assertLess(float(self.mouth_case(False, 1.4)[0][2].min()), 0.9)
-        self.assertLess(float(self.mouth_case(False, deg=50.0)[0][:2].min()), 5.0)
+        self.assertLess(low(False, 1.4, rows=2), 0.9)
+        self.assertLess(low(False, deg=50.0, rows=slice(2)), 5.0)
+        # (beside any other road in a cut it eases down as before: kept level there, streets beside ordinary motorways got
+        # ripples, Vienna's Rautenweg)
+        self.assertLess(low(False, ramp=False), 5.2)
 
     def test_a_small_tunnel_at_a_larger_ones_floor_does_not_hide_it(self):
         # A service tunnel's open section level with the motorway's or just under it, a street 5 m over both: the

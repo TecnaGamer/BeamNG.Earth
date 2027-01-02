@@ -39,8 +39,9 @@ const RAMP_MIN_M: f64 = 40.0;
 /// ... and this share of its length
 const RAMP_SHARE: f64 = 0.5;
 /// m from a tunnel's end within which a bridge that ends over its lanes goes on past them (Layer::past_tunnels): farther in
-/// the hill carries it
-const PORTAL_NEAR_M: f64 = 60.0;
+/// the hill carries it. (Up to 60 m in, a flyover at Porte Maillot went on over a tunnel 24 to 32 m inside and came out 4 m
+/// above the measured deck, and the roundabout behind it with it)
+const PORTAL_NEAR_M: f64 = 20.0;
 /// m past the two roads' half widths within which a tunnel that leaves the bridge's road is joined to it at the bridge's end
 const JOINED_M: f64 = 2.0;
 /// How many joined pieces of tunnel to_portal follows to a portal
