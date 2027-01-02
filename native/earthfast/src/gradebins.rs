@@ -481,8 +481,10 @@ fn target(g: &Seg, qx: f64, qy: f64, tu: f64, t: f64, along: f64, rh: f64, p: &P
 }
 
 /// Pass 0 of one pair: the carriageway, rank, abutment, cutting and core state.
+/// (ramps: a tunnel's open section (Seg.ramp) is among the segments listed for the point. Without one Pt.hramp stays false, and
+/// Pt.side and frank are read only where it is true (ramp_share, past_side): they are not kept then.)
 #[inline(always)]
-fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
+fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, ramps: bool) {
     let (qx, qy, d) = (q.qx, q.qy, q.d);
     // (the reach test first: nothing below changes a pair past it)
     if d > g.far0 {
@@ -491,7 +493,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     if d <= q.rh && g.l2 > 1e-12 {
         note_end(st, g, qx, qy);
     }
-    if g.rk >= RANK_BUILT && d - q.rh < LANES_FADE_M {
+    if ramps && g.rk >= RANK_BUILT && d - q.rh < LANES_FADE_M {
         note_side(st, g.rid, d - q.rh);
     }
     let (target, past, cwall, ctop, creach) = (q.target, q.past, q.cwall, q.ctop, q.creach);
@@ -551,7 +553,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     // pass 1's hs / drop: the same ground reaches there)
     let hs0 = if cwall.is_finite() { q.h.min(cwall) } else { q.h };
     let drop0 = cwall.is_finite() && !ctop.is_finite() && d > cwall;
-    if g.rk >= RANK_BUILT && !g.ramp && !g.abut && !drop0 && d - hs0 < p.rank_fade && g.rk >= st.frank {
+    if ramps && g.rk >= RANK_BUILT && !g.ramp && !g.abut && !drop0 && d - hs0 < p.rank_fade && g.rk >= st.frank {
         let cost = d - hs0 + LOWER_FIRST * target;
         if g.rk > st.frank || cost < st.fcost {
             (st.frank, st.fdeep, st.fz, st.fcost) = (g.rk, d - hs0, target, cost);
@@ -997,6 +999,7 @@ pub fn bucketed(px: ArrayView1<f64>, py: ArrayView1<f64>, base: ArrayView1<f64>,
     // the segments taking part, in their order
     let segs: Vec<Seg> = (0..s.h.len()).filter(|&i| keep.map_or(true, |k| k[i])).map(|i| prep(s, i, p)).collect();
     let sharp = segs.iter().any(|g| g.has_cut);
+    let ramps = segs.iter().any(|g| g.ramp);
     let (x0, y0, x1, y1) = bounds(&px, &py);
     let bucket = p.bucket;
     let bxs: Vec<i64> = (0..n).map(|i| ((px[i] - x0) / bucket).floor() as i64).collect();
@@ -1037,7 +1040,7 @@ pub fn bucketed(px: ArrayView1<f64>, py: ArrayView1<f64>, base: ArrayView1<f64>,
                         if d > g.far0 {
                             continue;
                         }
-                        pair0(&mut st[idx], g, &pre::<false>(g, qx, qy, tu, t, d, p), p);
+                        pair0(&mut st[idx], g, &pre::<false>(g, qx, qy, tu, t, d, p), p, ramps);
                     } else {
                         if d - g.h > f1 {
                             continue;
@@ -1387,6 +1390,7 @@ fn bins_part_impl(c: &BinCtx, b0: usize, b1: usize, res: &mut [f64]) {
         }
         let m = xs.len();
         ln.resize(m);
+        let ramps = i0[s0[b] as usize..s0[b + 1] as usize].iter().any(|&si| segs[si as usize].ramp);
         for pass in 0..2 {
             let l = if pass == 0 { &i0[s0[b] as usize..s0[b + 1] as usize] } else { &i1[s1[b] as usize..s1[b + 1] as usize] };
             for &si in l {
@@ -1412,7 +1416,7 @@ fn bins_part_impl(c: &BinCtx, b0: usize, b1: usize, res: &mut [f64]) {
                     }
                     ln.pres::<false>(g, p, &sel, &mut pr);
                     for (k, &j) in sel.iter().enumerate() {
-                        pair0(&mut sts[j], g, &pr[k], p);
+                        pair0(&mut sts[j], g, &pr[k], p, ramps);
                     }
                 } else {
                     for j in 0..m {
