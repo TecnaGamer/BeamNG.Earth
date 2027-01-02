@@ -120,6 +120,61 @@ class TerrainLinksTest(unittest.TestCase):
         x, y = (surface.write_masks(idx, str(self.path), name) for name in ("x", "y"))
         self.assertTrue((self.path / x[0]).samefile(self.path / y[0]))
 
+    def test_colliding_terrain_survives_restart_and_vacated_primary(self):
+        # Each item fills its bucket. All four keys have the same probes.
+        def put(i, name, hit=False):
+            def write(tmp):
+                self.assertFalse(hit, "re-encoded a retained file")
+                Path(tmp).write_bytes(bytes([i]) * 32)
+            dst = self.path / name
+            terrainlinks.publish("terrain", str(dst), f"{i:064x}", write)
+            self.assertEqual(dst.read_bytes(), bytes([i]) * 32)
+            return dst
+
+        with patch.dict(terrainlinks._LIMITS, terrain=(32, 32)):
+            items = [put(i, str(i)) for i in range(1, 4)]
+            self.assertEqual(len(list(Path(self.cache).rglob("*.b"))), 3)
+            terrainlinks.configure(self.cache)
+            for i, old in enumerate(items, 1):
+                self.assertTrue(old.samefile(put(i, f"again{i}", hit=True)))
+            put(4, "full")
+            self.assertEqual(len(list(Path(self.cache).rglob("*.b"))), 3)
+            self.assertEqual(items[0].read_bytes(), bytes([1]) * 32)
+            next(Path(self.cache).rglob(f"{4:064x}-*.b")).unlink()
+            self.assertTrue(items[1].samefile(put(2, "after", hit=True)))
+            items[1].write_bytes(b"bad")
+            self.assertFalse(items[1].samefile(put(2, "repaired")))
+            self.assertTrue(put(2, "repeat", hit=True).samefile(self.path / "repaired"))
+
+    def test_late_terrain_and_masks_reuse_only_exact_corrections(self):
+        grid = np.zeros((32, 32), np.uint16)
+        idx = np.full(grid.shape, surface.LAWN, np.uint8)
+        rgb = np.full((64, 64, 3), 125, np.uint8)
+        rgb[:32, :, 1] = 230
+
+        def patch_photo(name):
+            f = self.path / (name + ".ter")
+            names = surface.write_masks(idx, str(self.path), name)
+            surface.write_ter(str(self.path), f.name, grid, idx)
+            self.assertGreater(surface.photo_lawns(str(self.path), f.name, names, rgb), 0)
+            return f, self.path / names[surface.DIRT], self.path / names[surface.LAWN]
+
+        with patch.object(staging, "REUSE", False):
+            expected = [p.read_bytes() for p in patch_photo("plain")]
+        first = patch_photo("first")
+        terrainlinks.configure(self.cache)
+        second = patch_photo("next")
+        self.assertEqual([p.read_bytes() for p in second], expected)
+        self.assertTrue(all(x.samefile(y) for x, y in zip(first, second)))
+        grid[4, 4] = 42
+        raised = patch_photo("higher")
+        self.assertNotEqual(raised[0].read_bytes(), expected[0])
+        self.assertTrue(first[1].samefile(raised[1]))
+        rgb[:32, :, 1] = 125
+        changed = patch_photo("brown")
+        self.assertTrue(all(not x.samefile(y) for x, y in zip(raised, changed)))
+        self.assertEqual([p.read_bytes() for p in first], expected)
+
 
 class BanksTest(unittest.TestCase):
     def test_back_of_level_run_keeps_bank_break(self):

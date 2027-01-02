@@ -1998,6 +1998,38 @@ def worldlab_main():
 
 
 class CaptureTest(Base):
+    def test_repeat_profile_reuses_only_the_path_and_refuses_an_existing_folder(self):
+        cache = os.path.join(self.tmp, "cache")
+        with mock.patch.object(tempfile, "gettempdir", return_value=self.tmp):
+            with capture.capture_user(cache, True) as first:
+                Path(first, "game.txt").write_text("live")
+                with self.assertRaisesRegex(SystemExit, "already exists"):
+                    with capture.capture_user(cache, True):
+                        self.fail("concurrent captures shared game files")
+                with capture.capture_user(cache + "-other", True) as other:
+                    self.assertNotEqual(other, first)
+                self.assertEqual(Path(first, "game.txt").read_text(), "live")
+            self.assertFalse(os.path.exists(first))
+            with self.assertRaisesRegex(RuntimeError, "stopped"):
+                with capture.capture_user(os.path.join(cache, "."), True) as second:
+                    self.assertEqual(second, first)
+                    self.assertEqual(os.listdir(second), [])
+                    raise RuntimeError("stopped")
+            self.assertFalse(os.path.exists(first))
+            os.mkdir(first)
+            Path(first, "keep").touch()
+            with self.assertRaisesRegex(SystemExit, "already exists"):
+                with capture.capture_user(cache, True):
+                    self.fail("reused a pre-existing directory")
+            self.assertTrue(Path(first, "keep").exists())
+
+    def test_repeat_profile_is_opt_in_and_needs_a_persistent_cache(self):
+        cli = worldlab_main()
+        args = ["capture", "--pack", "test.zip", "--out", self.tmp]
+        self.assertFalse(cli.parser().parse_args(args).repeat_profile)
+        with self.assertRaisesRegex(SystemExit, "repeat-profile"):
+            cli.do_capture(cli.parser().parse_args(args + ["--repeat-profile"]))
+
     def test_folders_it_will_not_touch(self):
         out = os.path.join(self.tmp, "out")
         with self.assertRaises(SystemExit):

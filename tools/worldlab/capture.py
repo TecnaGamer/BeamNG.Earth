@@ -14,6 +14,7 @@ and origin rebases) and keeps everything in one folder, a "capture":
   jobtrace/        the server's job trace (BNGE_JOBTRACE; tools/jobtrace_report.py reads it too)
   server.log
 """
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -797,6 +798,26 @@ def chosen(a):
     return out
 
 
+@contextlib.contextmanager
+def capture_user(cache, repeat):
+    """Keep the profile path in the block keys stable across restarts, never the files."""
+    if repeat:
+        identity = os.fsencode(os.path.normcase(os.path.realpath(cache)))
+        tag = hashlib.sha256(identity).hexdigest()[:24]
+        user = os.path.join(tempfile.gettempdir(), "worldlab-user-" + tag)
+        try:
+            os.mkdir(user, 0o700)
+        except FileExistsError:
+            raise SystemExit("--repeat-profile: temporary folder already exists (another capture or interrupted "
+                             f"run). Refusing to reuse it: {user}") from None
+    else:
+        user = tempfile.mkdtemp(prefix="worldlab-user-")
+    try:
+        yield user
+    finally:
+        shutil.rmtree(user, ignore_errors=True)
+
+
 def capture(a):
     """Run one capture (a: the CLI's arguments) and return its meta."""
     a.out, a.cache = os.path.abspath(os.path.expanduser(a.out)), os.path.abspath(os.path.expanduser(a.cache))
@@ -814,14 +835,14 @@ def capture(a):
     env.update(getattr(a, "own_env", None) or {})           # (pack.py's)
     given = env_given(a)
     env.update(given)
-    user = tempfile.mkdtemp(prefix="worldlab-user-")
-    try:
-        settings.write(user)
-        env, ids, release, why = server_env(a.server_dir, user, env, ["--cache-dir", a.cache]
-                                            + (["--offline"] if a.offline else []) + a.extra)
-    except BaseException:
-        shutil.rmtree(user, ignore_errors=True)
-        raise
+    with capture_user(a.cache, getattr(a, "repeat_profile", False)) as user:
+        return _record(a, settings, env, given, user)
+
+
+def _record(a, settings, env, given, user):
+    settings.write(user)
+    env, ids, release, why = server_env(a.server_dir, user, env, ["--cache-dir", a.cache]
+                                        + (["--offline"] if a.offline else []) + a.extra)
     meta = {"format": FORMAT, "lat": a.lat, "lon": a.lon, "settings": settings.given, "quick": a.quick, "small": a.small,
             "graphics": {k: v for k, v in settings.after_hello()[-1].items() if k != "type"}, "experimental": ids,
             "switches": switches_of(env), "map_release": release, "map_release_why": why,
@@ -831,6 +852,8 @@ def capture(a):
             "cpus": os.cpu_count(), "offline": a.offline, "settled": False}
     if a.drive_s:
         meta["settle_after_drive_s"] = getattr(a, "settle_after_drive", SETTLE_AFTER_DRIVE)
+    if getattr(a, "repeat_profile", False):
+        meta["repeat_profile"] = True
     write_meta(a.out, meta)
     for p in (os.path.join(a.server_dir, "tests"), a.server_dir):
         if p not in sys.path:
@@ -873,7 +896,6 @@ def capture(a):
         if rec:
             rec.close()
         log.close()
-        shutil.rmtree(user, ignore_errors=True)
         write_meta(a.out, meta)
     return meta
 

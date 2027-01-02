@@ -16,6 +16,26 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
 
 `build/` is git-ignored. A capture holds coordinates and map data: do not commit one, or attach a player's.
 
+## Testing repeat visits
+
+Use `--repeat-profile` on **every** visit in a series, including the first. Use the same `--cache` and separate
+output folders. The server includes its user directory in terrain block keys. The usual random directory can
+make a return visit rebuild those blocks even when the road and texture caches hit.
+
+```sh
+for visit in 1 2; do
+  .venv/bin/python tools/worldlab capture 38.85 -98.2 --small --steady --setting viewDistanceKm=3 \
+    --cache build/lab/ks-cache --repeat-profile --out build/lab/ks-$visit \
+    --drive-at 30 --drive 55 --speed 32 --heading 0
+done
+```
+
+WorldLab creates an empty private directory in the system temporary folder at a path derived from the cache
+location. It removes the directory after each capture. This models a restart with the same profile path and
+the server cache intact. Game files, preferences and player data never carry over. Run one capture per cache
+at a time. If that path already exists, WorldLab refuses to open or clean it. A pack capture has a disposable
+cache and cannot use this option. Check `repeat_profile` in `meta.json` and compare runs with the same mode.
+
 ## Finding a bug with it
 
 1. `capture` the place. It ends when the server's own progress says everything has come and no file came for 20 s, or at

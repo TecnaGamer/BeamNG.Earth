@@ -1166,6 +1166,10 @@ The delay applies only to distant scenery. It leaves ordinary missing cells, nea
 
 ### Checking repeat drives in WorldLab
 
+For a restart with the same game profile path, use [`--repeat-profile`](WORLDLAB.md#testing-repeat-visits) on the first and subsequent captures. Changing the profile path changes the terrain cache keys. The default WorldLab capture still starts under a random path.
+
+With `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_REUSE=1`, recent terrain files can use two alternate buckets if their first choice is occupied. Two 1024-square files would exceed one bucket's 4 MiB limit. The pool still has 32 buckets and uses the same block cache budget. A hit checks the linked file before publishing it. Photo and snow revisions use the complete corrected terrain bytes and encoded mask bytes for reuse. A change to the heights or material listing prevents a match even when the photo is the same.
+
 Use `python tools/worldlab check CAPTURE --only log` on each visit. WorldLab reports disk reserve cutbacks and long road waits separately from the common warnings. It counts the road tracker's warning once even when the server also prints several stack dumps. Ordinary cache eviction at the size cap can occur without a reserve warning.
 
 If the disk crosses the reserve, the cache can evict source files that an offline replay cannot download again. Keep that run as a low-space test. For the usual comparison, free space elsewhere, restore the same input set and restart the series from the first visit. Include room for WorldLab's own capture files on the same drive.

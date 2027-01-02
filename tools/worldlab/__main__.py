@@ -79,6 +79,8 @@ def do_capture(a):
     if not math.isfinite(a.settle_after_drive) or a.settle_after_drive < 0:
         raise SystemExit("--settle-after-drive needs a finite, nonnegative number of seconds")
     if a.pack:
+        if a.repeat_profile:
+            raise SystemExit("--repeat-profile needs a persistent cache. A --pack capture uses a temporary cache.")
         import pack
         m = pack.capture(a)
     elif a.lat is None or a.lon is None:
@@ -317,6 +319,8 @@ def parser():
     p.add_argument("--out", required=True, help="the capture's folder (new, or empty)")
     p.add_argument("--force", action="store_true", help="replace the capture that is there")
     p.add_argument("--cache", default=capturemod.DEFAULT_CACHE, help="the server's cache (default %(default)s; never the player's)")
+    p.add_argument("--repeat-profile", action="store_true",
+                   help="reuse the same temporary profile path for this cache on each visit, with fresh files each time")
     p.add_argument("--rebuild", action="store_true", help="build road tiles again instead of taking the cache's (BNE_REVISIT=off)")
     p.add_argument("--offline", action="store_true", help="no downloads: only what the cache has")
     p.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE",
