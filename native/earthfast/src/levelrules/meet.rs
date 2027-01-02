@@ -318,9 +318,6 @@ pub fn hits(a: &[[f64; 2]], sa: &[f64], b: &[[f64; 2]]) -> Vec<(f64, f64)> {
     out
 }
 
-/// m: a tunnel's last piece at least this long keeps its portal beside a road's carriageway (tunnel_reach_core)
-const KEEP_PIECE_M: f64 = 30.0;
-
 /// How far along a tunnel (half width tube) a road of half width half reaches either side of where their centre lines
 /// cross at an angle of sine sin (at least min_sin).
 pub fn askew_reach(half: f64, tube: f64, sin: f64, min_sin: f64) -> f64 {
@@ -399,13 +396,6 @@ pub fn tunnel_reach_core(a: &[[f64; 2]], s: &[f64], ranges: &[[f64; 2]], p: &[[f
             let own = trim([false; 2]);
             if own[1] <= own[0] {
                 hi = lo;
-            }
-            // (but with the portal beside that road's carriageway, not in it, the map's own: without the piece the tunnel
-            // behind it has its portal at the joint, under the streets there, and the mound over it stood across them, 5.6 m
-            // high, in a dense city centre)
-            let p0 = if on[0] { hi_start } else { lo_start };
-            if hi <= lo && hi_start - lo_start >= KEEP_PIECE_M && !alongside(a, s, p0, p, st, hw, 0.0, min_sin) {
-                (lo, hi) = (lo_start, hi_start);
             }
         }
         out[r] = [lo, hi];

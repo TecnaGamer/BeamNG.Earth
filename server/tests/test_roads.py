@@ -2664,10 +2664,10 @@ class TunnelReachTest(unittest.TestCase):
         with mock.patch.object(roads, "MAPPED_RANGES", lambda: False):
             self.assertGreater(([r for r in roads.level_ranges(open_, 1) if r[2] == "tunnel"] or [(1.0,)])[0][0], 0.03)
 
-    def test_a_last_piece_with_its_portal_beside_a_street_stays(self):
-        """A dense city centre: a slip road's last 40 m of tunnel, its portal 1 m beside the carriageway of a street along it.
-        Left out for that street, the tunnel behind it came up at the joint under the streets there, a mound 5.6 m high over
-        it across them. In the carriageway, or a shorter piece: none, as before."""
+    def test_a_last_piece_with_its_portal_beside_a_street_is_left_out(self):
+        """A dense city centre: a slip road's last 40 m of tunnel, its portal 1 m beside the carriageway of a street along it, or
+        in it, or a shorter piece: none. (Kept, it came up 10 m in its 31 m elsewhere in that city, and the floors of the five
+        tunnels at its other end, which lie open without it, went back into the hill with holes in them.)"""
         def piece(beside, long):
             half = roads.road_specs(features([self.STREET], ["residential"]))[0].width / 2
             y = half + beside
@@ -2675,7 +2675,7 @@ class TunnelReachTest(unittest.TestCase):
                          ["residential", "motorway", "residential"],
                          flags=[(0, "is_tunnel", 1.0 - long / 200.0, 1.0), (1, "is_tunnel", 0.0, 1.0)])
             return [(round(a * 200.0, 1), round(b * 200.0, 1)) for a, b, k in roads.level_ranges(f, 0) if k == "tunnel"]
-        self.assertEqual(piece(1.0, 40.0), [(160.0, 200.0)])
+        self.assertEqual(piece(1.0, 40.0), [])
         self.assertEqual(piece(-1.0, 40.0), [])
         self.assertEqual(piece(1.0, 20.0), [])
 
