@@ -1597,7 +1597,12 @@ def _provisional_pool(s):
 
 
 def _provisional_heights(pool, s, anchor, cx, cy, q, names, **options):
-    return pool.submit(blockworker.build, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
+    job = blockworker.build
+    if (staging.ADAPTIVE and plancachemod.CIP_PLANS
+            and getattr(getattr(s, "mapdata", None), "cip", None) is not None):
+        import cipflow
+        job = cipflow.build
+    return pool.submit(job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
                        s.layout.block, s.out_dir, names[0], names[1], provisional=True, **options).result()
 
 

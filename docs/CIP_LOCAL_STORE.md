@@ -1039,6 +1039,19 @@ An offline Manhattan build grew the elevation region from 808 to 845 grids. The 
 python tools/run_tests.py test_cip_update test_terrainlinks test_worldlab test_staging test_terrain_files test_blockcache test_sidewalk_collision
 ```
 
+### Reusing the manifest and indexes
+
+For small updates, the manifest and pack indexes can dwarf the new data. Publishers can opt into update format 2 after upgrading the installer.
+
+```sh
+python tools/cip_update.py build regions/previous regions/current updates/previous-current-v2.cipd --delta-metadata
+python tools/cip_update.py apply regions/previous updates/previous-current-v2.cipd regions/installed --compact --sha256 "$TRUSTED_UPDATE_SHA256"
+```
+
+The publisher looks for runs of at least 32 matching bytes in the corresponding old manifest or logical pack index. Each instruction gives a literal length, a source offset and a copy length, followed by any new literal bytes. References are restricted to the same verified metadata field. The installer checks bounds and forward progress, reconstructs each field to its exact size, checks the new manifest digest and verifies all resulting packs as usual. The old transfer format remains the default. The new installer reads both. The update version is independent of the region manifest version and of the local `--compact` layout.
+
+With four new Manhattan lane tables and 573 reused road facts, the transfer fell from 175,682 to 13,920 bytes for the same 222,184,457-byte logical region. Both compact installations matched byte for byte. This reduces network traffic. The client still verifies all files and writes the new manifest and changed local overlays.
+
 ### Delivering forecourt and water changes
 
 When a new road build invalidates a forecourt key, an older outline cannot answer the first terrain request. The game may need a second base texture when the road arrives. Generate the public extras from a clean, completed, trusted road prebuild with the same source releases, server code and paint settings. Include the resulting directory in the normal region build.
@@ -1080,6 +1093,32 @@ RANGES=$(.venv/bin/python -c 'import json; print(json.load(open("ranges.json"))[
 ```
 
 Inspect `missing` and `errors` in ranges.json separately from grid and plan coverage. Only ordinary persistent results from the requested cells can enter the second run. An empty cell can have no ranges. A cell relying on temporary data must still take the normal retry path. The exporter rejects conflicting results under the same key.
+
+### Preparing provisional lane counts
+
+In a separate offline pass, compute both the ordinary and ramp lane counts used by the provisional terrain worker. Use the same pinned releases, road coverage and populated preparation cache as the other passes. Add the resulting directory to the regional export. Include any extra `--road-cell` arguments on all passes.
+
+```sh
+.venv/bin/python tools/prepare_cip_region.py --cache "$SEED" --archive "$ARCHIVE" \
+  --build 201352aeb0de6437 --map-release 2026-12-16.0 --release 0.0.13 \
+  --bbox "$BOX" --lane-flow-only >flow.json
+FLOW=$(.venv/bin/python -c 'import json; print(json.load(open("flow.json"))["run"])')
+.venv/bin/python tools/build_cip_region.py "$RUN" "$RANGES" "$FLOW" --output "$NEW_REGION" \
+  --release 0.0.13 --bbox "$BOX" --ground-filter 1 \
+  --elevation-zoom 14 --elevation-zoom 15 --elevation-zoom 16 --require-complete
+```
+
+Inspect `missing`, `errors` and `facts` in flow.json. A first pass can populate source headers. Retry missing cells in a fresh process after those inputs are available. Optional counts require a clean road layer, three complete rings of neighbouring cells and the context for any additional lane sections. The pass rejects unpinned road files. If a surrounding cell needs a corrected road layer, an operator can explicitly pin the SHA-256 of the verified public source file with `--lane-repair Z/X/Y=SHA256`. A matching file must also be present locally at use time. The centre cell must come from the CIP build. Never pin private data. The table contains the pin, no file contents.
+
+With `BNGE_CIP_ADAPTIVE=1` and `BNGE_CIP_PLANS=1`, the provisional worker checks source stamps already available on disk, the build, join and rule versions, feature order and any pinned hashes. A missing or different input, short read, old pack or disabled cell cache leaves the live solver in place. A cold start may lack the source headers. The worker does not fetch neighbours to validate a table. It uses the matching counts only on the current decoded layer. Road classification, flattening and final grading still use the normal code.
+
+For the four Manhattan cells around spawn, 10,433 features took 10,813 bytes including dependency lists and checksums. Each feature uses one byte for the two lane counts. The four records occupied 987 bytes in a standalone compressed pack. Preparation took about 15 seconds with populated inputs. Both sets of counts matched direct solves for every feature.
+
+In six alternating worker runs on those four cells, median CPU time for reading the layers and obtaining both sets of counts fell from 2.69 to 1.37 seconds. Median elapsed time fell from 2.44 to 1.40 seconds. For three Kansas cells with 44 features the CPU difference was small, 1.24 vs 1.18 seconds. All six outputs on each route matched. These measurements use local inputs and exclude full scene generation. In two Manhattan WorldLab returns the first block's road stage fell from 8.07 and 7.59 seconds to 1.48 and 2.08 seconds, while total CPU rose from 1,002 to 1,162 seconds. Whole-drive costs include signs, distant scenery and variable settling time. Treat these tables as an optional pilot.
+
+```sh
+.venv/bin/python tools/run_tests.py test_cipflow test_cip_update test_cipplans test_l0roads test_worldlab
+```
 
 ## Road plans outside the driving path
 

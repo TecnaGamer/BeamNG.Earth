@@ -1,6 +1,7 @@
 """The regional update carries data only. Installation is all or nothing."""
 import gzip
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -72,6 +73,55 @@ class UpdateTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             update.apply(self.a, self.delta, self.out, self.info["sha256"])
         self.check(self.b)
+
+    def test_metadata_roundtrip_and_compact_base(self):
+        # Introduce a new index, then update it from an overlay. Keep the
+        # target bytes exact even when indentation and key order change.
+        small = self.root / "small"
+        region(small, 0, facts=False)
+        index = self.b / "manifest.json"
+        index.write_text(json.dumps(json.loads(index.read_bytes()), sort_keys=True, indent=2))
+        old = small
+        for i, target in enumerate((self.a, self.b, self.a, small)):
+            delta = self.root / f"spans{i}.cipd"
+            self.out = self.root / f"dest{i}"
+            info = update.build(old, target, delta, delta_metadata=True)
+            self.assertTrue(gzip.decompress(delta.read_bytes()).startswith(update.METADATA_MAGIC))
+            got = update.apply(old, delta, self.out, info["sha256"], compact=i == 1)
+            if i == 1:
+                self.assertTrue(got["overlay_bytes"])
+            else:
+                self.check(target)
+            self.assertEqual(got["target"], digest((target / "manifest.json").read_bytes()))
+            old = self.out
+
+    def test_metadata_spans_and_partial_windows(self):
+        base = bytes(range(256)) * 100
+        for target in (base, b"xyz" + base[54:] + b"tail", base[:31], base[:32], base[:33],
+                       b"other data", base[::-1], b"X" * 999):
+            stream = io.BytesIO()
+            update._write_spans(stream, base, target)
+            if target == base:
+                self.assertLess(stream.tell(), len(base) // 10)
+            stream.seek(0)
+            self.assertEqual(update._read_spans(stream, base, len(target)), target)
+            self.assertEqual(stream.read(), b"")
+
+    def test_reject_invalid_spans_and_target_digest(self):
+        for span in ((0, 0, 0), (0, 0, 31), (1, 0, 32), (0, 1, 32), (31, 0, 0), (32, 1, 0), (32, 0, 0)):
+            with self.subTest(span=span), self.assertRaises(ValueError):
+                update._read_spans(io.BytesIO(update.SPAN.pack(*span)), bytes(32), 32)
+        for n in (0, update.MAX_META + 1):
+            with self.assertRaises(ValueError):
+                update._read_spans(io.BytesIO(), b"", n)
+        delta = self.root / "spans.cipd"
+        update.build(self.a, self.b, delta, delta_metadata=True)
+        raw = bytearray(gzip.decompress(delta.read_bytes()))
+        raw[len(update.METADATA_MAGIC) + 32 + update.U32.size] ^= 1
+        delta.write_bytes(gzip.compress(raw))
+        with self.assertRaisesRegex(ValueError, "target manifest"):
+            update.apply(self.a, delta, self.out, digest(delta.read_bytes()))
+        self.assertFalse(self.out.exists())
 
     def test_optional_pack_added_or_removed(self):
         small = self.root / "small"
